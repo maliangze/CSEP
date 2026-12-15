@@ -102,6 +102,42 @@ test('re-execution copies frozen attachments even when the import session no lon
   assert.deepEqual((await h.plans.get(scope, next.id))?.inputSnapshot?.attachments, snapshot.attachments)
 })
 
+test('discussion authorizes the selected model and freezes only the current message attachments', async () => {
+  const h = await setup()
+  const taskId = h.original.id
+  h.deps.attachments = new AttachmentService(h.attachments, () => scope)
+  h.deps.taskRunStore = { list: async () => [] } as never
+  const session = await h.attachments.begin(scope, { kind: 'compose', composerId: 'discussion' })
+  const bytes = Buffer.from('review material')
+  const { attachmentId, sha256 } = await h.attachments.importBytes(scope, session.sessionId, bytes, 'brief.txt', 'text/plain')
+  const messages: ArrangementDiscussionInterpreterInput[] = []
+  h.deps.arrangementDiscussion = { store: new ArrangementDiscussionStore(h.root), readExecution: async () => null,
+    interpret: async input => { messages.push(input); return { kind: 'answer', response: 'checked' } } }
+  h.deps.employees = {
+    authorize: async (subscriptionId: string, modelId: string) => subscriptionId === 'other' && modelId === 'selected'
+      ? { subscriptionId, modelId, vision: true } : null,
+    authorizeModel: async (modelId: string) => ({ subscriptionId: 'general-grant', modelId }),
+  } as unknown as TaskServiceDependencies['employees']
+  const request = { taskId, requestId: 'first', message: 'review', subscriptionId: 'other', modelId: 'selected',
+    knowledge: { mode: 'auto' as const, knowledgeBaseIds: ['kb'] },
+    attachmentSessionId: session.sessionId, attachmentRefs: [{ attachmentId, sha256 }] }
+  await assert.rejects(h.service.discussArrangement({ ...request, modelId: 'unavailable' }), { code: 'EMPLOYEE_UNAVAILABLE' })
+  assert.equal(await h.attachments.readTaskSnapshot(scope, taskId), null)
+  await h.service.discussArrangement(request)
+  await h.attachments.cancel(scope, session.sessionId)
+  await h.service.discussArrangement(request)
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0]?.subscriptionId, 'other')
+  assert.equal(messages[0]?.modelId, 'selected')
+  assert.deepEqual(messages[0]?.knowledge, request.knowledge)
+  assert.deepEqual(messages[0]?.attachmentRefs, request.attachmentRefs)
+  assert.deepEqual(await h.attachments.readTask(scope, taskId, attachmentId), bytes)
+  await h.service.discussArrangement({ taskId, requestId: 'next', message: 'continue', subscriptionId: null, modelId: 'general-model' })
+  assert.equal(messages[1]?.subscriptionId, 'general-grant')
+  assert.equal(messages[1]?.attachmentRefs, undefined)
+  assert.equal((await h.plans.get(scope, taskId))?.inputSnapshot, undefined)
+})
+
 test('arrangement discussion classifies a request, persists the action, and never starts work before confirmation', async () => {
   const h = await setup()
   const store = new ArrangementDiscussionStore(h.root)

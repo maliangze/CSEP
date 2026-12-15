@@ -34,7 +34,7 @@ import { needsRunSkillDisplay, runSkillDisplay } from '../common/run-skill-displ
 import type { MediaStore } from '../data/media-store'
 import { ConversationContextStore } from '../domain/conversation-context'
 import type { ArrangementDiscussionStorePort } from '../data/arrangement-discussion-store'
-import { arrangementDiscussionIntentSchema, type ArrangementDiscussionIntent, type ArrangementDiscussionView } from '../../src/shared/arrangement-discussion'
+import { arrangementDiscussionIntentSchema, type ArrangementDiscussionIntent, type ArrangementDiscussionView, type ArrangementDiscussionSend } from '../../src/shared/arrangement-discussion'
 import type { ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import { terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
 import { discussionExecutionDetails, discussionScheduledOperations, discussionToolAccess, type ArrangementDiscussionExecution, type ArrangementDiscussionInterpreterInput,
@@ -331,7 +331,7 @@ export class TaskService {
     return this.deps.arrangementDiscussion?.store.get(scope, rootTaskId) ?? { taskId: rootTaskId, messages: [] }
   }
 
-  async discussArrangement(input: { taskId: string; message: string; requestId: string }): Promise<ArrangementDiscussionView> {
+  async discussArrangement(input: ArrangementDiscussionSend): Promise<ArrangementDiscussionView> {
     const scope = this.scope()
     const discussion = this.deps.arrangementDiscussion
     if (!discussion) throw new AppError('INVALID_STATE')
@@ -356,11 +356,23 @@ export class TaskService {
       throw new AppError('INVALID_STATE', { message: '本次定时执行尚未结束，或无法读取对应的执行记录。' })
     }
     let { subscriptionId } = plan.nodes[0]!
-    const { modelId } = plan.nodes[0]!
+    let { modelId } = plan.nodes[0]!
+    let vision: boolean | null | undefined
+    if (scheduledRun && (input.modelId || input.attachmentRefs || input.knowledge)) throw new AppError('INVALID_ARGUMENT')
     if (scheduledRun && plan.scheduledOrigin?.execution === 'general') {
       subscriptionId = (await this.deps.employees.authorizeScheduledModel(modelId)).subscriptionId
     } else if (scheduledRun) {
       await this.deps.employees.authorizeScheduled(subscriptionId, modelId)
+    } else if (input.modelId && input.subscriptionId !== undefined) {
+      const grant = input.subscriptionId === null
+        ? await this.deps.employees.authorizeModel(input.modelId)
+        : await this.deps.employees.authorize(input.subscriptionId, input.modelId)
+      if (!grant || grant.modelId !== input.modelId || (input.subscriptionId !== null && grant.subscriptionId !== input.subscriptionId)) {
+        throw new AppError('EMPLOYEE_UNAVAILABLE', { message: '当前员工或模型不可用，请重新选择。' })
+      }
+      subscriptionId = grant.subscriptionId
+      modelId = grant.modelId
+      vision = grant.vision
     } else {
       await this.requireAuthorizedEmployee(subscriptionId)
     }
@@ -373,6 +385,15 @@ export class TaskService {
       const reply = current.messages.find(item => item.role === 'assistant' && item.id === `${input.requestId}-reply`)
       if (reply) await this.deps.taskManager.recordArrangementDiscussionActivity(task.id, reply.createdAt, assertCurrent)
       return current
+    }
+    const access = discussionToolAccess(plan, task.workDir ?? plan.workspace.path ?? null)
+    let attachmentRefs
+    if (input.attachmentRefs?.length) {
+      if (!access || !input.attachmentSessionId || !this.deps.attachments) {
+        throw new AppError('INVALID_STATE', { message: '当前工作无法读取附件，请检查工作目录或移除附件。' })
+      }
+      attachmentRefs = (await this.deps.attachments.claimTask(input.attachmentSessionId, task.id, input.attachmentRefs)).attachments
+      assertCurrent()
     }
     const userMessage = { id: input.requestId, role: 'user' as const, content: input.message.trim(), createdAt: Date.now() }
     const [members, execution] = await Promise.all([
@@ -393,12 +414,13 @@ export class TaskService {
     const deadline = AbortSignal.timeout(180_000)
     const signal = authorization ? AbortSignal.any([deadline, authorization.signal]) : deadline
     const intent = arrangementDiscussionIntentSchema.parse(await discussion.interpret({ taskId: task.id, subscriptionId, modelId,
+      knowledge: input.knowledge, attachmentRefs, vision,
       title: plan.title, goal: plan.goal, userMessage: userMessage.content,
       selectedExecution: { taskId: task.id, number: metadata.executionGroup?.number ?? 1, status: scheduledRun?.status ?? execution?.status ?? task.status,
         workspace: task.workDir ?? plan.workspace.path ?? null, ...discussionExecutionDetails(plan, execution),
         ...(scheduledRun ? { scheduled: { operations: discussionScheduledOperations(scheduledRun.operations) } } : {}) },
       history: current.messages.slice(-8).map(item => ({ role: item.role, content: item.content })), runs }, signal,
-    discussionToolAccess(plan, task.workDir ?? plan.workspace.path ?? null), scope, assertCurrent))
+    access, scope, assertCurrent))
     signal.throwIfAborted()
     assertCurrent()
     const response = intent.kind === 'clarify' ? intent.question : intent.response
