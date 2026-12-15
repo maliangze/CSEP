@@ -24,6 +24,7 @@ import { withComposerConnector } from '../../../features/enterprise/composer-con
 import { hasConversationInput } from '../../../features/enterprise/conversation-input';
 import type { ResultFileRequest } from '../../../shared/result-files';
 import { useOperationFeedback } from '../../feedback/use-operation-feedback';
+import { ScheduledFollowupPrompts } from '../scheduled/ScheduledFollowupPrompts';
 
 interface Props {
   employees: SiliconEmployee[];
@@ -115,6 +116,11 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
         </div>
       ) : null}
       {!initialFiles && <RunSettingsDirectory settings={settings} onChange={onSettingsChange} onChooseFolder={onChooseFolder} confirmOnStart disabled={busy} />}
+      {initialFiles && <ScheduledFollowupPrompts draft={text} disabled={busy || speech.busy || speech.isComposing()} onSelect={message => {
+        setText(message);
+        setEditorVersion(version => version + 1);
+        input.current?.focus();
+      }} />}
       <AttachmentDropZone className="ent-chat-ask" composerId={composerId.current} disabled={busy || speech.busy || attachmentsBusy || mention.pending || !attachmentSession}>
         <div className="ent-composer-attachments" ref={setAttachmentListContainer} />
         {waitingForResults && <p className="ent-hint" role="status">正在添加本次产物…</p>}

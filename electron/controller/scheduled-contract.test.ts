@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { scheduleInputSchema, scheduleTimeRequestSchema, createWorkScheduleSchema, editWorkScheduleSchema } from '../../src/shared/scheduled-tasks'
 import { CREATE_SCHEDULED_TASK_TOOL, scheduledCreationRequestSchema } from '../../src/shared/scheduled-creation'
 import { applyScheduledOutputRequirementsSchema } from '../../src/shared/scheduled-output-requirements'
-import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS, type ScheduleManagementToolName } from '../../src/shared/scheduled-management'
+import { RERUN_SCHEDULED_RUN_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS, type ScheduleManagementToolName } from '../../src/shared/scheduled-management'
 import { conversationScheduleManagementTools } from '../pi/sdk/pi-conversation-schedule'
 import { INVOKE_CHANNELS } from './channels'
 import type { Route } from './router'
@@ -43,7 +43,7 @@ test('schedule routes map to registered conversation operations except renderer-
   const manage = async () => ({ status: 'ok' as const, data: null })
   const registered = conversationScheduleManagementTools(manage).map(tool => tool.name)
   assert.equal(registered.length, SCHEDULE_MANAGEMENT_TOOLS.length)
-  assert.deepEqual(new Set([...registered, CREATE_SCHEDULED_TASK_TOOL]), new Set(Object.values(tools)))
+  assert.deepEqual(new Set([...registered, CREATE_SCHEDULED_TASK_TOOL]), new Set([...Object.values(tools), RERUN_SCHEDULED_RUN_TOOL]))
   assert.deepEqual(new Set(conversationScheduleManagementTools(manage, true).map(tool => tool.name)), SCHEDULE_READ_TOOLS)
 })
 

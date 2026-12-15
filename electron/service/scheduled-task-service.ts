@@ -639,13 +639,16 @@ export class ScheduledTaskService {
   retryFailedRun(runId: string): Promise<string> {
     return this.enqueueManualRun(runId)
   }
-  rerunScheduledRun(runId: string, requestId: string, inputStrategy: 'current' | 'snapshot' = 'snapshot'): Promise<string> {
-    return this.enqueueManualRun(runId, requestId, inputStrategy)
+  rerunScheduledRun(runId: string, requestId: string, inputStrategy: 'current' | 'snapshot' = 'snapshot',
+    intent?: { guard(): void; expectedRevision: number }): Promise<string> {
+    return this.enqueueManualRun(runId, requestId, inputStrategy, intent)
   }
-  private async enqueueManualRun(runId: string, requestId?: string, inputStrategy: 'current' | 'snapshot' = 'snapshot'): Promise<string> {
+  private async enqueueManualRun(runId: string, requestId?: string, inputStrategy: 'current' | 'snapshot' = 'snapshot',
+    intent?: { guard(): void; expectedRevision: number }): Promise<string> {
     const scope = this.scope(), generation = this.generation
     const id = await this.options.repository.update(scope, data => {
       this.assertScope(scope, generation)
+      intent?.guard()
       const source = data.occurrences.find(run => run.id === runId)
       const definition = source && data.definitions.find(item => item.id === source.definitionId)
       if (!source || !definition || definition.deleted) throw new AppError('NOT_FOUND', { message: scheduledRetryMessages.notFound })
@@ -657,6 +660,9 @@ export class ScheduledTaskService {
       // Failure recovery is idempotent per source; a fresh rerun is idempotent per request.
       const id = occurrenceId(rerun ? `manual-rerun:${JSON.stringify([runId, requestId])}` : `manual-retry:${runId}`, 0)
       if (data.occurrences.some(run => run.id === id)) return id
+      if (intent && intent.expectedRevision !== definition.revision) {
+        throw new AppError('CONFLICT', { message: '定时任务配置已更新，请核对后重新发起。' })
+      }
       if (usesCurrentDefinition && (!definition.plan || definition.planInputKey !== planInputKey(definition.input) ||
         (definition.revision !== (source.manualRetry?.definitionRevision ?? source.revision) && !definition.enabled && definition.pausedAt == null))) {
         throw new AppError('INVALID_STATE', { message: scheduledRetryMessages.rerunConfigChanged })

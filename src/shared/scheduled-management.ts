@@ -8,6 +8,7 @@ export const DELETE_SCHEDULED_TASK_TOOL = 'delete_scheduled_task'
 export const SCHEDULE_QUERY_TOOL = 'query_scheduled_tasks'
 export const SCHEDULE_TIME_TOOL = 'interpret_schedule_time'
 export const SCHEDULE_SOURCE_TOOL = 'get_schedule_work_source'
+export const RERUN_SCHEDULED_RUN_TOOL = 'rerun_scheduled_run'
 
 const title = z.string().trim().min(1).max(160)
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
@@ -76,6 +77,7 @@ export const scheduleManagementSchemas = {
   delete_scheduled_creation: creation,
   resume_scheduled_run: run,
   cancel_scheduled_run: run,
+  [RERUN_SCHEDULED_RUN_TOOL]: z.strictObject({}),
   resume_scheduled_scheduler: z.strictObject({}),
 } as const
 

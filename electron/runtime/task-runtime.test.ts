@@ -462,7 +462,7 @@ describe('conversation task lifecycle', () => {
         }),
         updateConversationSchedule: unexpected, pause: unexpected, plan: unexpected, confirm: unexpected,
         interpretTime: unexpected, workSource: unexpected, create: unexpected, edit: unexpected, createFromWork: unexpected,
-        editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
+        editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected, rerunScheduledRun: unexpected,
       },
       createWorker: ({ context }) => ({
         async run(prompt) {

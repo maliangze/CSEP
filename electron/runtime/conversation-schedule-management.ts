@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { cronPreview } from '../../src/shared/cron-schedule'
 import { scheduledInstant } from '../../src/shared/zoned-time'
-import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
-import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, SCHEDULE_QUERY_TOOL, SCHEDULE_READ_TOOLS, SCHEDULE_SOURCE_TOOL, SCHEDULE_TIME_TOOL, scheduleManagementSchemas, type ConversationScheduleManagement, type ScheduleActionApproval, type ScheduleManagementApproval, type ScheduleManagementReceipt, type ScheduleManagementRequest } from '../../src/shared/scheduled-management'
+import { groupScheduledTasks, indexScheduledRuns, scheduledRunRecordedAt, scheduledTaskState, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
+import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, RERUN_SCHEDULED_RUN_TOOL, SCHEDULE_QUERY_TOOL, SCHEDULE_READ_TOOLS, SCHEDULE_SOURCE_TOOL, SCHEDULE_TIME_TOOL, scheduleManagementSchemas, type ConversationScheduleManagement, type ScheduleActionApproval, type ScheduleManagementApproval, type ScheduleManagementReceipt, type ScheduleManagementRequest } from '../../src/shared/scheduled-management'
+import type { ScheduledFollowup } from '../../src/shared/scheduled-output-requirements'
 import { formatScheduleReceiptTime } from '../../src/shared/scheduled-creation'
 import { scheduleApprovalTime, scheduleRecurrenceLabel } from '../../src/shared/schedule-approval-message'
 import { describeScheduledWechatDelivery, scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
@@ -14,7 +15,7 @@ import type { ScheduledTaskService } from '../service/scheduled-task-service'
 import type { ScheduledCreationService } from '../service/scheduled-creation-service'
 
 export interface ScheduleManagementServices {
-  service: Pick<ScheduledTaskService, 'list' | 'updateConversationSchedule' | 'pause' | 'plan' | 'confirm' | 'interpretTime' | 'workSource' | 'create' | 'edit' | 'createFromWork' | 'editFromWork' | 'check' | 'cancel' | 'resume'>
+  service: Pick<ScheduledTaskService, 'list' | 'updateConversationSchedule' | 'pause' | 'plan' | 'confirm' | 'interpretTime' | 'workSource' | 'create' | 'edit' | 'createFromWork' | 'editFromWork' | 'check' | 'cancel' | 'resume' | 'rerunScheduledRun'>
   creations?: Pick<ScheduledCreationService, 'cancel' | 'deleteRecord'>
   selectOutputDirectory?: (path: string) => Promise<string | null>
 }
@@ -22,6 +23,7 @@ export interface ScheduleManagementServices {
 interface Options extends ScheduleManagementServices {
   context?: { key: string; modelId: string; subscriptionId: string; workDir?: string }
   readOnly?: boolean
+  scheduledFollowup?: ScheduledFollowup
   signal: AbortSignal
   isCurrent(): boolean
   conversationIds(): Promise<ReadonlySet<string>>
@@ -154,6 +156,11 @@ const planView = (plan: ScheduledWorkPlan | null) => plan?.kind === 'arrangement
 const runView = (run: ScheduledOccurrence, detail = false) => ({ id: run.id, definitionId: run.definitionId, revision: run.revision,
   title: safeText(run.input.name), status: run.status, scheduledAt: run.scheduledAt, timezone: run.input.timezone, nextRetryAt: run.nextRetryAt,
   ...(detail ? { startedAt: run.startedAt, finishedAt: run.finishedAt, attemptCount: run.attempts.length,
+    attempts: run.attempts.slice(-10).map(({ number, startedAt, finishedAt, status, error }) => ({
+      number, startedAt, finishedAt, status, ...(error ? { issueCode: safeText(error.code, 100) } : {}),
+    })),
+    operationCount: run.operations?.length ?? 0,
+    operations: (run.operations ?? []).slice(0, 20).map(({ tool, status, reason }) => ({ tool: safeText(tool, 120), status, reason })),
     issue: run.error ? { action: run.error.action, code: safeText(run.error.code, 100) } : null } : {}) })
 type Creation = NonNullable<ScheduledSnapshot['creations']>[number]
 const creationView = (item: Creation) => ({ id: item.id, revision: item.revision, title: item.definitionInput && safeText(item.definitionInput.name),
@@ -245,6 +252,20 @@ async function executeAction(options: Options, request: ScheduleManagementReques
       copiedFromWork: item.plan?.kind === 'arrangement' && !!item.plan.source,
       ...(input.includeGoal ? { goal: safeText(item.input.goal, 16000) } : {}),
       planSummary: planView(item.plan) })
+  }
+  if (request.tool === RERUN_SCHEDULED_RUN_TOOL) {
+    const source = options.scheduledFollowup
+    if (!source) throw new AppError('INVALID_STATE', { message: '请在已完成的定时执行的对话窗口中重新执行。' })
+    const { definitions, occurrences } = await list()
+    const run = occurrences.find(item => item.id === source.occurrenceId && item.definitionId === source.definitionId &&
+      item.taskId === source.taskId && item.status === 'completed')
+    const definition = definitions.find(item => item.id === source.definitionId && !item.deleted)
+    if (!run || !definition) throw new AppError('NOT_FOUND', { message: '未找到关联的已完成定时执行。' })
+    const id = requestId()
+    const sourceTime = formatScheduleReceiptTime(scheduledRunRecordedAt(run), run.input.timezone)
+    if (!await approve('重新执行', `基于「${safeText(run.input.name)}」${sourceTime} 的执行记录，使用当前已确认的配置和原输入附件重新排入一次？原定时安排继续保留，发送或写入操作可能再次发生。`)) return denied
+    const runId = await service.rerunScheduledRun(run.id, id, 'snapshot', { guard, expectedRevision: definition.revision })
+    return applied({ runId, queued: true })
   }
   if (request.tool === 'resume_scheduled_scheduler') {
     const { schedulerState } = await list()

@@ -71,6 +71,7 @@ export function conversationScheduleManagementTools(manage: ConversationSchedule
     delete_scheduled_creation: ['删除定时任务创建记录', 'Delete a finished creation progress record by creationId. Does not delete any task or run history.'],
     resume_scheduled_run: ['恢复定时任务本次执行', 'Requeue exactly one blocked or waiting_auth occurrence by runId. Not a retry of a terminal execution or an enable operation.'],
     cancel_scheduled_run: ['取消定时任务本次执行', 'Request cancellation for exactly one occurrence by runId, not its future triggers. Consult the actual status in the receipt; cancelling is not cancelled and review needs manual verification.'],
+    rerun_scheduled_run: ['重新执行一次', 'Only in a scheduled follow-up conversation, enqueue one new run based on the linked completed execution and its original input attachments. The host identifies the source. The current confirmed schedule configuration applies, and future triggers are preserved. Report a successful receipt as queued.'],
     resume_scheduled_scheduler: ['恢复定时调度器', 'Recover and resume the current workspace scheduler, potentially triggering eligible tasks. Not for enabling one task or resuming one run.'],
   }
   const extra = SCHEDULE_MANAGEMENT_TOOLS.flatMap(name => {

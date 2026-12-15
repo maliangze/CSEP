@@ -13,7 +13,7 @@ import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bindConversationScheduleManagement } from '../runtime/conversation-schedule-management'
-import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementApproval } from '../../src/shared/scheduled-management'
+import { DELETE_SCHEDULED_TASK_TOOL, RERUN_SCHEDULED_RUN_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementApproval } from '../../src/shared/scheduled-management'
 import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
 import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import type { ScheduledFollowup, ScheduledOutputRequirement } from '../../src/shared/scheduled-output-requirements'
@@ -817,6 +817,40 @@ test('completed work can be rerun explicitly without reopening its schedule or c
   await h.service.scan()
   assert.equal(h.data.occurrences.find(run => run.id === currentInputsRun)?.manualRetry?.inputStrategy, 'current')
   assert.deepEqual(launched, [source.id, rerun, again, currentInputsRun])
+  assert.deepEqual(h.data.occurrences[0], source)
+  assert.deepEqual(h.data.definitions, [definition])
+})
+
+test('scheduled follow-up reruns only the bound completed record once per confirmed turn', async t => {
+  const h = harness({ async inspect() { return { state: 'completed' } } })
+  t.after(() => h.service.stop())
+  await enable(h, 'followup-rerun', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+  await h.service.scan()
+  await h.service.scan()
+  const source = structuredClone(h.data.occurrences[0]!)
+  assert.equal(source.status, 'completed')
+  const definition = structuredClone(h.data.definitions[0]!)
+  const linked = { taskId: source.taskId, definitionId: source.definitionId, occurrenceId: source.id }
+  const request = { tool: RERUN_SCHEDULED_RUN_TOOL, input: {} } as const
+  const bind = (scheduledFollowup: ScheduledFollowup | undefined, approveAction: () => Promise<boolean>) =>
+    bindConversationScheduleManagement({ service: h.service, signal: new AbortController().signal, scheduledFollowup,
+      context: { key: 'followup:message-id', modelId: 'model', subscriptionId: 'sub' }, isCurrent: () => true,
+      conversationIds: async () => new Set(), approve: async () => assert.fail('expected action approval'), approveAction })
+  for (const invalid of [undefined, { ...linked, definitionId: 'unrelated' }]) {
+    assert.equal((await bind(invalid, async () => assert.fail('approval requires a verified source'))(request)).status, 'failed')
+  }
+  assert.equal((await bind(linked, async () => false)(request)).status, 'cancelled')
+  assert.deepEqual(h.data.occurrences, [source])
+  await h.service.resume()
+  const manage = bind(linked, async () => true)
+  const first = await manage(request)
+  assert.equal(first.status, 'applied')
+  assert.deepEqual(await manage(request), first)
+  const queued = h.data.occurrences[1]!
+  assert.deepEqual('data' in first && first.data, { runId: queued.id, queued: true })
+  assert.equal(queued.manualRetry?.sourceRunId, source.id)
+  assert.notEqual(queued.taskId, source.taskId)
+  assert.equal(h.data.occurrences.length, 2)
   assert.deepEqual(h.data.occurrences[0], source)
   assert.deepEqual(h.data.definitions, [definition])
 })
