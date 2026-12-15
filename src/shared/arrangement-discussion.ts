@@ -1,4 +1,20 @@
 import { z } from 'zod'
+import { attachmentImportLimits, attachmentRefSchema } from './attachment-contracts'
+import { knowledgeSelectionSchema } from './knowledge-selection'
+
+export const arrangementDiscussionSendSchema = z.strictObject({
+  taskId: z.string().min(1),
+  message: z.string().trim().min(1).max(4000),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  subscriptionId: z.string().trim().min(1).max(256).nullable().optional(),
+  modelId: z.string().trim().min(1).max(512).optional(),
+  knowledge: knowledgeSelectionSchema.optional(),
+  attachmentSessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
+  attachmentRefs: z.array(attachmentRefSchema).min(1).max(attachmentImportLimits.maxFiles).optional(),
+}).refine(value => !!value.attachmentSessionId === !!value.attachmentRefs &&
+  (value.subscriptionId !== undefined) === (value.modelId !== undefined))
+
+export type ArrangementDiscussionSend = z.infer<typeof arrangementDiscussionSendSchema>
 
 export const arrangementDiscussionIntentSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('answer'), response: z.string().trim().min(1).max(4000) }).strict(),
