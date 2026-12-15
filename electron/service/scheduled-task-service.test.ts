@@ -836,8 +836,10 @@ test('scheduled follow-up reruns only the bound completed record once per confir
     bindConversationScheduleManagement({ service: h.service, signal: new AbortController().signal, scheduledFollowup,
       context: { key: 'followup:message-id', modelId: 'model', subscriptionId: 'sub' }, isCurrent: () => true,
       conversationIds: async () => new Set(), approve: async () => assert.fail('expected action approval'), approveAction })
-  for (const invalid of [undefined, { ...linked, definitionId: 'unrelated' }]) {
-    assert.equal((await bind(invalid, async () => assert.fail('approval requires a verified source'))(request)).status, 'failed')
+  for (const invalid of [undefined, { ...linked, definitionId: 'unrelated' }, { ...linked, taskId: 'unrelated' }, { ...linked, occurrenceId: 'missing' }]) {
+    const receipt = await bind(invalid, async () => assert.fail('approval requires a verified source'))(request)
+    assert.equal(receipt.status, 'failed')
+    if (invalid) assert.equal(receipt.message, '未找到关联的已完成定时执行。')
   }
   assert.equal((await bind(linked, async () => assert.fail('scheduler stopped'))(request)).status, 'failed')
   await h.service.resume()

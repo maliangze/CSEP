@@ -272,11 +272,12 @@ async function executeAction(options: Options, request: ScheduleManagementReques
     const source = options.scheduledFollowup
     if (!source) throw new AppError('INVALID_STATE', { message: '请在已完成的定时执行的对话窗口中重新执行。' })
     const snapshot = await list()
-    const id = requestId()
-    const { source: run, definition, existing } = prepareManualRun(snapshot, snapshot.schedulerState, source.occurrenceId, id)
-    if (run.definitionId !== source.definitionId || run.taskId !== source.taskId || run.status !== 'completed') {
+    const run = snapshot.occurrences.find(item => item.id === source.occurrenceId)
+    if (!run || run.definitionId !== source.definitionId || run.taskId !== source.taskId || run.status !== 'completed') {
       throw new AppError('NOT_FOUND', { message: '未找到关联的已完成定时执行。' })
     }
+    const id = requestId()
+    const { definition, existing } = prepareManualRun(snapshot, snapshot.schedulerState, run.id, id)
     if (existing) return applied({ runId: existing.id, queued: false, status: existing.status }, 'unchanged')
     const strategy = request.input.inputStrategy ?? 'snapshot'
     const copied = definition.plan?.kind === 'arrangement' && !!definition.plan.source
