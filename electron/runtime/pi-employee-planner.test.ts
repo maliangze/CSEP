@@ -4,6 +4,51 @@ import type { EmployeeWorkPlan, ScheduleInput } from '../../src/shared/scheduled
 import { PiEmployeePlanner } from './pi-employee-planner'
 import type { ScheduleInterpretation, ScheduledCreationInterpreterInput } from '../../src/shared/scheduled-creation'
 import type { ArrangementDiscussionToolAccess } from '../domain/arrangement-discussion-context'
+import { resolve } from 'node:path'
+
+test('discussion gives the selected worker current attachments and authorized knowledge data', async () => {
+  const scope = { enterpriseId: 'enterprise', memberId: 'member' }
+  const file = { attachmentId: 'item', sha256: 'a'.repeat(64), mediaType: 'text/plain', displayName: 'brief.txt',
+    readPath: resolve('inputs', 'item'), extractionStatus: 'ready', byteLength: 5, extractedText: 'brief body' }
+  const image = { ...file, attachmentId: 'image', mediaType: 'image/png', displayName: 'chart.png',
+    readPath: resolve('inputs', 'image'), extractedText: undefined }
+  const refs = [file, image].map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 }))
+  const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
+    discussionTools: {
+      assertCurrent() {}, async resolveConnectorBinding() { return undefined },
+      attachmentInputs: { scope, store: {
+        async describeTaskInputs() { return [] }, async resolvePlannerMaterials() { return [] },
+        async resolveTaskInputs(owner, id, requested) {
+          assert.deepEqual([owner, id, requested], [scope, 'task', refs])
+          return { attachments: [file, image], images: [{ ...image, bytes: Buffer.from('image') }], digest: 'digest' }
+        },
+      } },
+      async knowledgeSearch(query) {
+        assert.deepEqual(query.knowledgeBaseIds, ['selected-kb'])
+        return { status: 'NO_MATCH', actualStrategy: 'hybrid', degraded: false, partial: false, durationMs: 1, results: [] }
+      },
+    },
+    createWorker: options => ({
+      async run(prompt) {
+        assert.equal(options.context.subscriptionId, 'selected')
+        assert.equal(options.context.modelId, 'custom')
+        assert.equal(options.context.conversationAttachments?.list(0).files.length, 2)
+        assert.equal(options.context.inputImages?.[0]?.data, Buffer.from('image').toString('base64'))
+        assert.match(prompt, /brief body/)
+        assert.match(prompt, /没有检索到匹配资料/)
+        assert.doesNotMatch(options.context.fixedSystemPrompt ?? '', /brief body/)
+        await options.onResponseSettled?.({ text: '{"kind":"answer","response":"ok"}', stopReason: 'stop' })
+      }, async abort() {}, async dispose() {},
+    }),
+  })
+  const workspaceDir = resolve('workspace')
+  await planner.interpretArrangementDiscussion({ taskId: 'task', subscriptionId: 'selected', modelId: 'custom',
+    title: 'report', goal: 'review', userMessage: '根据知识库核对附件', history: [], runs: [], vision: true,
+    attachmentRefs: refs, knowledge: { mode: 'auto', knowledgeBaseIds: ['selected-kb'] },
+    selectedExecution: { taskId: 'task', number: 1, status: 'completed', workspace: workspaceDir, nodes: [], files: [], media: [] } },
+  new AbortController().signal, { workspaceDir, permissions: { preset: 'read-only', allowedTools: ['read'],
+    allowedPaths: [], deniedPaths: [], requireApprovalFor: [], commandPolicy: 'disabled' } })
+})
 
 test('arrangement discussion gives the tool-free model verified paths and separate media statuses', async () => {
   const response = { kind: 'answer', response: '封面已生成，但本地保存失败。' }
