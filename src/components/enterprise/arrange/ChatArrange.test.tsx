@@ -29,29 +29,50 @@ function harness(path: string, dependencies: Record<string, unknown>) {
   return (name: string, props: unknown) => { cursor = 0; return exports[name]!(props) }
 }
 
-function find<P>(node: React.ReactNode, type: string): P {
+function findElement(node: React.ReactNode, type: string): React.ReactElement {
   const queue = [node]
   while (queue.length) {
     const item = queue.shift()
     if (!React.isValidElement<{ children?: React.ReactNode }>(item)) continue
-    if (item.type === type) return item.props as P
+    if (item.type === type) return item
     queue.push(...React.Children.toArray(item.props.children))
   }
   throw new Error('Missing ' + type)
 }
 
-test('scheduled follow-up imports results, while quick rerun bypasses pending imports and sends no attachments', async () => {
-  const calls: unknown[][] = []
-  const render = harness('./ChatArrange.tsx', {
+function find<P>(node: React.ReactNode, type: string): P {
+  return findElement(node, type).props as P
+}
+
+function chatHarness() {
+  return harness('./ChatArrange.tsx', {
     '../../../features/speech/use-speech-input': { useSpeechInput: () => ({ inputProps: { ref: { current: null } } }) },
     '../../feedback/use-operation-feedback': { useOperationFeedback: () => ({ capture: () => ({ isCurrent: () => true }) }) },
-    '../../../features/enterprise/composer-connectors': { withComposerConnector: (text: string) => text },
+    '../../../features/enterprise/composer-connectors': { withComposerConnector: (text: string, connector?: string) => connector ? connector + text : text },
     '../../../features/enterprise/conversation-input': { hasConversationInput: () => true },
     '../attachments/FileMentionPicker': { useFileMention: ({ text, attachments }: { text: string; attachments: unknown[] }) => ({ submissionText: text, attachments }) },
     '../scheduled/ScheduledFollowupPrompts': { ScheduledFollowupPrompts: 'prompts', scheduledRerunMessage },
     '../attachments/AttachmentComposer': { AttachmentComposer: 'attachments' },
     '../attachments/AttachmentDropZone': { AttachmentDropZone: 'dropzone' },
   })
+}
+
+test('adding results after an initial session failure restarts import and keeps retry available', () => {
+  const render = chatHarness()
+  const draw = () => render('ChatArrange', { employees: [{ id: 'a' }], employeeId: 'a', settings: { modelId: 'm' }, models: ['m'],
+    followup: {}, resultFiles: [{ name: 'report', file: { id: 'report' } }] })
+  const first = findElement(draw(), 'attachments').key
+  find<{ onClick(): void }>(draw(), 'button').onClick()
+  const retry = findElement(draw(), 'attachments').key
+  assert.notEqual(retry, first)
+  find<{ onError(message: string): void }>(draw(), 'attachments').onError('unavailable')
+  find<{ onClick(): void }>(draw(), 'button').onClick()
+  assert.notEqual(findElement(draw(), 'attachments').key, retry)
+})
+
+test('scheduled follow-up imports results, while quick rerun bypasses pending imports and sends no attachments', async () => {
+  const calls: unknown[][] = []
+  const render = chatHarness()
   const draw = () => render('ChatArrange', { employees: [{ id: 'a' }], employeeId: 'a', settings: { modelId: 'm' }, models: ['m'],
     followup: { scheduled: true }, resultFiles: [{ name: 'report', file: { id: 'report' } }],
     onStart: (...args: unknown[]) => { calls.push(args); return false } })
@@ -62,6 +83,7 @@ test('scheduled follow-up imports results, while quick rerun bypasses pending im
   let finish!: (items: unknown[]) => void
   attachments.operationsRef.current = { addFile: () => new Promise(resolve => { finish = resolve }) }
   attachments.onSessionChange(session)
+  find<{ onConnectorChange(value: string): void }>(draw(), 'attachments').onConnectorChange('mail')
   const choose = (text: string) => find<{ onSelect(value: string): void }>(draw(), 'prompts').onSelect(text)
   const button = () => find<{ disabled: boolean; onClick(): void }>(draw(), 'button')
   choose('总结成果')
@@ -70,12 +92,14 @@ test('scheduled follow-up imports results, while quick rerun bypasses pending im
   assert.equal(button().disabled, false)
   button().onClick()
   assert.deepEqual(calls[0]?.slice(2), [[], null])
+  assert.equal(calls[0]?.[1], scheduledRerunMessage)
   finish(items)
   await new Promise(resolve => setImmediate(resolve))
   choose('修改本次产物')
   assert.equal(button().disabled, false)
   button().onClick()
   assert.deepEqual(calls[1]?.slice(2), [items, session])
+  assert.equal(calls[1]?.[1], 'mail修改本次产物')
 })
 
 test('only a successful arrangement reply replaces the attachment and connector composer', async () => {

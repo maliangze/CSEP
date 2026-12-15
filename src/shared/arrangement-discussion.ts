@@ -5,7 +5,8 @@ import { knowledgeSelectionSchema } from './knowledge-selection'
 export const arrangementDiscussionSendSchema = z.strictObject({
   taskId: z.string().min(1),
   message: z.string().trim().min(1).max(4000),
-  requestId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  // The stored reply and its rerun request append "-reply" to this ID.
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{1,122}$/),
   subscriptionId: z.string().trim().min(1).max(256).nullable().optional(),
   modelId: z.string().trim().min(1).max(512).optional(),
   knowledge: knowledgeSelectionSchema.optional(),

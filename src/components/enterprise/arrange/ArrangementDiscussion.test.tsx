@@ -166,11 +166,13 @@ test('only the latest confirmation submits, retries use the same ID and a receip
   await settle()
   page.render().button('确认重新执行').onClick?.({} as React.MouseEvent<HTMLButtonElement>)
   assert.deepEqual(calls[1], calls[0])
-  works.push({ id: 'run2', createdAt: 2, executionGroup: { rootTaskId: 'task', number: 2, discussionMessageId: 'new-reply' } } as typeof works[number])
+  works.push({ id: 'run2', status: 'arranging', createdAt: 2, executionGroup: { rootTaskId: 'task', number: 2, discussionMessageId: 'new-reply' } } as typeof works[number])
   finish()
   await settle()
-  assert.doesNotMatch(page.render().html, /确认重新执行|将沿用原输入|new-reply/)
-  assert.match(page.render().html, /已提交重新执行/)
+  assert.doesNotMatch(page.render().html, /确认重新执行|将沿用原输入/)
+  assert.match(page.render().html, /new-reply.*已提交重新执行/)
+  works[0] = { ...works[0]!, status: 'completed' }
+  assert.match(page.render().html, /new-reply.*重新执行已完成/)
   page.render().button('查看执行记录').onClick?.({} as React.MouseEvent<HTMLButtonElement>)
   assert.deepEqual(routes, [{ name: 'work', workId: 'task', executionTaskId: 'run2' }])
   page.dispose()
@@ -184,6 +186,7 @@ test('scheduled rerun choices use the selected work and never trigger a node ret
       retryWork: async () => assert.fail('scheduled work cannot retry individual nodes') } })
   void page.send('重新执行本次任务')
   const { input, resolve } = page.requests[0]!
+  assert.deepEqual(Object.keys(input).sort(), ['message', 'requestId', 'taskId'])
   resolve({ success: true, discussion: { taskId: 'task', messages: [
     { id: input.requestId, role: 'user', content: input.message, createdAt: 1 },
     { id: 'rerun', role: 'assistant', content: '请选择输入。', createdAt: 2, action: { kind: 'rerun', input: 'unspecified', response: '请选择输入。' } },

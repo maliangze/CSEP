@@ -587,10 +587,19 @@ class BackendRuntime {
               return runtime.requestTaskToolApproval(request, detection, approvalSignal)
             },
             discussionTools: { assertCurrent, resolveConnectorBinding: () => this.connectors.binding(owner),
-              attachmentInputs: { store: this.attachments, scope: owner },
+              applicationDataRoot: userDataDir,
+              attachmentInputs: input.attachmentSessionId && input.attachmentRefs ? {
+                store: this.attachments.discussionInputs(owner, input.taskId, input.attachmentSessionId, input.attachmentRefs, signal), scope: owner,
+              } : undefined,
               knowledgeSearch: Object.assign(
-                (request: import('../common/knowledge-context').KnowledgeSearchRequest, signal?: AbortSignal) => this.knowledge.searchForRuntime(request, signal),
-                { describe: (ids: string[], signal?: AbortSignal) => this.knowledge.describeForRuntime(ids, signal) },
+                (request: import('../common/knowledge-context').KnowledgeSearchRequest, signal?: AbortSignal) => {
+                  assertCurrent()
+                  return this.knowledge.searchForRuntime(request, signal)
+                },
+                { describe: (ids: string[], signal?: AbortSignal) => {
+                  assertCurrent()
+                  return this.knowledge.describeForRuntime(ids, signal)
+                } },
               ),
               wechatOutbound: turnSignal => this.wechat.outbound(owner, turnSignal) } })
             .interpretArrangementDiscussion(input, signal, toolAccess)

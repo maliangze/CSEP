@@ -15,6 +15,11 @@ const failurePrompt = { label: '分析失败原因', message: '本次编排有�
 const rerunPrompt = { label: '重新执行', message: '沿用原输入重新执行本次编排。', Icon: RotateCcw }
 const scheduledRerunPrompt = { ...rerunPrompt, message: '重新执行本次定时工作。' }
 
+const rerunStatus: Record<WorkItem['status'], string> = {
+  arranging: '已提交重新执行', running: '正在重新执行', completed: '重新执行已完成',
+  failed: '重新执行失败', paused: '重新执行已暂停', 'waiting-user': '重新执行等待确认', 'waiting-employee': '重新执行等待员工',
+}
+
 export function ArrangementDiscussion({ work, workspace, execution }: Props) {
   const [view, setView] = useState<ArrangementDiscussionView | null>(null)
   const [loading, setLoading] = useState(true)
@@ -156,15 +161,13 @@ export function ArrangementDiscussion({ work, workspace, execution }: Props) {
             const execution = message.action?.kind === 'rerun' && receipts.get(message.id)
             return <div className="ent-say ent-conversation-reply" key={message.id}>
               <span className="ent-say-who">编排助手</span>
+              <p style={{ whiteSpace: 'pre-wrap' }}>{message.content}</p>
               {execution ? <div className="ent-arr-rerun-receipt">
-                <span>{execution.executionHealth === 'start-failed' ? '重新执行启动失败' : '已提交重新执行'}</span>
+                <span>{execution.executionHealth === 'start-failed' ? '重新执行启动失败' : rerunStatus[execution.status]}</span>
                 <button type="button" className="ent-btn sm ghost" onClick={() => workspace.navigate({
                   name: 'work', workId: rootTaskId, executionTaskId: execution.id,
                 })}><ListChecks size={14} aria-hidden />查看执行记录</button>
-              </div> : <>
-                <p style={{ whiteSpace: 'pre-wrap' }}>{message.content}</p>
-                {renderAction(message)}
-              </>}
+              </div> : renderAction(message)}
             </div>
           })}
         </div>}
@@ -191,7 +194,7 @@ export function ArrangementDiscussion({ work, workspace, execution }: Props) {
         disabled={!canCompose || sending} followup={{ label: '编排会话消息', maxLength: 4000, prompts,
           placeholder: work.isActive ? '执行结束后可继续交流' : undefined }}
         onSubmit={(subscriptionId, message, { modelId, knowledge, attachmentSessionId, attachmentRefs }) =>
-          send(message, { subscriptionId: subscriptionId === GENERAL_ASSISTANT_ID ? null : subscriptionId, modelId, knowledge,
+          send(message, work.scheduledOrigin ? {} : { subscriptionId: subscriptionId === GENERAL_ASSISTANT_ID ? null : subscriptionId, modelId, knowledge,
             ...(attachmentSessionId ? { attachmentSessionId, attachmentRefs } : {}) })} />
     </div>
   </section>)

@@ -7,6 +7,7 @@ import { TaskManager } from '../runtime/task-manager'
 import { TaskMetadataStore } from '../data/task-metadata-store'
 import { WorkPlanStore } from '../data/work-plan-store'
 import { AttachmentStore } from '../data/attachment-store'
+import { arrangementDiscussionSendSchema, arrangementDiscussionMessageSchema } from '../../src/shared/arrangement-discussion'
 import { AttachmentService } from './attachment-service'
 import { TaskService, type TaskExecutionPort, type TaskServiceDependencies } from './task-service'
 import { AppError } from '../errors/app-error'
@@ -44,7 +45,9 @@ async function setup() {
   await manager.updateTaskStatus(original.id, 'completed')
   const executed: string[] = []
   const execution = { async executeTask(id: string) { executed.push(id) } } as unknown as TaskExecutionPort
-  const employees = { async authorize() { return true } }
+  const employees = { async authorize(subscriptionId: string, modelId?: string): Promise<boolean | { subscriptionId: string; modelId: string; vision: boolean }> {
+    return modelId ? { subscriptionId, modelId, vision: false } : true
+  } }
   const deps: TaskServiceDependencies = { scope: { currentScope: () => manager.getCurrentUserScope() }, taskManager: manager, taskRunStore: {} as never, taskMetadataStore: metadata, workPlans: plans,
     employees: employees as unknown as TaskServiceDependencies['employees'], attachments: new AttachmentService(attachments), execution: async () => execution }
   return { root, manager, metadata, plans, attachments, employees, original, plan, executed, deps, service: new TaskService(deps) }
@@ -112,7 +115,38 @@ test('re-execution copies frozen attachments even when the import session no lon
   assert.deepEqual((await h.plans.get(scope, next.id))?.inputSnapshot?.attachments, snapshot.attachments)
 })
 
-test('discussion authorizes the selected model and freezes only the current message attachments', async () => {
+test('discussion request IDs leave room for the stored reply suffix', () => {
+  const request = { taskId: 'task', message: 'check', requestId: 'r'.repeat(122) }
+  assert.ok(arrangementDiscussionSendSchema.safeParse(request).success)
+  assert.ok(arrangementDiscussionMessageSchema.safeParse({ id: request.requestId + '-reply', role: 'assistant', content: 'ok', createdAt: 1 }).success)
+  assert.equal(arrangementDiscussionSendSchema.safeParse({ ...request, requestId: request.requestId + 'x' }).success, false)
+})
+
+test('concurrent discussion requests share one execution per ID and append both turns', async () => {
+  const h = await setup()
+  const taskId = h.original.id
+  h.deps.taskRunStore = { list: async () => [] } as never
+  const histories: number[] = []
+  h.deps.arrangementDiscussion = { store: new ArrangementDiscussionStore(h.root), readExecution: async () => null,
+    interpret: async input => {
+      assert.equal(input.vision, false)
+      histories.push(input.history.length)
+      await new Promise(resolve => setImmediate(resolve))
+      return { kind: 'answer', response: input.userMessage }
+    } }
+  const ask = (message: string) => h.service.discussArrangement({ taskId, requestId: message, message })
+  await Promise.all([ask('first'), ask('first'), ask('second')])
+  assert.deepEqual(histories, [0, 2])
+  const saved = await h.service.arrangementDiscussion(taskId)
+  assert.deepEqual(saved.messages.map(item => item.id).sort(), ['first', 'first-reply', 'second', 'second-reply'])
+  h.employees.authorize = async (id, model) => {
+    assert.deepEqual([id, model], ['sub-a', 'model'])
+    return false
+  }
+  await assert.rejects(ask('unavailable'), { code: 'EMPLOYEE_UNAVAILABLE' })
+})
+
+test('discussion authorizes the selected model and reads attachments without modifying the task snapshot', async () => {
   const h = await setup()
   const taskId = h.original.id
   h.deps.attachments = new AttachmentService(h.attachments, () => scope)
@@ -133,15 +167,20 @@ test('discussion authorizes the selected model and freezes only the current mess
     attachmentSessionId: session.sessionId, attachmentRefs: [{ attachmentId, sha256 }] }
   await assert.rejects(h.service.discussArrangement({ ...request, modelId: 'unavailable' }), { code: 'EMPLOYEE_UNAVAILABLE' })
   assert.equal(await h.attachments.readTaskSnapshot(scope, taskId), null)
+  const reader = h.deps.attachments.discussionInputs(scope, taskId, session.sessionId, request.attachmentRefs, new AbortController().signal)
+  const resolved = await reader.resolveTaskInputs(scope, taskId, request.attachmentRefs)
+  assert.equal(resolved.attachments[0]?.displayName, 'brief.txt')
+  await assert.rejects(reader.resolveTaskInputs(scope, 'another', request.attachmentRefs))
   await h.service.discussArrangement(request)
   await h.attachments.cancel(scope, session.sessionId)
+  await assert.rejects(reader.resolveTaskInputs(scope, taskId, request.attachmentRefs))
   await h.service.discussArrangement(request)
   assert.equal(messages.length, 1)
   assert.equal(messages[0]?.subscriptionId, 'other')
   assert.equal(messages[0]?.modelId, 'selected')
   assert.deepEqual(messages[0]?.knowledge, request.knowledge)
   assert.deepEqual(messages[0]?.attachmentRefs, request.attachmentRefs)
-  assert.deepEqual(await h.attachments.readTask(scope, taskId, attachmentId), bytes)
+  assert.equal(await h.attachments.readTaskSnapshot(scope, taskId), null)
   await h.service.discussArrangement({ taskId, requestId: 'next', message: 'continue', subscriptionId: null, modelId: 'general-model' })
   assert.equal(messages[1]?.subscriptionId, 'general-grant')
   assert.equal(messages[1]?.attachmentRefs, undefined)

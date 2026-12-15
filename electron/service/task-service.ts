@@ -102,6 +102,7 @@ export interface CreateTaskInput {
 export class TaskService {
   private readonly creationGate: TaskCreationGate
   private readonly groupWrites = new WriteChain()
+  private readonly discussionFlights = new Map<string, Promise<ArrangementDiscussionView>>()
 
   constructor(private readonly deps: TaskServiceDependencies) {
     this.creationGate = deps.creationGate ?? new TaskCreationGate()
@@ -341,10 +342,28 @@ export class TaskService {
       this.assertScope(scope)
       if (authorization && discussion.authorization?.().revision !== authorization.revision) throw new AppError('AUTH_REQUIRED')
     }
+    const metadata = await this.deps.taskMetadataStore.load(scope, input.taskId)
+    assertCurrent()
+    if (metadata?.kind !== 'arrangement') throw new AppError('INVALID_STATE')
+    const rootTaskId = metadata.executionGroup?.rootTaskId ?? input.taskId
+    const key = JSON.stringify([scope, rootTaskId, authorization?.revision, input.requestId])
+    const pending = this.discussionFlights.get(key)
+    if (pending) return pending
+    const flight = this.groupWrites.run(JSON.stringify([scope, rootTaskId]), () =>
+      this.discussOnce(scope, rootTaskId, input, discussion, assertCurrent, authorization?.signal))
+    this.discussionFlights.set(key, flight)
+    try { return await flight } finally { this.discussionFlights.delete(key) }
+  }
+
+  private async discussOnce(scope: TaskOwnerScope, rootTaskId: string, input: ArrangementDiscussionSend,
+    discussion: NonNullable<TaskServiceDependencies['arrangementDiscussion']>, assertCurrent: () => void,
+    authorizationSignal?: AbortSignal): Promise<ArrangementDiscussionView> {
+    assertCurrent()
     const task = await this.requireTask(input.taskId)
     const metadata = await this.deps.taskMetadataStore.load(scope, input.taskId)
-    if (metadata?.kind !== 'arrangement' || task.activeRunId || task.status === 'running' || task.status === 'waiting_approval') throw new AppError('INVALID_STATE')
-    const rootTaskId = metadata.executionGroup?.rootTaskId ?? input.taskId
+    assertCurrent()
+    if (metadata?.kind !== 'arrangement' || (metadata.executionGroup?.rootTaskId ?? task.id) !== rootTaskId ||
+      task.activeRunId || task.status === 'running' || task.status === 'waiting_approval') throw new AppError('INVALID_STATE')
     const plan = await this.deps.workPlans?.get(scope, input.taskId)
     assertCurrent()
     if (!plan || !plan.nodes.length) throw new AppError('INVALID_STATE')
@@ -363,18 +382,18 @@ export class TaskService {
       subscriptionId = (await this.deps.employees.authorizeScheduledModel(modelId)).subscriptionId
     } else if (scheduledRun) {
       await this.deps.employees.authorizeScheduled(subscriptionId, modelId)
-    } else if (input.modelId && input.subscriptionId !== undefined) {
+    } else {
+      modelId = input.modelId ?? modelId
+      subscriptionId = input.subscriptionId ?? subscriptionId
       const grant = input.subscriptionId === null
-        ? await this.deps.employees.authorizeModel(input.modelId)
-        : await this.deps.employees.authorize(input.subscriptionId, input.modelId)
-      if (!grant || grant.modelId !== input.modelId || (input.subscriptionId !== null && grant.subscriptionId !== input.subscriptionId)) {
+        ? await this.deps.employees.authorizeModel(modelId)
+        : await this.deps.employees.authorize(subscriptionId, modelId)
+      if (!grant || grant.modelId !== modelId || (input.subscriptionId !== null && grant.subscriptionId !== subscriptionId)) {
         throw new AppError('EMPLOYEE_UNAVAILABLE', { message: '当前员工或模型不可用，请重新选择。' })
       }
       subscriptionId = grant.subscriptionId
       modelId = grant.modelId
       vision = grant.vision
-    } else {
-      await this.requireAuthorizedEmployee(subscriptionId)
     }
     assertCurrent()
     const current = await discussion.store.get(scope, rootTaskId)
@@ -387,13 +406,15 @@ export class TaskService {
       return current
     }
     const access = discussionToolAccess(plan, task.workDir ?? plan.workspace.path ?? null)
-    let attachmentRefs
     if (input.attachmentRefs?.length) {
       if (!access || !input.attachmentSessionId || !this.deps.attachments) {
         throw new AppError('INVALID_STATE', { message: '当前工作无法读取附件，请检查工作目录或移除附件。' })
       }
-      attachmentRefs = (await this.deps.attachments.claimTask(input.attachmentSessionId, task.id, input.attachmentRefs)).attachments
+      const files = await this.deps.attachments.validateRefs(scope, input.attachmentSessionId, input.attachmentRefs)
       assertCurrent()
+      if (vision === false && files.some(file => file.mediaType.startsWith('image/'))) {
+        throw new AppError('INVALID_ARGUMENT', { message: '当前模型不支持读取图片，请更换模型。' })
+      }
     }
     const userMessage = { id: input.requestId, role: 'user' as const, content: input.message.trim(), createdAt: Date.now() }
     const [members, execution] = await Promise.all([
@@ -412,9 +433,9 @@ export class TaskService {
     const runs = [...selectedRuns, ...byRecency.filter(run => run.taskId !== task.id).slice(0, 20)]
     assertCurrent()
     const deadline = AbortSignal.timeout(180_000)
-    const signal = authorization ? AbortSignal.any([deadline, authorization.signal]) : deadline
+    const signal = authorizationSignal ? AbortSignal.any([deadline, authorizationSignal]) : deadline
     const intent = arrangementDiscussionIntentSchema.parse(await discussion.interpret({ taskId: task.id, subscriptionId, modelId,
-      knowledge: input.knowledge, attachmentRefs, vision,
+      knowledge: input.knowledge, attachmentRefs: input.attachmentRefs, attachmentSessionId: input.attachmentSessionId, vision,
       title: plan.title, goal: plan.goal, userMessage: userMessage.content,
       selectedExecution: { taskId: task.id, number: metadata.executionGroup?.number ?? 1, status: scheduledRun?.status ?? execution?.status ?? task.status,
         workspace: task.workDir ?? plan.workspace.path ?? null, ...discussionExecutionDetails(plan, execution),

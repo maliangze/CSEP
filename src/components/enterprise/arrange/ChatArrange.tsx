@@ -98,7 +98,7 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
   };
   const mention = useFileMention({ input, text, update: value => { setText(value); setEditorVersion(version => version + 1); }, attachments, attachmentSessionId: attachmentSession?.sessionId, operations: attachmentOps, disabled: busy || speech.busy || attachmentsBusy });
   const employee = employees.find(item => item.id === employeeId);
-  const submissionText = withComposerConnector(mention.submissionText, connectorId);
+  const submissionText = rerun ? scheduledRerunMessage : withComposerConnector(mention.submissionText, connectorId);
   const canSend = Boolean(employee && models.includes(settings.modelId)) && !busy && !speech.busy && (rerun ? !followup?.rerunDisabled : !attachmentsBusy && resultsReady)
     && (!isFollowup || Boolean(mention.submissionText.trim()))
     && (!followup?.maxLength || submissionText.length <= followup.maxLength)
@@ -140,7 +140,10 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
       }} />}
       <AttachmentDropZone className="ent-chat-ask" composerId={composerId.current} disabled={busy || speech.busy || attachmentsBusy || mention.pending || !attachmentSession}>
         <div className="ent-composer-attachments" ref={setAttachmentListContainer} />
-        {!includeResults && !!resultFiles?.length && !rerun && <button type="button" className="ent-btn sm ghost" disabled={busy || speech.busy} onClick={() => setIncludeResults(true)}>
+        {!includeResults && !!resultFiles?.length && !rerun && <button type="button" className="ent-btn sm ghost" disabled={busy || speech.busy || attachmentsBusy} onClick={() => {
+          if (!attachmentSession) setAttachmentAttempt(value => value + 1);
+          setIncludeResults(true);
+        }}>
           <Paperclip size={14} aria-hidden />添加本次产物（{resultFiles.length}）
         </button>}
         {waitingForResults && !rerun && <p className="ent-hint" role="status">正在添加本次产物…</p>}

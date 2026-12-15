@@ -24,6 +24,7 @@ type DiscussionScheduledOperation = Pick<ScheduledOperation, 'tool' | 'status' |
 export interface ArrangementDiscussionInterpreterInput {
   knowledge?: import('../../src/shared/knowledge-selection').KnowledgeSelection
   attachmentRefs?: import('../../src/shared/attachment-contracts').AttachmentRef[]
+  attachmentSessionId?: string
   vision?: boolean | null
   taskId: string
   subscriptionId: string

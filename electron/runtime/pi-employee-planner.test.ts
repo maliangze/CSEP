@@ -5,6 +5,36 @@ import { PiEmployeePlanner } from './pi-employee-planner'
 import type { ScheduleInterpretation, ScheduledCreationInterpreterInput } from '../../src/shared/scheduled-creation'
 import type { ArrangementDiscussionToolAccess } from '../domain/arrangement-discussion-context'
 import { resolve } from 'node:path'
+import { AppError } from '../errors/app-error'
+
+test('discussion degrades knowledge outages but never ignores a lost login', async () => {
+  for (const failure of ['describe', 'search', 'auth']) {
+    const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning',
+      getRefreshToken: () => 'test', onAuthenticationRequired() {},
+      discussionTools: {
+        assertCurrent() {}, async resolveConnectorBinding() { return undefined },
+        knowledgeSearch: Object.assign(async () => {
+          if (failure === 'auth') throw new AppError('AUTH_REQUIRED')
+          throw new Error('offline')
+        }, { async describe() { if (failure === 'describe') throw new Error('offline'); return [] } }),
+      },
+      createWorker: options => ({
+        async run(prompt) {
+          assert.notEqual(failure, 'auth')
+          assert.match(prompt, /知识库检索本次不可用/)
+          await options.onResponseSettled?.({ text: '{"kind":"answer","response":"ok"}', stopReason: 'stop' })
+        }, async abort() {}, async dispose() {},
+      }),
+    })
+    const result = planner.interpretArrangementDiscussion({ taskId: 'task', subscriptionId: 'sub', modelId: 'model',
+      title: 'report', goal: 'review', userMessage: failure === 'describe' ? '总结成果' : '检查知识库', history: [], runs: [],
+      knowledge: { mode: 'auto', knowledgeBaseIds: ['kb'] },
+      selectedExecution: { taskId: 'task', number: 1, status: 'completed', workspace: null, nodes: [], files: [], media: [] } },
+    new AbortController().signal)
+    if (failure === 'auth') await assert.rejects(result, { code: 'AUTH_REQUIRED' })
+    else assert.equal((await result).kind, 'answer')
+  }
+})
 
 test('discussion gives the selected worker current attachments and authorized knowledge data', async () => {
   const scope = { enterpriseId: 'enterprise', memberId: 'member' }
@@ -16,6 +46,8 @@ test('discussion gives the selected worker current attachments and authorized kn
   const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
     discussionTools: {
       assertCurrent() {}, async resolveConnectorBinding() { return undefined },
+      applicationDataRoot: resolve('app-data'),
+      wechatOutbound: () => ({ async send() { return true }, async sendText() { return true } }),
       attachmentInputs: { scope, store: {
         async describeTaskInputs() { return [] }, async resolvePlannerMaterials() { return [] },
         async resolveTaskInputs(owner, id, requested) {
@@ -31,6 +63,9 @@ test('discussion gives the selected worker current attachments and authorized kn
     createWorker: options => ({
       async run(prompt) {
         assert.equal(options.context.subscriptionId, 'selected')
+        assert.ok(options.context.sendWechat)
+        assert.equal(options.context.sendWechatFile, undefined)
+        assert.equal(options.context.toolPolicy?.applicationDataRoot, resolve('app-data'))
         assert.equal(options.context.modelId, 'custom')
         assert.equal(options.context.conversationAttachments?.list(0).files.length, 2)
         assert.equal(options.context.inputImages?.[0]?.data, Buffer.from('image').toString('base64'))

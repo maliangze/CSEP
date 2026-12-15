@@ -9,7 +9,7 @@ import type { AttachmentStorePort } from '../data/attachment-store'
 import { createHash, randomUUID } from 'node:crypto'
 import { extname } from 'node:path'
 import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES, type AttachmentExtractor } from '../domain/attachment-extraction'
-import type { BoundOriginalFile, ResolvedAttachmentInput } from '../domain/attachment-input'
+import type { AttachmentInputPort, BoundOriginalFile, ResolvedAttachmentInput } from '../domain/attachment-input'
 import { PDF_MEDIA_TYPE, type RunPdfPage } from '../domain/pdf-page'
 import type { RunXlsxQuery, XlsxQuery } from '../domain/xlsx-analysis'
 import { selectedAttachmentOriginal } from '../data/attachment-original'
@@ -157,8 +157,8 @@ export class AttachmentService {
   private epoch = 0
 
   constructor(private readonly store: AttachmentStorePort, private readonly scopeProvider?: () => TaskOwnerScope | null,
-    runXlsx?: (...args: [...Parameters<RunXlsxQuery>, validate: () => void]) => ReturnType<RunXlsxQuery>,
-    runPdfPage?: (...args: [...Parameters<RunPdfPage>, validate: () => void]) => ReturnType<RunPdfPage>) {
+    private readonly runXlsx?: (...args: [...Parameters<RunXlsxQuery>, validate: () => void]) => ReturnType<RunXlsxQuery>,
+    private readonly runPdfPage?: (...args: [...Parameters<RunPdfPage>, validate: () => void]) => ReturnType<RunPdfPage>) {
     if (runXlsx) this.queryTaskXlsx = async (scope, taskId, ref, query, signal) => {
       const validate = this.taskAttachmentGuard(scope, signal)
       validate()
@@ -535,6 +535,58 @@ export class AttachmentService {
     const items = normalized.map(ref => session.attachments.find(item => item.attachmentId === ref.attachmentId && item.sha256 === ref.sha256))
     if (items.some(item => !item)) throw new Error('ATTACHMENT_REFERENCE_INVALID')
     return items.filter((item): item is AttachmentView => item !== undefined).map(item => ({ attachmentId: item.attachmentId, sha256: item.sha256, displayName: item.displayName, mediaType: item.mediaType, byteLength: item.byteLength, summary: item.extractionSummary || `附件 ${item.displayName}（${item.byteLength} bytes，${item.mediaType}）`, warnings: [...item.warnings] }))
+  }
+
+  // Discussion files live only in the import session. Never advance the work plan's task snapshot.
+  discussionInputs(owner: TaskOwnerScope, taskId: string, sessionId: string, refs: readonly AttachmentRef[], signal: AbortSignal): AttachmentInputPort {
+    const guard = this.taskAttachmentGuard(owner, signal)
+    const allowed = new Map(refs.map(ref => [ref.attachmentId, ref.sha256]))
+    if (allowed.size !== refs.length) throw new AppError('INVALID_ARGUMENT')
+    const read = async (scope: TaskOwnerScope, id: string, ref: AttachmentRef, expected?: string) => {
+      guard()
+      if (!this.sameOwner(owner, scope) || id !== taskId || allowed.get(ref.attachmentId) !== ref.sha256) throw new AppError('INVALID_ARGUMENT')
+      const session = await this.require(owner, sessionId)
+      guard()
+      if (session.status !== 'open' || session.expiresAt <= Date.now() || session.target.kind !== 'compose') throw new AppError('INVALID_STATE')
+      const item = session.attachments.find(value => value.attachmentId === ref.attachmentId && value.sha256 === ref.sha256)
+      if (!item || (expected && item.mediaType !== expected) || item.byteLength > attachmentImportLimits.maxFileBytes ||
+        (expected === PDF_MEDIA_TYPE && item.byteLength > ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES)) throw new AppError('INVALID_ARGUMENT')
+      const bytes = await this.store.read(owner, sessionId, ref.attachmentId)
+      guard()
+      if (bytes.length !== item.byteLength || createHash('sha256').update(bytes).digest('hex') !== ref.sha256) {
+        throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+      }
+      return { item, bytes }
+    }
+    const { runXlsx, runPdfPage } = this
+    return {
+      describeTaskInputs: async () => [],
+      resolvePlannerMaterials: async () => [],
+      resolveTaskInputs: async (scope, id, selected) => {
+        const attachments: ResolvedAttachmentInput[] = []
+        const images: Array<ResolvedAttachmentInput & { bytes: Uint8Array }> = []
+        for (const ref of selected) {
+          if (!('attachmentId' in ref)) throw new AppError('INVALID_ARGUMENT')
+          const { item, bytes } = await read(scope, id, ref)
+          const extraction = await this.store.readExtraction?.(owner, sessionId, item.attachmentId)
+          guard()
+          const file = { ...ref, displayName: item.displayName, mediaType: item.mediaType, byteLength: item.byteLength,
+            extractionStatus: item.extractionStatus, extractionWarnings: item.warnings, extractedText: extraction?.text?.slice(0, 100000),
+            readPath: this.store.sessionReadPath(owner, sessionId, item.attachmentId) }
+          attachments.push(file)
+          if (item.mediaType.startsWith('image/')) images.push({ ...file, bytes })
+        }
+        return { attachments, images, digest: createHash('sha256').update(JSON.stringify(selected)).digest('hex') }
+      },
+      queryTaskXlsx: runXlsx && (async (scope, id, ref, query, operation) => {
+        const { bytes } = await read(scope, id, ref, XLSX_MEDIA_TYPE)
+        return runXlsx(bytes, query, operation, guard)
+      }),
+      renderTaskPdfPage: runPdfPage && (async (scope, id, ref, page, operation) => {
+        const { bytes } = await read(scope, id, ref, PDF_MEDIA_TYPE)
+        return runPdfPage(bytes, page, operation, guard)
+      }),
+    }
   }
 
   async claimTask(sessionId: string, _taskId: string, refs: readonly AttachmentRef[]): Promise<InputSnapshotRef> {
