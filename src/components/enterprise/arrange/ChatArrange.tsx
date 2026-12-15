@@ -55,10 +55,11 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
   const speech = useSpeechInput({ contextKey: `chat:${employeeId}`, value: text, onChange: setText, disabled: busy });
   const input = speech.inputProps.ref;
   const attachmentOps = useRef<AttachmentComposerOperations>(null);
-  const [includeResults, setIncludeResults] = useState(!followup?.scheduled);
+  const rerun = followup?.scheduled && text.trim() === scheduledRerunMessage;
+  const [includeResults, setIncludeResults] = useState(!followup || !!followup.scheduled);
   const [initialFiles, setInitialFiles] = useState(includeResults && resultFiles?.length ? resultFiles : undefined);
   const isFollowup = Boolean(followup || resultFiles);
-  const nextResult = useRef(0);
+  const [nextResult, setNextResult] = useState(0);
   const importingResults = useRef(false);
   const [resultsReady, setResultsReady] = useState(!initialFiles?.length);
   if (includeResults && !initialFiles && resultFiles?.length) {
@@ -70,27 +71,26 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
   const { capture } = useOperationFeedback(`${attachmentBindingKey}:${composerId.current}`);
   useEffect(() => {
     const operations = attachmentOps.current;
-    if (!initialFiles || !operations || !attachmentSession || busy || speech.busy || attachmentsBusy || importingResults.current || resultsReady || resultError) return;
+    if (rerun || !initialFiles || !operations || !attachmentSession || busy || speech.busy || attachmentsBusy || importingResults.current || resultsReady || resultError) return;
+    const item = initialFiles[nextResult];
+    if (!item) return;
     const notice = capture();
     importingResults.current = true;
     void (async () => {
       try {
-        for (const item of initialFiles.slice(nextResult.current)) {
-          try {
-            const added = await operations.addFile(item.file);
-            if (!notice.isCurrent() || !added) return;
-            nextResult.current++;
-          } catch (error) {
-            if (notice.isCurrent()) setResultError(`${item.name}：${error instanceof Error ? error.message : '无法添加附件，请重试。'}`);
-            return;
-          }
-        }
-        if (notice.isCurrent()) setResultsReady(true);
+        const added = await operations.addFile(item.file);
+        if (!notice.isCurrent()) return;
+        if (!added) throw new Error('无法添加附件，请重试。');
+        setAttachments(added);
+        setNextResult(nextResult + 1);
+        if (nextResult + 1 === initialFiles.length) setResultsReady(true);
+      } catch (error) {
+        if (notice.isCurrent()) setResultError(`${item.name}：${error instanceof Error ? error.message : '无法添加附件，请重试。'}`);
       } finally {
         importingResults.current = false;
       }
     })();
-  }, [attachmentSession, attachmentsBusy, busy, capture, initialFiles, resultError, resultsReady, speech.busy]);
+  }, [attachmentSession, attachmentsBusy, busy, capture, initialFiles, nextResult, resultError, resultsReady, speech.busy, rerun]);
   const waitingForResults = !resultsReady && !resultError;
   const retryResults = () => {
     if (!attachmentSession) setAttachmentAttempt(value => value + 1);
@@ -99,8 +99,7 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
   const mention = useFileMention({ input, text, update: value => { setText(value); setEditorVersion(version => version + 1); }, attachments, attachmentSessionId: attachmentSession?.sessionId, operations: attachmentOps, disabled: busy || speech.busy || attachmentsBusy });
   const employee = employees.find(item => item.id === employeeId);
   const submissionText = withComposerConnector(mention.submissionText, connectorId);
-  const rerun = followup?.scheduled && text.trim() === scheduledRerunMessage;
-  const canSend = Boolean(employee && models.includes(settings.modelId)) && !busy && !speech.busy && (rerun ? !followup?.rerunDisabled : !attachmentsBusy && !waitingForResults)
+  const canSend = Boolean(employee && models.includes(settings.modelId)) && !busy && !speech.busy && (rerun ? !followup?.rerunDisabled : !attachmentsBusy && resultsReady)
     && (!isFollowup || Boolean(mention.submissionText.trim()))
     && (!followup?.maxLength || submissionText.length <= followup.maxLength)
     && !mention.invalid && !mention.pending && hasConversationInput(mention.submissionText, mention.attachments, mention.attachmentSessionId);
@@ -145,7 +144,13 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
           <Paperclip size={14} aria-hidden />添加本次产物（{resultFiles.length}）
         </button>}
         {waitingForResults && !rerun && <p className="ent-hint" role="status">正在添加本次产物…</p>}
-        {resultError && !rerun && <div className="ent-hint" role="alert">{resultError} <button type="button" className="ent-btn sm" onClick={retryResults} disabled={busy || attachmentsBusy}>重试添加</button></div>}
+        {resultError && !rerun && <div className="ent-hint" role="alert">{resultError}
+          <button type="button" className="ent-btn sm" onClick={retryResults} disabled={busy || attachmentsBusy}>重试添加</button>
+          <button type="button" className="ent-btn sm ghost" disabled={busy || attachmentsBusy} onClick={() => {
+            setResultsReady(true);
+            setResultError(null);
+          }}>跳过未添加的产物</button>
+        </div>}
         <FileMentionEditor mention={mention}
           data-composer-id={composerId.current}
           data-editor-version={editorVersion}

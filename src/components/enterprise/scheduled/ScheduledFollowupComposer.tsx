@@ -31,6 +31,7 @@ export function ResultFollowupComposer({ work, workspace, resultFiles, followup,
   const assistant = generalAssistant(employees)
   const chatEmployees = [assistant, ...employees].filter(item => item.allowedModels.length)
   const [selectedEmployeeId, setEmployeeId] = useState<string>()
+  const [turn, setTurn] = useState(0)
   const employee = chatEmployees.find(item => item.id === (selectedEmployeeId ?? work.currentEmployeeId))
     ?? chatEmployees[0] ?? assistant
   const [settings, setSettings] = useState(() => defaultConversationRunSettings('workspace-edit'))
@@ -40,15 +41,20 @@ export function ResultFollowupComposer({ work, workspace, resultFiles, followup,
     if (modelId !== undefined) taskModel.select(modelId)
     if (knowledge) setSettings(current => ({ ...current, knowledge }))
   }
-  return <ChatArrange employees={chatEmployees} busy={workspace.busy || Boolean(disabled)} employeeId={employee.id}
+  return <ChatArrange key={turn} employees={chatEmployees} busy={workspace.busy || Boolean(disabled)} employeeId={employee.id}
     onEmployeeChange={setEmployeeId} models={employee.allowedModels} settings={{ ...settings, modelId: taskModel.modelId }}
     onSettingsChange={changeSettings} onChooseFolder={workspace.chooseFolder} attachmentBindingKey={workspace.attachmentScopeKey}
-    resultFiles={resultFiles} followup={followup} onStart={(employeeId, text, attachments, session) => {
-      taskModel.commit()
-      return onSubmit(employeeId, text, {
+    resultFiles={resultFiles} followup={followup} onStart={async (employeeId, text, attachments, session) => {
+      const accepted = await onSubmit(employeeId, text, {
         permissions: settings.permissions, modelId: taskModel.modelId, knowledge: settings.knowledge,
         ...(attachments.length && session ? { attachmentSessionId: session.sessionId } : {}),
         attachmentRefs: attachments.map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 })),
       })
+      if (accepted) {
+        taskModel.commit()
+        // A new composer releases the old import session and all per-message selections.
+        if (!followup?.scheduled) setTurn(current => current + 1)
+      }
+      return accepted
     }} />
 }
