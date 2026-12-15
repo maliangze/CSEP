@@ -89,6 +89,16 @@ test('same request is idempotent after reload; concurrent starts and active grou
   assert.deepEqual(third.executionGroup, { rootTaskId: h.original.id, number: 3 })
 })
 
+test('discussion confirmation survives a fresh task read and duplicate requests return the same execution', async () => {
+  const h = await setup()
+  const first = await rerunArrangement(h.service, h.original.id, 'request-reply')
+  const replay = await rerunArrangement(h.service, h.original.id, 'request-reply')
+  assert.equal(replay.id, first.id)
+  const reloaded = new TaskService(h.deps)
+  assert.deepEqual((await reloaded.get(first.id)).executionGroup,
+    { rootTaskId: h.original.id, number: 2, discussionMessageId: 'request-reply' })
+})
+
 test('re-execution copies frozen attachments even when the import session no longer exists', async () => {
   const h = await setup()
   const session = await h.attachments.begin(scope, { kind: 'draft', draftId: 'draft', expectedRevision: 1 })
