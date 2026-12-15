@@ -31,7 +31,7 @@ const configuration = z.object({ ...workScheduleTimingSchema.shape, goal, execut
   outputDirectory: z.string().trim().min(1).max(1024).nullable().optional(),
 }).strict()
 const partialUpdateSchema = z.object({ target, title: title.optional(), time: time.optional(), goal: goal.optional(),
-  timezone: z.string().min(1).max(128).optional(), inspect: z.literal(true).optional(), expectedRevision: z.number().int().positive().optional(),
+  timezone: z.string().min(1).max(128).optional(), inspect: z.literal(true).optional(), expectedRevision: revision.optional(),
 }).strict().refine(value => value.inspect
   ? !value.title && !value.time && !value.goal && !value.timezone && value.expectedRevision === undefined
   : !!(value.title || value.time || value.goal) && (!value.timezone || !!value.time),
@@ -41,18 +41,24 @@ export const updateScheduledTaskToolSchema = z.union([partialUpdateSchema,
 ])
 export const deleteScheduledTaskToolSchema = z.object({ target, expectedRevision: revision.optional() }).strict()
 const page = { offset: z.number().int().min(0).max(100000).optional(), limit: z.number().int().min(1).max(25).optional() }
+const taskListFilters = {
+  search: title.optional(),
+  includeDeleted: z.boolean().optional(),
+  group: z.enum(scheduledTaskGroups).optional()
+    .describe('Match the sidebar group: disabled (未启用), enabled (已启用), or history (历史记录). Use group and read total for counts; do not count enabled=false. History includes deleted tasks unless includeDeleted=false; ungrouped queries exclude them by default.'),
+}
+const includeGoal = z.literal(true).optional()
+const creationId = z.string().uuid()
 const query = z.discriminatedUnion('view', [
-  z.object({ view: z.literal('tasks'), ...page, search: title.optional(), includeDeleted: z.boolean().optional(),
-    group: z.enum(scheduledTaskGroups).optional()
-      .describe('Match the sidebar group: disabled (未启用), enabled (已启用), or history (历史记录). Use group and read total for counts; do not count enabled=false. History includes deleted tasks unless includeDeleted=false; ungrouped queries exclude them by default.') }).strict(),
-  z.object({ view: z.literal('task'), target, includeGoal: z.literal(true).optional() }).strict(),
+  z.object({ view: z.literal('tasks'), ...page, ...taskListFilters }).strict(),
+  z.object({ view: z.literal('task'), target, includeGoal }).strict(),
   z.object({ view: z.literal('runs'), target, ...page }).strict(),
   z.object({ view: z.literal('run'), runId: id }).strict(),
   z.object({ view: z.literal('creations'), ...page }).strict(),
-  z.object({ view: z.literal('creation'), creationId: z.string().uuid() }).strict(),
+  z.object({ view: z.literal('creation'), creationId }).strict(),
 ])
 const run = z.object({ runId: id }).strict()
-const creation = z.object({ creationId: z.string().uuid(), expectedRevision: revision.optional() }).strict()
+const creation = z.object({ creationId, expectedRevision: revision.optional() }).strict()
 
 export const scheduleManagementSchemas = {
   [SCHEDULE_QUERY_TOOL]: query,
@@ -72,7 +78,26 @@ export const scheduleManagementSchemas = {
   cancel_scheduled_run: run,
   resume_scheduled_scheduler: z.strictObject({}),
 } as const
+
 export type ScheduleManagementToolName = keyof typeof scheduleManagementSchemas
+
+// Model-facing object schemas describe every field; execution still validates the original unions.
+export const scheduleManagementParameterSchemas = {
+  ...scheduleManagementSchemas,
+  [SCHEDULE_QUERY_TOOL]: z.object({
+    view: z.enum(query.options.map(option => option.shape.view.value)),
+    ...page,
+    ...taskListFilters,
+    target: target.optional(),
+    includeGoal,
+    runId: id.optional(),
+    creationId: creationId.optional(),
+  }).strict(),
+  [UPDATE_SCHEDULED_TASK_TOOL]: z.object({
+    ...partialUpdateSchema.shape,
+    configuration: configuration.optional(),
+  }).strict(),
+} satisfies Record<ScheduleManagementToolName, z.ZodObject>
 export const SCHEDULE_MANAGEMENT_TOOLS = Object.keys(scheduleManagementSchemas) as ScheduleManagementToolName[]
 export const SCHEDULE_READ_TOOLS: ReadonlySet<string> = new Set([SCHEDULE_QUERY_TOOL, SCHEDULE_TIME_TOOL, SCHEDULE_SOURCE_TOOL])
 

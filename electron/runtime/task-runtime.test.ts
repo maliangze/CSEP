@@ -21,6 +21,8 @@ import type { VideoHostTools, VideoRunPort } from '../domain/video-tools'
 import { ImageDownloadDeferredError } from '../domain/arrangement-media-runtime'
 import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 import type { ToolAuthorizationRequest } from '../../src/shared/types'
+import type { ScheduledDefinition, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
+import { SCHEDULE_QUERY_TOOL } from '../../src/shared/scheduled-management'
 
 const temporaryDirectories: string[] = []
 
@@ -425,6 +427,66 @@ describe('SEP platform-shaped conversation fixture', () => {
 })
 
 describe('conversation task lifecycle', () => {
+  it('queries the linked task and historical run from a scheduled follow-up window', async t => {
+    const userData = await makeUserDataDir()
+    const manager = new TaskManager(userData)
+    const runStore = new TaskRunStore(userData)
+    const owner = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
+    await manager.initialize()
+    await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+    const task = await manager.createTask('定时日报', '这个任务是什么？本次执行结果如何？', userData, 'employee-a', {
+      id: 'followup-chat', followup: { taskId: 'source-work', definitionId: 'linked-task', occurrenceId: 'linked-run' },
+    })
+    const definition: ScheduledDefinition = {
+      id: 'linked-task', revision: 1, enabled: true, deleted: false, nextRunAt: 3000, createdAt: 1, updatedAt: 1,
+      plan: null, planInputKey: null, input: {
+        mode: 'general', modelId: 'model-a', name: '定时日报', goal: '汇总销售数据', workDir: userData,
+        scheduledAt: 1000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' },
+      },
+    }
+    const sourceRun: ScheduledOccurrence = {
+      id: 'linked-run', taskId: 'source-work', definitionId: definition.id, revision: 1, input: definition.input,
+      plan: { status: 'ready', objective: '日报', instruction: '汇总数据', expectedOutput: '日报', deliverables: [] },
+      status: 'completed', scheduledAt: 1000, firstEligibleAt: 1000, startDeadline: 1500, startedAt: 1001, finishedAt: 1002,
+      nextRetryAt: null, error: null, attempts: [], stopReason: null,
+    }
+    const unexpected = async (): Promise<never> => assert.fail('query must not change a schedule')
+    const runtime = new TaskRuntime({
+      taskManager: manager, taskRunStore: runStore, getRefreshToken: () => 'fixture',
+      onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest: () => assert.fail('query should not require approval'),
+      resolveEmployee: subscriptionId => ({ subscriptionId, modelId: 'model-a', gatewayUrl: 'http://gateway' }),
+      scheduledTaskManagement: {
+        list: async () => ({
+          definitions: [{ ...definition, id: 'other-task' }, definition],
+          occurrences: [{ ...sourceRun, id: 'newer-run', taskId: 'other-work', scheduledAt: 2000, status: 'failed' }, sourceRun],
+        }),
+        updateConversationSchedule: unexpected, pause: unexpected, plan: unexpected, confirm: unexpected,
+        interpretTime: unexpected, workSource: unexpected, create: unexpected, edit: unexpected, createFromWork: unexpected,
+        editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
+      },
+      createWorker: ({ context }) => ({
+        async run(prompt) {
+          const manage = context.conversationScheduleManagement!
+          const detail = await manage({ tool: SCHEDULE_QUERY_TOOL, input: { view: 'task', target: { fromConversation: true }, includeGoal: true } })
+          assert.equal(detail.status, 'ok')
+          assert.partialDeepStrictEqual(detail.data, { id: 'linked-task', title: '定时日报', goal: '汇总销售数据', nextRunAt: 3000 })
+          assert.ok(prompt.includes('target={"id":"linked-task"}'))
+          const runId = /runId="([^"]+)"/u.exec(prompt)?.[1]
+          assert.ok(runId)
+          const run = await manage({ tool: SCHEDULE_QUERY_TOOL, input: { view: 'run', runId } })
+          assert.equal(run.status, 'ok')
+          assert.partialDeepStrictEqual(run.data, { id: 'linked-run', definitionId: 'linked-task', status: 'completed' })
+        },
+        async abort() {},
+        async dispose() {},
+      }),
+    })
+    t.after(() => runtime.stopAll())
+    await runtime.executeTask(task.id, { conversation: true })
+    await waitFor(() => !runtime.hasConversationRun(task.id), 6000)
+    assert.equal((await manager.getTask(task.id))?.status, TaskStatus.COMPLETED)
+  })
+
   for (const control of ['pause', 'cancel', 'shutdown'] as const) {
     it(`does not start a worker when knowledge retrieval resolves after ${control}`, async () => {
       const userData = await makeUserDataDir()
