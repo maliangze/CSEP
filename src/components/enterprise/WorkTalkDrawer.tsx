@@ -66,6 +66,7 @@ interface ConversationProps {
   onSkippedChange?: (skipped: boolean) => void;
   beforeMessages?: ReactNode;
   beforeComposer?: ReactNode;
+  rerunDisabled?: boolean;
 }
 
 export function WorkConversation(props: ConversationProps): React.JSX.Element {
@@ -96,7 +97,7 @@ function WechatConversationRecord({ work, workspace, onClose }: ConversationProp
   </>;
 }
 
-function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef, beforeMessages, beforeComposer }: ConversationProps): React.JSX.Element {
+function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef, beforeMessages, beforeComposer, rerunDisabled = true }: ConversationProps): React.JSX.Element {
   const queued = useConversationQueue(work.id, workspace.attachmentScopeKey);
   const skipped = queued.queue.skipped === true;
   useEffect(() => { onSkippedChange?.(skipped); }, [onSkippedChange, skipped]);
@@ -307,8 +308,8 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
           </p>
           {canSkip ? <button type="button" className="ent-btn sm ent-conversation-skip" disabled={queued.busy || workspace.busy || sending} onClick={() => void queued.skip()}><SkipForward size={13} aria-hidden />跳过本轮，继续对话</button> : null}
           {unstarted ? <button type="button" className="ent-btn sm" disabled={queued.busy || workspace.busy} onClick={() => void queued.resume()}>开始执行</button> : null}
-          {work.scheduledFollowup && <ScheduledFollowupPrompts draft={draft}
-            disabled={workspace.busy || queued.busy || sending || speech.busy || speech.isComposing() || canSkip} onSelect={message => {
+          {work.scheduledFollowup && <ScheduledFollowupPrompts draft={draft} rerunDisabled={rerunDisabled || isReplying || queued.queue.paused || work.status === 'paused'}
+            disabled={workspace.busy || queued.busy || sending || speech.busy || speech.compositionActive || canSkip} onSelect={message => {
               setDraft(message);
               setEditorVersion(version => version + 1);
               speech.inputProps.ref.current?.focus();

@@ -7,8 +7,25 @@ import { useTaskModel } from '../../../features/enterprise/use-task-model'
 import { useModelPreference } from '../../workspace/model-preference-scope'
 import { ChatArrange } from '../arrange/ChatArrange'
 
-export function ScheduledFollowupComposer({ work, workspace, resultFiles }: {
+export function ScheduledFollowupComposer({ work, workspace, resultFiles, rerunDisabled }: {
+  rerunDisabled?: boolean
   work: WorkItem; workspace: EnterpriseWorkspace; resultFiles: NonNullable<ComponentProps<typeof ChatArrange>['resultFiles']>
+}) {
+  return <ResultFollowupComposer work={work} workspace={workspace} resultFiles={resultFiles} followup={{ scheduled: true, rerunDisabled }}
+    onSubmit={(employeeId, text, options) => workspace.startConversation(employeeId, text, {
+      ...options, scheduledSourceTaskId: work.id,
+    })} />
+}
+
+type FollowupOptions = {
+  modelId: string; knowledge: RunSettings['knowledge']; permissions: RunSettings['permissions'];
+  attachmentSessionId?: string; attachmentRefs: Array<{ attachmentId: string; sha256: string }>;
+}
+
+export function ResultFollowupComposer({ work, workspace, resultFiles, followup, disabled, onSubmit }: {
+  work: WorkItem; workspace: EnterpriseWorkspace; resultFiles: NonNullable<ComponentProps<typeof ChatArrange>['resultFiles']>;
+  followup?: ComponentProps<typeof ChatArrange>['followup']; disabled?: boolean;
+  onSubmit: (employeeId: string, text: string, options: FollowupOptions) => Promise<boolean>;
 }) {
   const employees = workspace.myEmployees.filter(item => item.availability !== 'unavailable')
   const assistant = generalAssistant(employees)
@@ -23,14 +40,14 @@ export function ScheduledFollowupComposer({ work, workspace, resultFiles }: {
     if (modelId !== undefined) taskModel.select(modelId)
     if (knowledge) setSettings(current => ({ ...current, knowledge }))
   }
-  return <ChatArrange employees={chatEmployees} busy={workspace.busy} employeeId={employee.id}
+  return <ChatArrange employees={chatEmployees} busy={workspace.busy || Boolean(disabled)} employeeId={employee.id}
     onEmployeeChange={setEmployeeId} models={employee.allowedModels} settings={{ ...settings, modelId: taskModel.modelId }}
     onSettingsChange={changeSettings} onChooseFolder={workspace.chooseFolder} attachmentBindingKey={workspace.attachmentScopeKey}
-    resultFiles={resultFiles} onStart={(employeeId, text, attachments, session) => {
+    resultFiles={resultFiles} followup={followup} onStart={(employeeId, text, attachments, session) => {
       taskModel.commit()
-      void workspace.startConversation(employeeId, text, {
-        scheduledSourceTaskId: work.id, permissions: settings.permissions, modelId: taskModel.modelId, knowledge: settings.knowledge,
-        attachmentSessionId: session?.sessionId,
+      return onSubmit(employeeId, text, {
+        permissions: settings.permissions, modelId: taskModel.modelId, knowledge: settings.knowledge,
+        ...(attachments.length && session ? { attachmentSessionId: session.sessionId } : {}),
         attachmentRefs: attachments.map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 })),
       })
     }} />
