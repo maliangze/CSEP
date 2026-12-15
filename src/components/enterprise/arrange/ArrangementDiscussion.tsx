@@ -26,6 +26,8 @@ export function ArrangementDiscussion({ work, workspace, execution }: Props) {
   const body = useRef<HTMLDivElement>(null)
   const followsLatest = useRef(true)
   const activeRequest = useRef<ArrangementDiscussionMessage | null>(null)
+  const submitting = useRef(false)
+  const [submittingId, setSubmittingId] = useState<string | null>(null)
   const failedRequest = useRef<{ fingerprint: string; message: ArrangementDiscussionMessage } | null>(null)
   useEffect(() => {
     let alive = true
@@ -44,6 +46,22 @@ export function ArrangementDiscussion({ work, workspace, execution }: Props) {
   const hasFailure = work.status === 'failed' || work.steps.some(step => step.state === 'failed')
   const prompts = [resultPrompt, hasFailure ? failurePrompt : executionPrompt, work.scheduledOrigin ? scheduledRerunPrompt : rerunPrompt]
   const latestMessage = displayedMessages.at(-1)?.id
+  const latestRerun = savedMessages.filter(message => message.role === 'assistant' && message.action?.kind === 'rerun').at(-1)
+  const rootTaskId = work.executionGroup?.rootTaskId ?? work.id
+  const executions = (workspace.works ?? []).filter(item => item.executionGroup?.rootTaskId === rootTaskId)
+  const receipts = new Map(executions.flatMap(item => item.executionGroup?.discussionMessageId
+    ? [[item.executionGroup.discussionMessageId, item] as const] : []))
+  const confirmRerun = async (id: string) => {
+    if (submitting.current || sending || work.isActive || workspace.busy) return
+    submitting.current = true
+    setSubmittingId(id)
+    try {
+      await workspace.rerunWork(work.id, 'snapshot', id)
+    } finally {
+      submitting.current = false
+      setSubmittingId(null)
+    }
+  }
   useLayoutEffect(() => {
     const scroll = body.current
     if (!scroll || !latestMessage) return
@@ -94,6 +112,9 @@ export function ArrangementDiscussion({ work, workspace, execution }: Props) {
     if (!action || message.role !== 'assistant') return null
     const origin = work.scheduledOrigin
     if (action.kind === 'rerun') {
+      if (message !== latestRerun) return null
+      // Legacy executions cannot be attributed to a specific discussion reply.
+      if (!origin && executions.some(item => item.createdAt > message.createdAt)) return null
       const input = action.input
       if (input === 'unspecified' && origin) return (<div className="ent-arr-discussion-action">
         <button type="button" className="ent-btn sm" disabled={workspace.busy || work.isActive} onClick={() => void workspace.rerunWork(work.id, 'current')}>使用当前文件重跑</button>
@@ -103,7 +124,11 @@ export function ArrangementDiscussion({ work, workspace, execution }: Props) {
         <span>{input === 'current' && origin ? '将读取当前工作文件夹，不沿用原输入附件快照；未来定时安排不变。'
           : input === 'current' ? '识别到你希望使用更新后的文件，但普通编排目前只能复用已确认的输入快照，暂不能扫描原文件夹。'
             : input === 'snapshot' ? '将沿用原输入附件快照重新执行。' : '尚未确定使用当前输入还是原输入，请补充说明。'}</span>
-        {(input === 'snapshot' || input === 'current' && origin) && <button type="button" className="ent-btn sm" disabled={workspace.busy || work.isActive} onClick={() => void workspace.rerunWork(work.id, input)}>{origin ? '重新执行…' : '确认重新执行'}</button>}
+        {(input === 'snapshot' || input === 'current' && origin) && <button type="button" className="ent-btn sm"
+          disabled={workspace.busy || work.isActive || sending || !!submittingId}
+          onClick={() => void (origin ? workspace.rerunWork(work.id, input) : confirmRerun(message.id))}>
+          {submittingId === message.id ? '正在提交…' : origin ? '重新执行…' : '确认重新执行'}
+        </button>}
       </div>)
     }
     if (action.kind === 'retry-failed' && origin) return (<div className="ent-arr-discussion-action">
@@ -126,13 +151,22 @@ export function ArrangementDiscussion({ work, workspace, execution }: Props) {
       <div>
         {execution}
         {hasMessages && <div className="ent-talk" role="log" aria-label="会话记录" tabIndex={0}>
-          {displayedMessages.map(message => message.role === 'user'
-            ? <div className="ent-say user" key={message.id}><p>{message.content}</p></div>
-            : <div className="ent-say ent-conversation-reply" key={message.id}>
+          {displayedMessages.map(message => {
+            if (message.role === 'user') return <div className="ent-say user" key={message.id}><p>{message.content}</p></div>
+            const execution = message.action?.kind === 'rerun' && receipts.get(message.id)
+            return <div className="ent-say ent-conversation-reply" key={message.id}>
               <span className="ent-say-who">编排助手</span>
-              <p style={{ whiteSpace: 'pre-wrap' }}>{message.content}</p>
-              {renderAction(message)}
-            </div>)}
+              {execution ? <div className="ent-arr-rerun-receipt">
+                <span>{execution.executionHealth === 'start-failed' ? '重新执行启动失败' : '已提交重新执行'}</span>
+                <button type="button" className="ent-btn sm ghost" onClick={() => workspace.navigate({
+                  name: 'work', workId: rootTaskId, executionTaskId: execution.id,
+                })}><ListChecks size={14} aria-hidden />查看执行记录</button>
+              </div> : <>
+                <p style={{ whiteSpace: 'pre-wrap' }}>{message.content}</p>
+                {renderAction(message)}
+              </>}
+            </div>
+          })}
         </div>}
       </div>
     </div>

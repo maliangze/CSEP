@@ -144,6 +144,38 @@ test('restores the exact draft on failure and reuses the request ID when retryin
   assert.equal(await next, false)
 })
 
+test('only the latest confirmation submits, retries use the same ID and a receipt links to the new execution', async () => {
+  const calls: unknown[] = []
+  const routes: unknown[] = []
+  let finish!: () => void
+  const works: Parameters<Component>[0]['work'][] = []
+  const page = await mount({ workspace: { works, navigate: route => { routes.push(route) },
+    rerunWork: (...args) => { calls.push(args); return new Promise<void>(resolve => { finish = resolve }) } } })
+  const sent = page.send('重跑')
+  page.requests[0]!.resolve({ success: true, discussion: { taskId: 'task', messages: ['old-reply', 'new-reply'].map(id => ({
+    role: 'assistant', id, createdAt: 1, content: id, action: { kind: 'rerun', input: 'snapshot', response: id },
+  })) } })
+  await sent
+  assert.equal(page.render().html.match(/确认重新执行/g)?.length, 1)
+  const click = page.render().button('确认重新执行').onClick!
+  click({} as React.MouseEvent<HTMLButtonElement>)
+  click({} as React.MouseEvent<HTMLButtonElement>)
+  assert.deepEqual(calls, [['task', 'snapshot', 'new-reply']])
+  assert.equal(page.render().button('正在提交…').disabled, true)
+  finish()
+  await settle()
+  page.render().button('确认重新执行').onClick?.({} as React.MouseEvent<HTMLButtonElement>)
+  assert.deepEqual(calls[1], calls[0])
+  works.push({ id: 'run2', createdAt: 2, executionGroup: { rootTaskId: 'task', number: 2, discussionMessageId: 'new-reply' } } as typeof works[number])
+  finish()
+  await settle()
+  assert.doesNotMatch(page.render().html, /确认重新执行|将沿用原输入|new-reply/)
+  assert.match(page.render().html, /已提交重新执行/)
+  page.render().button('查看执行记录').onClick?.({} as React.MouseEvent<HTMLButtonElement>)
+  assert.deepEqual(routes, [{ name: 'work', workId: 'task', executionTaskId: 'run2' }])
+  page.dispose()
+})
+
 test('scheduled rerun choices use the selected work and never trigger a node retry', async () => {
   const reruns: unknown[] = []
   const routes: unknown[] = []

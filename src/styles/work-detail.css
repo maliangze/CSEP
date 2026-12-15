@@ -144,6 +144,7 @@
 
 .ent-arrangement-transcript { position: relative; display: flex; flex: 1 1 0; flex-direction: column; height: 0; min-width: 0; min-height: 0; overflow: hidden; }
 .ent-arr-discussion-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--ent-line-soft); color: var(--ent-ink-2); font-size: 12px; }
+.ent-arr-rerun-receipt { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--ent-ink-2); font-size: 12px; }
 .ent-arr-discussion-foot { display: flex; flex-direction: column; gap: 8px; }
 .ent-arr-discussion-foot .ent-conversation-status { margin: 0; }
 .ent-arr-discussion-foot > .ent-wk-file-approval { margin: 0; }
