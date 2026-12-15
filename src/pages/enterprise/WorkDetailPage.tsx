@@ -181,7 +181,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
     scheduledStatus={scheduledStatus} onScheduledHistory={scheduledIssue || canDiscussResult ? undefined : openScheduledHistory}
     scheduledActions={canDiscussResult && origin && <ScheduledFollowupSource source={{ ...origin, taskId: work.id }}
       workspace={workspace} schedule={schedule} showIdentity={false} />}
-    embedded={canDiscussResult} busy={workspace.busy} onStop={workspace.stopWork} onResults={() => openInspector('results')} />;
+    embedded={!origin || canDiscussResult} busy={workspace.busy} onStop={workspace.stopWork} onResults={() => openInspector('results')} />;
   const runRecord = <div className="ent-scheduled-run-record">{assessment}{transcript}</div>;
 
   return (
@@ -264,7 +264,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           </div>}
           {isConversation ? <section className="ent-chat-panel" aria-label="工作对话">
             <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation} />
-          </section> : canDiscussResult ? <section className="ent-chat-panel ent-scheduled-chat" aria-label="本次定时执行的对话">
+          </section> : !origin ? <ArrangementDiscussion work={work} workspace={workspace} execution={transcript}
+            beforeComposer={<InlineFileApproval taskId={work.id} />} /> : canDiscussResult ? <section className="ent-chat-panel ent-execution-chat ent-scheduled-chat" aria-label="本次定时执行的对话">
             {followup ? <WorkConversation key={followup.id} work={followup} workspace={workspace} addFileRef={addToConversation}
               mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} beforeMessages={runRecord}
               beforeComposer={<>
@@ -281,8 +282,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
               </div>
             </>}
           </section> : transcript}
-          {!isConversation && !origin && <ArrangementDiscussion key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} />}
-          {!origin && <InlineFileApproval taskId={work.id} />}
+          {isConversation && !origin && <InlineFileApproval taskId={work.id} />}
         </div>
 
         {/* 原生模态面板悬浮在工作空间上方，查询组件在关闭时仍保持挂载。 */}

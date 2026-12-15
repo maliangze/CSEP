@@ -8,6 +8,7 @@ import * as React from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { renderToStaticMarkup } from 'react-dom/server'
 import * as ts from 'typescript'
+import { isSubmitEnter } from '../../../shared/composer-shortcut'
 import type { ElectronAPI } from '../../../shared/ipc'
 
 type Component = typeof import('./ArrangementDiscussion').ArrangementDiscussion
@@ -25,6 +26,9 @@ async function mount(overrides: { work?: Partial<Parameters<Component>[0]['work'
   const effects = new Map<number, { deps: unknown[]; dispose?: () => void }>()
   let cursor = 0
   const hooks = {
+    useLayoutEffect(run: () => void | (() => void), deps: unknown[]) {
+      hooks.useEffect(run, deps)
+    },
     useState(initial: unknown) {
       const index = cursor++
       if (!(index in cells)) cells[index] = initial
@@ -48,7 +52,10 @@ async function mount(overrides: { work?: Partial<Parameters<Component>[0]['work'
     sendArrangementDiscussion: input => new Promise((resolve, reject) => { requests.push({ input, resolve, reject }) }),
   }
   const exports = {} as { ArrangementDiscussion: Component }
-  const deps: Record<string, unknown> = { react: hooks, 'react/jsx-runtime': jsxRuntime, 'lucide-react': icons }
+  const deps: Record<string, unknown> = { react: hooks, 'react/jsx-runtime': jsxRuntime, 'lucide-react': icons,
+    '../../../shared/composer-shortcut': { isSubmitEnter },
+    '../MessageContent': { MessageContent: ({ content }: { content: string }) => React.createElement('div', { className: 'ent-markdown' }, content) },
+  }
   load((id: string) => deps[id], exports, { electronAPI: api })
   const render = () => {
     cursor = 0
@@ -60,7 +67,7 @@ async function mount(overrides: { work?: Partial<Parameters<Component>[0]['work'
       while (queue.length) {
         const element = queue.shift()
         if (!React.isValidElement<{ children?: React.ReactNode }>(element)) continue
-        if (element.type === type && (label === undefined || element.props.children === label)) return element.props as P
+        if (element.type === type && (label === undefined || React.Children.toArray(element.props.children).includes(label))) return element.props as P
         queue.push(...React.Children.toArray(element.props.children))
       }
       throw new Error(`Missing element: ${type}`)
@@ -91,7 +98,8 @@ test('shows a submitted message before the reply, then reconciles without duplic
   assert.equal(pending.textarea.value, '')
   assert.match(pending.html, /正在回复/)
   assert.match(pending.html, /role="log".*Where is the cover\?/)
-  assert.doesNotMatch(pending.html, /编排助手|role="group"/)
+  assert.doesNotMatch(pending.html, /编排助手/)
+  assert.equal(pending.button('总结成果').disabled, true)
   const { input, resolve } = page.requests[0]!
   resolve({ success: true, discussion: { taskId: 'task', messages: [
     { id: input.requestId, role: 'user', content: input.message, createdAt: 1 },
@@ -102,6 +110,12 @@ test('shows a submitted message before the reply, then reconciles without duplic
   assert.equal((html.match(/Where is the cover\?/g) ?? []).length, 1)
   assert.match(html, /Where is the cover\?.*The cover is saved\./)
   assert.doesNotMatch(html, /正在回复/)
+  const replied = page.render()
+  assert.match(replied.html, /ent-conversation-foot.*快捷问题.*ent-chat-ask/)
+  assert.equal(replied.button('查看执行过程').disabled, false)
+  replied.button('查看执行过程').onClick?.({} as React.MouseEvent<HTMLButtonElement>)
+  assert.equal(page.render().textarea.value, '梳理本次编排的执行过程。')
+  assert.equal(page.requests.length, 1)
   page.dispose()
 })
 

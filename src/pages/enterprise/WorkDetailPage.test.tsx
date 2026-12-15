@@ -69,7 +69,8 @@ const dependencies: Record<string, unknown> = {
   '../../components/enterprise/arrange/ArrangementSteps': { ArrangementSteps },
   '../../components/enterprise/arrange/ArrangementTranscript': { ArrangementTranscript: (props: React.ComponentProps<typeof ArrangementTranscriptView>) =>
     React.createElement(ArrangementTranscriptView, { ...props, nodes: buildArrangementTranscript(props.work.steps, []) }) },
-  '../../components/enterprise/arrange/ArrangementDiscussion': { ArrangementDiscussion: () => React.createElement('section', { 'aria-label': '编排会话' }) },
+  '../../components/enterprise/arrange/ArrangementDiscussion': { ArrangementDiscussion: ({ execution }: { execution: React.ReactNode }) =>
+    React.createElement('section', { 'aria-label': '编排会话' }, execution) },
   '../../components/enterprise/WorkPlanDrawer': { WorkPlanDrawer: () => null },
   '../../components/enterprise/WorkTalkDrawer': { WorkConversation: () => null, WorkTalkDrawer: () => null },
   '../../components/enterprise/WechatConversationAttachments': { WechatConversationAttachments: () => null },
@@ -249,12 +250,13 @@ it('associates each final media file with its original delivery identity only on
   assert.doesNotMatch(html, /正在读取媒体|复制路径/);
 });
 
-it('places the arrangement discussion at the bottom of a regular arrangement detail', () => {
+it('embeds the execution record in the discussion for a regular arrangement', () => {
   const html = renderDetail({ ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' } })
   assert.match(html, /aria-label="编排会话"/)
   const transcript = html.indexOf('aria-label="编排执行过程"')
   const discussion = html.indexOf('aria-label="编排会话"')
-  assert.ok(transcript >= 0 && discussion > transcript)
+  assert.ok(discussion >= 0 && transcript > discussion)
+  assert.match(html, /class="ent-arrangement-transcript embedded"/)
 });
 
 it('keeps pending media visible but removes delivery status after final acceptance including historical files', () => {

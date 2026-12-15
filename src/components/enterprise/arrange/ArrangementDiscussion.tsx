@@ -1,10 +1,12 @@
-import { ArrowUp, FileText, ListChecks, LoaderCircle, MessageCircle, RotateCcw } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, FileText, ListChecks, LoaderCircle, RotateCcw } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { ArrangementDiscussionMessage, ArrangementDiscussionView } from '../../../shared/arrangement-discussion'
+import { isSubmitEnter } from '../../../shared/composer-shortcut'
 import type { WorkItem } from '../../../features/enterprise/types'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
+import { MessageContent } from '../MessageContent'
 
-interface Props { work: WorkItem; workspace: EnterpriseWorkspace }
+interface Props { work: WorkItem; workspace: EnterpriseWorkspace; execution?: ReactNode; beforeComposer?: ReactNode }
 
 const resultPrompt = { label: '总结成果', message: '总结本次编排的成果和交付物。', Icon: FileText }
 const executionPrompt = { label: '查看执行过程', message: '梳理本次编排的执行过程。', Icon: ListChecks }
@@ -12,7 +14,7 @@ const failurePrompt = { label: '分析失败原因', message: '本次编排有�
 const rerunPrompt = { label: '重新执行', message: '沿用原输入重新执行本次编排。', Icon: RotateCcw }
 const scheduledRerunPrompt = { ...rerunPrompt, message: '重新执行本次定时工作。' }
 
-export function ArrangementDiscussion({ work, workspace }: Props) {
+export function ArrangementDiscussion({ work, workspace, execution, beforeComposer }: Props) {
   const [view, setView] = useState<ArrangementDiscussionView | null>(null)
   const [text, setText] = useState('')
   const [loading, setLoading] = useState(true)
@@ -20,7 +22,10 @@ export function ArrangementDiscussion({ work, workspace }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [error, setError] = useState<string | null>(null)
-  const messages = useRef<HTMLDivElement>(null)
+  const [hasNewContent, setHasNewContent] = useState(false)
+  const body = useRef<HTMLDivElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const followsLatest = useRef(true)
   const input = useRef<HTMLTextAreaElement>(null)
   const activeRequest = useRef<ArrangementDiscussionMessage | null>(null)
   const failedRequest = useRef<ArrangementDiscussionMessage | null>(null)
@@ -33,9 +38,7 @@ export function ArrangementDiscussion({ work, workspace }: Props) {
     }).catch(() => { if (alive) setLoadError('无法读取编排会话。') }).finally(() => { if (alive) setLoading(false) })
     return () => { alive = false; activeRequest.current = null }
   }, [work.id, loadAttempt])
-  useEffect(() => { if (messages.current) messages.current.scrollTop = messages.current.scrollHeight }, [view, pendingMessage])
-
-  const canCompose = !loading && !loadError && !work.isActive
+  const canCompose = !loading && !loadError && !work.isActive && !workspace.busy
   const sending = pendingMessage !== null
   const savedMessages = view?.messages ?? []
   const displayedMessages = pendingMessage ? [...savedMessages, pendingMessage] : savedMessages
@@ -43,6 +46,30 @@ export function ArrangementDiscussion({ work, workspace }: Props) {
   const hasFailure = work.status === 'failed' || work.steps.some(step => step.state === 'failed')
   const prompts = [resultPrompt, hasFailure ? failurePrompt : executionPrompt, work.scheduledOrigin ? scheduledRerunPrompt : rerunPrompt]
   const hasCustomDraft = text.trim() !== '' && !prompts.some(prompt => prompt.message === text)
+  const followContent = work.isActive || hasMessages
+  useLayoutEffect(() => {
+    const scroll = body.current
+    if (followContent && scroll && followsLatest.current) scroll.scrollTop = scroll.scrollHeight
+  }, [followContent, view, pendingMessage])
+
+  useEffect(() => {
+    const scroll = body.current
+    const stack = content.current
+    if (!followContent || !scroll || !stack) return
+    const observer = new ResizeObserver(() => {
+      if (followsLatest.current) scroll.scrollTop = scroll.scrollHeight
+      else setHasNewContent(true)
+    })
+    observer.observe(stack)
+    observer.observe(scroll)
+    return () => observer.disconnect()
+  }, [followContent])
+
+  const scrollToLatest = () => {
+    followsLatest.current = true
+    setHasNewContent(false)
+    if (body.current) body.current.scrollTop = body.current.scrollHeight
+  }
 
   const send = async () => {
     const message = text.trim()
@@ -50,6 +77,8 @@ export function ArrangementDiscussion({ work, workspace }: Props) {
     const draft = text
     const pending: ArrangementDiscussionMessage = failedRequest.current?.content === message ? failedRequest.current
       : { id: crypto.randomUUID(), role: 'user', content: message, createdAt: Date.now() }
+    followsLatest.current = true
+    setHasNewContent(false)
     activeRequest.current = pending
     setPendingMessage(pending)
     setText('')
@@ -103,23 +132,36 @@ export function ArrangementDiscussion({ work, workspace }: Props) {
     return null
   }
 
-  return (<section className="ent-arrangement-discussion" aria-label="编排会话">
-    <div className="ent-arr-discussion-head ent-arr-discussion-width">
-      <header><MessageCircle size={16} aria-hidden /><h2>编排会话</h2></header>
-      <span className="ent-arr-discussion-status" role="status">
-        {loading || sending ? <LoaderCircle className="ent-spin" size={13} aria-hidden /> : null}
-        {loading ? '正在读取会话…' : sending ? '正在回复…' : work.isActive ? '编排执行中' : null}
-      </span>
+  return (<section className="ent-chat-panel ent-execution-chat" aria-label="编排会话">
+    <div className="ent-conversation-body" ref={body} onScroll={event => {
+      const scroll = event.currentTarget
+      followsLatest.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48
+      if (followsLatest.current) setHasNewContent(false)
+    }}>
+      <div ref={content}>
+        {execution}
+        {hasMessages && <div className="ent-talk" role="log" aria-label="会话记录" tabIndex={0}>
+          {displayedMessages.map(message => message.role === 'user'
+            ? <div className="ent-say user" key={message.id}><p>{message.content}</p></div>
+            : <div className="ent-say ent-conversation-reply" key={message.id}>
+              <span className="ent-say-who">编排助手</span>
+              <MessageContent content={message.content} hideCadViewerLinks />
+              {renderAction(message)}
+            </div>)}
+        </div>}
+      </div>
     </div>
-    {hasMessages && <div className="ent-arr-discussion-messages ent-arr-discussion-width" ref={messages} role="log" aria-label="会话记录" tabIndex={0}>
-      {displayedMessages.map(message => (<article className={`ent-arr-discussion-message ${message.role}`} key={message.id}>
-        <span className="ent-arr-discussion-role">{message.role === 'user' ? '你' : '编排助手'}</span>
-        <p>{message.content}</p>{renderAction(message)}
-      </article>))}
-    </div>}
-    <div className="ent-arr-discussion-foot ent-arr-discussion-width">
-      {canCompose && !hasMessages && <div className="ent-arr-discussion-prompts" aria-label="快捷问题" role="group">
-        {prompts.map(({ label, message, Icon }) => <button key={label} type="button" disabled={sending || hasCustomDraft} title={`填入：${message}`} onClick={() => {
+    <div className="ent-conversation-foot ent-arr-discussion-foot">
+      {beforeComposer}
+      {hasNewContent && <button type="button" className="ent-btn sm ent-new-content" onClick={scrollToLatest}>
+        <ArrowDown size={14} aria-hidden />有新内容，回到最新
+      </button>}
+      {(loading || sending || work.isActive) && <p className="ent-conversation-status" role="status">
+        {loading || sending ? <LoaderCircle className="ent-spin" size={13} aria-hidden /> : null}
+        {loading ? '正在读取会话…' : sending ? '正在回复…' : '编排执行中'}
+      </p>}
+      {!loading && !loadError && !work.isActive && <div className="ent-arr-discussion-prompts" aria-label="快捷问题" role="group">
+        {prompts.map(({ label, message, Icon }) => <button key={label} type="button" disabled={!canCompose || sending || hasCustomDraft} title={`填入：${message}`} onClick={() => {
           setText(message)
           input.current?.focus()
         }}><Icon size={14} aria-hidden />{label}</button>)}
@@ -133,18 +175,20 @@ export function ArrangementDiscussion({ work, workspace }: Props) {
         }}>重新读取</button>
       </div>}
       {error && <p className="ent-arr-discussion-error" role="alert">{error}</p>}
-      <form className="ent-arr-discussion-compose" onSubmit={event => { event.preventDefault(); void send() }}>
-        <textarea ref={input} aria-label="编排会话消息" value={text} onChange={event => setText(event.target.value)}
+      <form className="ent-chat-ask ent-arr-discussion-compose" onSubmit={event => { event.preventDefault(); void send() }}>
+        <textarea ref={input} className="ent-chat-input" aria-label="编排会话消息" value={text} onChange={event => setText(event.target.value)}
           placeholder={work.isActive ? '执行结束后可继续交流' : '输入问题或后续需求…'}
           maxLength={4000} rows={1} disabled={!canCompose} readOnly={sending} onKeyDown={event => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+            if (isSubmitEnter(event)) {
               event.preventDefault()
               event.currentTarget.form?.requestSubmit()
             }
           }} />
-        <button type="submit" className="ent-ask-send" aria-label="发送消息" title="发送消息" disabled={!text.trim() || !canCompose || sending}>
-          <ArrowUp size={17} aria-hidden />
-        </button>
+        <div className="ent-chat-askbar">
+          <button type="submit" className="ent-chat-send" aria-label="发送消息" title="发送消息" disabled={!text.trim() || !canCompose || sending}>
+            <ArrowUp size={17} aria-hidden />
+          </button>
+        </div>
       </form>
     </div>
   </section>)
