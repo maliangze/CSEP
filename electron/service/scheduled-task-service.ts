@@ -21,8 +21,11 @@ import type { ScheduledWorkSource } from './scheduled-work-source'
 import { parseScheduledAssessment } from '../domain/scheduled-assessment'
 import { missingScheduledConnectors } from '../domain/scheduled-connector-intent'
 import { ownsScheduledDefinition } from '../../src/shared/scheduled-creation'
-import { manualExecutionConfigRestriction, manualRetryRestriction, scheduledRetryMessages, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
+import { terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
+import { prepareManualRun } from '../domain/scheduled-manual-run'
 import { applyScheduledOutputRequirementsSchema, supportsScheduledOutputRequirement, type ApplyScheduledOutputRequirements, type ScheduledFollowup } from '../../src/shared/scheduled-output-requirements'
+
+type ManualRunReceipt = { runId: string; queued: boolean; status?: ScheduledOccurrence['status'] }
 
 const log = logger.child('scheduled-tasks')
 const planningTimeoutMs = 150_000
@@ -637,40 +640,25 @@ export class ScheduledTaskService {
     return result
   }
   retryFailedRun(runId: string): Promise<string> {
-    return this.enqueueManualRun(runId)
+    return this.enqueueManualRun(runId).then(result => result.runId)
   }
-  rerunScheduledRun(runId: string, requestId: string, inputStrategy: 'current' | 'snapshot' = 'snapshot',
-    intent?: { guard(): void; expectedRevision: number }): Promise<string> {
+  rerunScheduledRun(runId: string, requestId: string, inputStrategy: 'current' | 'snapshot' = 'snapshot'): Promise<string> {
+    return this.enqueueManualRun(runId, requestId, inputStrategy).then(result => result.runId)
+  }
+  rerunFromConversation(runId: string, requestId: string, inputStrategy: 'current' | 'snapshot',
+    intent: { guard(): void; expectedRevision: number }): Promise<ManualRunReceipt> {
     return this.enqueueManualRun(runId, requestId, inputStrategy, intent)
   }
   private async enqueueManualRun(runId: string, requestId?: string, inputStrategy: 'current' | 'snapshot' = 'snapshot',
-    intent?: { guard(): void; expectedRevision: number }): Promise<string> {
+    intent?: { guard(): void; expectedRevision: number }): Promise<ManualRunReceipt> {
     const scope = this.scope(), generation = this.generation
-    const id = await this.options.repository.update(scope, data => {
+    const receipt = await this.options.repository.update(scope, data => {
       this.assertScope(scope, generation)
       intent?.guard()
-      const source = data.occurrences.find(run => run.id === runId)
-      const definition = source && data.definitions.find(item => item.id === source.definitionId)
-      if (!source || !definition || definition.deleted) throw new AppError('NOT_FOUND', { message: scheduledRetryMessages.notFound })
+      const { id, source, definition, usesCurrentDefinition, existing } =
+        prepareManualRun(data, this.timer.state, runId, requestId, intent?.expectedRevision)
+      if (existing) return { runId: id, queued: false, status: existing.status }
       const rerun = requestId !== undefined
-      const usesCurrentDefinition = rerun || (source.manualRetry?.definitionRevision ?? source.revision) !== definition.revision
-      const completedRerun = rerun && source.status === 'completed'
-      const reason = completedRerun ? manualExecutionConfigRestriction(source) : manualRetryRestriction(source)
-      if (reason) throw new AppError('INVALID_STATE', { message: reason })
-      // Failure recovery is idempotent per source; a fresh rerun is idempotent per request.
-      const id = occurrenceId(rerun ? `manual-rerun:${JSON.stringify([runId, requestId])}` : `manual-retry:${runId}`, 0)
-      if (data.occurrences.some(run => run.id === id)) return id
-      if (intent && intent.expectedRevision !== definition.revision) {
-        throw new AppError('CONFLICT', { message: '定时任务配置已更新，请核对后重新发起。' })
-      }
-      if (usesCurrentDefinition && (!definition.plan || definition.planInputKey !== planInputKey(definition.input) ||
-        (definition.revision !== (source.manualRetry?.definitionRevision ?? source.revision) && !definition.enabled && definition.pausedAt == null))) {
-        throw new AppError('INVALID_STATE', { message: scheduledRetryMessages.rerunConfigChanged })
-      }
-      if (data.occurrences.some(run => run.manualRetry?.sourceRunId === runId && !terminalScheduledRuns.has(run.status))) {
-        throw new AppError('INVALID_STATE', { message: scheduledRetryMessages.rerunAlreadyActive })
-      }
-      if (this.timer.state !== 'running') throw new AppError('INVALID_STATE', { message: scheduledRetryMessages.schedulerStopped })
       const now = this.now()
       const referenceAt = usesCurrentDefinition ? now : source.manualRetry?.referenceAt
       const outputRequirements = usesCurrentDefinition ? definition.outputRequirements : source.outputRequirements
@@ -688,11 +676,11 @@ export class ScheduledTaskService {
         ...(!usesCurrentDefinition && source.resolvedDataRange ? { resolvedDataRange: structuredClone(source.resolvedDataRange) } : {}),
         status: 'pending', firstEligibleAt: now, startDeadline: now + 3600000, startedAt: null,
         finishedAt: null, nextRetryAt: null, error: null, attempts: [], stopReason: null })
-      return id
+      return { runId: id, queued: true }
     })
     this.assertScope(scope, generation)
-    this.timer.request()
-    return id
+    if (receipt.queued) this.timer.request()
+    return receipt
   }
   async check(runId: string, intent?: ScheduledRunIntent): Promise<void> {
     const scope = this.scope(), generation = this.generation

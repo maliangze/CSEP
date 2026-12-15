@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { prepareManualRun } from '../domain/scheduled-manual-run'
 import { cronPreview } from '../../src/shared/cron-schedule'
 import { scheduledInstant } from '../../src/shared/zoned-time'
 import { groupScheduledTasks, indexScheduledRuns, scheduledRunRecordedAt, scheduledTaskState, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
@@ -15,7 +16,7 @@ import type { ScheduledTaskService } from '../service/scheduled-task-service'
 import type { ScheduledCreationService } from '../service/scheduled-creation-service'
 
 export interface ScheduleManagementServices {
-  service: Pick<ScheduledTaskService, 'list' | 'updateConversationSchedule' | 'pause' | 'plan' | 'confirm' | 'interpretTime' | 'workSource' | 'create' | 'edit' | 'createFromWork' | 'editFromWork' | 'check' | 'cancel' | 'resume' | 'rerunScheduledRun'>
+  service: Pick<ScheduledTaskService, 'list' | 'updateConversationSchedule' | 'pause' | 'plan' | 'confirm' | 'interpretTime' | 'workSource' | 'create' | 'edit' | 'createFromWork' | 'editFromWork' | 'check' | 'cancel' | 'resume' | 'rerunFromConversation'>
   creations?: Pick<ScheduledCreationService, 'cancel' | 'deleteRecord'>
   selectOutputDirectory?: (path: string) => Promise<string | null>
 }
@@ -35,6 +36,7 @@ interface Options extends ScheduleManagementServices {
 }
 
 export function bindConversationScheduleManagement(options: Options): ConversationScheduleManagement {
+  let rerunPending = false
   return async (rawRequest, signal) => {
     const guard = () => {
       options.signal.throwIfAborted()
@@ -63,7 +65,11 @@ export function bindConversationScheduleManagement(options: Options): Conversati
         return matches[0]!
       }
       if (request.tool !== UPDATE_SCHEDULED_TASK_TOOL && request.tool !== DELETE_SCHEDULED_TASK_TOOL || 'configuration' in request.input) {
-        return await executeAction(options, request, guard, operationSignal, lookup)
+        if (request.tool !== RERUN_SCHEDULED_RUN_TOOL) return await executeAction(options, request, guard, operationSignal, lookup)
+        if (rerunPending) return { status: 'needs_input', message: '本轮重新执行请求正在处理中，请勿重复提交。' }
+        rerunPending = true
+        try { return await executeAction(options, request, guard, operationSignal, lookup) }
+        finally { rerunPending = false }
       }
       const item = await lookup(request.input.target)
       if ('status' in item) return item
@@ -153,14 +159,21 @@ const taskView = (item: ScheduledDefinition) => ({ id: item.id, revision: item.r
 const planView = (plan: ScheduledWorkPlan | null) => plan?.kind === 'arrangement'
   ? { title: safeText(plan.title), nodes: plan.nodes.slice(0, 10).map(node => ({ title: safeText(node.title), objective: safeText(node.objective ?? node.expectedOutput, 300) })), nodeCount: plan.nodes.length }
   : plan ? { objective: safeText(plan.objective, 500), expectedOutput: safeText(plan.expectedOutput, 500), deliverables: plan.deliverables.slice(0, 10).map(file => safeText(file.name)) } : null
+function recentOperations(operations: NonNullable<ScheduledOccurrence['operations']>) {
+  const issues = operations.filter(operation => operation.status !== 'succeeded').slice(-20)
+  const latest = operations.slice(-20)
+  const selected = new Set([...issues, ...latest.reverse()].slice(0, 20))
+  return operations.filter(operation => selected.has(operation))
+}
 const runView = (run: ScheduledOccurrence, detail = false) => ({ id: run.id, definitionId: run.definitionId, revision: run.revision,
   title: safeText(run.input.name), status: run.status, scheduledAt: run.scheduledAt, timezone: run.input.timezone, nextRetryAt: run.nextRetryAt,
   ...(detail ? { startedAt: run.startedAt, finishedAt: run.finishedAt, attemptCount: run.attempts.length,
     attempts: run.attempts.slice(-10).map(({ number, startedAt, finishedAt, status, error }) => ({
       number, startedAt, finishedAt, status, ...(error ? { issueCode: safeText(error.code, 100) } : {}),
     })),
+    planSummary: planView(run.plan),
     operationCount: run.operations?.length ?? 0,
-    operations: (run.operations ?? []).slice(0, 20).map(({ tool, status, reason }) => ({ tool: safeText(tool, 120), status, reason })),
+    operations: recentOperations(run.operations ?? []).map(({ tool, status, reason }) => ({ tool: safeText(tool, 120), status, reason })),
     issue: run.error ? { action: run.error.action, code: safeText(run.error.code, 100) } : null } : {}) })
 type Creation = NonNullable<ScheduledSnapshot['creations']>[number]
 const creationView = (item: Creation) => ({ id: item.id, revision: item.revision, title: item.definitionInput && safeText(item.definitionInput.name),
@@ -204,7 +217,9 @@ async function executeAction(options: Options, request: ScheduleManagementReques
   const list = async () => { const result = await service.list(); guard(); return result }
   const requestId = () => {
     if (!context) throw new AppError('INVALID_STATE')
-    const hex = createHash('sha256').update(JSON.stringify([context.key, request])).digest('hex')
+    // A different input strategy in the same turn must not enqueue a second run.
+    const action = request.tool === RERUN_SCHEDULED_RUN_TOOL ? { tool: request.tool, input: {} } : request
+    const hex = createHash('sha256').update(JSON.stringify([context.key, action])).digest('hex')
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
   }
   if (request.tool === SCHEDULE_TIME_TOOL) {
@@ -256,16 +271,34 @@ async function executeAction(options: Options, request: ScheduleManagementReques
   if (request.tool === RERUN_SCHEDULED_RUN_TOOL) {
     const source = options.scheduledFollowup
     if (!source) throw new AppError('INVALID_STATE', { message: '请在已完成的定时执行的对话窗口中重新执行。' })
-    const { definitions, occurrences } = await list()
-    const run = occurrences.find(item => item.id === source.occurrenceId && item.definitionId === source.definitionId &&
-      item.taskId === source.taskId && item.status === 'completed')
-    const definition = definitions.find(item => item.id === source.definitionId && !item.deleted)
-    if (!run || !definition) throw new AppError('NOT_FOUND', { message: '未找到关联的已完成定时执行。' })
+    const snapshot = await list()
     const id = requestId()
+    const { source: run, definition, existing } = prepareManualRun(snapshot, snapshot.schedulerState, source.occurrenceId, id)
+    if (run.definitionId !== source.definitionId || run.taskId !== source.taskId || run.status !== 'completed') {
+      throw new AppError('NOT_FOUND', { message: '未找到关联的已完成定时执行。' })
+    }
+    if (existing) return applied({ runId: existing.id, queued: false, status: existing.status }, 'unchanged')
+    const strategy = request.input.inputStrategy ?? 'snapshot'
+    const copied = definition.plan?.kind === 'arrangement' && !!definition.plan.source
+    if (strategy === 'current' && !copied) {
+      return { status: 'needs_input', message: '仅从已有工作复制的任务支持跳过输入快照。请核对当前任务的文件来源。' }
+    }
+    const { input, revision, wechatIntent } = definition
     const sourceTime = formatScheduleReceiptTime(scheduledRunRecordedAt(run), run.input.timezone)
-    if (!await approve('重新执行', `基于「${safeText(run.input.name)}」${sourceTime} 的执行记录，使用当前已确认的配置和原输入附件重新排入一次？原定时安排继续保留，发送或写入操作可能再次发生。`)) return denied
-    const runId = await service.rerunScheduledRun(run.id, id, 'snapshot', { guard, expectedRevision: definition.revision })
-    return applied({ runId, queued: true })
+    const message = [
+      `立即重新执行「${input.name}」一次？`,
+      `来源：${sourceTime}「${run.input.name}」。${revision !== run.revision ? `配置已变更（版本 ${run.revision} → ${revision}）。` : ''}`,
+      definition.pausedAt != null ? '原定时安排保持暂停。' : '原定时安排保持不变。',
+      '发送或写入操作可能再次发生。',
+      copied && (strategy === 'current' ? '跳过原输入快照，按计划读取当前文件。新运行使用独立目录。' : '使用原工作保存的输入快照。'),
+      hasScheduledFullFileAccess(input.permissions) && '文件权限：完全访问，可读写工作区外受支持的本机文件。',
+      input.outputDirectory && `产出目录：${input.outputDirectory.path}`,
+      wechatIntent && `微信投递：${describeScheduledWechatDelivery({ intent: wechatIntent })}`,
+      `当前工作目标：\n${input.goal}`,
+    ].filter(Boolean).join('\n')
+    if (!await approve('重新执行', message)) return denied
+    const receipt = await service.rerunFromConversation(run.id, id, strategy, { guard, expectedRevision: revision })
+    return applied(receipt, receipt.queued ? 'applied' : 'unchanged')
   }
   if (request.tool === 'resume_scheduled_scheduler') {
     const { schedulerState } = await list()

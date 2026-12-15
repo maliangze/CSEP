@@ -504,15 +504,16 @@ export class ConversationExecutor {
         creations: this.options.scheduledCreationManagement, selectOutputDirectory: this.options.selectScheduledOutputDirectory,
         readOnly: readOnlySchedules, hasUncreatedConversationSchedule: hasUncreatedScheduleContext,
         scheduledFollowup,
-        context: { key: `${taskId}:${queued.messageId ?? runId}`, modelId: employee.modelId,
+        context: { key: `${taskId}:${queued.messageId ?? 'initial'}`, modelId: employee.modelId,
           subscriptionId: employee.subscriptionId, workDir: workDir ?? undefined },
         conversationIds: async () => {
-          if (scheduledFollowup) return new Set([scheduledFollowup.definitionId])
-          if (!scheduleTimeline) return new Set<string>()
+          const ids = new Set(scheduledFollowup ? [scheduledFollowup.definitionId] : [])
+          if (!scheduleTimeline) return ids
           const users = messages.filter(message => message.taskId === taskId && message.role === 'user')
           const current = users.findIndex(message => message.runId === runId)
           const receipts = await Promise.all(users.slice(0, current < 0 ? undefined : current).slice(-20).map(message => conversationScheduleReceipt(message, scheduleTimeline)))
-          return new Set(receipts.flatMap(receipt => receipt?.status === 'created' ? [receipt.id] : []))
+          for (const receipt of receipts) if (receipt?.status === 'created') ids.add(receipt.id)
+          return ids
         },
         approve: async (toolName, input) => claimScheduleApproval('management') && await confirm({ taskId, runId, subscriptionId: queued.subscriptionId,
           toolName, registeredTool: true, input: { ...input, title: redactText(input.title),
@@ -637,6 +638,7 @@ export class ConversationExecutor {
           conversationAttachments: attachmentContext?.reader,
           conversationSchedule,
           conversationScheduleManagement,
+          scheduledRerunEnabled: !!scheduledFollowup && !readOnlySchedules && !wechat,
           sendWechatFile: wechat ? sendWechatFile : undefined,
           sendWechat,
           localMedia,
@@ -745,8 +747,8 @@ export class ConversationExecutor {
       else if (sendWechat) workerPrompt += '\n\n本轮没有即时微信发送授权，不要调用 wechat_send。定时任务请使用原有定时任务流程。'
       if (scheduledWechatResults) workerPrompt += '\n发送已运行的定时任务成果时，用 query_scheduled_tasks 查找任务与符合用户时间或“最近一次成功”的运行，接着用 view=run 和 runId 获取 results。使用返回的 scheduledResultId 逐份发送用户指定的文件；若用户明确要求该次的所有成果，可以逐份发送全部。不要用任务目录、计划文件名或其他运行替代；若匹配不唯一，先询问；若没有已登记成果，直接说明。'
       if (conversationScheduleManagement && scheduledFollowup) {
-        workerPrompt += `\n\n【当前定时任务窗口】用户未另行指定任务时，“这个任务”指窗口绑定的定时任务。用 query_scheduled_tasks 的 view=task 和 target={"id":"${scheduledFollowup.definitionId}"} 查询它，再根据查询结果回答。“本次执行”指窗口绑定的历史执行，用 view=run 和 runId="${scheduledFollowup.occurrenceId}" 查询。无需用户重述任务名称或 ID。`
-        if (!readOnlySchedules) workerPrompt += '\n只有用户明确要求把本次已完成的定时任务立即再跑一次时，才用 rerun_scheduled_run，由客户端确认并排入一次新运行。询问能力、查看历史或调整未来时间时不调用。'
+        workerPrompt += `\n\n【当前定时任务窗口】用户未另行指定任务时，“这个任务”指窗口绑定的定时任务。用 query_scheduled_tasks 的 view=task 和 target={"id":"${scheduledFollowup.definitionId}"} 查询它，再根据查询结果回答。“本次执行”指窗口绑定的历史执行，用 view=run 和 runId="${scheduledFollowup.occurrenceId}" 查询。如用户指代刚创建的任务，用 target={"fromConversation":true} 核对候选，多个候选时先询问。`
+        if (!readOnlySchedules && !wechat) workerPrompt += '\n只有用户明确要求把本次已完成的定时任务立即再跑一次时，才用 rerun_scheduled_run，由客户端确认并排入一次新运行。询问能力、查看历史或调整未来时间时不调用。'
       }
       if (!draft && previousWasClock && previousSchedule) workerPrompt += conversationScheduleContext(previousSchedule)
       workerPrompt += formatConversationScheduleSources(scheduleSources)

@@ -839,14 +839,22 @@ test('scheduled follow-up reruns only the bound completed record once per confir
   for (const invalid of [undefined, { ...linked, definitionId: 'unrelated' }]) {
     assert.equal((await bind(invalid, async () => assert.fail('approval requires a verified source'))(request)).status, 'failed')
   }
+  assert.equal((await bind(linked, async () => assert.fail('scheduler stopped'))(request)).status, 'failed')
+  await h.service.resume()
   assert.equal((await bind(linked, async () => false)(request)).status, 'cancelled')
   assert.deepEqual(h.data.occurrences, [source])
-  await h.service.resume()
-  const manage = bind(linked, async () => true)
+  let approvals = 0
+  const manage = bind(linked, async () => { approvals++; return true })
   const first = await manage(request)
   assert.equal(first.status, 'applied')
-  assert.deepEqual(await manage(request), first)
   const queued = h.data.occurrences[1]!
+  const repeat = await bind(linked, async () => assert.fail('no duplicate approval'))(request)
+  assert.equal(repeat.status, 'unchanged')
+  assert.ok('data' in repeat)
+  const data = repeat.data as { status: string }
+  assert.deepEqual(data, { runId: queued.id, queued: false, status: data.status })
+  assert.ok(['pending', 'preparing', 'running', 'completed'].includes(data.status))
+  assert.equal(approvals, 1)
   assert.deepEqual('data' in first && first.data, { runId: queued.id, queued: true })
   assert.equal(queued.manualRetry?.sourceRunId, source.id)
   assert.notEqual(queued.taskId, source.taskId)
@@ -1515,7 +1523,6 @@ test('recurring definitions stay enabled, advance their deadline, and create one
 })
 
 test('applies confirmed output rules only to future recurring occurrences and preserves admitted work authorization', async t => {
-  let source: ScheduledFollowup | undefined
   const h = harness({}, { conversationFollowup: async taskId => taskId === 'followup' ? source : undefined })
   t.after(() => h.service.stop())
   const created = await h.service.create('daily-followup', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
@@ -1528,7 +1535,7 @@ test('applies confirmed output rules only to future recurring occurrences and pr
   await assert.rejects(h.service.followupSource(historical.taskId), { code: 'NOT_FOUND' })
   historical.status = 'completed'
   historical.finishedAt = historical.startedAt
-  source = await h.service.followupSource(historical.taskId)
+  const source = await h.service.followupSource(historical.taskId)
   assert.deepEqual(source, { taskId: historical.taskId, definitionId: enabled.id, occurrenceId: historical.id })
 
   h.advance(h.data.definitions[0]!.nextRunAt!)
