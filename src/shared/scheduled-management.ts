@@ -77,7 +77,7 @@ export const scheduleManagementSchemas = {
   delete_scheduled_creation: creation,
   resume_scheduled_run: run,
   cancel_scheduled_run: run,
-  [RERUN_SCHEDULED_RUN_TOOL]: z.strictObject({}),
+  [RERUN_SCHEDULED_RUN_TOOL]: z.strictObject({ inputStrategy: z.enum(['snapshot', 'current']).optional() }),
   resume_scheduled_scheduler: z.strictObject({}),
 } as const
 
@@ -102,6 +102,10 @@ export const scheduleManagementParameterSchemas = {
 } satisfies Record<ScheduleManagementToolName, z.ZodObject>
 export const SCHEDULE_MANAGEMENT_TOOLS = Object.keys(scheduleManagementSchemas) as ScheduleManagementToolName[]
 export const SCHEDULE_READ_TOOLS: ReadonlySet<string> = new Set([SCHEDULE_QUERY_TOOL, SCHEDULE_TIME_TOOL, SCHEDULE_SOURCE_TOOL])
+
+export function availableScheduleManagementTools(readOnly: boolean, allowRerun = false): ScheduleManagementToolName[] {
+  return SCHEDULE_MANAGEMENT_TOOLS.filter(name => readOnly ? SCHEDULE_READ_TOOLS.has(name) : allowRerun || name !== RERUN_SCHEDULED_RUN_TOOL)
+}
 
 export const scheduleActionApprovalSchema = z.object({ label: z.string().trim().min(1).max(32), message: z.string().trim().min(1).max(24000) }).strict()
 export type ScheduleActionApproval = z.infer<typeof scheduleActionApprovalSchema>

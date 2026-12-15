@@ -41,7 +41,9 @@ test('schedule routes map to registered conversation operations except renderer-
   assert.deepEqual(new Set(routes.map(route => route.channel)), new Set([INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED,
     INVOKE_CHANNELS.SCHEDULE_APPLY_OUTPUT_REQUIREMENTS, ...Object.keys(tools).map(key => INVOKE_CHANNELS[key as keyof typeof tools])]))
   const manage = async () => ({ status: 'ok' as const, data: null })
-  const registered = conversationScheduleManagementTools(manage).map(tool => tool.name)
+  assert.ok(!conversationScheduleManagementTools(manage).some(tool => tool.name === RERUN_SCHEDULED_RUN_TOOL))
+  assert.deepEqual(new Set(conversationScheduleManagementTools(manage, true, true).map(tool => tool.name)), SCHEDULE_READ_TOOLS)
+  const registered = conversationScheduleManagementTools(manage, false, true).map(tool => tool.name)
   assert.equal(registered.length, SCHEDULE_MANAGEMENT_TOOLS.length)
   assert.deepEqual(new Set([...registered, CREATE_SCHEDULED_TASK_TOOL]), new Set([...Object.values(tools), RERUN_SCHEDULED_RUN_TOOL]))
   assert.deepEqual(new Set(conversationScheduleManagementTools(manage, true).map(tool => tool.name)), SCHEDULE_READ_TOOLS)

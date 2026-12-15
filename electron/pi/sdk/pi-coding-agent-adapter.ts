@@ -84,7 +84,7 @@ import { WECHAT_SEND_FILE_TOOL, WECHAT_SEND_TOOL } from '../../../src/shared/wec
 import { localMediaProgressSchema } from '../../../src/shared/local-media-progress'
 import { conversationScheduleManagementTools, conversationScheduleToolDefinition } from './pi-conversation-schedule'
 import { CREATE_SCHEDULED_TASK_TOOL } from '../../../src/shared/scheduled-creation'
-import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS } from '../../../src/shared/scheduled-management'
+import { SCHEDULE_MANAGEMENT_TOOLS, availableScheduleManagementTools, SCHEDULE_READ_TOOLS } from '../../../src/shared/scheduled-management'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 import { ToolProgressGuard, TOOL_RESULT_UNCERTAIN, UncertainToolWrites, toolOperationKey } from './tool-progress-guard'
 import { prepareCommonSkills, type CommonSkillsResult } from './common-skills'
@@ -511,6 +511,7 @@ export function sessionToolOptions(
   wechatOutboundEnabled = false,
   scheduledTextDelivery = false,
   powerShellEnabled = false,
+  scheduledRerunEnabled = false,
 ): { tools?: string[]; noTools?: 'all' } {
   if (disableTools) return { noTools: 'all' }
   const allowedTools = toolPolicy && isUnrestrictedToolPolicy(toolPolicy)
@@ -531,7 +532,7 @@ export function sessionToolOptions(
     ...(wechatSendEnabled ? [WECHAT_SEND_FILE_TOOL] : []),
     ...(wechatOutboundEnabled ? [WECHAT_SEND_TOOL] : []),
     ...(scheduledTextDelivery ? [SCHEDULED_TEXT_DELIVERY_TOOL] : []),
-    ...(scheduleManagementEnabled ? SCHEDULE_MANAGEMENT_TOOLS.filter(name => toolPolicy?.preset !== 'read-only' || SCHEDULE_READ_TOOLS.has(name)) : []),
+    ...(scheduleManagementEnabled ? availableScheduleManagementTools(toolPolicy?.preset === 'read-only', scheduledRerunEnabled) : []),
     ...(pythonEnabled && pythonToolAllowed({ disableTools }) ? [RUN_PYTHON_TOOL] : []),
     ...(powerShellEnabled ? [RUN_POWERSHELL_TOOL] : []),
   ])] }
@@ -850,7 +851,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
     if (!config.disableTools && config.sendWechat) pi.registerTool(wechatSendTool(config.sendWechat))
     if (!config.disableTools && config.conversationSchedule) pi.registerTool(conversationScheduleToolDefinition(config.conversationSchedule))
     if (!config.disableTools && config.conversationScheduleManagement) {
-      for (const tool of conversationScheduleManagementTools(config.conversationScheduleManagement, config.toolPolicy?.preset === 'read-only')) pi.registerTool(tool)
+      for (const tool of conversationScheduleManagementTools(config.conversationScheduleManagement, config.toolPolicy?.preset === 'read-only', config.scheduledRerunEnabled)) pi.registerTool(tool)
     }
     if (pythonToolAllowed(config)) {
       if (config.nativeExecutionFixture) pi.registerTool(pythonFixtureTool(config.nativeExecutionFixture))
@@ -1757,7 +1758,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         resourceLoader,
         sessionManager,
         // Advertise only the task policy's tools so the model cannot select denied tools.
-        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!(config.nativeExecutionFixture || config.executePython || pythonExecutable), !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config), powerShellToolAllowed(config)),
+        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!(config.nativeExecutionFixture || config.executePython || pythonExecutable), !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config), powerShellToolAllowed(config), config.scheduledRerunEnabled),
         // Apply retries at the session layer only; never inherit workstation CLI retry overrides.
         settingsManager,
       })

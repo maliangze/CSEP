@@ -17,7 +17,7 @@ export class SharedPiSession {
   private connectorRevision: string | undefined
   private localMediaBinding?: { host: NonNullable<PiAgentSessionConfig['localMedia']>; pathImport: true | undefined }
   private scheduleBinding?: { submit: NonNullable<PiAgentSessionConfig['conversationSchedule']> }
-  private scheduleManagementBinding?: { manage: NonNullable<PiAgentSessionConfig['conversationScheduleManagement']> }
+  private scheduleManagementBinding?: { manage: NonNullable<PiAgentSessionConfig['conversationScheduleManagement']>; rerun?: boolean }
   private approvalBinding?: { authorize: PiAgentSessionConfig['authorizeTool'] }
   private browserArtifactTaskId?: string
   private browserProfileScopeDir?: string
@@ -46,7 +46,7 @@ export class SharedPiSession {
       const sameLocalMedia = !!this.localMediaBinding === !!config.localMedia &&
         this.localMediaBinding?.pathImport === config.localMedia?.pathImport
       // Tools close over the current run's file grants and created-file identities.
-      if (this.session && !this.managedFileTools && !config.toolPolicy?.fileAccess && !config.nativeExecutionFixture && !config.executePython && !config.executePowerShell && !config.assertToolCurrent && !config.sendWechat && !config.sendWechatFile && !config.scheduledConnectorCatalog && !config.resolveConnectorBindingFor && this.modelId === config.modelId && this.vision === (config.vision ?? null) && this.connectorRevision === config.connectorBinding?.revision && sameLocalMedia && !!this.scheduleBinding === !!config.conversationSchedule && !!this.scheduleManagementBinding === !!config.conversationScheduleManagement && this.browserArtifactTaskId === config.browserArtifactTaskId && this.browserProfileScopeDir === config.browserProfileScopeDir) {
+      if (this.session && !!this.scheduleManagementBinding?.rerun === !!config.scheduledRerunEnabled && !this.managedFileTools && !config.toolPolicy?.fileAccess && !config.nativeExecutionFixture && !config.executePython && !config.executePowerShell && !config.assertToolCurrent && !config.sendWechat && !config.sendWechatFile && !config.scheduledConnectorCatalog && !config.resolveConnectorBindingFor && this.modelId === config.modelId && this.vision === (config.vision ?? null) && this.connectorRevision === config.connectorBinding?.revision && sameLocalMedia && !!this.scheduleBinding === !!config.conversationSchedule && !!this.scheduleManagementBinding === !!config.conversationScheduleManagement && this.browserArtifactTaskId === config.browserArtifactTaskId && this.browserProfileScopeDir === config.browserProfileScopeDir) {
         if (this.localMediaBinding && config.localMedia) this.localMediaBinding.host = config.localMedia
         if (this.scheduleBinding && config.conversationSchedule) this.scheduleBinding.submit = config.conversationSchedule
         if (this.scheduleManagementBinding && config.conversationScheduleManagement) this.scheduleManagementBinding.manage = config.conversationScheduleManagement
@@ -164,7 +164,7 @@ export class SharedPiSession {
 
   private bindScheduleManagement(config: PiAgentSessionConfig): PiAgentSessionConfig {
     if (!config.conversationScheduleManagement) return config
-    const binding = { manage: config.conversationScheduleManagement }
+    const binding = { manage: config.conversationScheduleManagement, rerun: config.scheduledRerunEnabled }
     this.scheduleManagementBinding = binding
     return { ...config, conversationScheduleManagement: async (request, signal) => {
       if (this.scheduleManagementBinding !== binding) throw new Error('Scheduled task management is not available in this turn.')

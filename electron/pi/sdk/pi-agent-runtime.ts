@@ -75,6 +75,7 @@ export interface PiAgentSessionConfig {
   sendWechat?: import('../../runtime/wechat-outbound').SendWechat
   conversationSchedule?: import('./pi-conversation-schedule').ConversationScheduleTool
   conversationScheduleManagement?: import('../../../src/shared/scheduled-management').ConversationScheduleManagement
+  scheduledRerunEnabled?: boolean
   localMedia?: import('../../domain/local-media-tools').LocalMediaTool
   /** Host-only conversation ID, bound after validating the conversation result directory. */
   browserArtifactTaskId?: string

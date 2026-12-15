@@ -13,7 +13,7 @@ import { advanceModelRequestProgress, type ModelRequestProgress } from '../../do
 import { GatewayRetryWait } from './gateway-retry-wait'
 import { conversationScheduleToolInput, CREATE_SCHEDULED_TASK_TOOL } from '../../../src/shared/scheduled-creation'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
-import { DELETE_SCHEDULED_TASK_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_QUERY_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
+import { DELETE_SCHEDULED_TASK_TOOL, RERUN_SCHEDULED_RUN_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_QUERY_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
 import { conversationScheduleManagementTools } from './pi-conversation-schedule'
 
 const temporaryDirectories: string[] = []
@@ -309,7 +309,7 @@ describe('PiTaskWorker', () => {
       const advertisedTools = requests[0].tools
       assert.ok(advertisedTools)
       const schemas = new Map(advertisedTools.map(({ function: { name, parameters } }) => [name, parameters]))
-      for (const name of SCHEDULE_MANAGEMENT_TOOLS) assert.ok(schemas.has(name), name)
+      for (const name of SCHEDULE_MANAGEMENT_TOOLS) assert.equal(schemas.has(name), name !== RERUN_SCHEDULED_RUN_TOOL, name)
       for (const [name, schema] of schemas) {
         assert.ok(schema && typeof schema === 'object' && 'type' in schema, name)
         assert.equal(schema.type, 'object', name)
@@ -363,7 +363,7 @@ describe('PiTaskWorker', () => {
     assert.ok(query)
     assert.ok('properties' in query.parameters)
     for (const input of [{ view: 'run' }, { view: 'tasks', runId: 'run-id' }, { view: 'run', runId: 'run-id', target: { id: 'task-id' } }]) {
-      await assert.rejects(query.execute('query', input, undefined, undefined, undefined as never))
+      assert.equal(((await query.execute('query', input, undefined, undefined, undefined as never)).details as { status: string }).status, 'needs_input')
     }
     assert.deepEqual(calls, [])
     const creationId = '3f274621-bd4e-4c5e-a268-3cdaeae7e519'
@@ -401,7 +401,7 @@ describe('PiTaskWorker', () => {
       { target, configuration, expectedRevision: 1, title: 'Unexpected mixed field' },
       { target, title: 'Task', timezone: 'Asia/Shanghai' },
     ]) {
-      await assert.rejects(update.execute('update', input, undefined, undefined, undefined as never))
+      assert.equal(((await update.execute('update', input, undefined, undefined, undefined as never)).details as { status: string }).status, 'needs_input')
     }
     assert.deepEqual(calls, [])
     const inputs = [{ target, title: 'Updated task' }, { target, inspect: true }, { target, configuration, expectedRevision: 1 }]
