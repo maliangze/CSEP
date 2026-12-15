@@ -166,8 +166,6 @@
 .ent-arr-discussion-prompts > button:hover:not(:disabled) { border-color: var(--ent-brand-border); background: var(--ent-brand-softer); color: var(--ent-brand-ink); }
 .ent-arr-discussion-prompts > button:disabled { opacity: .65; cursor: default; }
 .ent-arr-discussion-error { min-width: 0; margin: 0; color: var(--ent-danger); font-size: 12px; overflow-wrap: anywhere; }
-.ent-arr-discussion-compose textarea { field-sizing: content; max-height: min(17dvh, 108px); }
-.ent-arr-discussion-compose .ent-chat-askbar { justify-content: flex-end; }
 .ent-arr-discussion-prompts > button:focus-visible { outline: 2px solid var(--ent-brand-ink); outline-offset: -2px; }
 .ent-transcript-toolbar { display: flex; align-items: flex-start; gap: 12px; flex-shrink: 0; padding: 12px 20px; border-bottom: 1px solid var(--ent-line); }
 .ent-transcript-running { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; color: var(--ent-ink-2); font-size: 12px; }
@@ -242,10 +240,10 @@
 .ent-work-hub .ent-execution-chat .ent-talk { padding: 16px max(16px, calc((100% - 800px) / 2)); }
 .ent-work-hub .ent-scheduled-chat .ent-sch-assessment { margin: 12px 20px 0; padding: 9px 12px; }
 .ent-work-hub .ent-execution-chat .ent-conversation-foot { padding-inline: max(16px, calc((100% - 800px) / 2)); }
-.ent-scheduled-chat .ent-arr-chat { width: 100%; padding: 0; }
+.ent-execution-chat .ent-arr-chat { width: 100%; padding: 0; }
 .ent-execution-chat .ent-chat-ask { width: 100%; padding: 8px 12px; border: 1px solid var(--ent-line-strong); border-radius: 10px; box-shadow: none; }
 .ent-execution-chat .ent-chat-ask:focus-within { border-color: var(--ent-brand-ink); }
-.ent-scheduled-chat .ent-chat-ask > .ent-composer-attachments:not(:empty) { margin: 0 0 6px; }
+.ent-execution-chat .ent-chat-ask > .ent-composer-attachments:not(:empty) { margin: 0 0 6px; }
 .ent-execution-chat .ent-chat-input { min-height: 42px; }
 .ent-execution-chat .ent-chat-askbar { flex-wrap: wrap; gap: 4px 8px; min-height: 32px; }
 .ent-scheduled-chat .ent-conversation-foot > .ent-flow-act { margin-bottom: 8px; }
@@ -254,6 +252,6 @@
 .ent-arrangement-transcript.embedded .ent-transcript-running { flex-basis: max-content; }
 .ent-arrangement-transcript.embedded .ent-scheduled-followup-source { width: auto; }
 @media (max-width: 540px) {
-  .ent-scheduled-chat .ent-chat-ask .ent-attachment-details > small { display: none; }
-  .ent-scheduled-chat .ent-chat-ask .ent-attachment-media-trigger.is-small { width: 24px; height: 24px; }
+  .ent-execution-chat .ent-chat-ask .ent-attachment-details > small { display: none; }
+  .ent-execution-chat .ent-chat-ask .ent-attachment-media-trigger.is-small { width: 24px; height: 24px; }
 }

@@ -8,7 +8,7 @@ import * as React from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { renderToStaticMarkup } from 'react-dom/server'
 import * as ts from 'typescript'
-import { isSubmitEnter } from '../../../shared/composer-shortcut'
+type ComposerProps = React.ComponentProps<typeof import('../scheduled/ScheduledFollowupComposer').ResultFollowupComposer>
 import type { ElectronAPI } from '../../../shared/ipc'
 
 type Component = typeof import('./ArrangementDiscussion').ArrangementDiscussion
@@ -53,8 +53,9 @@ async function mount(overrides: { work?: Partial<Parameters<Component>[0]['work'
   }
   const exports = {} as { ArrangementDiscussion: Component }
   const deps: Record<string, unknown> = { react: hooks, 'react/jsx-runtime': jsxRuntime, 'lucide-react': icons,
-    '../../../shared/composer-shortcut': { isSubmitEnter },
-    '../MessageContent': { MessageContent: ({ content }: { content: string }) => React.createElement('div', { className: 'ent-markdown' }, content) },
+    '../../../features/enterprise/scheduled-task-model': { scheduledResultFiles: () => [] },
+    '../../../features/enterprise/general-assistant': { GENERAL_ASSISTANT_ID: 'general' },
+    '../scheduled/ScheduledFollowupComposer': { ResultFollowupComposer: 'mock-composer' },
   }
   load((id: string) => deps[id], exports, { electronAPI: api })
   const render = () => {
@@ -72,49 +73,48 @@ async function mount(overrides: { work?: Partial<Parameters<Component>[0]['work'
       }
       throw new Error(`Missing element: ${type}`)
     }
-    return { html: renderToStaticMarkup(tree), textarea: find<React.ComponentProps<'textarea'>>('textarea'), form: find<React.ComponentProps<'form'>>('form'),
-      button: (label: string) => find<React.ComponentProps<'button'>>('button', label) }
+    const composer = find<ComposerProps>('mock-composer')
+    return { html: renderToStaticMarkup(tree), composer, button: (label: string) => find<React.ComponentProps<'button'>>('button', label) }
   }
   render()
   await new Promise<void>(resolve => setImmediate(resolve))
   return {
     requests, render,
-    type(value: string) { render().textarea.onChange?.({ target: { value } } as React.ChangeEvent<HTMLTextAreaElement>) },
+    send(value: string) {
+      const composer = render().composer
+      return composer.onSubmit('employee', value, { modelId: 'model', knowledge: { mode: 'none', knowledgeBaseIds: [] },
+        permissions: {} as Parameters<ComposerProps['onSubmit']>[2]['permissions'], attachmentRefs: [] })
+    },
     dispose() { effects.forEach(effect => effect.dispose?.()) },
   }
 }
 
-const submit = (form: React.ComponentProps<'form'>) => form.onSubmit?.({ preventDefault() {} } as React.FormEvent<HTMLFormElement>)
 const settle = () => new Promise<void>(resolve => setImmediate(resolve))
 
 test('shows a submitted message before the reply, then reconciles without duplicating it', async () => {
   const page = await mount()
-  page.type('Where is the cover?')
-  const ready = page.render()
-  submit(ready.form)
-  submit(ready.form)
+  const sent = page.send('Where is the cover?')
+  assert.equal(await page.send('Where is the cover?'), false)
   const pending = page.render()
   assert.equal(page.requests.length, 1)
-  assert.equal(pending.textarea.value, '')
+  assert.equal(pending.composer.disabled, true)
   assert.match(pending.html, /正在回复/)
   assert.match(pending.html, /role="log".*Where is the cover\?/)
   assert.doesNotMatch(pending.html, /编排助手/)
-  assert.equal(pending.button('总结成果').disabled, true)
   const { input, resolve } = page.requests[0]!
   resolve({ success: true, discussion: { taskId: 'task', messages: [
     { id: input.requestId, role: 'user', content: input.message, createdAt: 1 },
-    { id: 'reply', role: 'assistant', content: 'The cover is saved.', createdAt: 2 },
+    { id: 'reply', role: 'assistant', content: 'The cover is saved.\n<nodeId>', createdAt: 2 },
   ] } })
-  await settle()
+  assert.equal(await sent, true)
   const { html } = page.render()
   assert.equal((html.match(/Where is the cover\?/g) ?? []).length, 1)
   assert.match(html, /Where is the cover\?.*The cover is saved\./)
   assert.doesNotMatch(html, /正在回复/)
   const replied = page.render()
-  assert.match(replied.html, /ent-conversation-foot.*快捷问题.*ent-chat-ask/)
-  assert.equal(replied.button('查看执行过程').disabled, false)
-  replied.button('查看执行过程').onClick?.({} as React.MouseEvent<HTMLButtonElement>)
-  assert.equal(page.render().textarea.value, '梳理本次编排的执行过程。')
+  assert.match(replied.html, /The cover is saved\.\n&lt;nodeId&gt;/)
+  assert.equal(replied.composer.disabled, false)
+  assert.ok(replied.composer.followup?.prompts?.some(prompt => prompt.label === '查看执行过程'))
   assert.equal(page.requests.length, 1)
   page.dispose()
 })
@@ -122,27 +122,26 @@ test('shows a submitted message before the reply, then reconciles without duplic
 test('restores the exact draft on failure and reuses the request ID when retrying it', async () => {
   const page = await mount()
   const draft = '  Check the results\nagain.  '
-  page.type(draft)
-  submit(page.render().form)
+  const submitted = page.send(draft)
   const first = page.requests[0]!
   first.resolve({ success: false })
   await settle()
+  assert.equal(await submitted, false)
   const failed = page.render()
-  assert.equal(failed.textarea.value, draft)
+  assert.equal(failed.composer.disabled, false)
   assert.match(failed.html, /role="alert"/)
   assert.doesNotMatch(failed.html, /role="log"|正在回复/)
-  submit(failed.form)
+  const retry = page.send(draft)
   assert.deepEqual(page.requests[1]!.input, first.input)
   page.requests[1]!.reject(new Error('IPC disconnected'))
   await settle()
-  assert.equal(page.render().textarea.value, draft)
-  page.type('A different question')
-  submit(page.render().form)
+  assert.equal(await retry, false)
+  const next = page.send('A different question')
   assert.notEqual(page.requests[2]!.input.requestId, first.input.requestId)
   page.dispose()
   page.requests[2]!.reject(new Error('Late response after leaving the page'))
   await settle()
-  assert.equal(page.render().textarea.value, '')
+  assert.equal(await next, false)
 })
 
 test('scheduled rerun choices use the selected work and never trigger a node retry', async () => {
@@ -151,8 +150,7 @@ test('scheduled rerun choices use the selected work and never trigger a node ret
   const page = await mount({ work: { scheduledOrigin: { definitionId: 'definition', occurrenceId: 'occurrence' } },
     workspace: { rerunWork: async (...args) => { reruns.push(args) }, navigate: route => { routes.push(route) },
       retryWork: async () => assert.fail('scheduled work cannot retry individual nodes') } })
-  page.type('重新执行本次任务')
-  submit(page.render().form)
+  void page.send('重新执行本次任务')
   const { input, resolve } = page.requests[0]!
   resolve({ success: true, discussion: { taskId: 'task', messages: [
     { id: input.requestId, role: 'user', content: input.message, createdAt: 1 },

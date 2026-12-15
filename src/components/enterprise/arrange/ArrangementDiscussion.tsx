@@ -1,12 +1,13 @@
-import { ArrowDown, ArrowUp, FileText, ListChecks, LoaderCircle, RotateCcw } from 'lucide-react'
+import { ArrowDown, FileText, ListChecks, LoaderCircle, RotateCcw } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { ArrangementDiscussionMessage, ArrangementDiscussionView } from '../../../shared/arrangement-discussion'
-import { isSubmitEnter } from '../../../shared/composer-shortcut'
+import type { ArrangementDiscussionSend, ArrangementDiscussionMessage, ArrangementDiscussionView } from '../../../shared/arrangement-discussion'
 import type { WorkItem } from '../../../features/enterprise/types'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
-import { MessageContent } from '../MessageContent'
+import { ResultFollowupComposer } from '../scheduled/ScheduledFollowupComposer'
+import { scheduledResultFiles } from '../../../features/enterprise/scheduled-task-model'
+import { GENERAL_ASSISTANT_ID } from '../../../features/enterprise/general-assistant'
 
-interface Props { work: WorkItem; workspace: EnterpriseWorkspace; execution?: ReactNode; beforeComposer?: ReactNode }
+interface Props { work: WorkItem; workspace: EnterpriseWorkspace; execution?: ReactNode }
 
 const resultPrompt = { label: '总结成果', message: '总结本次编排的成果和交付物。', Icon: FileText }
 const executionPrompt = { label: '查看执行过程', message: '梳理本次编排的执行过程。', Icon: ListChecks }
@@ -14,9 +15,8 @@ const failurePrompt = { label: '分析失败原因', message: '本次编排有�
 const rerunPrompt = { label: '重新执行', message: '沿用原输入重新执行本次编排。', Icon: RotateCcw }
 const scheduledRerunPrompt = { ...rerunPrompt, message: '重新执行本次定时工作。' }
 
-export function ArrangementDiscussion({ work, workspace, execution, beforeComposer }: Props) {
+export function ArrangementDiscussion({ work, workspace, execution }: Props) {
   const [view, setView] = useState<ArrangementDiscussionView | null>(null)
-  const [text, setText] = useState('')
   const [loading, setLoading] = useState(true)
   const [pendingMessage, setPendingMessage] = useState<ArrangementDiscussionMessage | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -24,11 +24,9 @@ export function ArrangementDiscussion({ work, workspace, execution, beforeCompos
   const [error, setError] = useState<string | null>(null)
   const [hasNewContent, setHasNewContent] = useState(false)
   const body = useRef<HTMLDivElement>(null)
-  const content = useRef<HTMLDivElement>(null)
   const followsLatest = useRef(true)
-  const input = useRef<HTMLTextAreaElement>(null)
   const activeRequest = useRef<ArrangementDiscussionMessage | null>(null)
-  const failedRequest = useRef<ArrangementDiscussionMessage | null>(null)
+  const failedRequest = useRef<{ fingerprint: string; message: ArrangementDiscussionMessage } | null>(null)
   useEffect(() => {
     let alive = true
     void window.electronAPI.getArrangementDiscussion(work.id).then(result => {
@@ -45,25 +43,13 @@ export function ArrangementDiscussion({ work, workspace, execution, beforeCompos
   const hasMessages = displayedMessages.length > 0
   const hasFailure = work.status === 'failed' || work.steps.some(step => step.state === 'failed')
   const prompts = [resultPrompt, hasFailure ? failurePrompt : executionPrompt, work.scheduledOrigin ? scheduledRerunPrompt : rerunPrompt]
-  const hasCustomDraft = text.trim() !== '' && !prompts.some(prompt => prompt.message === text)
-  const followContent = work.isActive || hasMessages
+  const latestMessage = displayedMessages.at(-1)?.id
   useLayoutEffect(() => {
     const scroll = body.current
-    if (followContent && scroll && followsLatest.current) scroll.scrollTop = scroll.scrollHeight
-  }, [followContent, view, pendingMessage])
-
-  useEffect(() => {
-    const scroll = body.current
-    const stack = content.current
-    if (!followContent || !scroll || !stack) return
-    const observer = new ResizeObserver(() => {
-      if (followsLatest.current) scroll.scrollTop = scroll.scrollHeight
-      else setHasNewContent(true)
-    })
-    observer.observe(stack)
-    observer.observe(scroll)
-    return () => observer.disconnect()
-  }, [followContent])
+    if (!scroll || !latestMessage) return
+    if (followsLatest.current) scroll.scrollTop = scroll.scrollHeight
+    else setHasNewContent(true)
+  }, [latestMessage])
 
   const scrollToLatest = () => {
     followsLatest.current = true
@@ -71,31 +57,30 @@ export function ArrangementDiscussion({ work, workspace, execution, beforeCompos
     if (body.current) body.current.scrollTop = body.current.scrollHeight
   }
 
-  const send = async () => {
-    const message = text.trim()
-    if (!message || !canCompose || activeRequest.current) return
-    const draft = text
-    const pending: ArrangementDiscussionMessage = failedRequest.current?.content === message ? failedRequest.current
+  const send = async (message: string, options: Omit<ArrangementDiscussionSend, 'message' | 'taskId' | 'requestId'>): Promise<boolean> => {
+    if (!message || !canCompose || activeRequest.current) return false
+    const fingerprint = JSON.stringify([message, options])
+    const pending: ArrangementDiscussionMessage = failedRequest.current?.fingerprint === fingerprint ? failedRequest.current.message
       : { id: crypto.randomUUID(), role: 'user', content: message, createdAt: Date.now() }
     followsLatest.current = true
     setHasNewContent(false)
     activeRequest.current = pending
     setPendingMessage(pending)
-    setText('')
     setError(null)
     const restoreDraft = (detail: string) => {
-      failedRequest.current = pending
-      setText(draft)
+      failedRequest.current = { fingerprint, message: pending }
       setError(detail)
+      return false
     }
     try {
-      const result = await window.electronAPI.sendArrangementDiscussion({ taskId: work.id, message, requestId: pending.id })
-      if (activeRequest.current !== pending) return
-      if (!result.success || !result.discussion) { restoreDraft(result.error?.message ?? '发送失败，请重试。'); return }
+      const result = await window.electronAPI.sendArrangementDiscussion({ taskId: work.id, message, requestId: pending.id, ...options })
+      if (activeRequest.current !== pending) return false
+      if (!result.success || !result.discussion) return restoreDraft(result.error?.message ?? '发送失败，请重试。')
       failedRequest.current = null
       setView(result.discussion)
+      return true
     } catch {
-      if (activeRequest.current === pending) restoreDraft('发送失败，请重试。')
+      return activeRequest.current === pending ? restoreDraft('发送失败，请重试。') : false
     } finally {
       if (activeRequest.current === pending) {
         activeRequest.current = null
@@ -138,21 +123,20 @@ export function ArrangementDiscussion({ work, workspace, execution, beforeCompos
       followsLatest.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48
       if (followsLatest.current) setHasNewContent(false)
     }}>
-      <div ref={content}>
+      <div>
         {execution}
         {hasMessages && <div className="ent-talk" role="log" aria-label="会话记录" tabIndex={0}>
           {displayedMessages.map(message => message.role === 'user'
             ? <div className="ent-say user" key={message.id}><p>{message.content}</p></div>
             : <div className="ent-say ent-conversation-reply" key={message.id}>
               <span className="ent-say-who">编排助手</span>
-              <MessageContent content={message.content} hideCadViewerLinks />
+              <p style={{ whiteSpace: 'pre-wrap' }}>{message.content}</p>
               {renderAction(message)}
             </div>)}
         </div>}
       </div>
     </div>
     <div className="ent-conversation-foot ent-arr-discussion-foot">
-      {beforeComposer}
       {hasNewContent && <button type="button" className="ent-btn sm ent-new-content" onClick={scrollToLatest}>
         <ArrowDown size={14} aria-hidden />有新内容，回到最新
       </button>}
@@ -160,12 +144,6 @@ export function ArrangementDiscussion({ work, workspace, execution, beforeCompos
         {loading || sending ? <LoaderCircle className="ent-spin" size={13} aria-hidden /> : null}
         {loading ? '正在读取会话…' : sending ? '正在回复…' : '编排执行中'}
       </p>}
-      {!loading && !loadError && !work.isActive && <div className="ent-arr-discussion-prompts" aria-label="快捷问题" role="group">
-        {prompts.map(({ label, message, Icon }) => <button key={label} type="button" disabled={!canCompose || sending || hasCustomDraft} title={`填入：${message}`} onClick={() => {
-          setText(message)
-          input.current?.focus()
-        }}><Icon size={14} aria-hidden />{label}</button>)}
-      </div>}
       {loadError && <div className="ent-arr-discussion-notice">
         <p className="ent-arr-discussion-error" role="alert">{loadError}</p>
         <button type="button" className="ent-btn sm" onClick={() => {
@@ -175,21 +153,12 @@ export function ArrangementDiscussion({ work, workspace, execution, beforeCompos
         }}>重新读取</button>
       </div>}
       {error && <p className="ent-arr-discussion-error" role="alert">{error}</p>}
-      <form className="ent-chat-ask ent-arr-discussion-compose" onSubmit={event => { event.preventDefault(); void send() }}>
-        <textarea ref={input} className="ent-chat-input" aria-label="编排会话消息" value={text} onChange={event => setText(event.target.value)}
-          placeholder={work.isActive ? '执行结束后可继续交流' : '输入问题或后续需求…'}
-          maxLength={4000} rows={1} disabled={!canCompose} readOnly={sending} onKeyDown={event => {
-            if (isSubmitEnter(event)) {
-              event.preventDefault()
-              event.currentTarget.form?.requestSubmit()
-            }
-          }} />
-        <div className="ent-chat-askbar">
-          <button type="submit" className="ent-chat-send" aria-label="发送消息" title="发送消息" disabled={!text.trim() || !canCompose || sending}>
-            <ArrowUp size={17} aria-hidden />
-          </button>
-        </div>
-      </form>
+      <ResultFollowupComposer work={work} workspace={workspace} resultFiles={work.isActive ? [] : scheduledResultFiles(work)}
+        disabled={!canCompose || sending} followup={{ label: '编排会话消息', maxLength: 4000, prompts,
+          placeholder: work.isActive ? '执行结束后可继续交流' : undefined }}
+        onSubmit={(subscriptionId, message, { modelId, knowledge, attachmentSessionId, attachmentRefs }) =>
+          send(message, { subscriptionId: subscriptionId === GENERAL_ASSISTANT_ID ? null : subscriptionId, modelId, knowledge,
+            ...(attachmentSessionId ? { attachmentSessionId, attachmentRefs } : {}) })} />
     </div>
   </section>)
 }

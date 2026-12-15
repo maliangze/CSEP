@@ -664,7 +664,7 @@ describe('WorkDetailPage media entry', () => {
     assert.match(renderDetail(completed), /20261120-1659\.txt/);
   });
 
-  it('shows an inline composer only for the matching completed occurrence with registered deliverables', () => {
+  it('shows an inline composer only for the matching completed occurrence with or without registered deliverables', () => {
     const source: WorkItem = {
       ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' },
       scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' },
@@ -683,7 +683,7 @@ describe('WorkDetailPage media entry', () => {
       assert.doesNotMatch(completed, /继续对话|aria-label="编排会话"/);
 
       const unregistered = { ...source, deliverables: [{ id: 'loose-file', name: '草稿.md', path: 'reports/草稿.md', note: '', category: 'unverified' as const }] };
-      assert.doesNotMatch(renderDetail(unregistered), /本次定时执行的对话/);
+      assert.match(renderDetail(unregistered), /本次定时执行的对话/);
 
       scheduledRecord = { ...occurrence, status: 'running', finishedAt: null };
       assert.doesNotMatch(renderDetail(source), /本次定时执行的对话/);
