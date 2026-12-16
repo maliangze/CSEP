@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { scheduledNodeWorkContractSchema, isSafeDeliveryPath, scheduledFilenamePattern, validateArrangementNodes, type ArrangementNode } from './arrangement-plan'
 import { deliveryPathKey, usesActualDeliveryFilename } from './arrangement-delivery'
-import type { EmployeeWorkPlan, RecurrenceRule, ScheduleInput, ScheduledClientImages, ScheduledIssue, ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
+import type { EmployeeWorkPlan, RecurrenceRule, ScheduleInput, ScheduledClientImages, ScheduledIssue, ScheduledNativeScriptPolicy, ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
 import { cronPreview, latestCronTime } from '../../src/shared/cron-schedule'
 import { hasScheduledFullFileAccess, scheduledAssessmentItemsSchema, scheduledGeneralUnavailable, scheduledWorkSourceSchema } from '../../src/shared/scheduled-tasks'
 import { scheduledAssessmentPlanningRule } from './scheduled-assessment'
@@ -488,4 +488,8 @@ ${input.clientImages ? scheduledClientImagePlanningRule(input.clientImages) : ''
 ${general ? '不得依赖员工技能、扩大权限或绕过审批。' : 'instruction 必须要求读取员工当前装配的相关 SKILL.md 并按其执行；不得绑定技能版本、扩大职责或绕过审批。'}不明确的非必要信息可以说明合理假设；运行时缺少必要输入则如实记录，不继续依赖该输入的操作。
 ${general ? '' : `员工资料：${JSON.stringify(employee)}`}
 任务需求：${JSON.stringify({ goal: input.goal, timezone: input.timezone })}`
+}
+export function allowsScheduledNativeScriptPolicy(policy: ScheduledNativeScriptPolicy, input: Pick<ScheduleInput, 'permissions' | 'localWorkspaceIdentity'>): boolean {
+  return !input.localWorkspaceIdentity && (input.permissions.preset === 'workspace-edit' ||
+    policy === 'windows-v1' && hasScheduledFullFileAccess(input.permissions))
 }

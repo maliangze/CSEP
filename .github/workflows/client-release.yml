@@ -42,6 +42,11 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
+      - name: Require the Windows installation gate for publication
+        if: (github.event_name == 'push' || inputs.publish == true) && vars.SEP_WINDOWS_NATIVE_DESKTOP != 'enabled'
+        run: |
+          echo '::error::Configure the disposable Windows validation desktop before publishing. Packaging-only runs remain available.'
+          exit 1
       - name: Validate same-version rebuild options
         if: inputs.rebuild && (inputs.publish != true || inputs.transfer != 'server-pull')
         run: exit 1
@@ -189,7 +194,7 @@ jobs:
           export SEP_PYTHON_DEV_RESOURCES="$PWD/${paths[0]}"
           node scripts/python-runtime-packaging.mjs --smoke "$SEP_PYTHON_DEV_RESOURCES"
           npx --no-install tsx --test --test-name-pattern 'Python' electron/runtime/python-runtime.test.ts electron/pi/sdk/pi-coding-agent-adapter.test.ts
-      - name: Exercise bundled native Python sandbox (macOS)
+      - name: Exercise bundled native script sandboxes (macOS)
         shell: bash
         env:
           TARGET_ARCH: ${{ matrix.arch }}
@@ -201,7 +206,9 @@ jobs:
           test "$(node -p 'process.arch')" = "$TARGET_ARCH"
           export SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES="$PWD/${paths[0]}"
           test -f "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES/mac-native-python.tar.gz"
-          npx --no-install tsx --test electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts
+          test -f "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES/mac-native-powershell.tar.gz"
+          node --import tsx --test --test-reporter=tap electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts | tee "$RUNNER_TEMP/mac-native.tap"
+          node scripts/check-mac-native-results.mjs "$RUNNER_TEMP/mac-native.tap"
       - name: Exercise the signed FFmpeg binaries from the macOS app
         shell: bash
         env:
@@ -243,6 +250,8 @@ jobs:
 
   build-win:
     needs: [validate, preflight]
+    outputs:
+      installer-sha256: ${{ steps.native-receipt.outputs.sha256 }}
     if: always() && needs.validate.result == 'success' && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
     runs-on: windows-2022
     steps:
@@ -308,6 +317,15 @@ jobs:
       - name: Check bundled Bash corresponding sources
         run: node scripts/bash-runtime-packaging.mjs --check-sources
       - run: npm run package:ci:stable:win
+        env:
+          SEP_WINDOWS_BUILD_RECEIPT: ${{ runner.temp }}/native-windows.json
+      - name: Bind the installer to the standard application and native images
+        id: native-receipt
+        shell: pwsh
+        run: |
+          $receipt = Get-Content -LiteralPath "$env:RUNNER_TEMP/native-windows.json" -Raw | ConvertFrom-Json
+          if ($receipt.installer -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing installer digest' }
+          "sha256=$($receipt.installer)" >> $env:GITHUB_OUTPUT
       - name: Verify bundled Windows WeChat share target
         run: node scripts/windows-share-assets.mjs --verify "${{ github.workspace }}/dist/local/stable/win-unpacked/resources"
       - name: Exercise bundled Python (Windows)
@@ -338,6 +356,65 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sep-native-windows-receipt
+          path: ${{ runner.temp }}/native-windows.json
+          if-no-files-found: error
+          retention-days: 14
+
+  verify-win-native:
+    needs: build-win
+    if: always() && needs.build-win.result == 'success' && vars.SEP_WINDOWS_NATIVE_DESKTOP == 'enabled'
+    runs-on: [self-hosted, Windows, X64, sep-disposable-desktop]
+    environment: sep-native-validation
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: sep-client-win
+          path: candidate-win
+      - uses: actions/download-artifact@v4
+        with:
+          name: sep-native-windows-receipt
+          path: candidate-receipt
+      - name: Install the exact release and exercise both native engines
+        shell: pwsh
+        env:
+          EXPECTED_SHA256: ${{ needs.build-win.outputs.installer-sha256 }}
+        run: |
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or ![Environment]::UserInteractive) { throw 'Use a disposable non-elevated desktop' }
+          $pkg = Get-Content -Raw -LiteralPath package.json | ConvertFrom-Json
+          $receipt = Get-Content -Raw -LiteralPath candidate-receipt/native-windows.json | ConvertFrom-Json
+          $installer = Get-Item -LiteralPath "candidate-win/SEP-Client-$($pkg.version)-win-x64.exe"
+          if ($env:EXPECTED_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or $receipt.installer -cne $env:EXPECTED_SHA256 -or (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash -ne $env:EXPECTED_SHA256) { throw 'Installer mismatch' }
+          $app = Join-Path $env:LOCALAPPDATA 'Programs/sep-native-validation'
+          $profileDir = Join-Path $env:APPDATA $pkg.build.productName
+          $packageProfile = Join-Path $env:APPDATA $pkg.name
+          if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $profileDir) -or (Test-Path -LiteralPath $packageProfile)) { throw 'The validation machine must have a fresh profile' }
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$app" -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'Installation failed' }
+          node --import tsx scripts/verify-installed-native-scripts.mjs (Get-Item -LiteralPath $app).FullName candidate-receipt/native-windows.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Join-Path $app "$($pkg.build.productName).exe"
+          # The first-launch check needs a visible, interactive window on this disposable desktop.
+          $client = Start-Process -FilePath $exe -PassThru -WindowStyle Normal
+          $deadline = (Get-Date).AddSeconds(45)
+          do {
+            Start-Sleep -Milliseconds 500
+            $client.Refresh()
+            if ($client.HasExited) { throw 'Installed client exited during first launch' }
+          } until ($client.MainWindowHandle -ne 0 -or (Get-Date) -ge $deadline)
+          if ($client.MainWindowHandle -eq 0 -or !$client.Responding) { throw 'Installed client did not open a responsive main window' }
+
   publish:
     permissions:
       contents: read
@@ -346,11 +423,12 @@ jobs:
     env:
       SEP_RELEASE_REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
       SEP_RELEASE_TRANSFER: ${{ inputs.transfer || 'server-pull' }}
-    needs: [validate, preflight, build-mac, build-win]
+    needs: [validate, preflight, build-mac, build-win, verify-win-native]
     if: >-
       always() && needs.validate.result == 'success'
       && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
       && needs['build-mac'].result == 'success' && needs['build-win'].result == 'success'
+      && (needs['verify-win-native'].result == 'success' || (needs['verify-win-native'].result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.publish != true))
     runs-on: ubuntu-latest
     environment:
       name: ${{ (github.event_name == 'push' || inputs.publish == true) && 'sep-download-production' || 'sep-download-validation' }}
@@ -382,6 +460,12 @@ jobs:
         with:
           name: sep-client-win
           path: release-win
+      - name: Match the Windows installer against the build receipt
+        env:
+          EXPECTED_SHA256: ${{ needs.build-win.outputs.installer-sha256 }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          echo "$EXPECTED_SHA256  release-win/SEP-Client-${version}-win-x64.exe" | sha256sum --check --strict
       - name: Merge platform artifacts
         shell: bash
         run: |

@@ -1,7 +1,13 @@
 import * as assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
-import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission } from './native-script-admission'
+import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission, newScheduleScriptPolicy } from './native-script-admission'
+
+test('compatibility releases only issue policies understood by the previous schedule reader', () => {
+  assert.equal(newScheduleScriptPolicy(undefined), undefined)
+  assert.equal(newScheduleScriptPolicy('windows-v1'), 'windows-v1')
+  assert.equal(newScheduleScriptPolicy('mac-staged-v1'), undefined)
+})
 
 const pins = { version: 1, files: {} }
 const ordinary = { packaged: true, platform: 'win32', arch: 'x64', candidate: false, candidatePins: null, standardPins: null }

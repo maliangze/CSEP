@@ -1,5 +1,7 @@
 import { realpath } from 'node:fs/promises'
+import { release } from 'node:os'
 import { join } from 'node:path'
+import { logger } from '../common/logger'
 import { redactText } from '../common/redact'
 import type { TaskToolPolicy } from './run-types'
 import { PYTHON_FILE_LIMIT, pythonGuestFilename, readPythonFile, type runPython } from './python-runtime'
@@ -7,7 +9,9 @@ import { runStagedScript } from './staged-script-runtime'
 import { readDevelopmentWindowsScriptPins, windowsScriptBroker, type ScriptEngine, type ScriptFileAccess, type StagedScriptBroker } from './windows-script-broker'
 import type { TaskManager } from './task-manager'
 import { allowsScheduledNativeScripts } from './file-tool-policy'
-import { macPythonBroker, verifyDevelopmentMacPython } from './mac-python-broker'
+import { macPowerShellSupported, macScriptBroker, verifyMacScript } from './mac-script-broker'
+
+const log = logger.child('script-runtime')
 
 interface ConversationScriptTurn {
   readonly policy?: TaskToolPolicy
@@ -78,9 +82,42 @@ export function bindConversationPythonBackend(manager: Pick<TaskManager, 'alloca
   return bindConversationScriptBackend(manager, launch, 'python')
 }
 
-export function macPythonBackend(manager: Pick<TaskManager, 'allocateActiveScriptStaging'>, resourcesPath: string): ConversationPythonBackend {
-  const backend = bindConversationPythonBackend(manager, macPythonBroker(resourcesPath))
-  return turn => turn.policy?.fileAccess === 'workspace' ? backend(turn) : undefined
+export function macScriptBackends(manager: Pick<TaskManager, 'allocateActiveScriptStaging'>, resourcesPath: string,
+  powershell = macPowerShellSupported(release())) {
+  const launch = macScriptBroker(resourcesPath)
+  const staged = (backend: ConversationScriptBackend): ConversationScriptBackend => turn =>
+    turn.policy?.fileAccess === 'workspace' ? backend(turn) : undefined
+  const conversation = { python: staged(bindConversationPythonBackend(manager, launch)),
+    powershell: powershell ? staged(bindConversationScriptBackend(manager, launch, 'powershell')) : undefined }
+  const scheduled = powershell ? {
+    python: staged(bindStagedScriptBackend(manager, launch, 'python', true)),
+    powershell: staged(bindStagedScriptBackend(manager, launch, 'powershell', true)),
+  } : undefined
+  return { conversation, scheduled }
+}
+
+type AvailableScripts = Partial<Record<ScriptEngine, ConversationScriptBackend>>
+
+export async function verifiedMacScriptBackends(manager: Pick<TaskManager, 'allocateActiveScriptStaging'>, resourcesPath: string,
+  supported = macPowerShellSupported(release()), verify = verifyMacScript): Promise<{
+  conversation: AvailableScripts; scheduled?: AvailableScripts
+}> {
+  const backends = macScriptBackends(manager, resourcesPath, supported)
+  const conversation: AvailableScripts = {}
+  const scheduled: AvailableScripts = {}
+  // Verify sequentially so two large archives need not be resident together.
+  for (const engine of ['python', 'powershell'] as const) {
+    if (!backends.conversation[engine]) continue
+    try { await verify(resourcesPath, engine) }
+    catch {
+      log.warn('macOS native script resources unavailable', { engine })
+      continue
+    }
+    conversation[engine] = backends.conversation[engine]
+    if (backends.scheduled) scheduled[engine] = backends.scheduled[engine]
+  }
+  if (!conversation.python && !conversation.powershell) throw new Error('No verified macOS script runtime is available.')
+  return { conversation, scheduled: scheduled.python || scheduled.powershell ? scheduled : undefined }
 }
 
 interface InternalScriptOptions {
@@ -106,16 +143,15 @@ export function windowsScriptBackends(options: Parameters<typeof windowsScriptBr
 
 export async function developmentScriptBackends(target: 'windows' | 'mac', options: Omit<Parameters<typeof windowsScriptBroker>[0], 'imagePins'>,
   manager: Pick<TaskManager, 'allocateActiveScriptStaging'>): Promise<{
-  conversation: { python: ConversationScriptBackend; powershell?: ConversationScriptBackend }
-  scheduled?: Record<ScriptEngine, ConversationScriptBackend>
+  conversation: AvailableScripts
+  scheduled?: AvailableScripts
 }> {
   const resourcesPath = await realpath(options.resourcesPath)
   if (target === 'windows') {
     const imagePins = await readDevelopmentWindowsScriptPins(resourcesPath)
     return windowsScriptBackends({ ...options, resourcesPath, imagePins }, manager, true)
   }
-  await verifyDevelopmentMacPython(resourcesPath)
-  return { conversation: { python: macPythonBackend(manager, resourcesPath) } }
+  return verifiedMacScriptBackends(manager, resourcesPath)
 }
 
 export function internalConversationScriptBackends(options: InternalScriptOptions,

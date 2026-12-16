@@ -11,28 +11,51 @@ using Microsoft.Win32.SafeHandles;
 
 internal static partial class ScriptBroker {
     private const uint Cancelled = 122, TimedOut = 124;
-    private const int InterpreterTimeoutMilliseconds = 60000;
-    private const int BrokerTimeoutMilliseconds = 80000;
+    private const int DefaultTimeoutMilliseconds = 60000;
+    private const int MaxTimeoutMilliseconds = 7200000;
+    private const int WorkerShutdownMilliseconds = 20000;
     private static readonly string Executable = Assembly.GetExecutingAssembly().Location;
 
     public static int Main(string[] args) {
-        if ((args.Length != 2 && (args.Length != 3 || args[2] != "full-local")) || (args[0] != "launch" && args[0] != "worker") ||
+        if (args.Length < 2 || (args[0] != "launch" && args[0] != "worker") ||
             (args[1] != "python" && args[1] != "powershell")) return 64;
+        int next = 2;
+        bool fullLocal = args.Length > next && args[next] == "full-local";
+        if (fullLocal) next++;
+        bool lifecycle = args.Length > next && args[next] == "--lifecycle";
+        if (lifecycle) next++;
+        int timeout = DefaultTimeoutMilliseconds;
+        if (args.Length != next && (args.Length != next + 2 || args[next] != "--timeout-ms" ||
+            !Int32.TryParse(args[next + 1], NumberStyles.None, CultureInfo.InvariantCulture, out timeout) ||
+            timeout < 1 || timeout > MaxTimeoutMilliseconds)) return 64;
+        bool launch = args[0] == "launch";
         try {
             using (var identity = WindowsIdentity.GetCurrent()) {
                 if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
-                    throw new InvalidOperationException("An elevated process cannot run the script broker.");
-                string integrity = Integrity(identity.Token);
-                if (integrity != "S-1-16-8192")
-                    throw new InvalidOperationException("The script broker requires medium integrity; token label was " + integrity + ".");
+                    return RejectBeforeLaunch(launch, args[1], fullLocal, "elevated-host");
+                if (Integrity(identity.Token) != "S-1-16-8192")
+                    return RejectBeforeLaunch(launch, args[1], fullLocal, "host-integrity");
             }
             var layout = new Layout(args[1]);
-            bool fullLocal = args.Length == 3;
-            return args[0] == "launch" ? LaunchWorker(layout, args[1], fullLocal) : RunWorker(layout, args[1], fullLocal);
+            return launch ? LaunchWorker(layout, args[1], fullLocal, lifecycle, timeout) : RunWorker(layout, args[1], fullLocal, lifecycle, timeout);
         } catch (Exception error) {
             Console.Error.WriteLine("Script broker: " + error.Message);
             return 1;
         }
+    }
+
+    // Only the outer broker can certify that no worker or interpreter was created.
+    private static int RejectBeforeLaunch(bool launch, string engine, bool fullLocal, string reason) {
+        string run = Path.GetFileName(Environment.CurrentDirectory);
+        if (!launch || !Console.IsInputRedirected || !Console.IsOutputRedirected || !Regex.IsMatch(run, @"\A[a-f0-9]{32}\z")) {
+            Console.Error.WriteLine("Script broker rejected the host: " + reason);
+            return 1;
+        }
+        Console.WriteLine(String.Format(CultureInfo.InvariantCulture,
+            "{{\"version\":1,\"run\":\"{0}\",\"engine\":\"{1}\",\"status\":\"not-started\",\"reason\":\"{2}\"{3}}}",
+            run, engine, reason, fullLocal ? ",\"access\":\"full-local\"" : ""));
+        Console.Out.Flush();
+        return 0;
     }
 
     private sealed class Layout {
@@ -84,12 +107,14 @@ internal static partial class ScriptBroker {
         }
     }
 
-    private static int LaunchWorker(Layout layout, string engine, bool fullLocal) {
+    private static int LaunchWorker(Layout layout, string engine, bool fullLocal, bool lifecycle, int timeout) {
         if (!Console.IsInputRedirected || !Console.IsOutputRedirected) throw new IOException("The script broker requires redirected host streams.");
         // EOF or unexpected control input closes the entire worker job. The interpreter gets NUL instead.
         var disconnected = Task.Factory.StartNew(() => Console.OpenStandardInput().ReadByte(), TaskCreationOptions.LongRunning);
         using (var job = NewJob(false)) {
-            var created = CreateSuspended(Executable, "worker " + engine + (fullLocal ? " full-local" : ""), layout.Root, job, null, null, true, GetStdHandle(-11), GetStdHandle(-12));
+            var created = CreateSuspended(Executable, "worker " + engine + (fullLocal ? " full-local" : "") +
+                (lifecycle ? " --lifecycle" : "") + " --timeout-ms " + timeout.ToString(CultureInfo.InvariantCulture),
+                layout.Root, job, null, null, true, GetStdHandle(-11), GetStdHandle(-12));
             using (var process = new SafeFileHandle(created.Process, true))
             using (var thread = new SafeFileHandle(created.Thread, true)) {
                 if (disconnected.IsCompleted) { Reap(job, Cancelled); return 123; }
@@ -106,13 +131,13 @@ internal static partial class ScriptBroker {
                         return disconnected.IsCompleted ? 123 : unchecked((int)code);
                     }
                     Check(wait == WaitTimeout, "wait for desktop worker");
-                    if (clock.ElapsedMilliseconds >= BrokerTimeoutMilliseconds) { Reap(job, TimedOut); return 125; }
+                    if (clock.ElapsedMilliseconds >= timeout + WorkerShutdownMilliseconds) { Reap(job, TimedOut); return 125; }
                 }
             }
         }
     }
 
-    private static int RunWorker(Layout layout, string engine, bool fullLocal) {
+    private static int RunWorker(Layout layout, string engine, bool fullLocal, bool lifecycle, int timeout) {
         // Runtime configuration and host policy are not interpreter environment variables.
         Environment.SetEnvironmentVariable("CSEP_SCRIPT_USER_DATA", null);
         SafeFileHandle restrictedToken = null;
@@ -142,16 +167,18 @@ internal static partial class ScriptBroker {
                         } else {
                             Check(ResumeThread(thread) != UInt32.MaxValue, "resume script interpreter");
                             var clock = Stopwatch.StartNew();
+                            if (lifecycle) ReportPhase(layout.Run, engine, "started", fullLocal);
                             while (true) {
                                 uint wait = WaitForSingleObject(process, 30);
                                 if (wait == 0) break;
                                 Check(wait == WaitTimeout, "wait for script interpreter");
                                 bool cancelled = File.Exists(layout.Cancel);
-                                if (!cancelled && clock.ElapsedMilliseconds < InterpreterTimeoutMilliseconds) continue;
+                                if (!cancelled && clock.ElapsedMilliseconds < timeout) continue;
                                 status = cancelled ? "cancelled" : "timed-out";
                                 Reap(job, cancelled ? Cancelled : TimedOut);
                                 break;
                             }
+                            if (lifecycle) ReportPhase(layout.Run, engine, "exited", fullLocal);
                         }
                         if (!WaitEmpty(job, 3000)) throw new InvalidOperationException("Interpreter job did not empty.");
                         // Job accounting can reach zero before the process handle becomes signalled.
@@ -166,6 +193,13 @@ internal static partial class ScriptBroker {
     }
 
     // Only the trusted worker can write the host protocol stream.
+    private static void ReportPhase(string run, string engine, string phase, bool fullLocal) {
+        Console.WriteLine(String.Format(CultureInfo.InvariantCulture,
+            "{{\"version\":1,\"run\":\"{0}\",\"engine\":\"{1}\",\"phase\":\"{2}\"{3}}}",
+            run, engine, phase, fullLocal ? ",\"access\":\"full-local\"" : ""));
+        Console.Out.Flush();
+    }
+
     private sealed class Capture : IDisposable {
         private const int Limit = 16 * 1024;
         private readonly AnonymousPipeServerStream output = new AnonymousPipeServerStream(PipeDirection.In);

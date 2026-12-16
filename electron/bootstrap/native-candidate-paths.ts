@@ -14,9 +14,18 @@ function ensureDirectory(path: string): void {
 
 export function configureNativeCandidatePaths(application: Pick<App, 'isPackaged' | 'getPath' | 'setPath'>, platform: NodeJS.Platform): void {
   if (platform !== 'win32' || !application.isPackaged) throw new Error('Candidate profile requires a packaged Windows app.')
+  configureProfile(application, identity.profileDirectory)
+}
+
+export function configureNativeDevelopmentPaths(application: Pick<App, 'isPackaged' | 'getPath' | 'setPath'>, resources: string | undefined): void {
+  if (application.isPackaged || resources === undefined) return
+  configureProfile(application, 'CSEP-Native-Development')
+}
+
+function configureProfile(application: Pick<App, 'getPath' | 'setPath'>, directory: string): void {
   const appData = application.getPath('appData')
   if (!isAbsolute(appData)) throw new Error('Candidate profile requires an absolute app data path.')
-  const profile = join(resolve(realpathSync(appData)), identity.profileDirectory)
+  const profile = join(resolve(realpathSync(appData)), directory)
   const session = join(profile, 'chromium')
   ensureDirectory(profile)
   ensureDirectory(session)

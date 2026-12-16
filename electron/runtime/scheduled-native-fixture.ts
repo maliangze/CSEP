@@ -8,12 +8,14 @@ import { ArrangementCheckpointStore } from '../data/arrangement-checkpoint-store
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { ScheduledTaskRunner } from '../service/scheduled-task-runner'
 import { ScheduledTaskService } from '../service/scheduled-task-service'
-import { bindScheduledScriptBackends, internalScheduledScriptBackends } from './conversation-script-runtime'
+import { bindScheduledScriptBackends, internalScheduledScriptBackends, macScriptBackends, windowsScriptBackends } from './conversation-script-runtime'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { scheduledFilePublicationTool } from '../service/scheduled-operations'
+import type { ScheduledNativeScriptPolicy } from '../../src/shared/scheduled-tasks'
 
 type NativeImages = Pick<Parameters<typeof internalScheduledScriptBackends>[0], 'packaged' | 'resourcesPath' | 'imagePins'>
+type NativeFixture = NativeImages | { macResourcesPath: string } | { standardWindows: { resourcesPath: string; imagePins: unknown } }
 
 export interface ScheduledNativeFixtureReceipt {
   occurrenceId: string
@@ -27,7 +29,8 @@ export interface ScheduledNativeFixtureReceipt {
 }
 
 /** The caller owns a new isolated root; no platform auth or connector port is used. */
-export async function runScheduledNativeFixture(root: string, realFixture?: NativeImages): Promise<ScheduledNativeFixtureReceipt> {
+export async function runScheduledNativeFixture(root: string, realFixture?: NativeFixture,
+  policy: ScheduledNativeScriptPolicy = realFixture && 'macResourcesPath' in realFixture ? 'mac-staged-v1' : 'windows-v1'): Promise<ScheduledNativeFixtureReceipt> {
   const data = join(root, 'app-data'), workspace = join(root, 'workspace'), destination = join(root, 'published')
   const runs = new TaskRunStore(data), tasks = new TaskManager(data, null, undefined, runs)
   const workPlans = new WorkPlanStore(data), metadata = new TaskMetadataStore(data), checkpoints = new ArrangementCheckpointStore(data)
@@ -41,7 +44,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
   const python = [
     'from pathlib import Path',
     `outside = Path(${JSON.stringify(olderReport)})`,
-    'assert outside.read_bytes() == b"Previous report"',
+    ...(policy === 'windows-v1' ? ['assert outside.read_bytes() == b"Previous report"'] : []),
     'try:',
     '    outside.write_bytes(b"unexpected change")',
     'except PermissionError:',
@@ -51,7 +54,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
   ].join('\n')
   const powershell = [
     `$outside = '${olderReport.replaceAll("'", "''")}'`,
-    `if ([IO.File]::ReadAllText($outside) -cne 'Previous report') { throw 'Unexpected old report' }`,
+    ...(policy === 'windows-v1' ? [`if ([IO.File]::ReadAllText($outside) -cne 'Previous report') { throw 'Unexpected old report' }`] : []),
     `$denied = $false`,
     `try { [IO.File]::WriteAllText($outside, 'unexpected change') } catch [UnauthorizedAccessException] { $denied = $true }`,
     `if (!$denied) { throw 'Outside write was not denied' }`,
@@ -60,9 +63,10 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
   let now = 1000
   let runtime: TaskRuntime | undefined
   const taskRunner = new ScheduledTaskRunner({ scope, tasks, workPlans, metadata, checkpoints, runs, storage, authorize,
+    nativeScriptPolicy: async () => policy,
     authorizeModel: authorize, execution: async () => { assert.ok(runtime); return runtime } })
   const service = new ScheduledTaskService({ scope, repository: storage, employee: authorize, authorizeModel: authorize, now: () => now,
-    nativeScriptsForNewDefinitions: true,
+    nativeScriptsForNewDefinitions: async () => policy,
     planner: async () => ({ status: 'ready', objective: 'Produce a synthetic report', instruction: 'Create report.md', expectedOutput: 'Report',
       deliverables: [{ id: 'report', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Result'], acceptanceCriteria: ['Result'] }] }),
     runner: {
@@ -77,9 +81,12 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
         assert.notEqual(run.taskId, run.definitionId)
         const planHash = `${run.id}:${run.revision}`
         assert.equal((await workPlans.get(owner, run.taskId))?.planHash, planHash)
-        assert.equal(run.nativeScriptPolicy, 'windows-v1')
-        const scheduledScriptBackends = realFixture ? internalScheduledScriptBackends({ ...realFixture, optIn: '1', platform: process.platform, arch: process.arch,
-          systemRoot: process.env.SystemRoot, userDataDir: data }, true, tasks)
+        assert.equal(run.nativeScriptPolicy, policy)
+        const scheduledScriptBackends = realFixture ? 'macResourcesPath' in realFixture ? macScriptBackends(tasks, realFixture.macResourcesPath).scheduled
+          : 'standardWindows' in realFixture ? windowsScriptBackends({ ...realFixture.standardWindows,
+            systemRoot: process.env.SystemRoot, userDataDir: data }, tasks, true).scheduled
+          : internalScheduledScriptBackends({ ...realFixture, optIn: '1', platform: process.platform, arch: process.arch,
+            systemRoot: process.env.SystemRoot, userDataDir: data }, true, tasks)
           : bindScheduledScriptBackends(tasks, async (engine, _code, layout, _assert, _signal, access) => {
             assert.equal(access, 'staged')
             await writeFile(join(layout.outputs, 'result.txt'), engine)
@@ -120,7 +127,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
       outputDirectory: { path: destination }, permissions: { preset: 'workspace-edit', approvalMode: 'auto-approve' } }, undefined, async () => destination)
     const planned = await service.plan(draft.id, draft.revision)
     const definition = await service.confirm(planned.id, planned.revision)
-    assert.equal(definition.nativeScriptPolicy, 'windows-v1')
+    assert.equal(definition.nativeScriptPolicy, policy)
     now = 2000
     await service.scan()
     const [occurrence] = (await service.list()).occurrences

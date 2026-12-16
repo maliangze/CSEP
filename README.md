@@ -154,6 +154,10 @@ npm run build    # 构建生产版本
 npm run package  # stable 本地包，输出到 dist/local/stable
 ```
 
+#### 标准包原生脚本验收
+
+`npm run package` 仅构建当前宿主的平台包，Windows x64 和 macOS 分机打包。标准包使用包内资源，不读取开发目录；Windows PowerShell 来自系统。安装后验收机、同包摘要校验及发布前置条件见[客户端 CI 发布](docs/客户端CI发布.md#原生脚本沙箱与安装验收)。开发资源测试不能替代安装包验证。
+
 #### 在开发版验证原生脚本沙箱
 
 不用打包。在 `CSEP` 目录运行以下命令。首次准备的目标须是仓库外尚不存在的绝对路径，之后直接复用。Windows 请使用普通用户的 PowerShell，不要以管理员身份运行；Electron 和 broker 都需要 Windows 中完整性级别。
@@ -167,12 +171,16 @@ npm run dev
 macOS arm64/x64：
 
 ```sh
-export SEP_NATIVE_SCRIPT_DEV_RESOURCES="$HOME/Library/Caches/CSEP-dev-native"
+export SEP_NATIVE_SCRIPT_DEV_RESOURCES="$HOME/Library/Caches/CSEP-dev-native-scripts"
 npm run dev:native:prepare -- "$SEP_NATIVE_SCRIPT_DEV_RESOURCES"
 npm run dev
 ```
 
+显式设置 `SEP_NATIVE_SCRIPT_DEV_RESOURCES` 后，开发版在系统应用数据目录使用独立的 `CSEP-Native-Development` 用户资料，首次需重新登录，定时任务和会话不与正式版共用。正式包忽略该变量。Windows 开发版资源通过验证后，按正式版相同的定时权限规则运行；Mac 在回退演练通过前不为新定时任务签发原生标记。
+
 彻底退出已运行的客户端后再启动。在无显式路径规则的工作区会话中，请员工用 `run_python` 执行 `print(__import__('sys').platform)`，并在启动终端确认 `script backend selected tool=run_python backend=native`。Windows 返回 `win32`，macOS 返回 `darwin`。未配置资源、资源校验失败或任务不符合原生权限规则时，支持的 Python 请求仍使用 WASI（日志 `backend=wasi`）；原生执行开始后不会改用 WASI 重跑。
+
+同一会话中，请员工用 `run_powershell` 执行 `$PSVersionTable.PSVersion.ToString()`，并确认日志包含 `tool=run_powershell backend=native`。macOS 15 及以上使用随应用分发的 PowerShell 7，不需要系统安装 `pwsh`；只准备过原生 Python 的开发机需换一个尚不存在的绝对路径重新准备。macOS 12–14 保留原有 Python 支持，不注册 `run_powershell`。
 
 ---
 

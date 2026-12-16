@@ -119,8 +119,8 @@ import { ScheduledOperations } from '../service/scheduled-operations'
 import { runtimeFileToolPolicy } from '../runtime/file-tool-policy'
 import { ScheduledWorkSource } from '../service/scheduled-work-source'
 import { validateArrangementNodes, type ArrangementDraft, type RequestedTaskPermissionPolicy } from '../domain/arrangement-plan'
-import type { ArrangementWorkPlan } from '../../src/shared/scheduled-tasks'
-import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission } from './native-script-admission'
+import type { ArrangementWorkPlan, ScheduledNativeScriptPolicy } from '../../src/shared/scheduled-tasks'
+import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission, newScheduleScriptPolicy } from './native-script-admission'
 
 declare const __SEP_NATIVE_CHAT_SCRIPT_IMAGES__: unknown
 declare const __SEP_STANDARD_SCRIPT_IMAGES__: unknown
@@ -216,6 +216,7 @@ class BackendRuntime {
   private readonly renderer: RendererPort
   private readonly isEncryptionAvailable: () => boolean
   private readonly runtime: LazyAsync<TaskRuntime>
+  private readonly scriptBackends = loadOnce(() => this.loadScriptBackends())
   private readonly arrangementPlanner: LazyAsync<ArrangementPlannerPort>
   private readonly employmentTokens = new Map<string, { manager: EmploymentTokenManager; initialized: Promise<void> }>()
   private authenticationCleanup: Promise<void> | null = null
@@ -816,9 +817,10 @@ class BackendRuntime {
         intentAnalysis: generated.intentAnalysis ?? null }
     }
     this.scheduledOperations = new ScheduledOperations(scheduledStorage, () => this.currentScope())
+    const nativeScriptPolicy = async (): Promise<ScheduledNativeScriptPolicy | undefined> => (await this.scriptBackends.get()).scheduledPolicy
     this.scheduledTasks = new ScheduledTaskService({
       conversationFollowup: async taskId => (await this.taskManager.getTask(taskId))?.scheduledFollowup,
-      nativeScriptsForNewDefinitions: packagedNativeScripts()?.scheduled === true,
+      nativeScriptsForNewDefinitions: async () => newScheduleScriptPolicy(await nativeScriptPolicy()),
       connectorSnapshot: (scope, workspaceDir) => this.connectors.scheduledCatalog(scope, workspaceDir),
       repository: scheduledStorage, scope: this, employee: validateScheduledEmployee, planner: employeePlanner, source: scheduledWorkSource,
       arrangementPlanner: arrangeScheduledWork, authorizeModel: authorizeScheduledModel,
@@ -828,6 +830,7 @@ class BackendRuntime {
           getRefreshToken: () => this.authSession.getRefreshToken(), onAuthenticationRequired: () => this.invalidateAuthentication() }).interpretTime(input, signal)
       },
       runner: new ScheduledTaskRunner({ scope: this, tasks: this.taskManager, workPlans: this.workPlans, metadata: this.taskMetadataStore, source: scheduledWorkSource,
+        nativeScriptPolicy,
         checkpoints: this.arrangementCheckpoints, runs: this.taskRunStore, storage: scheduledStorage, authorize: validateScheduledEmployee, authorizeModel: authorizeScheduledModel,
         execution: () => this.getTaskRuntime(),
         resourcesConflict: async (left, right) => left.toLowerCase() === right.toLowerCase() }),
@@ -1009,18 +1012,17 @@ class BackendRuntime {
     return entry.manager.getValidToken()
   }
 
-  private async loadTaskRuntime(): Promise<TaskRuntime> {
-    if (!this.isEncryptionAvailable()) {
-      log.warn('safeStorage encryption is not available on this platform')
-    }
-    const { TaskRuntime } = await import('../runtime/task-runtime')
+  private async loadScriptBackends() {
     const nativeScripts = packagedNativeScripts()
     const macPython = macNativePythonAdmitted({ packaged: app.isPackaged, platform: process.platform, arch: process.arch })
     const scriptRuntime = nativeScripts || macPython ? await import('../runtime/conversation-script-runtime') : undefined
     const brokerOptions = { imagePins: nativeScripts?.imagePins, systemRoot: process.env.SystemRoot,
       resourcesPath: process.resourcesPath, userDataDir: this.userDataDir }
     const scriptBackends = nativeScripts && scriptRuntime?.windowsScriptBackends(brokerOptions, this.taskManager, nativeScripts.scheduled)
-    const macPythonBackend = macPython ? scriptRuntime?.macPythonBackend(this.taskManager, process.resourcesPath) : undefined
+    const macBackends = macPython ? await scriptRuntime?.verifiedMacScriptBackends(this.taskManager, process.resourcesPath).catch(() => {
+      log.warn('no verified macOS native script resources; only eligible WASI calls remain available')
+      return undefined
+    }) : undefined
     const devBackends = await (async () => {
       const resourcesPath = process.env.SEP_NATIVE_SCRIPT_DEV_RESOURCES
       if (app.isPackaged || resourcesPath === undefined) return
@@ -1035,6 +1037,23 @@ class BackendRuntime {
         log.warn('development native script resources unavailable; using WASI for eligible Python calls', { cause: describeError(error) })
       }
     })()
+    const scheduledScriptBackends = devBackends?.scheduled ?? scriptBackends?.scheduled ?? macBackends?.scheduled
+    const scheduledPolicy: ScheduledNativeScriptPolicy | undefined = !scheduledScriptBackends ? undefined
+      : process.platform === 'darwin' ? 'mac-staged-v1' : process.platform === 'win32' ? 'windows-v1' : undefined
+    return {
+      conversationPythonBackend: devBackends?.conversation.python ?? scriptBackends?.conversation.python ?? macBackends?.conversation.python,
+      conversationPowerShellBackend: devBackends?.conversation.powershell ?? scriptBackends?.conversation.powershell ?? macBackends?.conversation.powershell,
+      scheduledScriptBackends,
+      scheduledPolicy,
+    }
+  }
+
+  private async loadTaskRuntime(): Promise<TaskRuntime> {
+    if (!this.isEncryptionAvailable()) {
+      log.warn('safeStorage encryption is not available on this platform')
+    }
+    const { TaskRuntime } = await import('../runtime/task-runtime')
+    const { conversationPythonBackend, conversationPowerShellBackend, scheduledScriptBackends } = await this.scriptBackends.get()
     const mediaTarget = localMediaTarget(process.platform, process.arch)
     const localMedia = mediaTarget ? await import('../runtime/local-media-runtime').then(({ LocalMediaRuntime }) => {
       const binDir = app.isPackaged ? join(process.resourcesPath, 'local-media') : process.env.SEP_LOCAL_MEDIA_DEV_DIR ?? join(app.getAppPath(), 'resources', 'local-media', mediaTarget)
@@ -1042,9 +1061,7 @@ class BackendRuntime {
         async () => (await import('./create-speech-runtime')).createSpeechRuntime())
     }) : undefined
     const runtime = new TaskRuntime({
-      conversationPythonBackend: devBackends?.conversation.python ?? scriptBackends?.conversation.python ?? macPythonBackend,
-      conversationPowerShellBackend: devBackends?.conversation.powershell ?? scriptBackends?.conversation.powershell,
-      scheduledScriptBackends: devBackends?.scheduled ?? scriptBackends?.scheduled,
+      conversationPythonBackend, conversationPowerShellBackend, scheduledScriptBackends,
       wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),
       wechatOutbound: (scope, signal) => this.wechat.outbound(scope, signal),
       wechatScheduledResults: this.previewFiles,

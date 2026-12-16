@@ -1,4 +1,4 @@
-import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduledOccurrence, ScheduledIssue } from '../../src/shared/scheduled-tasks'
+import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduledOccurrence, ScheduledIssue, ScheduledNativeScriptPolicy } from '../../src/shared/scheduled-tasks'
 import { hasScheduledFullFileAccess, retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
 import { scheduledCompletionIssue, scheduledOutcomeHasBlocker, scheduledOutcomesVerified, scheduledVerifiedWithWarnings } from '../../src/shared/scheduled-assessment'
 import { missingScheduledConnectors } from '../domain/scheduled-connector-intent'
@@ -15,7 +15,7 @@ import type { TaskRunStore } from '../data/task-run-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { arrangementNodeWorkContractSchema, effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
 import { isTaskExecutionStatus } from '../domain/task-state-machine'
-import { classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
+import { allowsScheduledNativeScriptPolicy, classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
 import { BeforeScheduledAdmissionError, type ScheduledRunnerPort } from './scheduled-dispatcher'
 import { logger } from '../common/logger'
@@ -34,6 +34,7 @@ const runLogFields = (run: ScheduledOccurrence) => ({
 })
 
 export interface ScheduledRunnerOptions {
+  nativeScriptPolicy?(): Promise<ScheduledNativeScriptPolicy | undefined>
   source?: ScheduledWorkSource
   scope: { currentScope(): TaskOwnerScope | null }
   tasks: TaskManager; workPlans: WorkPlanStore; metadata: TaskMetadataStore
@@ -183,12 +184,12 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     }
     try {
       const runtime = await this.options.execution()
+      const policy = run.nativeScriptPolicy && await this.options.nativeScriptPolicy?.()
       guard()
       log.info('========== [SCHEDULED TASK] EXISTING RUNTIME START ==========', {
         ...runLogFields(run),
       })
-      const nativePermissionEligible = run.input.permissions.preset === 'workspace-edit' || hasScheduledFullFileAccess(run.input.permissions)
-      const scheduledNativeAdmission = run.nativeScriptPolicy === 'windows-v1' && nativePermissionEligible && !run.input.localWorkspaceIdentity
+      const scheduledNativeAdmission = policy && run.nativeScriptPolicy === policy && allowsScheduledNativeScriptPolicy(policy, run.input)
         ? { owner: scope, taskId: run.taskId, planHash: `${run.id}:${run.revision}` } : undefined
       await runtime.executeTask(run.taskId, { beforeAdmission: guard, scheduledNativeAdmission })
       log.info('========== [SCHEDULED TASK] EXISTING RUNTIME ACCEPTED ==========', {

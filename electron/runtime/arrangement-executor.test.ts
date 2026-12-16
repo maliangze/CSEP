@@ -22,7 +22,7 @@ import type { EmployeeRuntimeSnapshot } from '../common/platform/employee-runtim
 import { AppError } from '../errors/app-error'
 import { ArrangementMediaService, type ArrangementMediaServiceOptions } from '../service/arrangement-media-service'
 import type { ArrangementMediaLink } from '../domain/arrangement-media'
-import { bindConversationPythonBackend } from './conversation-script-runtime'
+import { bindConversationScriptBackend } from './conversation-script-runtime'
 import type { PiTaskWorkerContext } from '../pi/sdk/pi-task-worker'
 
 const scope: TaskOwnerScope = { memberId: 'member-arrangement', enterpriseId: 'enterprise-arrangement' }
@@ -72,8 +72,8 @@ describe('TaskRuntime arrangement integration', () => {
   const directories: string[] = []
   after(async () => { await Promise.all(directories.map(directory => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))) })
 
-  for (const mode of ['workspace', 'no-backend', 'allowed-paths', 'denied-paths', 'read-only', 'full-local', 'reap-unknown'] as const) {
-    it(`selects staged Python for an ordinary arrangement only within its existing workspace scope: ${mode}`, async () => {
+  for (const mode of ['workspace', 'python-only', 'powershell-only', 'no-backend', 'no-write', 'allowed-paths', 'denied-paths', 'read-only', 'full-local', 'reap-unknown'] as const) {
+    it(`selects staged scripts for an ordinary arrangement only within its existing workspace scope: ${mode}`, async () => {
       const root = await realpath(await mkdtemp(join(tmpdir(), 'sep-arrangement-script-')))
       directories.push(root)
       const manager = new TaskManager(root)
@@ -84,9 +84,21 @@ describe('TaskRuntime arrangement integration', () => {
       if (mode === 'allowed-paths') arrangement.permissions.allowedPaths = ['input']
       if (mode === 'denied-paths') arrangement.permissions.deniedPaths = ['private']
       if (mode === 'read-only' || mode === 'full-local') arrangement.permissions.preset = mode
-      const active = mode === 'workspace' || mode === 'reap-unknown'
-      let launches = 0
-      let collected = false
+      if (mode === 'no-write') arrangement.permissions.allowedTools = ['read']
+      const expected = mode === 'workspace' || mode === 'reap-unknown' ? ['python', 'powershell']
+        : mode === 'python-only' ? ['python'] : mode === 'powershell-only' ? ['powershell'] : []
+      const launches: string[] = []
+      const collected: string[] = []
+      const bind = (name: 'python' | 'powershell') => bindConversationScriptBackend(manager,
+        async (engine, _code, layout, assertActive, _signal, access) => {
+          launches.push(engine)
+          assertActive()
+          assert.equal(engine, name)
+          assert.equal(access, 'staged')
+          if (mode === 'reap-unknown') return { state: 'reap-unknown', error: new Error('Synthetic process stop failure') }
+          await writeFile(join(layout.outputs, 'result.bin'), Buffer.from([0, 255, 1]))
+          return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
+        }, name)
       let context: PiTaskWorkerContext | undefined
       const runtime = new TaskRuntime({
         taskManager: manager,
@@ -95,28 +107,21 @@ describe('TaskRuntime arrangement integration', () => {
         onApprovalRequest() { assert.fail('Unexpected script approval request') },
         resolveEmployee: () => employee,
         authorizeEmployee: async () => employee,
-        conversationPythonBackend: mode === 'no-backend' ? undefined : bindConversationPythonBackend(manager,
-          async (engine, _code, layout, assertActive, _signal, access) => {
-            launches++
-            assertActive()
-            assert.equal(engine, 'python')
-            assert.equal(access, 'staged')
-            if (mode === 'reap-unknown') return { state: 'reap-unknown', error: new Error('Synthetic process stop failure') }
-            await writeFile(join(layout.outputs, 'result.bin'), Buffer.from([0, 255, 1]))
-            return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
-          }),
+        conversationPythonBackend: mode === 'no-backend' || mode === 'powershell-only' ? undefined : bind('python'),
+        conversationPowerShellBackend: mode === 'no-backend' || mode === 'python-only' ? undefined : bind('powershell'),
         createWorker: options => ({ async run() {
           context = options.context
-          assert.equal(context.executePowerShell, undefined)
-          assert.equal(Boolean(context.executePython), active)
-          assert.equal(Boolean(context.scriptLifetime), active)
-          if (!context.executePython) return
-          const call = () => context!.executePython!('', 'fixture', undefined, { async visitOutputs(directory) {
-            assert.deepEqual(await readFile(join(directory, 'result.bin')), Buffer.from([0, 255, 1]))
-            collected = true
-          } })
-          if (mode === 'reap-unknown') await assert.rejects(call, /Synthetic process stop failure/)
-          else assert.equal((await call()).exitCode, 0)
+          assert.equal(Boolean(context.scriptLifetime), expected.length > 0)
+          for (const [engine, execute] of [['python', context.executePython], ['powershell', context.executePowerShell]] as const) {
+            assert.equal(Boolean(execute), expected.includes(engine))
+            if (!execute) continue
+            const call = () => execute('', 'fixture', undefined, { async visitOutputs(directory) {
+              assert.deepEqual(await readFile(join(directory, 'result.bin')), Buffer.from([0, 255, 1]))
+              collected.push(engine)
+            } })
+            if (mode === 'reap-unknown') await assert.rejects(call, engine === 'python' ? /Synthetic process stop failure/ : /Could not confirm/)
+            else assert.equal((await call()).exitCode, 0)
+          }
         }, async abort() {}, async dispose() {} }),
       })
       try {
@@ -125,12 +130,12 @@ describe('TaskRuntime arrangement integration', () => {
         const settled = await manager.getTask(task.id)
         assert.equal(settled?.status, mode === 'reap-unknown' ? TaskStatus.PAUSED : TaskStatus.COMPLETED, settled?.error ?? mode)
         assert.ok(context)
-        assert.equal(collected, mode === 'workspace')
-        if (active) {
+        assert.deepEqual(collected, mode === 'reap-unknown' ? [] : expected)
+        if (expected.length) {
           assert.ok(context.scriptLifetime?.signal.aborted)
-          await assert.rejects(context.executePython!('', 'fixture'))
+          for (const execute of [context.executePython, context.executePowerShell]) if (execute) await assert.rejects(execute('', 'fixture'))
         }
-        assert.equal(launches, active ? 1 : 0)
+        assert.deepEqual(launches, mode === 'reap-unknown' ? ['python'] : expected)
       } finally { await runtime.stopAll() }
     })
   }

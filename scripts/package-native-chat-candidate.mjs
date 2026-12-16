@@ -36,7 +36,7 @@ function validPart(part) {
 }
 
 export function parseCandidatePins(value) {
-  if (value?.version !== 1 || Object.keys(value).length !== 2 || !value.files || typeof value.files !== 'object' || Array.isArray(value.files)) {
+  if (![1, 2, 3].includes(value?.version) || Object.keys(value).length !== 2 || !value.files || typeof value.files !== 'object' || Array.isArray(value.files)) {
     throw new Error('Invalid native candidate pin manifest.')
   }
   const entries = Object.entries(value.files)
@@ -49,7 +49,7 @@ export function parseCandidatePins(value) {
     }
     folded.add(name.toLowerCase())
   }
-  return { version: 1, files: Object.fromEntries(entries) }
+  return { version: value.version, files: Object.fromEntries(entries) }
 }
 
 async function regularPath(path, directory) {

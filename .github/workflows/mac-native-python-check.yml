@@ -1,4 +1,4 @@
-name: macOS Native Python Check
+name: macOS Native Script Check
 
 on:
   workflow_dispatch:
@@ -11,7 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-15-intel]
+        include:
+          - { runner: macos-26, arch: arm64 }
+          - { runner: macos-15-intel, arch: x64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     steps:
@@ -21,9 +23,12 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --ignore-scripts
-      - name: Verify the pinned interpreter and real sandbox permissions
+      - name: Verify pinned interpreters and real sandbox permissions
+        shell: bash
         run: |
+          test "$(node -p 'process.arch')" = "${{ matrix.arch }}"
           export SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES="$RUNNER_TEMP/mac-native-python"
           mkdir -p "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES"
           node scripts/mac-native-python-assets.mjs "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES"
-          npx --no-install tsx --test electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts
+          node --import tsx --test --test-reporter=tap electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts | tee "$RUNNER_TEMP/mac-native.tap"
+          node scripts/check-mac-native-results.mjs "$RUNNER_TEMP/mac-native.tap"

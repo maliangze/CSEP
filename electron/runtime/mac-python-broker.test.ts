@@ -1,35 +1,81 @@
 import * as assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { macPythonBroker } from './mac-python-broker'
-import { developmentScriptBackends, macPythonBackend } from './conversation-script-runtime'
+import { setTimeout as delay } from 'node:timers/promises'
+import { macPowerShellSupported, macScriptBroker } from './mac-script-broker'
+import { developmentScriptBackends, macScriptBackends, verifiedMacScriptBackends } from './conversation-script-runtime'
 import type { TaskToolPolicy } from './run-types'
 import { runStagedScript, type StagedScriptLayout } from './staged-script-runtime'
+import { runScheduledNativeFixture } from './scheduled-native-fixture'
 
 const resources = process.env.SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES
 const skip = process.platform !== 'darwin' || !resources
 const layout: StagedScriptLayout = { root: '', work: '', inputs: '', scratch: '', outputs: '' }
 
-test('the macOS backend selects native only for eligible staged Python turns', () => {
-  const backend = macPythonBackend({ allocateActiveScriptStaging: async () => assert.fail('No script has been launched.') }, '')
+test('the macOS backend selects native only for eligible staged turns', () => {
+  const manager = { allocateActiveScriptStaging: async () => assert.fail('No script has been launched.') }
+  const { conversation, scheduled } = macScriptBackends(manager, '', true)
   const policy: TaskToolPolicy = { workspaceDir: '', allowedPaths: [], deniedPaths: [], allowedTools: ['read', 'write'],
     fileAccess: 'workspace', approvalMode: 'confirm-each', commandPolicy: 'disabled' }
   const turn = { policy, assertCurrent: () => {}, signal: new AbortController().signal }
-  assert.equal(typeof backend(turn), 'function')
-  for (const override of [{ fileAccess: 'local' }, { unattended: true }, { allowedPaths: ['input'] }, { deniedPaths: ['private'] }] satisfies Partial<TaskToolPolicy>[]) {
-    assert.equal(backend({ ...turn, policy: { ...policy, ...override } }), undefined)
+  for (const backend of [conversation.python, conversation.powershell!]) {
+    assert.equal(typeof backend(turn), 'function')
+    for (const override of [{ fileAccess: 'local' }, { unattended: true }, { allowedPaths: ['input'] }, { deniedPaths: ['private'] }] satisfies Partial<TaskToolPolicy>[]) {
+      assert.equal(backend({ ...turn, policy: { ...policy, ...override } }), undefined)
+    }
+    assert.equal(backend({ ...turn, assertCurrent: undefined }), undefined)
   }
-  assert.equal(backend({ ...turn, assertCurrent: undefined }), undefined)
+  const scheduledTurn = { ...turn, onReapUnknown() {}, policy: { ...policy, unattended: true,
+    preset: 'workspace-edit', scheduledPermissionPreset: 'workspace-edit' } satisfies TaskToolPolicy }
+  for (const backend of [scheduled!.python, scheduled!.powershell]) {
+    assert.equal(typeof backend(scheduledTurn), 'function')
+    assert.equal(backend({ ...scheduledTurn, onReapUnknown: undefined }), undefined)
+    assert.equal(backend({ ...scheduledTurn, policy: { ...scheduledTurn.policy, fileAccess: 'local',
+      scheduledPermissionPreset: 'full-local', scheduledFullFileAccess: true } }), undefined)
+  }
+  const legacy = macScriptBackends(manager, '', false)
+  assert.equal(legacy.conversation.powershell, undefined)
+  assert.equal(legacy.scheduled, undefined)
+  assert.equal(typeof legacy.conversation.python(turn), 'function')
 })
 
-test('macOS Python broker refuses PowerShell, full access and relative resources before launching', async () => {
-  const launch = macPythonBroker('relative')
+test('macOS probes each eligible engine independently before granting a script backend', async () => {
+  const manager = { allocateActiveScriptStaging: async () => assert.fail('Resource checks must not run a script.') }
+  for (const available of [[], ['powershell'], ['python'], ['python', 'powershell']]) {
+    const checked: string[] = []
+    const result = verifiedMacScriptBackends(manager, tmpdir(), true, async (_root, engine) => {
+      checked.push(engine)
+      if (!available.includes(engine)) throw new Error('Missing archive')
+    })
+    if (!available.length) await assert.rejects(result, /No verified/)
+    else {
+      const { conversation, scheduled } = await result
+      assert.deepEqual(Object.keys(conversation), available)
+      assert.deepEqual(Object.keys(scheduled!), available)
+    }
+    assert.deepEqual(checked, ['python', 'powershell'])
+  }
+  const legacy = await verifiedMacScriptBackends(manager, tmpdir(), false, async (_root, engine) => assert.equal(engine, 'python'))
+  assert.equal(legacy.scheduled, undefined)
+  assert.equal(legacy.conversation.powershell, undefined)
+})
+
+test('the PowerShell host gate rejects old and malformed Darwin releases', () => {
+  for (const release of ['21.1.0', '23.6.0', '', 'Infinity', 'unknown']) assert.equal(macPowerShellSupported(release), false)
+  for (const release of ['24.0.0', '25.1.0']) assert.equal(macPowerShellSupported(release), true)
+})
+
+test('macOS broker refuses full access and relative resources before launching', async () => {
+  const launch = macScriptBroker('relative')
   const unexpected = () => assert.fail('The broker must deny this request at admission.')
   assert.equal((await launch('python', '', layout, unexpected)).state, 'not-started')
   assert.equal((await launch('powershell', '', layout, unexpected)).state, 'not-started')
-  assert.equal((await launch('python', '', layout, unexpected, undefined, 'full-local')).state, 'not-started')
+  const absolute = macScriptBroker(tmpdir())
+  for (const engine of ['python', 'powershell'] as const) {
+    assert.equal((await absolute(engine, '', layout, unexpected, undefined, 'full-local')).state, 'not-started')
+  }
 })
 
 test('native macOS Python can deliver a staged result but cannot access host data, network or child processes', { skip }, async t => {
@@ -37,11 +83,9 @@ test('native macOS Python can deliver a staged result but cannot access host dat
   t.after(() => rm(parent, { recursive: true, force: true }))
   const sentinel = join(parent, 'outside.txt')
   await writeFile(sentinel, 'host data')
-  const { conversation, scheduled } = await developmentScriptBackends('mac', { resourcesPath: resources!, userDataDir: parent }, {
+  const { conversation } = macScriptBackends({
     async allocateActiveScriptStaging() { return { root: join(parent, 'run'), assertActive() {} } },
-  })
-  assert.equal(conversation.powershell, undefined)
-  assert.equal(scheduled, undefined)
+  }, resources!)
   const execute = conversation.python({ policy: { workspaceDir: parent, allowedPaths: [], deniedPaths: [], allowedTools: ['read', 'write'],
     fileAccess: 'workspace', approvalMode: 'confirm-each', commandPolicy: 'disabled' }, assertCurrent() {}, signal: new AbortController().signal })!
   const code = `
@@ -72,17 +116,89 @@ Path('outputs/result.txt').write_bytes(zlib.decompress(zlib.compress(source)).up
   assert.equal(await readFile(sentinel, 'utf8'), 'host data')
 })
 
-test('native macOS Python is stopped on timeout and never publishes partial output', { skip }, async t => {
-  const parent = await mkdtemp(join(await realpath(tmpdir()), 'csep-mac-python-timeout-'))
-  t.after(() => rm(parent, { recursive: true, force: true }))
-  const root = join(parent, 'run')
-  const launch = macPythonBroker(resources!, 2_000)
-  const code = 'from pathlib import Path\nPath("outputs/partial.txt").write_text("partial")\nwhile True: pass'
-  const { execution, output } = await runStagedScript({ root,
-    launch: (stage, signal) => launch('python', code, stage, () => {}, signal),
-    collect: () => assert.fail('Timed-out scripts must not collect outputs.'),
+for (const [engine, code] of [
+  ['python', 'from pathlib import Path\nPath("outputs/partial.txt").write_text("partial")\nwhile True: pass'],
+  ['powershell', "$ErrorActionPreference = 'Stop'\n[IO.File]::WriteAllText('outputs/partial.txt', 'partial')\nwhile ($true) { Start-Sleep -Seconds 1 }"],
+] as const) {
+  test(`native macOS ${engine} is stopped on timeout and never publishes partial output`, { skip }, async t => {
+    const parent = await mkdtemp(join(await realpath(tmpdir()), 'csep-mac-script-timeout-'))
+    t.after(() => rm(parent, { recursive: true, force: true }))
+    const root = join(parent, 'run')
+    const launch = macScriptBroker(resources!, engine === 'python' ? 2_000 : 5_000)
+    const { execution, output } = await runStagedScript({ root,
+      launch: (stage, signal) => launch(engine, code, stage, () => {}, signal),
+      collect: () => assert.fail('Timed-out scripts must not collect outputs.'),
+    })
+    assert.equal(execution.status, 'timed-out', execution.stderr)
+    assert.equal(output, undefined)
+    await assert.rejects(readFile(join(root, 'outputs', 'partial.txt')), { code: 'ENOENT' })
   })
-  assert.equal(execution.status, 'timed-out', execution.stderr)
-  assert.equal(output, undefined)
-  await assert.rejects(readFile(join(root, 'outputs', 'partial.txt')), { code: 'ENOENT' })
+
+  test(`native macOS ${engine} reaps an explicitly cancelled script without delivering output`, { skip }, async t => {
+    const parent = await mkdtemp(join(await realpath(tmpdir()), 'csep mac-\u53d6\u6d88-'))
+    t.after(() => rm(parent, { recursive: true, force: true }))
+    const root = join(parent, 'run')
+    const marker = join(root, 'execution-copy', 'outputs', 'partial.txt')
+    const controller = new AbortController()
+    const launch = macScriptBroker(resources!, 60_000)
+    const finished = runStagedScript({ root, signal: controller.signal,
+      launch: (stage, signal) => launch(engine, code, stage, () => {}, signal),
+      collect: () => assert.fail('Cancelled scripts must not collect outputs.'),
+    })
+    try {
+      let started = false
+      for (let i = 0; i < 450 && !started; i++) {
+        assert.equal(await Promise.race([finished, delay(100)]), undefined, 'Interpreter returned before explicit cancellation')
+        started = (await lstat(marker).catch(() => undefined))?.isFile() === true
+      }
+      assert.equal(started, true, 'Interpreter did not reach the cancellation checkpoint')
+    } finally { controller.abort(); await finished }
+    const { execution, output } = await finished
+    assert.equal(execution.status, 'cancelled', execution.stderr)
+    assert.equal(output, undefined)
+    await assert.rejects(lstat(root), { code: 'ENOENT' })
+  })
+}
+
+test('bundled macOS PowerShell delivers staged output without access to host data, network or subprocesses', { skip }, async t => {
+  const parent = await mkdtemp(join(await realpath(tmpdir()), 'csep-mac-powershell-'))
+  t.after(() => rm(parent, { recursive: true, force: true }))
+  const outside = join(parent, 'outside.txt')
+  await writeFile(outside, 'host secret')
+  const { conversation } = await developmentScriptBackends('mac', { resourcesPath: resources!, userDataDir: parent }, {
+    async allocateActiveScriptStaging() { return { root: join(parent, 'run'), assertActive() {} } },
+  })
+  const execute = conversation.powershell?.({ policy: { workspaceDir: parent, allowedPaths: [], deniedPaths: [], allowedTools: ['read', 'write'],
+    fileAccess: 'workspace', approvalMode: 'confirm-each', commandPolicy: 'disabled' }, assertCurrent() {}, signal: new AbortController().signal })
+  assert.ok(execute, 'The macOS test host must have verified PowerShell resources and a supported OS.')
+  const code = `
+$ErrorActionPreference = 'Stop'
+if (-not $IsMacOS -or $PSVersionTable.PSVersion.Major -ne 7) { throw 'Unexpected runtime' }
+function Assert-Denied([scriptblock] $Action) {
+  try { & $Action } catch { return }
+  throw 'Unexpected sandbox permission'
+}
+$outside = '${outside.replaceAll("'", "''")}'
+$source = [IO.File]::ReadAllText('inputs/input.txt')
+Assert-Denied { [IO.File]::ReadAllText($outside) }
+Assert-Denied { [IO.File]::WriteAllText($outside, 'bad') }
+Assert-Denied { [IO.File]::WriteAllText('inputs/input.txt', 'bad') }
+Assert-Denied { ([Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)).Start() }
+Assert-Denied { Start-Process -FilePath /usr/bin/true -Wait -ErrorAction Stop }
+Assert-Denied { [Diagnostics.Process]::Start((Join-Path $PSHOME 'pwsh'), '-NoProfile -NonInteractive -Command "exit"') }
+[IO.File]::WriteAllText('scratch/cache.txt', $source)
+[IO.File]::WriteAllText('outputs/result.txt', $source.ToUpperInvariant())
+`
+  let output: string | undefined
+  const result = await execute('', code, undefined, { inputs: new Map([['input.txt', Buffer.from('hello')]]),
+    async visitOutputs(root) { output = await readFile(join(root, 'result.txt'), 'utf8') } })
+  assert.equal(result.exitCode, 0, result.stderr)
+  assert.equal(output, 'HELLO')
+  assert.equal(await readFile(outside, 'utf8'), 'host secret')
+})
+
+test('macOS native interpreters publish a new scheduled report once', { skip }, async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'csep-mac-scheduled-runtime-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await runScheduledNativeFixture(root, { macResourcesPath: resources! })
 })

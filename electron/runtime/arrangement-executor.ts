@@ -76,9 +76,15 @@ export interface ArrangementExecutionResult {
   error?: string
 }
 
+interface NodeScriptBackends {
+  python?: ConversationScriptBackend
+  powershell?: ConversationScriptBackend
+  assertCurrent: () => void
+}
+
 export interface ArrangementExecutionOptions {
-  scheduledScripts?: { python: ConversationScriptBackend; powershell: ConversationScriptBackend; assertCurrent: () => void; invalidate: (error: Error) => void }
-  interactivePython?: { backend: ConversationScriptBackend; assertCurrent: () => void }
+  scheduledScripts?: NodeScriptBackends & { invalidate: (error: Error) => void }
+  interactiveScripts?: NodeScriptBackends
   scheduledTools?: import('../domain/connectors').ScheduledToolExecution
   wechatOutbound?: WechatOutboundPort
   resolveConnectorBinding?: import('../pi/sdk/pi-task-worker').PiTaskWorkerContext['resolveConnectorBinding']
@@ -547,8 +553,10 @@ export class ArrangementExecutor {
     let prompt = structured ? '开始你的工作。' : buildArrangementNodePrompt(plan, node, dependencies)
     let output = ''
     let worker: TaskWorkerPort | null = null
-    const interactivePython = !plan.scheduledOrigin && plan.permissions.preset === 'workspace-edit' ? this.options.interactivePython : undefined
-    const scriptNode = this.options.scheduledScripts || interactivePython ? new AbortController() : undefined
+    const localOnly = plan.scheduledOrigin?.localOnly === true
+    const scheduledScripts = plan.scheduledOrigin && !localOnly ? this.options.scheduledScripts : undefined
+    const scripts = plan.scheduledOrigin ? scheduledScripts : plan.permissions.preset === 'workspace-edit' ? this.options.interactiveScripts : undefined
+    const scriptNode = scripts ? new AbortController() : undefined
     let scriptWorkerSettled = false
     const checkControl = () => { this.checkExecutionControl(); signal.throwIfAborted(); scriptNode?.signal.throwIfAborted() }
     const abortWorker = () => { void worker?.abort().catch(() => undefined) }
@@ -570,7 +578,6 @@ export class ArrangementExecutor {
     const requiresMediaBridge = !!node.mediaRequirements?.length ||
       !!node.deliverables?.some(file => file.artifact?.kind === 'image' || file.artifact?.kind === 'video')
     // File-only scheduled assistants have a model grant but no task-level employee binding.
-    const localOnly = plan.scheduledOrigin?.localOnly === true
     const scheduledFullFileAccess = plan.scheduledOrigin?.fullFileAccess === true && plan.permissions.preset === 'full-local'
     const scheduledImageGeneration = !!plan.scheduledOrigin && !localOnly && hasScheduledImageContract(node)
     const scheduledGeneralImage = scheduledImageGeneration && plan.scheduledOrigin?.execution === 'general'
@@ -749,35 +756,25 @@ export class ArrangementExecutor {
         originalFiles: undefined as ReturnType<typeof runtimeOriginalFiles>['bindings'] | undefined }
       const originals = runtimeOriginalFiles(toolPolicy, attachmentInputs?.attachments ?? [])
       toolPolicy.originalFiles = originals.bindings
-      const scripts = this.options.scheduledScripts
-      const scriptLifetime = scripts && scriptNode && plan.scheduledOrigin && !localOnly && allowsScheduledNativeScripts(toolPolicy) ? {
+      const scriptsAllowed = plan.scheduledOrigin ? allowsScheduledNativeScripts(toolPolicy) : toolPolicy.fileAccess === 'workspace' &&
+        toolPolicy.allowedTools.includes('read') && toolPolicy.allowedTools.includes('write') && !toolPolicy.allowedPaths.length && !toolPolicy.deniedPaths.length
+      const scriptLifetime = scripts && scriptNode && scriptsAllowed ? {
         signal: AbortSignal.any([signal, scriptNode.signal]),
         assertCurrent() {
           scripts.assertCurrent()
           checkControl()
-          if (scriptWorkerSettled) throw new Error('The scheduled script node has settled.')
+          if (scriptWorkerSettled) throw new Error('The arrangement script node has settled.')
         },
       } : undefined
       scriptLifetime?.assertCurrent()
       const scriptTurn = scripts && scriptLifetime && scriptNode && { ...scriptLifetime, policy: toolPolicy,
         onReapUnknown() {
           const error = new Error('Could not confirm that the native script process stopped.')
-          scripts.invalidate(error)
+            scheduledScripts?.invalidate(error)
           scriptNode.abort(error)
         } }
-      const executePython = scriptTurn && scripts?.python(scriptTurn)
-      const executePowerShell = scriptTurn && scripts?.powershell(scriptTurn)
-      const interactiveScriptTurn = interactivePython && scriptNode && toolPolicy.fileAccess === 'workspace' ? {
-        policy: toolPolicy,
-        signal: AbortSignal.any([signal, scriptNode.signal]),
-        assertCurrent() {
-          interactivePython.assertCurrent()
-          checkControl()
-          if (scriptWorkerSettled) throw new Error('The arrangement script node has settled.')
-        },
-        onReapUnknown: () => scriptNode.abort(new Error('Could not confirm that the native script process stopped.')),
-      } : undefined
-      const executeInteractivePython = interactiveScriptTurn && interactivePython?.backend(interactiveScriptTurn)
+      const executePython = scriptTurn && scripts?.python?.(scriptTurn)
+      const executePowerShell = scriptTurn && scripts?.powershell?.(scriptTurn)
       prompt += originals.prompt
       const workspaceXlsx = plan.scheduledOrigin && toolPolicy.allowedTools.includes('read') ? this.options.workspaceXlsx : undefined
       if (workspaceXlsx) prompt += '\n\n【Excel 原表】需要读取已授权的 .xlsx 时，使用 xlsx_file 查看工作表、读取范围和统计。统计以原表工具回执为准，说明实际范围、排除项和可能过期的公式缓存。'
@@ -963,8 +960,7 @@ export class ArrangementExecutor {
           tracePhase: `节点：${node.title}`,
           gatewayUrl: employee.gatewayUrl, workspaceDir,
           pythonExportStateDir: paths ? join(paths.taskDir, 'python-exports') : undefined,
-          ...(scriptLifetime && executePython && executePowerShell ? { scriptLifetime, executePython, executePowerShell } : {}),
-          ...(interactiveScriptTurn && executeInteractivePython ? { scriptLifetime: interactiveScriptTurn, executePython: executeInteractivePython } : {}),
+          ...(scriptLifetime && (executePython || executePowerShell) ? { scriptLifetime, executePython, executePowerShell } : {}),
           agentDir: paths?.agentDir ?? `${workspaceDir}/.pi-runs/${nodeRunId}`,
           sessionDir: paths?.sessionDir ?? `${workspaceDir}/.pi-sessions/${nodeRunId}`,
           ...(recovery ? { resumeSessionFile: recovery.sessionFile } : {}),

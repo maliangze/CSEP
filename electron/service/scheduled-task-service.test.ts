@@ -266,7 +266,7 @@ function harness(overrides: Partial<ScheduledRunnerPort> = {}, serviceOverrides:
 
 test('native policy is assigned only to new candidate two-tier definitions and is not restored for legacy tasks', async t => {
   const legacy = harness()
-  const candidate = harness({}, { nativeScriptsForNewDefinitions: true })
+  const candidate = harness({}, { nativeScriptsForNewDefinitions: async () => 'windows-v1' })
   t.after(() => { legacy.service.stop(); candidate.service.stop() })
   const existing = await legacy.service.create('existing', input)
   candidate.data.definitions.push(existing)
@@ -294,7 +294,7 @@ for (const permissions of [input.permissions, defaultScheduledPermissions]) {
     const repository = new ScheduledTaskStore(folder)
     const scope = { memberId: 'm', enterpriseId: 'e' }
     const admitted: ScheduledOccurrence[] = []
-    const h = harness({ async launch(run) { admitted.push(run) } }, { repository, nativeScriptsForNewDefinitions: true })
+    const h = harness({ async launch(run) { admitted.push(run) } }, { repository, nativeScriptsForNewDefinitions: async () => 'windows-v1' })
     t.after(async () => { h.service.stop(); await rm(folder, { recursive: true, force: true }) })
     const draft = await h.service.create('retime', { ...input, workDir: folder, permissions })
     const edited = await h.service.edit(draft.id, draft.revision, { ...draft.input, scheduledAt: 3000 })
@@ -316,17 +316,32 @@ for (const permissions of [input.permissions, defaultScheduledPermissions]) {
   })
 }
 
-for (const nativeScriptsForNewDefinitions of [false, true]) {
-  test(`scheduled policy snapshot survives reload and manual retry (candidate: ${nativeScriptsForNewDefinitions})`, async t => {
+test('macOS native scheduling grants staged workspace access only, without upgrading old definitions', async t => {
+  const h = harness({}, { nativeScriptsForNewDefinitions: async () => 'mac-staged-v1' })
+  t.after(() => h.service.stop())
+  const full = { ...input, permissions: defaultScheduledPermissions }
+  const ignored = await h.service.create('mac-full-local', full)
+  assert.equal(ignored.nativeScriptPolicy, undefined)
+  const saved = await h.service.create('mac-staged', input)
+  assert.equal(saved.nativeScriptPolicy, 'mac-staged-v1')
+  const retimed = await h.service.edit(saved.id, saved.revision, { ...input, scheduledAt: 3000 })
+  assert.equal(retimed.nativeScriptPolicy, 'mac-staged-v1')
+  const revoked = await h.service.edit(retimed.id, retimed.revision, full)
+  assert.equal(revoked.nativeScriptPolicy, undefined)
+  assert.equal((await h.service.edit(ignored.id, ignored.revision, input)).nativeScriptPolicy, undefined)
+  assert.equal((await h.service.edit(revoked.id, revoked.revision, input)).nativeScriptPolicy, undefined)
+})
+
+for (const policy of [undefined, 'windows-v1', 'mac-staged-v1'] as const) {
+  test(`scheduled policy snapshot survives reload and manual retry (${policy ?? 'legacy'})`, async t => {
     const folder = await mkdtemp(join(tmpdir(), 'csep-scheduled-policy-'))
     const repository = new ScheduledTaskStore(folder)
     const scope = { memberId: 'm', enterpriseId: 'e' }
-    const h = harness({ async inspect() { return { state: 'failed' } } }, { repository, nativeScriptsForNewDefinitions })
+    const h = harness({ async inspect() { return { state: 'failed' } } }, { repository, nativeScriptsForNewDefinitions: async () => policy })
     t.after(async () => { h.service.stop(); await rm(folder, { recursive: true, force: true }) })
     await enable(h, 'snapshot', { ...input, workDir: folder })
     await h.service.scan()
     await h.service.scan()
-    const policy = nativeScriptsForNewDefinitions ? 'windows-v1' : undefined
     const reloaded = await new ScheduledTaskStore(folder).read(scope)
     assert.equal(reloaded.definitions[0]?.nativeScriptPolicy, policy)
     const source = reloaded.occurrences[0]!
@@ -854,7 +869,7 @@ test('cancelled scheduled work reruns with the current confirmed definition and 
   const replacementGoal = 'Current confirmed goal'
   const replacementPlan = { ...plan, objective: replacementGoal, instruction: replacementGoal }
   const h = harness({ async launch(run) { launched.push(run.id) }, async inspect() { return { state: 'completed' } } }, {
-    nativeScriptsForNewDefinitions: true,
+    nativeScriptsForNewDefinitions: async () => 'windows-v1',
     planner: async value => value.goal === replacementGoal ? replacementPlan : plan,
   })
   t.after(() => h.service.stop())

@@ -1,0 +1,16 @@
+{
+  "version": "7.6.11",
+  "resource": "mac-native-powershell.tar.gz",
+  "executable": "pwsh",
+  "minimumDarwinMajor": 24,
+  "targets": {
+    "arm64": {
+      "size": 68141729,
+      "sha256": "6af1cfb0751ba648e58a200c25dd90aed7407b4ea07c6b22cb7791fe6ddb5b69"
+    },
+    "x64": {
+      "size": 72223036,
+      "sha256": "8d6eece785c833d39c28460c782dbf144b32036d408da5d9c763dca3b85d2a6c"
+    }
+  }
+}

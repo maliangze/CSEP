@@ -17,5 +17,5 @@
       "@shared/*": ["./src/shared/*"]
     }
   },
-  "include": ["electron/**/*", "electron/bootstrap/native-candidate-identity.json", "electron/runtime/mac-native-python.lock.json", "pi-extension/**/*", "scripts/**/*", "poc/**/*", "src/shared/**/*", "src/shared/fixtures/*.json", "resources/office/manifest.json", "resources/database-mcp-release.json"]
+  "include": ["electron/**/*", "electron/bootstrap/native-candidate-identity.json", "electron/runtime/mac-native-*.lock.json", "pi-extension/**/*", "scripts/**/*", "poc/**/*", "src/shared/**/*", "src/shared/fixtures/*.json", "resources/office/manifest.json", "resources/database-mcp-release.json"]
 }
