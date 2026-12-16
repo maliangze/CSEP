@@ -104,12 +104,17 @@ test('linked scheduled chats show quick prompts above the existing message input
   queue = { paused: false, failed: null, items: [] }
   const html = render('completed', 'employee', undefined, '原始消息', { taskId: 'source', definitionId: 'schedule', occurrenceId: 'run' })
   assert.match(html, /定时任务快捷操作.*>总结成果<.*>查看执行过程<.*>重新执行<.*给员工的下一句话/u)
-  assert.doesNotMatch(render(), /定时任务快捷操作/u)
+  assert.match(html, /追问文件权限 · 待确认/u)
+  assert.doesNotMatch(html, /不继承原定时任务权限/u)
+  assert.doesNotMatch(render(), /定时任务快捷操作|追问文件权限/u)
 
   let selected = ''
   const group = ScheduledFollowupPrompts({ draft: '', disabled: false, onSelect: message => { selected = message } })
-  const buttons = group.props.children as React.ReactElement<React.ComponentProps<'button'>>[]
-  buttons.at(-1)?.props.onClick?.({} as React.MouseEvent<HTMLButtonElement>)
+  const rerun = React.Children.toArray(group.props.children).find((child): child is React.ReactElement<React.ComponentProps<'button'>> =>
+    React.isValidElement<React.ComponentProps<'button'>>(child) && child.type === 'button' &&
+    React.Children.toArray(child.props.children).includes('重新执行'))
+  assert.ok(rerun?.props.onClick)
+  rerun.props.onClick({} as React.MouseEvent<HTMLButtonElement>)
   assert.match(selected, /立即重新执行一次/u)
   const withDraft = React.createElement(ScheduledFollowupPrompts, { draft: '未发送的消息', disabled: false, onSelect() {} })
   assert.equal((renderToStaticMarkup(withDraft).match(/disabled=""/gu) ?? []).length, 3)

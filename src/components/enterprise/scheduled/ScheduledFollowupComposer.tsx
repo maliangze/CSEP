@@ -7,11 +7,12 @@ import { useTaskModel } from '../../../features/enterprise/use-task-model'
 import { useModelPreference } from '../../workspace/model-preference-scope'
 import { ChatArrange } from '../arrange/ChatArrange'
 
-export function ScheduledFollowupComposer({ work, workspace, resultFiles, rerunDisabled }: {
+export function ScheduledFollowupComposer({ work, workspace, resultFiles, rerunDisabled, followupPermission }: {
+  followupPermission?: 'workspace-edit' | 'full-local'
   rerunDisabled?: boolean
   work: WorkItem; workspace: EnterpriseWorkspace; resultFiles: NonNullable<ComponentProps<typeof ChatArrange>['resultFiles']>
 }) {
-  return <ResultFollowupComposer work={work} workspace={workspace} resultFiles={resultFiles} followup={{ scheduled: true, rerunDisabled }}
+  return <ResultFollowupComposer work={work} workspace={workspace} resultFiles={resultFiles} followup={{ scheduled: true, rerunDisabled, filePermission: followupPermission }}
     onSubmit={(employeeId, text, options) => workspace.startConversation(employeeId, text, {
       ...options, scheduledSourceTaskId: work.id,
     })} />

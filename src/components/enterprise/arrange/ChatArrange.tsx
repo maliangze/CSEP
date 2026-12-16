@@ -38,7 +38,7 @@ interface Props {
   onChooseFolder: (currentPath?: string) => Promise<string | null>;
   attachmentBindingKey?: string;
   resultFiles?: readonly { name: string; file: ResultFileRequest }[];
-  followup?: { scheduled?: boolean; rerunDisabled?: boolean; placeholder?: string; label?: string; maxLength?: number; prompts?: ComponentProps<typeof ScheduledFollowupPrompts>['prompts'] };
+  followup?: { scheduled?: boolean; filePermission?: 'workspace-edit' | 'full-local'; rerunDisabled?: boolean; placeholder?: string; label?: string; maxLength?: number; prompts?: ComponentProps<typeof ScheduledFollowupPrompts>['prompts'] };
 }
 
 export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onStart, settings, models, onSettingsChange, onChooseFolder, attachmentBindingKey, resultFiles, followup }: Props) {
@@ -136,7 +136,8 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
         </div>
       ) : null}
       {!isFollowup && <RunSettingsDirectory settings={settings} onChange={onSettingsChange} onChooseFolder={onChooseFolder} confirmOnStart disabled={busy} />}
-      {followup && <ScheduledFollowupPrompts rerunDisabled={followup.rerunDisabled} prompts={followup?.prompts} label={followup?.prompts ? '快捷问题' : undefined} draft={text} disabled={busy || speech.busy || speech.compositionActive} onSelect={message => {
+      {followup && <ScheduledFollowupPrompts filePermission={followup.scheduled ? followup.filePermission ?? 'unknown' : undefined}
+        rerunDisabled={followup.rerunDisabled} prompts={followup.prompts} label={followup.prompts ? '快捷问题' : undefined} draft={text} disabled={busy || speech.busy || speech.compositionActive} onSelect={message => {
         setText(message);
         setEditorVersion(version => version + 1);
         input.current?.focus();

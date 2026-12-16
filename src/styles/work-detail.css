@@ -236,6 +236,7 @@
 .ent-scheduled-followup-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-width: 0; }
 .ent-scheduled-followup-toolbar .ent-btn.sm { padding-inline: 7px; }
 .ent-scheduled-followup-prompts { margin-bottom: 8px; }
+.ent-followup-permission { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 5px; color: var(--ent-ink-2); font-size: var(--ent-fs-note); }
 
 .ent-work-hub .ent-execution-chat > .ent-conversation-body { padding: 0; overscroll-behavior-y: contain; }
 .ent-work-hub .ent-execution-chat .ent-talk { padding: 16px max(16px, calc((100% - 800px) / 2)); }

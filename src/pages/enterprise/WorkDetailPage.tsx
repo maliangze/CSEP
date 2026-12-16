@@ -29,7 +29,7 @@ import { useScheduledTasks } from '../../features/enterprise/use-scheduled-tasks
 import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
 import { ScheduledFollowupComposer } from '../../components/enterprise/scheduled/ScheduledFollowupComposer';
 import { ScheduledFollowupSource } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
-import { scheduledFollowupConversation, scheduledHistoryRoute, scheduledResultFiles, scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
+import { scheduledFollowupConversation, scheduledFollowupFilePermission, scheduledHistoryRoute, scheduledResultFiles, scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
 import type { EnterpriseWorkspace } from '../../features/enterprise/useEnterpriseWorkspace';
 import type { SiliconEmployee, WorkActivity, WorkItem } from '../../features/enterprise/types';
 import { currentWorkOperation, processActivityLabel } from '../../features/enterprise/work-process';
@@ -82,6 +82,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const linkedId = origin?.definitionId ?? work.scheduledFollowup?.definitionId;
   const rerunDisabled = !schedule.data?.definitions?.some(item => item.id === linkedId && !item.deleted);
   const conversationWork = isConversation ? work : followup;
+  const source = conversationWork?.scheduledFollowup ?? (origin && { ...origin, taskId: work.id });
+  const followupPermission = source && schedule.data ? scheduledFollowupFilePermission(source, schedule.data.occurrences) : undefined;
   const scheduledStatus = !origin ? undefined : scheduledRun?.status === 'running' && !work.isActive && work.status === 'completed'
     ? '正在核对执行结果' : scheduledPresentation ? scheduledPresentation.label
     : schedule.error || !schedule.loading ? '暂时无法读取本次定时执行记录' : '正在读取本次定时执行记录';
@@ -266,10 +268,10 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
               fallbackTitle={workspace.works.find(item => item.id === work.scheduledFollowup?.taskId)?.title} />
           </div>}
           {isConversation ? <section className="ent-chat-panel" aria-label="工作对话">
-            <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} rerunDisabled={rerunDisabled} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation} />
+            <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} rerunDisabled={rerunDisabled} followupPermission={followupPermission} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation} />
           </section> : !origin ? (work.isActive ? transcript : <ArrangementDiscussion work={work} workspace={workspace} execution={transcript} />)
             : canDiscussResult ? <section className="ent-chat-panel ent-execution-chat ent-scheduled-chat" aria-label="本次定时执行的对话">
-            {followup ? <WorkConversation key={followup.id} rerunDisabled={rerunDisabled} work={followup} workspace={workspace} addFileRef={addToConversation}
+            {followup ? <WorkConversation key={followup.id} rerunDisabled={rerunDisabled} followupPermission={followupPermission} work={followup} workspace={workspace} addFileRef={addToConversation}
               mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} beforeMessages={runRecord}
               beforeComposer={<>
                 <NeedsYou work={followup} workspace={workspace} mediaRetryState={mediaSummary.retryState}
@@ -281,7 +283,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
                 {linkedConversation ? <p className="ent-hint" role="status">
                   {linkedConversation.workType.state === 'loading' ? '正在读取本次对话…' : '暂时无法读取本次对话。'}
                   {linkedConversation.workType.state === 'unavailable' && <button type="button" className="ent-btn sm" onClick={workspace.retryWorkTypes}>重新读取</button>}
-                </p> : <ScheduledFollowupComposer rerunDisabled={rerunDisabled} work={work} workspace={workspace} resultFiles={followupFiles} />}
+                </p> : <ScheduledFollowupComposer rerunDisabled={rerunDisabled} followupPermission={followupPermission} work={work} workspace={workspace} resultFiles={followupFiles} />}
               </div>
             </>}
           </section> : transcript}

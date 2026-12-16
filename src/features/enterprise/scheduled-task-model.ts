@@ -1,5 +1,6 @@
 import type { ScheduledDefinition, ScheduledOccurrence, ScheduledRunStatus } from '../../shared/scheduled-tasks'
 import { scheduledManualRetryQueuedCode } from '../../shared/scheduled-tasks'
+export { scheduledFollowupFilePermission } from '../../shared/scheduled-tasks'
 import { scheduledVerifiedWithWarnings } from '../../shared/scheduled-assessment'
 import { scheduledWechatSubmittedCode } from '../../shared/scheduled-wechat-delivery'
 import { WECHAT_SEND_TOOL } from '../../shared/wechat-connector'

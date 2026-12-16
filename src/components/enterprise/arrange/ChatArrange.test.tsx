@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { compileFunction } from 'node:vm'
 import * as React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import * as jsx from 'react/jsx-runtime'
 import * as ts from 'typescript'
-import { scheduledRerunMessage } from '../scheduled/ScheduledFollowupPrompts'
+import { ScheduledFollowupPrompts, scheduledRerunMessage } from '../scheduled/ScheduledFollowupPrompts'
 
 function harness(path: string, dependencies: Record<string, unknown>) {
   const cells: unknown[] = []
@@ -57,6 +58,16 @@ function chatHarness() {
   })
 }
 
+test('scheduled follow-up prompts show the permission of the linked execution', () => {
+  const render = (filePermission?: React.ComponentProps<typeof ScheduledFollowupPrompts>['filePermission']) =>
+    renderToStaticMarkup(<ScheduledFollowupPrompts draft="" disabled={false} filePermission={filePermission} onSelect={() => {}} />)
+  assert.match(render('workspace-edit'), /追问文件权限 · 工作区内修改/)
+  assert.match(render('read-only'), /追问文件权限 · 仅可查看/)
+  assert.match(render('full-local'), /追问文件权限 · 完全访问（本机文件）/)
+  assert.match(render('unknown'), /追问文件权限 · 待确认/)
+  assert.doesNotMatch(render(), /追问文件权限|不继承原定时任务权限/)
+})
+
 test('adding results after an initial session failure restarts import and keeps retry available', () => {
   const render = chatHarness()
   const draw = () => render('ChatArrange', { employees: [{ id: 'a' }], employeeId: 'a', settings: { modelId: 'm' }, models: ['m'],
@@ -73,9 +84,10 @@ test('adding results after an initial session failure restarts import and keeps 
 test('scheduled follow-up imports results, while quick rerun bypasses pending imports and sends no attachments', async () => {
   const calls: unknown[][] = []
   const render = chatHarness()
-  const draw = () => render('ChatArrange', { employees: [{ id: 'a' }], employeeId: 'a', settings: { modelId: 'm' }, models: ['m'],
-    followup: { scheduled: true }, resultFiles: [{ name: 'report', file: { id: 'report' } }],
+  const draw = () => render('ChatArrange', { employees: [{ id: 'a' }], employeeId: 'a', settings: { modelId: 'm', permissions: { preset: 'workspace-edit' } }, models: ['m'],
+    followup: { scheduled: true, filePermission: 'full-local' }, resultFiles: [{ name: 'report', file: { id: 'report' } }],
     onStart: (...args: unknown[]) => { calls.push(args); return false } })
+  assert.equal(find<{ filePermission: string }>(draw(), 'prompts').filePermission, 'full-local')
   const session = { sessionId: 'one' }
   const items = [{ attachmentId: 'report' }]
   const attachments = find<{ onChange(items: unknown[]): void; onSessionChange(value: unknown): void
