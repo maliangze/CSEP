@@ -49,6 +49,10 @@ export default defineConfig({
           // Keep the lazy connector and its ASAR probe from importing the application entry for these pure modules.
           manualChunks: id => connectorPrimitives.some(path => id.replaceAll('\\', '/').endsWith(path))
             ? 'connector-primitives' : undefined,
+          // The ASAR probe needs a stable worker path even when Rollup shares the chunk with other modules.
+          chunkFileNames: chunk => chunk.moduleIds.some(id => id.replaceAll('\\', '/').endsWith('/electron/pi/sdk/pi-task-worker.ts'))
+            ? 'chunks/pi-task-worker-[hash].js'
+            : 'chunks/[name]-[hash].js',
         },
         // ws 的 bufferutil/utf-8-validate 是可选 peer 依赖，交给 Node 运行时加载，
         // 避免 Vite 将 ws 内部的可选 require 转成启动即抛错的 bundle。
