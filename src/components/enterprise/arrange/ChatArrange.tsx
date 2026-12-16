@@ -113,12 +113,15 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
     if (!canSend || sending.current) return;
     setSubmitted(true);
     sending.current = true;
+    const release = followup && !followup.scheduled && attachmentSession && mention.attachments.length
+      ? attachmentOps.current?.holdSession?.(attachmentSession.sessionId) : undefined;
     try {
       if (await onStart(employeeId, submissionText, rerun ? [] : mention.attachments, rerun ? null : attachmentSession) === true) {
         setText(current => current === text ? '' : current);
         setEditorVersion(version => version + 1);
       }
     } finally {
+      release?.();
       sending.current = false;
     }
   };

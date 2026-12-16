@@ -39,6 +39,7 @@ interface Props {
 }
 
 export interface AttachmentComposerOperations {
+  holdSession?(sessionId: string): () => void
   select(single?: boolean): Promise<AttachmentView[] | null>
   addFile(file: Parameters<AddFileToConversation>[0]): Promise<AttachmentView[] | undefined>
 }
@@ -52,7 +53,8 @@ export function AttachmentComposer({ target, bindingKey, disabled = false, allow
   const { attachments, select, addFile } = composer
   const folderButton = useRef<HTMLButtonElement>(null)
   useImperativeHandle(addFileRef, () => async file => { await addFile(file) }, [addFile])
-  useImperativeHandle(operationsRef, () => ({ select, addFile }), [select, addFile])
+  const { holdSession } = composer
+  useImperativeHandle(operationsRef, () => ({ select, addFile, holdSession }), [select, addFile, holdSession])
   const chip = <ComposerConnectorChip value={connectorId} disabled={disabled || composer.busy} onRemove={() => onConnectorChange(undefined)} />
   useEffect(() => { onChange?.(attachments) }, [attachments, onChange])
   useEffect(() => { onSessionChange?.(composer.session) }, [composer.session, onSessionChange])
