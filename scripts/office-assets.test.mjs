@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import { officeManifest, verifyOfficeAssets, afterOfficePack, afterOfficeSign } from './office-assets.mjs'
 import { createBuilderConfig } from './generate-builder-config.mjs'
 import signAdhoc from './mac-adhoc-sign.cjs'
+import signRelease from './mac-wechat-share-sign.cjs'
 
 test('Office packaging keeps only the target executable and includes the common skill and licenses', async () => {
   const pkg = JSON.parse(await readFile('package.json', 'utf8'))
@@ -38,6 +39,29 @@ test('local and signed macOS builds preserve only the pinned Office executable s
       'Contents/Resources/office/officecli-mac-arm64.backup', 'Contents/Resources/other/officecli-mac-arm64']) {
       assert.equal(ignored(`/tmp/Client.app/${file}`), false)
     }
+  }
+})
+
+test('osx-sign preserves both pinned Office binaries but still selects Wasmtime for signing', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sep-office-selection-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const app = join(root, 'Client.app')
+  await mkdir(join(app, 'Contents'), { recursive: true })
+  const pkg = JSON.parse(await readFile('package.json', 'utf8'))
+  const resources = `${app}/Contents/Resources`
+  const office = ['arm64', 'x64'].map(arch => `${resources}/office/${officeManifest.assets[`darwin-${arch}`].file}`)
+  const wasmtime = `${resources}/python-runtime/wasmtime`
+  // Let the installed osx-sign process the real ignore callback, stopping before it invokes codesign.
+  for (const sign of [signAdhoc, signRelease]) {
+    const stop = new Error('Reached the first signing target')
+    let selected
+    await assert.rejects(sign({
+      app, platform: 'darwin', identity: 'Test', identityValidation: false, preEmbedProvisioningProfile: false,
+      binaries: [...office, wasmtime],
+      ignore: file => pkg.build.mac.signIgnore.some(pattern => new RegExp(pattern).test(file)),
+      optionsForFile: file => { selected = file; throw stop },
+    }), error => error === stop)
+    assert.equal(selected, wasmtime)
   }
 })
 
