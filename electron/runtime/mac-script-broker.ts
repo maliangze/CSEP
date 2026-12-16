@@ -6,6 +6,7 @@ import { release } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { PYTHON_TIMEOUT_SECONDS, readPythonFile, runPythonProcess } from './python-runtime'
+import type { StagedScriptLayout } from './staged-script-runtime'
 import type { ScriptEngine, StagedScriptBroker } from './windows-script-broker'
 import * as pythonLock from './mac-native-python.lock.json'
 import * as powershellLock from './mac-native-powershell.lock.json'
@@ -44,6 +45,25 @@ export function macScriptProfile(engine: ScriptEngine): string {
   return engine === 'powershell' ? profile + powerShellRules : profile
 }
 
+export function macScriptCommand(engine: ScriptEngine, layout: Pick<StagedScriptLayout, 'root' | 'scratch'>): {
+  runtime: string; image: string; program: string; env: NodeJS.ProcessEnv; args: string[]
+} {
+  const runtime = join(layout.root, 'runtime')
+  const image = join(runtime, locks[engine].executable)
+  const program = join(layout.root, 'program.ps1')
+  const env: NodeJS.ProcessEnv = { PATH: '', LC_ALL: 'C', HOME: layout.scratch, TMPDIR: layout.scratch }
+  if (engine === 'python') return { runtime, image, program, env, args: [image, '-I', '-S', '-B', '-X', 'utf8', '-'] }
+  return { runtime, image, program, args: [image, '-NoLogo', '-NoProfile', '-NonInteractive', '-File', program],
+    env: { ...env, LC_ALL: 'en_US.UTF-8',
+      // This fixed -File invocation is never a login shell. PowerShell 7.6.11 consumes this
+      // marker before startup instead of querying kern.argmax and kern.procargs2 for argv[0].
+      __PWSH_LOGIN_CHECKED: '1',
+      // PowerShell starts its own IPC listener independently of the .NET diagnostic port.
+      DOTNET_EnableDiagnostics: '0', POWERSHELL_DIAGNOSTICS_OPTOUT: '1',
+      POWERSHELL_TELEMETRY_OPTOUT: '1', POWERSHELL_UPDATECHECK: 'Off',
+      PSModulePath: join(runtime, 'Modules'), TERM: 'dumb' } }
+}
+
 const launcher = '/usr/bin/sandbox-exec'
 const locks = { python: pythonLock, powershell: powershellLock }
 
@@ -77,15 +97,8 @@ export function macScriptBroker(resourcesPath: string, timeoutMs = PYTHON_TIMEOU
       return { state: 'not-started', error: new Error('This macOS host does not support the requested native script mode.') }
     }
     const lock = locks[engine]
-    const runtime = join(layout.root, 'runtime')
-    const image = join(runtime, lock.executable)
-    const program = join(layout.root, 'program.ps1')
+    const { runtime, image, program, env, args } = macScriptCommand(engine, layout)
     const isPowerShell = engine === 'powershell'
-    const env = { PATH: '', LC_ALL: isPowerShell ? 'en_US.UTF-8' : 'C', HOME: layout.scratch, TMPDIR: layout.scratch,
-      // PowerShell starts its own IPC listener independently of the .NET diagnostic port.
-      ...(isPowerShell ? { DOTNET_EnableDiagnostics: '0', POWERSHELL_DIAGNOSTICS_OPTOUT: '1',
-        POWERSHELL_TELEMETRY_OPTOUT: '1', POWERSHELL_UPDATECHECK: 'Off',
-        PSModulePath: join(runtime, 'Modules'), TERM: 'dumb' } : {}) }
     try {
       assertActive()
       signal?.throwIfAborted()
@@ -106,8 +119,8 @@ export function macScriptBroker(resourcesPath: string, timeoutMs = PYTHON_TIMEOU
       const execution = await runPythonProcess(launcher, ['-p', macScriptProfile(engine),
         '-D', `IMAGE=${image}`, '-D', `RUNTIME=${runtime}`, '-D', `WORK=${layout.work}`,
         '-D', `INPUTS=${layout.inputs}`, '-D', `OUTPUTS=${layout.outputs}`, '-D', `SCRATCH=${layout.scratch}`,
-        ...(isPowerShell ? ['-D', `PROGRAM=${program}`, image, '-NoLogo', '-NoProfile', '-NonInteractive', '-File', program]
-          : [image, '-I', '-S', '-B', '-X', 'utf8', '-'])], { cwd: layout.work, env, signal, timeoutMs, input: isPowerShell ? undefined : code })
+        ...(isPowerShell ? ['-D', `PROGRAM=${program}`] : []), ...args],
+      { cwd: layout.work, env, signal, timeoutMs, input: isPowerShell ? undefined : code })
       return { state: 'reaped', execution }
     } catch (error) { return { state: 'reap-unknown', error } }
   }

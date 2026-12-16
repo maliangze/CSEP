@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { macPowerShellSupported, macScriptBroker, macScriptProfile } from './mac-script-broker'
+import { macPowerShellSupported, macScriptBroker, macScriptCommand, macScriptProfile } from './mac-script-broker'
 import { developmentScriptBackends, macScriptBackends, verifiedMacScriptBackends } from './conversation-script-runtime'
 import type { TaskToolPolicy } from './run-types'
 import type { ScriptExecutionResult } from './script-execution'
@@ -89,6 +89,19 @@ test('only PowerShell gets read-only ICU data, not the surrounding share directo
   assert.deepEqual(rules.split('\n').filter(line => line.includes('/usr/share')),
     ['(allow file-read-data (subpath "/usr/share/icu"))'])
   assert.doesNotMatch(rules, /\(subpath "\/(?:usr)?"\)/)
+})
+
+test('macOS PowerShell starts as a non-login file host without process argument access', () => {
+  const stage = { root: join(tmpdir(), 'script stage'), scratch: join(tmpdir(), 'script stage', 'scratch') }
+  const pwsh = macScriptCommand('powershell', stage)
+  assert.deepEqual(pwsh.args, [join(stage.root, 'runtime', 'pwsh'), '-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(stage.root, 'program.ps1')])
+  assert.equal(pwsh.env.__PWSH_LOGIN_CHECKED, '1')
+  assert.equal(pwsh.env.PATH, '')
+  assert.equal(pwsh.env.HOME, stage.scratch)
+  assert.equal(macScriptCommand('python', stage).env.__PWSH_LOGIN_CHECKED, undefined)
+  for (const engine of ['python', 'powershell'] as const) {
+    assert.doesNotMatch(macScriptProfile(engine), /kern\.(?:argmax|procargs)|sysctl-name-prefix "kern\."/)
+  }
 })
 
 test('macOS broker refuses full access and relative resources before launching', async () => {
@@ -222,6 +235,7 @@ test('bundled macOS PowerShell delivers staged output without access to host dat
 $ErrorActionPreference = 'Stop'
 [Console]::WriteLine('CSEP:entered')
 if (-not $IsMacOS -or $PSVersionTable.PSVersion.Major -ne 7) { throw 'Unexpected runtime' }
+if ($null -ne [Environment]::GetEnvironmentVariable('__PWSH_LOGIN_CHECKED')) { throw 'PowerShell did not consume its login marker' }
 if ($env:POWERSHELL_DIAGNOSTICS_OPTOUT -ne '1' -or $env:DOTNET_EnableDiagnostics -ne '0') { throw 'Diagnostics not disabled' }
 $turkish = [Globalization.CultureInfo]::GetCultureInfo('tr-TR')
 if ([int]($turkish.TextInfo.ToUpper('i')[0]) -ne 0x0130) { throw 'Culture-specific casing unavailable' }
