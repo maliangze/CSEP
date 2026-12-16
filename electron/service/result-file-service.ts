@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { dirname, extname, join } from 'node:path'
-import { cadPreviewToolRequestSchema, canOpenResultFile, resultFileRequestSchema, resultFileReleaseSchema, resultMediaPreviewRequestSchema, type CadPreviewToolRequest, type CadPreviewToolResult, type ResultMediaPreviewRequest, type ResultFileRequest, type ResultFilePreview, type ResultArchiveStatus, type ResultSaveIntent } from '../../src/shared/result-files'
+import { basename, dirname, extname, join } from 'node:path'
+import { cadPreviewToolRequestSchema, canOpenResultFile, resultFileRequestSchema, resultFileReleaseSchema, resultMediaPreviewRequestSchema, type CadPreviewToolRequest, type CadPreviewToolResult, type ResultMediaPreviewRequest, type ResultFileOpenAction, type ResultFileRequest, type ResultFilePreview, type ResultArchiveStatus, type ResultSaveIntent } from '../../src/shared/result-files'
 import { createResultOpenCopy, saveResultCopy, type CommittedResultSave, type OpenResultFile, type ResultActionFile, type ResultFileStorePort } from '../data/result-file-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { requireScope, type ScopeSource } from './scope-guard'
@@ -375,7 +375,8 @@ export class ResultFileService {
   }
 
   async openDefault(raw: ResultFileRequest, launch: (path: string) => Promise<string>): Promise<void> {
-    await this.withOpenableFile(raw, async path => {
+    await this.withOpenableFile(raw, 'open', async (path, recheck) => {
+      await recheck()
       if (await launch(path)) throw new AppError('INTERNAL_ERROR', { message: '无法在默认应用中打开，请检查系统文件关联。' })
       return true
     })
@@ -385,14 +386,15 @@ export class ResultFileService {
     if (this.openWithRequest) throw new AppError('INVALID_STATE', { message: '请先关闭已打开的应用选择窗口。' })
     const controller = new AbortController()
     this.openWithRequest = controller
-    try { return await this.withOpenableFile(raw, (path, recheck) => launch(path, controller.signal, recheck)) }
+    try { return await this.withOpenableFile(raw, 'open-with', (path, recheck) => launch(path, controller.signal, recheck)) }
     finally { if (this.openWithRequest === controller) this.openWithRequest = null }
   }
 
-  private async withOpenableFile(raw: ResultFileRequest, launch: (path: string, recheck: () => Promise<void>) => Promise<boolean>): Promise<boolean> {
+  private async withOpenableFile(raw: ResultFileRequest, action: ResultFileOpenAction, launch: (path: string, recheck: () => Promise<void>) => Promise<boolean>): Promise<boolean> {
     return this.withFile(raw, async (file, scope, assert) => {
-      if (!canOpenResultFile(file.name) || (!file.temporaryOpen && !canOpenResultFile(file.path))) {
-        throw new AppError('INVALID_ARGUMENT', { message: '此格式不能在外部应用中打开。' })
+      if (!canOpenResultFile(file.name, action) || (!file.temporaryOpen &&
+        (!canOpenResultFile(basename(file.path), action) || (action === 'open' && file.executable)))) {
+        throw new AppError('INVALID_ARGUMENT', { message: action === 'open' ? '此文件不能用系统默认应用打开。' : '此文件不能在外部应用中打开。' })
       }
       const copy = file.temporaryOpen ? await createResultOpenCopy(file) : null
       try {

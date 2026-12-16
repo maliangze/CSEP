@@ -20,7 +20,7 @@ export function useFileMenuCommands(file: ResultFileRequest | null, name: string
       if (!result.success && result.error?.message) throw new ContentMenuError(result.error.message)
       if (!result.success) throw new Error('reveal')
     } },
-    { label: '在默认应用打开', icon: ExternalLink, disabledReason: canOpenResultFile(name) ? undefined : '此格式不能在默认应用中打开', run: () => run('open') },
+    { label: '在默认应用打开', icon: ExternalLink, disabledReason: canOpenResultFile(name, 'open') ? undefined : '此格式不能在默认应用中打开', run: () => run('open') },
   ]
   if (add) commands.push({ label: '添加到对话框', icon: MessageSquarePlus, separator: true, run: async () => {
       try { await add(file); onAdded?.() }
