@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { dialog } from 'electron'
-import { scheduleInputSchema, scheduleTimeRequestSchema, createWorkScheduleSchema, editWorkScheduleSchema } from '../../../src/shared/scheduled-tasks'
+import { scheduleInputSchema, scheduleTimeRequestSchema, createWorkScheduleSchema, editWorkScheduleSchema, scheduledRunNowRequestSchema } from '../../../src/shared/scheduled-tasks'
 import { scheduledCreationRequestSchema } from '../../../src/shared/scheduled-creation'
 import { applyScheduledOutputRequirementsSchema } from '../../../src/shared/scheduled-output-requirements'
 import { INVOKE_CHANNELS } from '../channels'
@@ -36,6 +36,9 @@ export const scheduledRoutes = [
   route(INVOKE_CHANNELS.SCHEDULE_DELETE, mutation, async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.pause(value.id, value.expectedRevision, true) })),
   route(INVOKE_CHANNELS.SCHEDULE_CHECK, id, async (ctx, value) => { await ctx.scheduledTasks.check(value); return { success: true } }),
   route(INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED, id, async (ctx, value) => ({ success: true, data: { runId: await ctx.scheduledTasks.retryFailedRun(value) } }), { trustedMainFrame: true }),
+  route(INVOKE_CHANNELS.SCHEDULE_RUN_NOW, scheduledRunNowRequestSchema, async (ctx, { id, requestId, expectedRevision, expectedRequirementsRevision }) => ({
+    success: true, data: { runId: await ctx.scheduledTasks.runScheduledTaskNow(requestId, { definitionId: id, expectedRevision, expectedRequirementsRevision }) },
+  }), { trustedMainFrame: true, invalidMessage: '立即执行参数不合法。' }),
   route(INVOKE_CHANNELS.SCHEDULE_CANCEL, id, async (ctx, value) => { await ctx.scheduledTasks.cancel(value); return { success: true } }),
   route(INVOKE_CHANNELS.SCHEDULE_RESUME_SCHEDULER, NO_INPUT, async ctx => { await ctx.scheduledTasks.resume(); return { success: true } }),
 ]
