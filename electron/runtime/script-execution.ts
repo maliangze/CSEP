@@ -1,6 +1,8 @@
 export interface ScriptExecutionResult {
   status: 'finished' | 'timed-out' | 'cancelled'
   exitCode: number | null
+  /** Reported by the host for an unexpected termination, never inferred from script output. */
+  terminationSignal?: NodeJS.Signals
   stdout: string
   stderr: string
   truncated: boolean

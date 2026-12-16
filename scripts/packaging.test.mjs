@@ -13,7 +13,7 @@ import { normalizeOptions } from 'electron-builder/out/builder.js'
 import { computeArchToTargetNamesMap } from 'app-builder-lib/out/targets/targetFactory.js'
 import { createBuilderConfig } from './generate-builder-config.mjs'
 import { afterMacNativePythonPack, verifyMacNativePythonPack, verifyMacScriptArchives } from './mac-native-python-assets.mjs'
-import { checkMacNativeResults } from './check-mac-native-results.mjs'
+import { checkMacNativeResults, macFailureAnnotations } from './check-mac-native-results.mjs'
 import signAdhoc from './mac-adhoc-sign.cjs'
 import macPythonLock from '../electron/runtime/mac-native-python.lock.json' with { type: 'json' }
 import macPowerShellLock from '../electron/runtime/mac-native-powershell.lock.json' with { type: 'json' }
@@ -206,7 +206,7 @@ test('release workflow builds macOS architectures in parallel without rebuilding
   assert.deepEqual(job.strategy.matrix.arch, ['arm64', 'x64'])
   assert.equal(job.strategy['max-parallel'], 2)
   assert.equal(job.strategy['fail-fast'], false)
-  assert.deepEqual(job.needs, ['validate', 'preflight'])
+  assert.equal(job.needs, 'mac-native')
   const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
   const config = createBuilderConfig(pkg.build, 'stable')
   assert.match(pkg.scripts['package:ci:stable:mac'], /--mac$/)
@@ -242,12 +242,33 @@ test('macOS release tests native scripts and the retained WASI runtime from the 
   assert.match(steps[native].run, /SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES[^\n]*\/\$\{paths\[0\]\}/)
   assert.match(steps[native].run, /test -f [^\n]*mac-native-python\.tar\.gz/)
   assert.match(steps[native].run, /test -f [^\n]*mac-native-powershell\.tar\.gz/)
-  assert.match(steps[native].run, /mac-python-broker\.test\.ts/)
-  assert.match(steps[native].run, /check-mac-native-results\.mjs/)
+  assert.match(steps[native].run, /check-mac-native-results\.mjs --run/)
   const standalone = yaml.load(readFileSync(resolve(root, '.github/workflows/mac-native-python-check.yml'), 'utf8'))
-  assert.match(standalone.jobs.sandbox.steps.at(-1).run, /check-mac-native-results\.mjs/)
+  assert.match(standalone.jobs.sandbox.steps.at(-1).run, /check-mac-native-results\.mjs --run/)
   assert.throws(() => checkMacNativeResults('# fail 0\n# cancelled 0\n# skipped 0\n# todo 0'), /one passing test/)
   assert.throws(() => checkMacNativeResults('# fail 0\n# cancelled 0\n# skipped 1\n# todo 0'), /skipped/)
+})
+
+test('both macOS architectures must pass without packaging before any installer is built', () => {
+  const { jobs } = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
+  const gate = jobs['mac-native']
+  assert.deepEqual(gate.needs, ['validate', 'preflight'])
+  assert.equal(gate.uses, './.github/workflows/mac-native-python-check.yml')
+  const check = yaml.load(readFileSync(resolve(root, gate.uses), 'utf8'))
+  for (const trigger of ['workflow_call', 'workflow_dispatch']) assert.ok(Object.hasOwn(check.on, trigger))
+  assert.deepEqual(check.jobs.sandbox.strategy.matrix.include.map(row => row.arch).sort(), ['arm64', 'x64'])
+  assert.equal(check.jobs.sandbox.strategy['fail-fast'], false)
+  assert.doesNotMatch(JSON.stringify(check.jobs), /package:ci|electron-builder|build-local-media/)
+  const evaluate = (job, needs, cancelled = false) => runInNewContext(job.if.replace(/^\$\{\{|\}\}$/g, ''), { needs, cancelled: () => cancelled })
+  for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
+    assert.equal(evaluate(gate, { validate: { result: 'success' }, preflight: { result } }), ['success', 'skipped'].includes(result))
+    assert.equal(evaluate(gate, { validate: { result }, preflight: { result: 'success' } }), result === 'success')
+    for (const job of [jobs['build-mac'], jobs['build-win']]) {
+      assert.equal(job.needs, 'mac-native')
+      assert.equal(evaluate(job, { 'mac-native': { result } }), result === 'success')
+      assert.equal(evaluate(job, { 'mac-native': { result } }, true), false)
+    }
+  }
 })
 
 test('macOS native evidence requires one complete passing run for both engines', () => {
@@ -261,6 +282,10 @@ test('macOS native evidence requires one complete passing run for both engines',
     'native macOS powershell reaps an explicitly cancelled script without delivering output',
   ]
   const passed = names.map((name, i) => `ok ${i + 1} - ${name}`).join('\r\n') + '\r\n# fail 0\r\n# cancelled 0\r\n# skipped 0\r\n# todo 0'
+  const failed = `not ok 1 - ${names[0]}\n  ---\n  error: 'exit=null, signal=SIGABRT; /private/user'\n  ...\n` +
+    `not ok 2 - ${names[1]}\n  error: 'exit=1, signal=none; secret'\n# exit=42\nnot ok 3 - arbitrary text\n`
+  assert.deepEqual(macFailureAnnotations(failed), [`${names[0]}; exit=null; SIGABRT`, `${names[1]}; exit=1; none`])
+  assert.deepEqual(macFailureAnnotations(passed), [])
   checkMacNativeResults(passed)
   assert.throws(() => checkMacNativeResults(`${passed}\n# fail 1`), /fail/)
   assert.throws(() => checkMacNativeResults(`${passed}\nok 8 - ${names[0]}`), /one passing test/)

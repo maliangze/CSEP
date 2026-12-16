@@ -203,7 +203,9 @@ export async function runPythonProcess(executable: string, args: string[], optio
       throw diskError ?? new PythonFileError('WORKSPACE_LIMIT_EXCEEDED', 'Python temporary workspace exceeds its runtime budget.')
     }
     const out = stdout(), err = stderr()
-    return { status, exitCode, stdout: out.text, stderr: err.text, truncated: out.truncated || err.truncated }
+    const terminationSignal = status === 'finished' && exitCode === null ? child.signalCode : null
+    return { status, exitCode, ...(terminationSignal ? { terminationSignal } : {}),
+      stdout: out.text, stderr: err.text, truncated: out.truncated || err.truncated }
   } finally {
     clearInterval(watchdog)
     monitor.abort()

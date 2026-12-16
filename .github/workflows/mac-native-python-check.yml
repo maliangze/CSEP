@@ -2,6 +2,7 @@ name: macOS Native Script Check
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -30,5 +31,4 @@ jobs:
           export SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES="$RUNNER_TEMP/mac-native-python"
           mkdir -p "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES"
           node scripts/mac-native-python-assets.mjs "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES"
-          node --import tsx --test --test-reporter=tap electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts | tee "$RUNNER_TEMP/mac-native.tap"
-          node scripts/check-mac-native-results.mjs "$RUNNER_TEMP/mac-native.tap"
+          node scripts/check-mac-native-results.mjs --run

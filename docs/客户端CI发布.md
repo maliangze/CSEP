@@ -10,6 +10,8 @@ Windows x64、macOS x64/arm64 构建的组件随平台产物合并，发布前�
 
 ### 原生脚本沙箱与安装验收
 
+排查 Mac 原生执行故障时，先在目标分支单独运行 `mac-native-python-check.yml`，不生成安装包。它仍使用两台 Mac runner。`client-release.yml` 复用同一检查，只有两种架构都通过才启动 Windows 与 Mac 打包，打包后仍从 `.app` 取资源复测。先看失败用例对应的退出码和信号，再看定时任务汇总状态。若预检失败、跳过或取消，不要重跑完整打包。
+
 `npm run package` / `npm run package:local:stable` 按本机平台构建。Windows x64、macOS 分机准备，不再从一台机器跨平台打两个系统的包。标准包构建会清理开发与内部候选开关；安装后的资源来自应用自身，不能要求用户配置开发目录。开发资源、未安装的包体、安装后运行和完整对话交付是四类不同证据。
 
 Windows 发布前配置一次性、干净的 Windows x64 桌面验收机，标签 `self-hosted`、`Windows`、`X64`、`sep-disposable-desktop`。使用普通用户交互式桌面、全新用户资料、PowerShell 7 和系统 Windows PowerShell，不使用服务会话、管理员会话或日常办公机。限制可用仓库与受信任的发布引用，配置 `sep-native-validation` 环境审批，每次验收后由基础设施销毁虚拟机，不复用安装和登录状态。准备完成后将仓库变量 `SEP_WINDOWS_NATIVE_DESKTOP` 设为 `enabled`。未启用时标签发布及手动 `publish=true` 在预检失败；`publish=false` 可只生成候选，不代表安装验收完成。

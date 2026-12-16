@@ -114,10 +114,15 @@ jobs:
             node scripts/server-pull-release.mjs --preflight "$version"
           fi
 
+  mac-native:
+    needs: [validate, preflight]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped') }}
+    uses: ./.github/workflows/mac-native-python-check.yml
+
   build-mac:
     name: Build macOS (${{ matrix.arch }})
-    needs: [validate, preflight]
-    if: always() && needs.validate.result == 'success' && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
+    needs: mac-native
+    if: ${{ !cancelled() && needs['mac-native'].result == 'success' }}
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-26' || 'macos-15-intel' }}
     strategy:
       fail-fast: false
@@ -211,8 +216,7 @@ jobs:
           export SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES="$PWD/${paths[0]}"
           test -f "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES/mac-native-python.tar.gz"
           test -f "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES/mac-native-powershell.tar.gz"
-          node --import tsx --test --test-reporter=tap electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts | tee "$RUNNER_TEMP/mac-native.tap"
-          node scripts/check-mac-native-results.mjs "$RUNNER_TEMP/mac-native.tap"
+          node scripts/check-mac-native-results.mjs --run
       - name: Exercise the signed FFmpeg binaries from the macOS app
         shell: bash
         env:
@@ -253,10 +257,10 @@ jobs:
           retention-days: 14
 
   build-win:
-    needs: [validate, preflight]
+    needs: mac-native
     outputs:
       installer-sha256: ${{ steps.native-receipt.outputs.sha256 }}
-    if: always() && needs.validate.result == 'success' && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
+    if: ${{ !cancelled() && needs['mac-native'].result == 'success' }}
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4

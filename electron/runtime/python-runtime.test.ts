@@ -2,8 +2,25 @@ import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { bundledPythonExecutable, PYTHON_CODE_LIMIT, runPython } from './python-runtime'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { bundledPythonExecutable, PYTHON_CODE_LIMIT, runPython, runPythonProcess } from './python-runtime'
+
+test('Python process distinguishes an unexpected signal from an ordinary nonzero exit', async t => {
+  const cwd = await mkdtemp(join(await realpath(tmpdir()), 'csep-process-status-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const run = (code: string) => runPythonProcess(process.execPath, ['-e', code], { cwd, env: { PATH: '' }, timeoutMs: 10_000 })
+  const failure = await run('process.stderr.write("SIGABRT"); process.exitCode = 7')
+  assert.equal(failure.exitCode, 7)
+  assert.equal(failure.stderr, 'SIGABRT')
+  assert.equal(failure.terminationSignal, undefined)
+  if (process.platform === 'win32') return
+  const stopped = await run('process.stderr.write("x".repeat(32000), () => process.kill(process.pid, "SIGTERM"))')
+  assert.equal(stopped.status, 'finished')
+  assert.equal(stopped.exitCode, null)
+  assert.equal(stopped.terminationSignal, 'SIGTERM')
+  assert.equal(stopped.truncated, true)
+  assert.equal(Buffer.byteLength(stopped.stderr), 16 * 1024)
+})
 
 test('Python runner refuses relative interpreters, oversized scripts, NUL and pre-cancelled calls', async () => {
   const absolutePath = join(tmpdir(), 'unused-python')

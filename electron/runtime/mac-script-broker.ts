@@ -17,6 +17,8 @@ const profile = `
 (deny process-fork)
 (allow process-exec (literal (param "IMAGE")))
 (allow file-read-metadata)
+; dyld/libignition opens the root directory during startup. Never grant its descendants.
+(allow file-read-data (literal "/"))
 (allow file-read* file-map-executable
   (subpath (param "RUNTIME"))
   (subpath "/usr/lib")

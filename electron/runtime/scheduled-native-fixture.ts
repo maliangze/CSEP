@@ -40,6 +40,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
   const employee = { subscriptionId: 'sub', modelId: 'model', gatewayUrl: 'http://gateway.invalid' }
   const authorize = async () => employee
   const engines: string[] = [], admitted: string[] = []
+  let executionFailure: string | undefined
   const olderReport = join(destination, 'older-report.md')
   const python = [
     'from pathlib import Path',
@@ -106,8 +107,10 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
               const execution = await execute('', code, undefined, { visitOutputs: async directory => {
                 results.push(await readFile(join(directory, 'result.txt'), 'utf8'))
               } })
-              assert.equal(execution.status, 'finished')
-              assert.equal(execution.exitCode, 0, execution.stderr)
+              if (execution.status !== 'finished' || execution.exitCode !== 0) {
+                executionFailure = `${engine}: ${execution.status}, exit=${execution.exitCode}, signal=${execution.terminationSignal ?? 'none'}`
+                assert.fail(executionFailure)
+              }
             }
             await writeFile(join(context.workspaceDir, 'report.md'), results.join('\n'))
             await options.onResponseSettled?.({ text: JSON.stringify({ nodeId: 'employee-work', summary: 'Ready', finalDeliverables: [{ id: 'report', path: 'report.md' }] }), stopReason: 'stop' })
@@ -144,7 +147,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
       assert.deepEqual(admitted, [occurrence.taskId])
       assert.deepEqual(await readdir(destination), ['older-report.md'])
       assert.equal(await readFile(olderReport, 'utf8'), 'Previous report')
-      assert.fail(`Real broker fixture did not complete: ${settled[0]?.error?.code ?? settled[0]?.status ?? 'missing'}`)
+      assert.fail(`Real broker fixture did not complete: ${settled[0]?.error?.code ?? settled[0]?.status ?? 'missing'}; ${executionFailure ?? engines.at(-1) ?? 'before launch'}`)
     }
     assert.deepEqual(settled.map(run => [run.id, run.status, run.attempts.length]), [[occurrence.id, 'completed', 1]])
     assert.deepEqual(settled[0]?.operations?.map(operation => [operation.tool, operation.target, operation.status]),

@@ -7,12 +7,17 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { macPowerShellSupported, macScriptBroker } from './mac-script-broker'
 import { developmentScriptBackends, macScriptBackends, verifiedMacScriptBackends } from './conversation-script-runtime'
 import type { TaskToolPolicy } from './run-types'
+import type { ScriptExecutionResult } from './script-execution'
 import { runStagedScript, type StagedScriptLayout } from './staged-script-runtime'
 import { runScheduledNativeFixture } from './scheduled-native-fixture'
 
 const resources = process.env.SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES
 const skip = process.platform !== 'darwin' || !resources
 const layout: StagedScriptLayout = { root: '', work: '', inputs: '', scratch: '', outputs: '' }
+
+function describeExit({ status, exitCode, terminationSignal, stderr }: ScriptExecutionResult): string {
+  return `${status}, exit=${exitCode}, signal=${terminationSignal ?? 'none'}; ${stderr}`
+}
 
 test('the macOS backend selects native only for eligible staged turns', () => {
   const manager = { allocateActiveScriptStaging: async () => assert.fail('No script has been launched.') }
@@ -99,6 +104,7 @@ def denied(action):
         return
     raise AssertionError('operation was not denied')
 outside = Path(${JSON.stringify(sentinel)})
+denied(lambda: os.listdir(outside.parent))
 denied(outside.read_bytes)
 denied(lambda: outside.write_bytes(b'bad'))
 denied(lambda: Path('inputs/input.txt').write_bytes(b'bad'))
@@ -111,7 +117,7 @@ Path('outputs/result.txt').write_bytes(zlib.decompress(zlib.compress(source)).up
   const execution = await execute('', code, undefined, {
     inputs: new Map([['input.txt', Buffer.from('hello')]]), binaryOutput: 'result.txt',
   })
-  assert.equal(execution.exitCode, 0, execution.stderr)
+  assert.equal(execution.exitCode, 0, `Python delivery: ${describeExit(execution)}`)
   assert.equal(execution.binaryFile?.toString('utf8'), 'HELLO')
   assert.equal(await readFile(sentinel, 'utf8'), 'host data')
 })
@@ -129,9 +135,9 @@ for (const [engine, code] of [
       launch: (stage, signal) => launch(engine, code, stage, () => {}, signal),
       collect: () => assert.fail('Timed-out scripts must not collect outputs.'),
     })
-    assert.equal(execution.status, 'timed-out', execution.stderr)
+    assert.equal(execution.status, 'timed-out', `${engine} timeout: ${describeExit(execution)}`)
     assert.equal(output, undefined)
-    await assert.rejects(readFile(join(root, 'outputs', 'partial.txt')), { code: 'ENOENT' })
+    await assert.rejects(lstat(root), { code: 'ENOENT' })
   })
 
   test(`native macOS ${engine} reaps an explicitly cancelled script without delivering output`, { skip }, async t => {
@@ -148,7 +154,8 @@ for (const [engine, code] of [
     try {
       let started = false
       for (let i = 0; i < 450 && !started; i++) {
-        assert.equal(await Promise.race([finished, delay(100)]), undefined, 'Interpreter returned before explicit cancellation')
+        const early = await Promise.race([finished, delay(100)])
+        if (early) assert.fail(`${engine} returned before explicit cancellation: ${describeExit(early.execution)}`)
         started = (await lstat(marker).catch(() => undefined))?.isFile() === true
       }
       assert.equal(started, true, 'Interpreter did not reach the cancellation checkpoint')
@@ -180,6 +187,7 @@ function Assert-Denied([scriptblock] $Action) {
 }
 $outside = '${outside.replaceAll("'", "''")}'
 $source = [IO.File]::ReadAllText('inputs/input.txt')
+Assert-Denied { [IO.Directory]::GetFileSystemEntries([IO.Path]::GetDirectoryName($outside)) }
 Assert-Denied { [IO.File]::ReadAllText($outside) }
 Assert-Denied { [IO.File]::WriteAllText($outside, 'bad') }
 Assert-Denied { [IO.File]::WriteAllText('inputs/input.txt', 'bad') }
@@ -192,7 +200,7 @@ Assert-Denied { [Diagnostics.Process]::Start((Join-Path $PSHOME 'pwsh'), '-NoPro
   let output: string | undefined
   const result = await execute('', code, undefined, { inputs: new Map([['input.txt', Buffer.from('hello')]]),
     async visitOutputs(root) { output = await readFile(join(root, 'result.txt'), 'utf8') } })
-  assert.equal(result.exitCode, 0, result.stderr)
+  assert.equal(result.exitCode, 0, `PowerShell delivery: ${describeExit(result)}`)
   assert.equal(output, 'HELLO')
   assert.equal(await readFile(outside, 'utf8'), 'host secret')
 })
