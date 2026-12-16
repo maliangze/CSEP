@@ -14,7 +14,7 @@ import { advanceModelRequestProgress, type ModelRequestProgress } from '../../do
 import { GatewayRetryWait } from './gateway-retry-wait'
 import { conversationScheduleToolInput, CREATE_SCHEDULED_TASK_TOOL } from '../../../src/shared/scheduled-creation'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
-import { DELETE_SCHEDULED_TASK_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_QUERY_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
+import { DELETE_SCHEDULED_TASK_TOOL, RUN_SCHEDULED_TASK_NOW_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_QUERY_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
 import { conversationScheduleManagementTools } from './pi-conversation-schedule'
 
 const temporaryDirectories: string[] = []
@@ -271,7 +271,7 @@ describe('PiTaskWorker', () => {
         nextAction = 'reply'
         const args = action === 'schedule' ? proposal : action === UPDATE_SCHEDULED_TASK_TOOL
           ? { target: { fromConversation: true }, time: { kind: 'cron', expression: '40,43,45 15 * * *' } }
-          : { target: { id: 'schedule-id' } }
+          : action === RUN_SCHEDULED_TASK_NOW_TOOL ? { taskId: 'schedule-id' } : { target: { id: 'schedule-id' } }
         writeChunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'schedule-1', type: 'function',
           function: { name: action === 'schedule' ? CREATE_SCHEDULED_TASK_TOOL : action, arguments: JSON.stringify(args) } }] })
         writeChunk(response, {}, 'tool_calls')
@@ -297,7 +297,7 @@ describe('PiTaskWorker', () => {
       createTokenManager: () => new FakeTokenManager(), onEvent() {},
       shouldYieldAfterToolTurn: results => !!results?.every(result => result.toolName === CREATE_SCHEDULED_TASK_TOOL),
     })
-    const ordinary = create(true), planned = create(false), creating = create(true), updating = create(true), deleting = create(true)
+    const ordinary = create(true), planned = create(false), creating = create(true), updating = create(true), deleting = create(true), running = create(true)
     try {
       await ordinary.run('你好')
       assert.equal(requests.length, 1)
@@ -329,6 +329,15 @@ describe('PiTaskWorker', () => {
       assert.deepEqual(Object.keys(updateSchema.properties).sort(), [
         'configuration', 'expectedRevision', 'goal', 'inspect', 'target', 'time', 'timezone', 'title',
       ])
+      const runSchema = schemas.get(RUN_SCHEDULED_TASK_NOW_TOOL) as typeof querySchema
+      assert.deepEqual(Object.keys(runSchema).sort(), ['additionalProperties', 'properties', 'required', 'type'])
+      assert.equal(runSchema.additionalProperties, false)
+      assert.deepEqual(runSchema.required, ['taskId'])
+      assert.deepEqual(Object.keys(runSchema.properties).sort(), ['inputStrategy', 'sourceRunId', 'taskId'])
+      for (const name of ['taskId', 'sourceRunId', 'inputStrategy']) {
+        assert.equal((runSchema.properties[name] as { type: string }).type, 'string')
+      }
+      assert.deepEqual((runSchema.properties.inputStrategy as { enum: string[] }).enum, ['snapshot', 'current'])
       await planned.run('Run a previously scheduled job')
       assert.equal(requests.length, 2)
       assert.ok(!requests[1].tools?.some(tool => tool.function.name === CREATE_SCHEDULED_TASK_TOOL))
@@ -341,12 +350,15 @@ describe('PiTaskWorker', () => {
       await updating.run('把这个定时任务改到每天的 15:40、15:43、15:45')
       nextAction = DELETE_SCHEDULED_TASK_TOOL
       await deleting.run('删除定时任务 schedule-id')
+      nextAction = RUN_SCHEDULED_TASK_NOW_TOOL
+      await running.run('现在立刻执行一次')
       assert.deepEqual(mutations, [
         { tool: UPDATE_SCHEDULED_TASK_TOOL, input: { target: { fromConversation: true }, time: { kind: 'cron', expression: '40,43,45 15 * * *' } } },
         { tool: DELETE_SCHEDULED_TASK_TOOL, input: { target: { id: 'schedule-id' } } },
+        { tool: RUN_SCHEDULED_TASK_NOW_TOOL, input: { taskId: 'schedule-id' } },
       ])
     } finally {
-      await Promise.all([ordinary.dispose(), planned.dispose(), creating.dispose(), updating.dispose(), deleting.dispose()])
+      await Promise.all([ordinary.dispose(), planned.dispose(), creating.dispose(), updating.dispose(), deleting.dispose(), running.dispose()])
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
