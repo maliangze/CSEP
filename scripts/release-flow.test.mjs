@@ -6,11 +6,13 @@ import { mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, writeFile } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
 import { buildReleasePlan, collectRelease, copyReleaseFile, hashReleaseFile, validateReleaseIdentity } from './release-plan.mjs'
 import { initializeFixture, publishLocal, rollbackLocal, recoverLocal } from './local-release-store.mjs'
 import { verifyUpdateFeed } from './test-update-feed.mjs'
 
+const script = fileURLToPath(new URL('./publish-release.mjs', import.meta.url))
 const commit = 'a'.repeat(40)
 const digest = (data, algorithm, encoding = 'hex') => createHash(algorithm).update(data).digest(encoding)
 async function temporary(t) {
@@ -240,10 +242,10 @@ test('publication lock rejects a competing operation instead of stealing the loc
   await first
 })
 test('unsafe CLI operations fail without leaking inputs or performing network actions', () => {
-  const script = new URL('./publish-release.mjs', import.meta.url)
   for (const args of [['publish', 'beta', '--source', 'secret-token'], ['plan', '__proto__'], ['init', '--fixture', 'https://secret.test']]) {
-    const result = spawnSync(process.execPath, [script.pathname, ...args], { encoding: 'utf8' })
-    assert.notEqual(result.status, 0)
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /^Local release operation failed\./)
     assert.ok(!result.stderr.includes('secret-token'))
     assert.ok(!result.stderr.includes('secret.test'))
   }
@@ -383,7 +385,6 @@ test('recovery rejects externally changed metadata and failed recovery remains b
 test('CLI init, collection, plan, publish, rollback and recovery stay local and redact snapshots', async t => {
   const b = await bundle(t)
   const input = await nativeInputs(b)
-  const script = new URL('./publish-release.mjs', import.meta.url).pathname
   const run = args => {
     const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, SEP_RELEASE_CHANNEL: 'beta' } })
     assert.equal(result.status, 0, result.stderr)
@@ -435,7 +436,6 @@ test('published fixture serves anonymous HTTP manifests and hashes, and rollback
   assert.ok(requests.every(request => request.authorization === undefined && request.cookie === undefined))
 })
 test('CLI rejects missing, duplicate and unsupported options and conflicting channel environment', () => {
-  const script = new URL('./publish-release.mjs', import.meta.url).pathname
   for (const args of [
     [], ['init'], ['plan', 'beta'], ['init', '--fixture'], ['init', '--fixture', '--fixture'],
     ['init', '--fixture', 'sensitive', '--fixture', 'duplicate'], ['init', '--unknown', 'sensitive'],
@@ -445,7 +445,8 @@ test('CLI rejects missing, duplicate and unsupported options and conflicting cha
     ['plan', 'stable', '--source', 'sensitive', '--commit', commit],
   ]) {
     const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, SEP_RELEASE_CHANNEL: 'beta' } })
-    assert.notEqual(result.status, 0)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /^Local release operation failed\./)
     assert.ok(!result.stderr.includes('sensitive'))
   }
 })
@@ -454,7 +455,6 @@ test('CLI defaults expected version to the local package without changing it', a
   const pkg = join(b.root, 'package.json')
   const bytes = JSON.stringify({ version: b.version })
   await writeFile(pkg, bytes)
-  const script = new URL('./publish-release.mjs', import.meta.url).pathname
   const result = spawnSync(process.execPath, [script, 'plan', 'beta', '--source', b.directory, '--commit', commit], {
     cwd: b.root, encoding: 'utf8', env: { ...process.env, SEP_RELEASE_CHANNEL: 'beta' },
   })
