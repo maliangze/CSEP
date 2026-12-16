@@ -206,11 +206,6 @@ async function packageCandidate(input, manifest, output, mode) {
     })
     await writeFile(configFile, `import config from './repo-config.mjs';\n` +
       (standardProbe ? `config.main.define.__SEP_STANDARD_SCRIPT_IMAGES__ = ${JSON.stringify(JSON.stringify(pins))};\n` : '') +
-      // The packaged-runtime probe locates this chunk by name. A shared chunk can contain the worker
-      // even when Rollup picks a different name; preserve the actual worker chunk's name here.
-      `config.main.build.rollupOptions.output = { ...config.main.build.rollupOptions.output,\n` +
-      String.raw`  chunkFileNames: chunk => chunk.moduleIds.some(id => id.replaceAll('\\', '/').endsWith('/electron/pi/sdk/pi-task-worker.ts'))` +
-      ` ? 'chunks/pi-task-worker-[hash].js' : 'chunks/[name]-[hash].js' };\n` +
       `config.renderer.cacheDir = ${JSON.stringify(join(output, 'vite-cache'))};\nexport default config;\n`, { flag: 'wx' })
     const electronVite = await import('electron-vite')
     await electronVite.build({ root: output, configFile, build: { outDir: bundle }, logLevel: 'warn' })
