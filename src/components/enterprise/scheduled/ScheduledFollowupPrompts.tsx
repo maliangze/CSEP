@@ -21,7 +21,7 @@ export function ScheduledFollowupPrompts({ draft, disabled, rerunDisabled, onSel
       title={`填入：${message}`} onClick={() => onSelect(message)}><Icon size={14} aria-hidden />{label}</button>)}
     {filePermission && <span className="ent-followup-permission">
       <Shield size={14} aria-hidden />
-      <span>追问文件权限 · {RUN_PERMISSIONS.find(item => item.id === filePermission)?.label ?? '待确认'}</span>
+      <span>追问文件权限 · {filePermission === 'full-local' ? '本机可读，写入需确认' : RUN_PERMISSIONS.find(item => item.id === filePermission)?.label ?? '待确认'}</span>
     </span>}
   </div>
 }

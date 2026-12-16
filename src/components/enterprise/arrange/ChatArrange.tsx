@@ -56,7 +56,7 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
   const input = speech.inputProps.ref;
   const attachmentOps = useRef<AttachmentComposerOperations>(null);
   const rerun = followup?.scheduled && text.trim() === scheduledRerunMessage;
-  const [includeResults, setIncludeResults] = useState(!followup || !!followup.scheduled);
+  const [includeResults, setIncludeResults] = useState(!followup || (!!followup.scheduled && followup.filePermission === 'workspace-edit'));
   const [initialFiles, setInitialFiles] = useState(includeResults && resultFiles?.length ? resultFiles : undefined);
   const isFollowup = Boolean(followup || resultFiles);
   const [nextResult, setNextResult] = useState(0);
@@ -148,7 +148,7 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
           if (!attachmentSession) setAttachmentAttempt(value => value + 1);
           setIncludeResults(true);
         }}>
-          <Paperclip size={14} aria-hidden />添加本次产物（{resultFiles.length}）
+          <Paperclip size={14} aria-hidden />{followup?.scheduled ? '添加执行时快照' : '添加本次产物'}（{resultFiles.length}）
         </button>}
         {waitingForResults && !rerun && <p className="ent-hint" role="status">正在添加本次产物…</p>}
         {resultError && !rerun && <div className="ent-hint" role="alert">{resultError}

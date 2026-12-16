@@ -103,7 +103,12 @@ export class ScheduledTaskService {
   }
   async followupSource(taskId: string): Promise<ScheduledFollowup> {
     const scope = this.scope(), generation = this.generation
-    const data = await this.options.repository.read(scope)
+    const data = await this.options.repository.read(scope).catch(async (error: unknown) => {
+      if (!(error instanceof AppError) || error.code !== 'PERSISTENCE_ERROR') throw error
+      await new Promise(resolve => setTimeout(resolve, 100))
+      this.assertScope(scope, generation)
+      return this.options.repository.read(scope)
+    })
     this.assertScope(scope, generation)
     const run = data.occurrences.find(item => item.taskId === taskId && item.status === 'completed')
     if (!run) throw new AppError('NOT_FOUND', { message: '未找到已完成的定时执行。' })

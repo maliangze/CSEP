@@ -74,7 +74,7 @@ export class DocumentPreviewStore {
   }
 
   async scheduledFollowupPaths(scope: TaskOwnerScope, run: ScheduledOccurrence, canRead: (path: string) => boolean,
-    signal: AbortSignal): Promise<string[]> {
+    signal: AbortSignal, edits: Readonly<Record<string, string>> = {}): Promise<string[]> {
     signal.throwIfAborted()
     const paths = new Set<string>()
     for (const { workspace, file } of await this.scheduledDeliveries(scope, run)) {
@@ -82,10 +82,11 @@ export class DocumentPreviewStore {
       try {
         const { path, stat } = await resolveWorkspaceResult(workspace, file.path)
         const expected = file.snapshot ?? file
-        if (stat.size !== expected.size || stat.nlink !== 1 || !canRead(path)) continue
-        // Only expose a matching workspace original, never an internal snapshot path.
-        const bytes = await readWorkspaceFile(workspace, file.path, signal, file.contentPolicy === 'empty', expected.size)
-        if (bytes.length === expected.size && createHash('sha256').update(bytes).digest('hex') === expected.sha256) paths.add(path)
+        const edit = edits[path]
+        if ((!edit && stat.size !== expected.size) || stat.nlink !== 1 || !canRead(path)) continue
+        // An edit supersedes the delivery only in this conversation. Never fall back to an older version.
+        const bytes = await readWorkspaceFile(workspace, file.path, signal, !!edit || file.contentPolicy === 'empty', edit ? stat.size : expected.size)
+        if (bytes.length === stat.size && createHash('sha256').update(bytes).digest('hex') === (edit ?? expected.sha256)) paths.add(path)
       } catch {
         signal.throwIfAborted()
         // Missing or inaccessible outputs do not invalidate other deliveries.

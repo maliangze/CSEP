@@ -130,6 +130,10 @@ function parseTask(value: unknown): ClientTask | null {
     ...(wechat?.success ? { wechatOrigin: wechat.data } : {}),
     ...(item.scheduledOrigin ? { scheduledOrigin: { definitionId: item.scheduledOrigin.definitionId, occurrenceId: item.scheduledOrigin.occurrenceId } } : {}),
     ...(followup?.success ? { scheduledFollowup: followup.data } : {}),
+    ...(followup?.success && item.scheduledFollowupHashes && typeof item.scheduledFollowupHashes === 'object' ? {
+      scheduledFollowupHashes: Object.fromEntries(Object.entries(item.scheduledFollowupHashes).filter(([path, hash]) =>
+        item.files!.includes(path) && typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))),
+    } : {}),
     ...(item.scheduledAdmission ? { scheduledAdmission: { runId: item.scheduledAdmission.runId, admittedAt: item.scheduledAdmission.admittedAt } } : {}),
     stateRevision: typeof item.stateRevision === 'number' && Number.isSafeInteger(item.stateRevision) && item.stateRevision >= 0 ? item.stateRevision : 0,
     queuedAt: typeof item.queuedAt === 'number' && Number.isFinite(item.queuedAt) ? item.queuedAt : null,

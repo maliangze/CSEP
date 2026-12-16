@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { TaskStatus } from '../../src/shared/types'
 import { TaskRuntime } from './task-runtime'
+import { AppError } from '../errors/app-error'
 import { LocalMediaRuntime } from './local-media-runtime'
 import { localMediaExecutable } from '../domain/local-media-platform'
 import type { EmployeeRuntimeConfig } from './run-types'
@@ -453,12 +454,17 @@ describe('conversation task lifecycle', () => {
       nextRetryAt: null, error: null, attempts: [], stopReason: null,
     }
     const source = task.scheduledFollowup!
-    for (const change of [{ id: 'other' }, { taskId: 'other' }, { definitionId: 'other' }, { status: 'failed' as const }]) {
-      assert.equal(scheduledFollowupFilePermission(source, [{ ...sourceRun, ...change }]), 'workspace-edit')
+    const current = { ...definition, input: sourceRun.input }
+    assert.equal(scheduledFollowupFilePermission(source, [sourceRun], [current]), 'full-local')
+    for (const definitions of [[], [definition], [{ ...current, deleted: true }]]) {
+      assert.equal(scheduledFollowupFilePermission(source, [sourceRun], definitions), 'workspace-edit')
     }
-    assert.equal(scheduledFollowupFilePermission(source, [{ ...sourceRun, input: definition.input }]), 'workspace-edit')
+    for (const change of [{ id: 'other' }, { taskId: 'other' }, { definitionId: 'other' }, { status: 'failed' as const }]) {
+      assert.equal(scheduledFollowupFilePermission(source, [{ ...sourceRun, ...change }], [current]), 'workspace-edit')
+    }
+    assert.equal(scheduledFollowupFilePermission(source, [{ ...sourceRun, input: definition.input }], [current]), 'workspace-edit')
     assert.equal(scheduledFollowupFilePermission(source, [{ ...sourceRun, input: { ...definition.input,
-      permissions: { preset: 'full-local', approvalMode: 'auto-approve' } } }]), 'workspace-edit')
+      permissions: { preset: 'full-local', approvalMode: 'auto-approve' } } }], [current]), 'workspace-edit')
     const plan: WorkPlan = {
       schemaVersion: 1, id: task.id, owner, sourceDraftId: 'draft', sourceDraftRevision: 1, planHash: 'hash', createdAt: Date.now(),
       mode: 'conversation', title: task.title, goal: task.prompt, confirmedInputs: [],
@@ -467,16 +473,19 @@ describe('conversation task lifecycle', () => {
       permissions: effectivePermissionPolicy({ preset: 'workspace-edit' }),
     }
     const access: unknown[] = []
-    const report = join(userData, 'scheduled', '订单退款结算分析总结.md')
-    await mkdir(join(userData, 'scheduled'))
+    const report = join(await makeUserDataDir(), '订单退款结算分析总结.md')
+    let readError: Error | undefined
+    let empty = false
     await writeFile(report, 'report contents')
     const resolved: string[] = []
     const unexpected = async (): Promise<never> => assert.fail('query must not change a schedule')
     const runtime = new TaskRuntime({
-      scheduledFollowupPaths: async (scope, run, canRead) => {
+      scheduledFollowupPaths: async (scope, run, canRead, _signal, edits) => {
         assert.deepEqual(scope, owner)
         assert.equal(run.id, sourceRun.id)
         assert.ok(canRead(report))
+        if (empty) return []
+        if (access.length) assert.match(edits?.[report] ?? '', /^[a-f0-9]{64}$/)
         return [report]
       },
       workPlanStore: { get: async () => plan, save: async () => {} },
@@ -485,10 +494,13 @@ describe('conversation task lifecycle', () => {
       onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest: () => assert.fail('query should not require approval'),
       resolveEmployee: subscriptionId => ({ subscriptionId, modelId: 'model-a', gatewayUrl: 'http://gateway' }),
       scheduledTaskManagement: {
-        list: async () => ({
-          definitions: [{ ...definition, id: 'other-task' }, definition],
-          occurrences: [{ ...sourceRun, id: 'newer-run', taskId: 'other-work', scheduledAt: 2000, status: 'failed' }, sourceRun],
-        }),
+        list: async () => {
+          if (readError) throw readError
+          return {
+            definitions: [{ ...definition, id: 'other-task' }, current],
+            occurrences: [{ ...sourceRun, id: 'newer-run', taskId: 'other-work', scheduledAt: 2000, status: 'failed' }, sourceRun],
+          }
+        },
         updateConversationSchedule: unexpected, pause: unexpected, plan: unexpected, confirm: unexpected,
         interpretTime: unexpected, workSource: unexpected, create: unexpected, edit: unexpected, createFromWork: unexpected,
         editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected, rerunFromConversation: unexpected,
@@ -496,7 +508,16 @@ describe('conversation task lifecycle', () => {
       createWorker: ({ context, onSessionCreated }) => ({
         async run(prompt) {
           access.push(context.toolPolicy?.fileAccess)
+          if (readError || empty) {
+            assert.doesNotMatch(prompt, /【本次定时执行的原文件】|\n\[\]/)
+            return
+          }
+          assert.equal(context.toolPolicy?.confirmFileWrites, true)
           assert.ok(prompt.includes(JSON.stringify([report])))
+          if (access.length === 1) {
+            await writeFile(report, 'updated')
+            await context.registerWrittenFile!(report)
+          } else assert.match(prompt, /【本会话追问修改后的文件】/)
           assert.ok(!prompt.includes('report contents'))
           resolved.push(report)
           await mkdir(context.sessionDir, { recursive: true })
@@ -527,6 +548,20 @@ describe('conversation task lifecycle', () => {
     assert.equal((await manager.getTask(task.id))?.status, TaskStatus.COMPLETED)
     assert.deepEqual(access, ['local', 'local'])
     assert.deepEqual(resolved, [report, report])
+    empty = true
+    await runtime.continueConversation(task.id, '没有原件')
+    await waitFor(() => !runtime.hasConversationRun(task.id), 6000)
+    assert.equal((await manager.getTask(task.id))?.status, TaskStatus.COMPLETED)
+    readError = new AppError('PERSISTENCE_ERROR')
+    await runtime.continueConversation(task.id, '继续讨论')
+    await waitFor(() => !runtime.hasConversationRun(task.id), 6000)
+    assert.equal((await manager.getTask(task.id))?.status, TaskStatus.COMPLETED)
+    assert.deepEqual(access, ['local', 'local', 'local', 'workspace'])
+    readError = new AppError('AUTH_REQUIRED')
+    await runtime.continueConversation(task.id, '已切换用户')
+    await waitFor(() => !runtime.hasConversationRun(task.id), 6000)
+    assert.equal((await manager.getTask(task.id))?.status, TaskStatus.FAILED)
+    assert.equal(access.length, 4)
     assert.equal(plan.permissions.preset, 'workspace-edit')
   })
 

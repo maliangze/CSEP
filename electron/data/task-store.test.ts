@@ -46,6 +46,22 @@ afterEach(async () => {
 })
 
 describe('TaskStore', () => {
+  it('reloads follow-up hashes only for registered files with valid digests', async () => {
+    const userData = await makeUserDataDir()
+    const store = new TaskStore(userData)
+    await store.initialize()
+    const scope = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
+    const original = task(scope, 'followup')
+    original.scheduledFollowup = { taskId: 'source', definitionId: 'daily', occurrenceId: 'run' }
+    original.files = ['report.md', 'other.md']
+    original.scheduledFollowupHashes = { 'report.md': 'a'.repeat(64), 'other.md': 'invalid', 'unknown.md': 'b'.repeat(64) }
+    await store.save(scope, [original])
+    const reopened = new TaskStore(userData)
+    await reopened.initialize()
+    const [loaded] = await reopened.load(scope)
+    assert.deepEqual(loaded?.scheduledFollowupHashes, { 'report.md': 'a'.repeat(64) })
+  })
+
   it('preserves historical file positions, including duplicate paths and invalid slots', async () => {
     const userData = await makeUserDataDir()
     const store = new TaskStore(userData)

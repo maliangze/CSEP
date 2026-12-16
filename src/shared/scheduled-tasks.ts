@@ -165,8 +165,11 @@ export function hasScheduledFullFileAccess(permissions: ScheduledPermissions): b
   return permissions.preset === 'full-local' && permissions.approvalMode === 'auto-approve' && permissions.unattendedFileAccess === true
 }
 
-// A follow-up belongs to one completed occurrence, even if the definition was edited later.
-export function scheduledFollowupFilePermission(source: ScheduledFollowup, occurrences: readonly ScheduledOccurrence[]): ScheduledPermissions['preset'] {
+// Neither a historical grant nor a later upgrade can authorize local access on its own.
+export function scheduledFollowupFilePermission(source: ScheduledFollowup, occurrences: readonly ScheduledOccurrence[],
+  definitions: readonly ScheduledDefinition[]): ScheduledPermissions['preset'] {
+  const current = definitions.find(item => item.id === source.definitionId && !item.deleted)
+  if (!current?.input?.permissions || !hasScheduledFullFileAccess(current.input.permissions)) return 'workspace-edit'
   const run = occurrences.find(item => item.id === source.occurrenceId && item.definitionId === source.definitionId &&
     item.taskId === source.taskId && item.status === 'completed')
   return run?.input?.permissions && hasScheduledFullFileAccess(run.input.permissions) ? 'full-local' : 'workspace-edit'

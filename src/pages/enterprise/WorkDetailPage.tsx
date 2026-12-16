@@ -83,7 +83,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const rerunDisabled = !schedule.data?.definitions?.some(item => item.id === linkedId && !item.deleted);
   const conversationWork = isConversation ? work : followup;
   const source = conversationWork?.scheduledFollowup ?? (origin && { ...origin, taskId: work.id });
-  const followupPermission = source && schedule.data ? scheduledFollowupFilePermission(source, schedule.data.occurrences) : undefined;
+  const followupPermission = source && schedule.data ? scheduledFollowupFilePermission(source, schedule.data.occurrences, schedule.data.definitions) : undefined;
   const scheduledStatus = !origin ? undefined : scheduledRun?.status === 'running' && !work.isActive && work.status === 'completed'
     ? '正在核对执行结果' : scheduledPresentation ? scheduledPresentation.label
     : schedule.error || !schedule.loading ? '暂时无法读取本次定时执行记录' : '正在读取本次定时执行记录';

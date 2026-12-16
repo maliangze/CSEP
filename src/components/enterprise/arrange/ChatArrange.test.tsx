@@ -63,7 +63,7 @@ test('scheduled follow-up prompts show the permission of the linked execution', 
     renderToStaticMarkup(<ScheduledFollowupPrompts draft="" disabled={false} filePermission={filePermission} onSelect={() => {}} />)
   assert.match(render('workspace-edit'), /追问文件权限 · 工作区内修改/)
   assert.match(render('read-only'), /追问文件权限 · 仅可查看/)
-  assert.match(render('full-local'), /追问文件权限 · 完全访问（本机文件）/)
+  assert.match(render('full-local'), /追问文件权限 · 本机可读，写入需确认/)
   assert.match(render('unknown'), /追问文件权限 · 待确认/)
   assert.doesNotMatch(render(), /追问文件权限|不继承原定时任务权限/)
 })
@@ -81,13 +81,20 @@ test('adding results after an initial session failure restarts import and keeps 
   assert.notEqual(findElement(draw(), 'attachments').key, retry)
 })
 
-test('scheduled follow-up imports results, while quick rerun bypasses pending imports and sends no attachments', async () => {
+test('local follow-up offers optional snapshots instead of automatically attaching duplicates', () => {
+  const render = chatHarness()
+  const draw = () => render('ChatArrange', { employees: [{ id: 'a' }], employeeId: 'a', settings: { modelId: 'm' }, models: ['m'],
+    followup: { scheduled: true, filePermission: 'full-local' }, resultFiles: [{ name: 'report', file: { id: 'report' } }] })
+  assert.match(JSON.stringify(find<{ children: unknown }>(draw(), 'button').children), /快照/)
+})
+
+test('workspace follow-up imports results, while quick rerun bypasses pending imports and sends no attachments', async () => {
   const calls: unknown[][] = []
   const render = chatHarness()
   const draw = () => render('ChatArrange', { employees: [{ id: 'a' }], employeeId: 'a', settings: { modelId: 'm', permissions: { preset: 'workspace-edit' } }, models: ['m'],
-    followup: { scheduled: true, filePermission: 'full-local' }, resultFiles: [{ name: 'report', file: { id: 'report' } }],
+    followup: { scheduled: true, filePermission: 'workspace-edit' }, resultFiles: [{ name: 'report', file: { id: 'report' } }],
     onStart: (...args: unknown[]) => { calls.push(args); return false } })
-  assert.equal(find<{ filePermission: string }>(draw(), 'prompts').filePermission, 'full-local')
+  assert.equal(find<{ filePermission: string }>(draw(), 'prompts').filePermission, 'workspace-edit')
   const session = { sessionId: 'one' }
   const items = [{ attachmentId: 'report' }]
   const attachments = find<{ onChange(items: unknown[]): void; onSessionChange(value: unknown): void

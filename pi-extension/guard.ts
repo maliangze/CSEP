@@ -148,10 +148,10 @@ function normalizedManagedPath(candidate: string, policy: ToolPolicy): string | 
     process.platform === 'win32' && (/[. ]$/.test(part) || /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(part)))) return null
   if (policy.deniedPaths.some(path => containsNativePath(resolve(policy.workspaceDir, path), target))) return null
   if (policy.allowedPaths.length && !policy.allowedPaths.some(path => containsNativePath(resolve(policy.workspaceDir, path), target))) return null
-  if (policy.unattended && policy.applicationDataRoot && containsNativePath(policy.applicationDataRoot, target)) {
+  if (policy.applicationDataRoot && containsNativePath(policy.applicationDataRoot, target)) {
     const workspaces = join(policy.applicationDataRoot, 'task-workspaces', 'v1')
     const workspace = resolve(policy.workspaceDir)
-    if (workspace === workspaces || !containsNativePath(workspaces, workspace) || !containsNativePath(workspace, target)) return null
+    if (relative(workspaces, workspace) === '' || !containsNativePath(workspaces, workspace) || !containsNativePath(workspace, target)) return null
   }
   return target
 }

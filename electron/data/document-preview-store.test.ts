@@ -108,6 +108,12 @@ test('scheduled delivery preview and save intents use the verified actual filena
   await checkpoints.save(owner, checkpoint)
   await writeFile(join(root, actual), 'other')
   assert.deepEqual(await paths(), [])
+  const edits = { [original]: createHash('sha256').update('other').digest('hex') }
+  assert.deepEqual(await store.scheduledFollowupPaths(owner, run, () => true, signal, edits), [original])
+  assert.deepEqual(await store.scheduledFollowupPaths(owner, run, () => false, signal, edits), [])
+  await writeFile(original, 'unregistered change')
+  assert.deepEqual(await store.scheduledFollowupPaths(owner, run, () => true, signal, edits), [])
+  await writeFile(original, 'other')
   await assert.rejects(store.readScheduledDelivery(owner, run.taskId, registered, signal, 32), /PREVIEW_FILE_CHANGED/)
   await rename(join(root, 'reports'), join(root, 'original-reports'))
   await symlink(join(root, 'original-reports'), join(root, 'reports'), process.platform === 'win32' ? 'junction' : 'dir')
