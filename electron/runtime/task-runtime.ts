@@ -137,7 +137,6 @@ export interface TaskRuntimeOptions {
   hasConversationScheduleDrafts?: ConversationExecutorOptions['hasConversationScheduleDrafts']
   scheduledTaskManagement?: ConversationExecutorOptions['scheduledTaskManagement']
   scheduledCreationManagement?: ConversationExecutorOptions['scheduledCreationManagement']
-  selectScheduledOutputDirectory?: ConversationExecutorOptions['selectScheduledOutputDirectory']
   knowledgeSearch?: KnowledgeSearchPort
   attachmentInputs?: AttachmentInputPort
   workspaceXlsx?: import('../domain/xlsx-analysis').RunXlsxQuery
@@ -316,7 +315,6 @@ export class TaskRuntime {
       hasConversationScheduleDrafts: options.hasConversationScheduleDrafts,
       scheduledTaskManagement: options.scheduledTaskManagement,
       scheduledCreationManagement: options.scheduledCreationManagement,
-      selectScheduledOutputDirectory: options.selectScheduledOutputDirectory,
       workDiagnostics: this.arrangementDiagnostics,
       createModelTrace: this.createModelTrace,
       knowledgeSearch: this.knowledgeSearch,

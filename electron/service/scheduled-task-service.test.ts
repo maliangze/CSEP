@@ -625,22 +625,15 @@ test('conversation rerun resolves a historical execution and preserves its input
   assert.deepEqual(h.data.occurrences[0], original)
 })
 
-test('only the native selection can authorize a scheduled output directory', async t => {
-  const first = await realpath(await mkdtemp(join(tmpdir(), 'csep-output-auth-')))
-  const other = await realpath(await mkdtemp(join(tmpdir(), 'csep-output-other-')))
+test('new and edited schedules cannot supply legacy directory authorization', async t => {
   const h = harness()
-  t.after(async () => { h.service.stop(); await Promise.all([rm(first, { recursive: true, force: true }), rm(other, { recursive: true, force: true })]) })
-  const raw = { ...input, outputDirectory: { path: first, identity: 'caller-supplied' } }
+  t.after(() => h.service.stop())
+  const raw = { ...input, outputDirectory: { path: input.workDir, identity: 'caller-supplied' } }
   await assert.rejects(h.service.create('never', raw), { code: 'INVALID_ARGUMENT' })
-  await assert.rejects(h.service.create('mismatch', raw, undefined, async () => other), { code: 'INVALID_ARGUMENT' })
   assert.equal(h.data.definitions.length, 0)
-  const created = await h.service.create('chosen', raw, undefined, async path => {
-    assert.equal(path, first)
-    return path
-  })
-  assert.equal(created.input.outputDirectory?.path, first)
-  assert.notEqual(created.input.outputDirectory?.identity, raw.outputDirectory.identity)
-  assert.equal(created.input.outputDirectory?.replaceWithBackup, undefined)
+  const created = await h.service.create('without-auth', { ...input, goal: '在桌面新建报告。' })
+  assert.equal(created.input.outputDirectory, undefined)
+  await assert.rejects(h.service.edit(created.id, created.revision, raw), { code: 'INVALID_ARGUMENT' })
 })
 
 test('conversation rescheduling updates the original task atomically without changing what it runs', async t => {
@@ -1603,7 +1596,6 @@ test('recurring definitions stay enabled, advance their deadline, and create one
 })
 
 test('applies confirmed output rules only to future recurring occurrences and preserves admitted work authorization', async t => {
-  let source: ScheduledFollowup | undefined
   const h = harness({}, { conversationFollowup: async taskId => taskId === 'followup' ? source : undefined })
   t.after(() => h.service.stop())
   const created = await h.service.create('daily-followup', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
@@ -1616,7 +1608,7 @@ test('applies confirmed output rules only to future recurring occurrences and pr
   await assert.rejects(h.service.followupSource(historical.taskId), { code: 'NOT_FOUND' })
   historical.status = 'completed'
   historical.finishedAt = historical.startedAt
-  source = await h.service.followupSource(historical.taskId)
+  const source = await h.service.followupSource(historical.taskId)
   assert.deepEqual(source, { taskId: historical.taskId, definitionId: enabled.id, occurrenceId: historical.id })
 
   h.advance(h.data.definitions[0]!.nextRunAt!)

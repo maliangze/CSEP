@@ -31,7 +31,7 @@ export function ScheduledExecutionFields({ value, employees, onChange, onChooseF
       onChange({ subscriptionId: selection.subscriptionId, settings: { ...patch, modelId: selection.modelId } })
     } else onChange({ settings: patch })
   }
-  const environment = <div className="ent-sch-composer-environment"><RunSettingsDirectory scheduled settings={value.settings} onChange={onSettings} allowedPresets={['workspace-edit', 'full-local']} showConfiguredDefault={false} onChooseFolder={onChooseFolder} /></div>
+  const environment = <div className="ent-sch-composer-environment"><RunSettingsDirectory scheduled settings={value.settings} onChange={onSettings} allowedPresets={['read-only', 'workspace-edit', 'full-local']} showConfiguredDefault={false} onChooseFolder={onChooseFolder} /></div>
   const execution = <div className="ent-sch-execution-selects">
         {!naturalLanguage ? <label className="ent-rs-compact ent-sch-mode" title="执行方式">{automatic ? <Users size={16} /> : <UserRound size={16} />}<select aria-label="任务模式" value={general ? 'employee' : value.mode} onChange={event => {
           const mode = event.target.value as ScheduledTaskDraft['mode']

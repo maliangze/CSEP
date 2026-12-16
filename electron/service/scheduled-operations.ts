@@ -25,11 +25,11 @@ function operationIdentity(_key: string, value: unknown): unknown {
 }
 
 export async function trackScheduledFilePublication(options: {
-  repository: ScheduledRepository; scope: TaskOwnerScope; run: ScheduledOccurrence; name: string;
+  repository: ScheduledRepository; scope: TaskOwnerScope; run: ScheduledOccurrence; name: string; destinationIdentity?: string;
   guard(): void; publish(reconcileOnly?: boolean): Promise<void>; isUncertain(error: unknown): boolean;
 }): Promise<void> {
   const { repository, scope, run, name, guard, publish, isUncertain } = options
-  const key = createHash('sha256').update(JSON.stringify([scheduledFilePublicationTool, run.input.outputDirectory?.identity, name.normalize('NFC').toLowerCase()])).digest('hex')
+  const key = createHash('sha256').update(JSON.stringify([scheduledFilePublicationTool, options.destinationIdentity ?? run.input.outputDirectory?.identity, name.normalize('NFC').toLowerCase()])).digest('hex')
   const find = (data: Awaited<ReturnType<ScheduledRepository['read']>>) => data.occurrences.find(item => item.id === run.id && item.revision === run.revision)
   const started = await repository.update(scope, data => {
     guard()

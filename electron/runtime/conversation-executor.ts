@@ -145,7 +145,6 @@ export interface ConversationExecutorOptions {
   hasConversationScheduleDrafts?: (taskId: string, legacySources?: ReadonlyMap<string, string>) => Promise<boolean>
   scheduledTaskManagement?: ScheduleManagementServices['service']
   scheduledCreationManagement?: ScheduleManagementServices['creations']
-  selectScheduledOutputDirectory?: ScheduleManagementServices['selectOutputDirectory']
 }
 
 interface ConversationContinuation {
@@ -500,7 +499,7 @@ export class ConversationExecutor {
       const conversationScheduleManagement = canManageSchedules && management ? bindConversationScheduleManagement({
         service: management, signal: mediaSignal, isCurrent: isCurrentScheduleTurn,
         listWechatResults: scheduledWechatResults?.list,
-        creations: this.options.scheduledCreationManagement, selectOutputDirectory: this.options.selectScheduledOutputDirectory,
+        creations: this.options.scheduledCreationManagement,
         readOnly: readOnlySchedules, hasUncreatedConversationSchedule: hasUncreatedScheduleContext,
         context: { key: `${taskId}:${queued.messageId ?? runId}`, modelId: employee.modelId,
           subscriptionId: employee.subscriptionId, workDir: workDir ?? undefined },

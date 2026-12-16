@@ -674,7 +674,9 @@ export class ArrangementExecutor {
         ? '沿用当前节点保存的会话和进度，继续完成未完成的工作，不要重做已完成操作。'
         : '沿用此会话中已保存的任务目标、工具结果和执行进度，从中断处继续完成当前节点。不要重新开始任务，也不要重复已经完成的操作；对结果不确定的操作先核实。'
       if (plan.scheduledOrigin) {
-        prompt += `\n\n【无人值守文件权限】${scheduledFullFileAccess ? scheduledFullFileAccessRule : scheduledCreateOnlyRule}`
+        const fileRule = plan.permissions.preset === 'read-only' ? '仅可读取和搜索，不生成或修改文件；按计划提交文字结果。'
+          : scheduledFullFileAccess ? scheduledFullFileAccessRule : scheduledCreateOnlyRule
+        prompt += `\n\n【无人值守文件权限】${fileRule}`
         if (!recovery) for (const file of node.deliverables ?? []) {
           await assertScheduledPathAvailable(workspaceDir, file.path)
         }

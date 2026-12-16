@@ -153,7 +153,7 @@ export function mentionsCountedScheduledClientImages(text: string): boolean {
       /(?:客户端(?:的)?\s*(?:生图|生成|编辑|图像生成|图片生成|保存(?:并)?交付)|\bmedia_generate_image\b)/u.test(sentence)
   })
 }
-const scheduledPermissionsSchema = z.object({ preset: z.enum(['workspace-edit', 'full-local']), approvalMode: z.enum(['confirm-each', 'auto-approve']),
+const scheduledPermissionsSchema = z.object({ preset: z.enum(['read-only', 'workspace-edit', 'full-local']), approvalMode: z.enum(['confirm-each', 'auto-approve']),
   unattendedFileAccess: z.literal(true).optional(),
 }).strict().refine(value => !value.unattendedFileAccess || (value.preset === 'full-local' && value.approvalMode === 'auto-approve'))
 type ScheduledPermissions = z.infer<typeof scheduledPermissionsSchema>
@@ -177,7 +177,7 @@ const scheduleBaseSchema = z.object({
   clientImages: scheduledClientImagesSchema.optional(),
   workDir: z.string().trim().min(1).max(1024).refine(value => /^(?:[A-Za-z]:[\\/]|\/|\\\\[^\\]+\\[^\\]+)/.test(value), '请选择绝对工作目录'),
   outputDirectory: z.object({ path: z.string().trim().min(1).max(1024), identity: z.string().max(120).optional(),
-    // Retained for stored plans created with the previous opt-in setting.
+    // Retained for existing schedules and historical runs; never grants access.
     replaceWithBackup: z.literal(true).optional(),
   }).strict().optional(),
   scheduledAt: z.number().int().positive().max(8640000000000000),

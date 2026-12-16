@@ -37,6 +37,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
   const employee = { subscriptionId: 'sub', modelId: 'model', gatewayUrl: 'http://gateway.invalid' }
   const authorize = async () => employee
   const engines: string[] = [], admitted: string[] = []
+  const publication = join(workspace, 'results')
   const olderReport = join(destination, 'older-report.md')
   const python = [
     'from pathlib import Path',
@@ -112,12 +113,12 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
     },
   })
   try {
-    await Promise.all([mkdir(workspace), mkdir(destination)])
+    await Promise.all([mkdir(publication, { recursive: true }), mkdir(destination)])
     await writeFile(olderReport, 'Previous report')
     await tasks.initialize(); await tasks.setCurrentUser(owner.memberId, owner.enterpriseId)
-    const draft = await service.create('22222222-2222-4222-8222-222222222222', { name: 'Native schedule fixture', goal: 'Create a synthetic report',
+    const draft = await service.create('22222222-2222-4222-8222-222222222222', { name: 'Native schedule fixture', goal: `Create a synthetic report. Save the report to "${publication}".`,
       mode: 'general', modelId: 'model', workDir: workspace, scheduledAt: 2000, timezone: 'UTC', recurrence: { frequency: 'once', interval: 1 },
-      outputDirectory: { path: destination }, permissions: { preset: 'workspace-edit', approvalMode: 'auto-approve' } }, undefined, async () => destination)
+      permissions: { preset: 'workspace-edit', approvalMode: 'auto-approve' } })
     const planned = await service.plan(draft.id, draft.revision)
     const definition = await service.confirm(planned.id, planned.revision)
     assert.equal(definition.nativeScriptPolicy, 'windows-v1')
@@ -148,9 +149,9 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
     const plan = await workPlans.get(owner, occurrence.taskId)
     assert.ok(plan?.workspace.path)
     assert.equal(await readFile(join(plan.workspace.path, 'report.md'), 'utf8'), 'python\npowershell')
-    assert.equal(await readFile(join(destination, 'report.md'), 'utf8'), 'python\npowershell')
+    assert.equal(await readFile(join(publication, 'report.md'), 'utf8'), 'python\npowershell')
     assert.equal(await readFile(olderReport, 'utf8'), 'Previous report')
-    assert.deepEqual((await readdir(destination)).sort(), ['older-report.md', 'report.md'])
+    assert.deepEqual(await readdir(destination), ['older-report.md'])
     return { occurrenceId: occurrence.id, taskId: occurrence.taskId, revision: occurrence.revision,
       status: 'completed', attempts: settled[0]!.attempts.length, engines, published: 'report.md', previousReportUnchanged: true }
   } finally {

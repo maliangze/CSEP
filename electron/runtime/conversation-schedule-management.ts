@@ -16,7 +16,6 @@ import type { ScheduledCreationService } from '../service/scheduled-creation-ser
 export interface ScheduleManagementServices {
   service: Pick<ScheduledTaskService, 'list' | 'updateConversationSchedule' | 'pause' | 'plan' | 'confirm' | 'interpretTime' | 'workSource' | 'create' | 'edit' | 'createFromWork' | 'editFromWork' | 'check' | 'cancel' | 'resume' | 'runScheduledTaskNow' | 'rerunScheduledRun'>
   creations?: Pick<ScheduledCreationService, 'cancel' | 'deleteRecord'>
-  selectOutputDirectory?: (path: string) => Promise<string | null>
 }
 
 interface Options extends ScheduleManagementServices {
@@ -169,18 +168,17 @@ function timing(input: Pick<ScheduleInput, 'scheduledAt' | 'timezone' | 'recurre
   return `\n计划时间：${scheduleApprovalTime(input.scheduledAt, input.timezone)}\n重复规则：${scheduleRecurrenceLabel(input.recurrence)}。`
 }
 function configurationInput(configuration: Configuration, workDir: string, current?: ScheduleInput): ScheduleInput {
-  const { executor, outputDirectory, ...fields } = configuration
+  const { executor, ...fields } = configuration
   if (redactModelTraceText(fields.goal) !== fields.goal) throw new AppError('INVALID_ARGUMENT', { message: '任务内容包含疑似凭据，请移除后再保存。' })
-  const output = outputDirectory === undefined ? current?.outputDirectory : outputDirectory === null ? undefined : { path: outputDirectory }
   const parsed = scheduleInputSchema.safeParse({ ...fields, ...executor, workDir,
-    permissions: current?.permissions ?? defaultScheduledPermissions, ...(output ? { outputDirectory: output } : {}) })
+    permissions: current?.permissions ?? defaultScheduledPermissions })
   if (!parsed.success) throw new AppError('INVALID_ARGUMENT', { message: '配置无效；请核对首次执行时间、时区和重复规则。' })
   return parsed.data
 }
 function configMessage(input: ScheduleInput, action: string) {
   const fileAccess = hasScheduledFullFileAccess(input.permissions)
     ? '文件权限：完全访问（每次运行均可读写工作区外受支持的本机文件）。\n' : ''
-  return `${action}？任务「${input.name}」。${timing(input)}\n执行方式：${input.mode ?? 'employee'}；模型：${input.modelId}${input.subscriptionId ? `；员工：${input.subscriptionId}` : ''}。\n${fileAccess}${input.outputDirectory ? `产出目录：${input.outputDirectory.path}（需要单独授权）。\n` : ''}\n工作目标：\n${input.goal}`
+  return `${action}？任务「${input.name}」。${timing(input)}\n执行方式：${input.mode ?? 'employee'}；模型：${input.modelId}${input.subscriptionId ? `；员工：${input.subscriptionId}` : ''}。\n${fileAccess}\n工作目标：\n${input.goal}`
 }
 
 type Lookup = (target: ScheduleTarget, snapshot?: ScheduledSnapshot, allowDeleted?: boolean) => Promise<ScheduledDefinition | Extract<ScheduleManagementReceipt, { status: 'needs_input' }>>
@@ -306,7 +304,7 @@ async function executeAction(options: Options, request: ScheduleManagementReques
     if (!context?.workDir) throw new AppError('INVALID_STATE', { message: '当前会话没有工作目录，无法保存配置。' })
     const input = configurationInput(request.input.configuration, context.workDir)
     if (!await approve('保存任务配置', configMessage(input, '只保存配置，不生成计划或启用'))) return denied
-    return applied(taskView(await service.create(requestId(), input, undefined, options.selectOutputDirectory, guard)))
+    return applied(taskView(await service.create(requestId(), input, undefined, guard)))
   }
   if (request.tool === 'create_scheduled_task_from_work') {
     const input = request.input
@@ -357,7 +355,7 @@ async function executeAction(options: Options, request: ScheduleManagementReques
         return { status: 'needs_input', message: '请在定时任务配置中修改工作目标，并核对客户端生图和参考图编辑的张数。' }
       }
       if (!await approve('保存配置', configMessage(input, `修改「${item.input.name}」并暂停调度，需另行启用`))) return denied
-      return applied(taskView(await service.edit(item.id, item.revision, input, undefined, options.selectOutputDirectory, guard)))
+      return applied(taskView(await service.edit(item.id, item.revision, input, undefined, guard)))
     }
   }
   throw new AppError('INVALID_STATE')

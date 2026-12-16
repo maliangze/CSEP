@@ -22,7 +22,7 @@ export function emptyScheduledTaskDraft(): ScheduledTaskDraft {
 }
 
 export function scheduledPermissionsForPreset(preset: RunSettings['permissions']['preset']): ModelScheduledInput['permissions'] {
-  return { ...(preset === 'full-local' ? defaultScheduledPermissions : workspaceScheduledPermissions) }
+  return preset === 'full-local' ? { ...defaultScheduledPermissions } : { ...workspaceScheduledPermissions, preset }
 }
 
 export function authorizedScheduledModels(employees: ReadonlyArray<Pick<SiliconEmployee, 'assignedToMe' | 'availability' | 'allowedModels'>>): string[] {

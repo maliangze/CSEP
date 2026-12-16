@@ -109,7 +109,6 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
   }
   const submit = () => {
     if (!draft.goal.trim() || awaiting || submitted.current || files.blocked || !settings.workDir.trim() || !models.includes(settings.modelId)) return
-    if (settings.permissions.preset === 'read-only') return
     if (continuationId && !canSupplement) return
     const request: ScheduledCreationRequest = {
       requestId: continuation?.id ?? crypto.randomUUID(), ...(continuation ? { expectedRevision: continuation.revision, resumeFromProgress: 'supplement' as const } : {}),
@@ -126,7 +125,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     if (pending.length || scheduledCreationProgressAction(creation) !== 'supplement') return
     setContinuationId(creation.id)
     setDraft(value => ({ ...value, goal: '', settings: { ...value.settings, workDir: creation.request.workDir, modelId: '',
-      permissions: scheduledPermissionsForPreset(hasScheduledFullFileAccess(creation.request.permissions) ? 'full-local' : 'workspace-edit') } }))
+      permissions: scheduledPermissionsForPreset(hasScheduledFullFileAccess(creation.request.permissions) ? 'full-local' : creation.request.permissions.preset === 'read-only' ? 'read-only' : 'workspace-edit') } }))
     focusComposer()
   }
   const open = (id: string) => workspace.navigate({ name: 'scheduled', taskId: id, view: 'history' })
@@ -264,7 +263,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
       </div>
     <form className="ent-sch-home-compose" onSubmit={event => { event.preventDefault(); submit() }}>
       <small>默认执行：通用助手</small>
-      <div className="ent-sch-home-compose-actions"><button type="button" className="ent-btn ghost sm" title="设置任务时间和产出目录" onClick={onCreate}>手动设置</button>{!models.length && <small role="status">暂无可用于解析描述的模型。</small>}</div>
+      <div className="ent-sch-home-compose-actions"><button type="button" className="ent-btn ghost sm" title="设置任务时间和执行权限" onClick={onCreate}>手动设置</button>{!models.length && <small role="status">暂无可用于解析描述的模型。</small>}</div>
       {continuation ? <div className="ent-sch-replying"><span>补充：{continuation.interpretation?.task.title ?? continuation.request.message}</span><button type="button" aria-label="退出补充" title="退出补充" disabled={awaiting} onClick={() => { setContinuationId(null); setDraft(emptyScheduledTaskDraft()) }}><X size={14} /></button></div> : null}
       {canSupplement && !!continuation.interpretation?.questions.length ? <ul className="ent-sch-creation-questions">{continuation.interpretation.questions.map((question, index) => <li key={index}>{question.question}</li>)}</ul> : null}
       {canSupplement ? continuation.interpretation?.reasons.map(reason => <p key={reason.code} className="ent-sch-help">{reason.message}</p>) : null}

@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledConnectorCatalog, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { hasScheduledFullFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduleTimeRequestSchema, scheduleTimeResultSchema, scheduledClientImagesMissing, type ScheduleTimeRequest, type ScheduleTimeResult } from '../../src/shared/scheduled-tasks'
-import { occurrenceId, planInputKey, employeePlanSchema, employeePlanSchemaForGoal, missingScheduledImageContract, scheduledClientImageMismatch, scheduledClientImagePlanningRule, scheduledImagePlanMissing, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledWorkspaceGoal } from '../domain/scheduled-task'
+import { occurrenceId, planInputKey, employeePlanSchema, employeePlanSchemaForGoal, missingScheduledImageContract, scheduledClientImageMismatch, scheduledClientImagePlanningRule, scheduledImagePlanMissing, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledReadOnlyOutputDenied, scheduledReadOnlyOutputIssue, scheduledWorkspacePathCheck, scheduledWorkspaceGoal } from '../domain/scheduled-task'
 import { previewScheduledWechatIntent } from '../../src/shared/scheduled-wechat-delivery'
 import { scheduledWechatFileMismatch } from '../domain/scheduled-wechat-delivery'
 import type { ModelScheduledInput } from '../../src/shared/scheduled-tasks'
 import { AppError } from '../errors/app-error'
-import { inspectScheduledOutputDirectory } from '../data/scheduled-output-directory'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import { WriteChain } from '../data/write-chain'
@@ -27,7 +26,6 @@ import { applyScheduledOutputRequirementsSchema, supportsScheduledOutputRequirem
 const log = logger.child('scheduled-tasks')
 const planningTimeoutMs = 300_000
 const modelPlanningOperations = new Set(['employee-planning', 'scheduled-general-planning', 'scheduled-arrangement-planning'])
-type SelectOutputDirectory = (path: string) => Promise<string | null>
 type CreationReference = { id: string; revision: number; guard?: () => void }
 type ReportCorrection = import('../../src/shared/scheduled-creation').ReportCorrection
 type CreationDeliveryReference = CreationReference & { wechatGoal?: string; onCorrection?: ReportCorrection }
@@ -207,25 +205,13 @@ export class ScheduledTaskService {
       this.planning.delete(key)
     }
   }
-  private async authorizeOutput(input: ScheduleInput, select?: SelectOutputDirectory) {
-    if (!input.outputDirectory) return undefined
-    const requested = await inspectScheduledOutputDirectory(input.outputDirectory.path)
-    const selection = await select?.(requested.path)
-    if (!selection) throw new AppError('INVALID_ARGUMENT', { message: '未授权定时任务的产出目录。' })
-    const chosen = await inspectScheduledOutputDirectory(selection)
-    if (chosen.path !== requested.path || chosen.identity !== requested.identity) {
-      throw new AppError('INVALID_ARGUMENT', { message: '产出目录与任务设置不一致或已变更，请重新选择。' })
-    }
-    return chosen
-  }
-  async create(requestId: string, raw: ScheduleInput, creation?: { id: string; revision: number; guard?: () => void }, select?: SelectOutputDirectory, guard?: () => void): Promise<ScheduledDefinition> {
+  async create(requestId: string, raw: ScheduleInput, creation?: { id: string; revision: number; guard?: () => void }, guard?: () => void): Promise<ScheduledDefinition> {
     const scope = this.scope()
     const generation = this.generation
     const parsed = scheduleInputSchema.parse(raw)
     if (parsed.mode === 'empty-text') throw new AppError('INVALID_ARGUMENT', { message: retiredScheduledExecutionMessage })
-    if (parsed.outputDirectory && creation) throw new AppError('INVALID_ARGUMENT')
-    const outputDirectory = await this.authorizeOutput(parsed, select)
-    const input: ScheduleInput = { ...parsed, ...(outputDirectory ? { outputDirectory } : {}), recurrence: parsed.recurrence ?? { frequency: 'once', interval: 1 } }
+    if (parsed.outputDirectory) throw new AppError('INVALID_ARGUMENT', { message: '请在工作目标中指定交付位置，无需单独设置产出目录。' })
+    const input: ScheduleInput = { ...parsed, recurrence: parsed.recurrence ?? { frequency: 'once', interval: 1 } }
     const id = occurrenceId(`definition:${requestId}`, 0)
     const result = await this.options.repository.update(scope, data => {
       this.assertScope(scope, generation)
@@ -260,14 +246,13 @@ export class ScheduledTaskService {
     log.info('scheduled definition created', { scheduledTaskId: result.id, revision: result.revision })
     return result
   }
-  async edit(id: string, revision: number, raw: ScheduleInput, creation?: { id: string; revision: number; guard?: () => void }, select?: SelectOutputDirectory, guard?: () => void): Promise<ScheduledDefinition> {
+  async edit(id: string, revision: number, raw: ScheduleInput, creation?: { id: string; revision: number; guard?: () => void }, guard?: () => void): Promise<ScheduledDefinition> {
     const scope = this.scope()
     const generation = this.generation
     const parsed = scheduleInputSchema.parse(raw)
     if (parsed.mode === 'empty-text') throw new AppError('INVALID_ARGUMENT', { message: retiredScheduledExecutionMessage })
-    if (parsed.outputDirectory && creation) throw new AppError('INVALID_ARGUMENT')
-    const outputDirectory = await this.authorizeOutput(parsed, select)
-    const input = { ...parsed, ...(outputDirectory ? { outputDirectory } : {}) }
+    if (parsed.outputDirectory) throw new AppError('INVALID_ARGUMENT', { message: '请在工作目标中指定交付位置，无需单独设置产出目录。' })
+    const input = parsed
     const result = await this.options.repository.update(scope, data => {
       this.assertScope(scope, generation)
       guard?.()
@@ -360,7 +345,7 @@ export class ScheduledTaskService {
   private async generatePlan(raw: ScheduleInput, scope: TaskOwnerScope, generation: number, signal: AbortSignal, report?: ReportCorrection): Promise<NonNullable<ScheduledDefinition['plan']>> {
     const check = () => { this.assertScope(scope, generation); signal.throwIfAborted() }
     check()
-    const input = raw.outputDirectory ? { ...raw, goal: scheduledWorkspaceGoal(raw), outputDirectory: undefined } : raw
+    const input = { ...raw, goal: scheduledWorkspaceGoal(raw), outputDirectory: undefined }
     let result: NonNullable<ScheduledDefinition['plan']> | { status: 'blocked'; reasons: string[] }
     const planSchema = raw.clientImages ? employeePlanSchema : employeePlanSchemaForGoal(raw.goal)
     if (input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
@@ -390,6 +375,7 @@ export class ScheduledTaskService {
     }
     check()
     if (result.status === 'blocked') throw new AppError('INVALID_ARGUMENT', { message: result.reasons.join('；') })
+    if (scheduledReadOnlyOutputDenied(raw, result)) throw new AppError('INVALID_ARGUMENT', { message: scheduledReadOnlyOutputIssue.message })
     const deliveryCount = result.kind === 'arrangement' ? result.nodes.reduce((count, node) => count + node.deliverables.length, 0) : result.deliverables.length
     if (raw.requiredFiles?.length && !deliveryCount) throw new AppError('PLANNING_FAILED', { message: '执行计划遗漏了用户明确要求的文件，请重新生成。' })
     const mismatch = scheduledClientImageMismatch(raw.clientImages, result)
@@ -501,6 +487,7 @@ export class ScheduledTaskService {
     if (snapshot.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
     if (snapshot.input.actions) throw new AppError('INVALID_STATE', { message: '旧版附加发送已停用。请编辑任务，将收件人和正文写入工作目标后重新启用。' })
     if (snapshot.plan && missingScheduledImageContract(snapshot.input.goal, snapshot.plan)) throw new AppError('INVALID_STATE', { message: scheduledImagePlanMissing })
+    if (snapshot.plan && scheduledReadOnlyOutputDenied(snapshot.input, snapshot.plan)) throw new AppError('INVALID_STATE', { message: scheduledReadOnlyOutputIssue.message })
     if (snapshot.input.localWorkspaceIdentity && (snapshot.plan?.kind === 'arrangement' ||
         snapshot.plan?.deliverables.some(file => file.artifact != null))) {
       throw new AppError('INVALID_STATE', { message: '微信定时任务仅支持本地文件工作，不启用包含外部操作或媒体生成的计划。' })
@@ -601,7 +588,7 @@ export class ScheduledTaskService {
       if (input.goal !== snapshot.input.goal && (snapshot.input.clientImages || mentionsCountedScheduledClientImages(input.goal))) {
         throw new AppError('INVALID_ARGUMENT', { message: '请在定时任务配置中修改工作目标，并核对客户端生图和参考图编辑的张数。原任务未修改。' })
       }
-      if (requestsRestrictedWindowsSchedulePath(input.permissions, scheduledWorkspaceGoal(input))) {
+      if (requestsRestrictedWindowsSchedulePath(input.permissions, input.localWorkspaceIdentity ? input.goal : scheduledWorkspacePathCheck(input.goal, input.workDir))) {
         throw new AppError('INVALID_ARGUMENT', { message: scheduledPathDenied.message })
       }
       result = await this.withPlanning(id, signal, async planningSignal => {

@@ -529,6 +529,26 @@ test('a conversation schedule can deliver to a relative path and include a Windo
   } finally { h.stop() }
 })
 
+test('a confirmed conversation keeps the explicit workspace destination omitted by its interpretation', async t => {
+  const h = harness()
+  t.after(() => h.stop())
+  h.setPlanner(async value => {
+    assert.doesNotMatch(value.goal, /D:\/reports\/archive/)
+    assert.match(value.goal, /客户端验收后发布/)
+    return plan
+  })
+  const receipt = await h.creation.submitConversation({ ...request, message: '请 Researcher 每天九点生成报告，保存到「D:/reports/archive」。' }, {
+    signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00:00Z'), approve: async input => {
+      assert.match(input.goal, /保存到「D:\/reports\/archive」/)
+      assert.deepEqual(input.permissions, request.permissions)
+      return true
+    },
+  })
+  assert.equal(receipt.status, 'created')
+  assert.equal(h.data.definitions[0]!.input.outputDirectory, undefined)
+  assert.match(h.data.definitions[0]!.input.goal, /保存到「D:\/reports\/archive」/)
+})
+
 test('confirming an every-minute conversation schedule after the preview remains valid', async () => {
   const h = harness()
   const receivedAt = Date.parse('2026-11-23T05:26:47Z')

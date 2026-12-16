@@ -79,7 +79,7 @@ for (const scenario of ['general', 'workspace-file'] as const) {
             assert.ok(prompt.includes(workspaceGoal))
             assert.match(prompt, /默认指本次运行的独立工作目录，也是交付清单相对路径的基准/)
             assert.match(prompt, /不要为默认目录追问或阻塞/)
-            assert.match(prompt, /未配置时说明需要配置，不能静默改存/)
+            assert.match(prompt, /指定位置不可用时不能静默改存/)
           }
           const base = employeePlan.deliverables[0]!
           const file = workspaceFile ? { ...base, path: filename, format: 'md', contentOutline: [content], acceptanceCriteria: ['正文与要求一致'] }

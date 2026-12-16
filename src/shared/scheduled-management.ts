@@ -28,9 +28,7 @@ const executor = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('employee'), modelId: employeeScheduleInputSchema.shape.modelId, subscriptionId: id }).strict(),
   z.object({ mode: z.literal('auto'), modelId: employeeScheduleInputSchema.shape.modelId, subscriptionId: id }).strict(),
 ])
-const configuration = z.object({ ...workScheduleTimingSchema.shape, goal, executor,
-  outputDirectory: z.string().trim().min(1).max(1024).nullable().optional(),
-}).strict()
+const configuration = z.object({ ...workScheduleTimingSchema.shape, goal, executor }).strict()
 const partialUpdateSchema = z.object({ target, title: title.optional(), time: time.optional(), goal: goal.optional(),
   timezone: z.string().min(1).max(128).optional(), inspect: z.literal(true).optional(), expectedRevision: revision.optional(),
 }).strict().refine(value => value.inspect

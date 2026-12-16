@@ -1,3 +1,5 @@
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduledOccurrence, ScheduledIssue } from '../../src/shared/scheduled-tasks'
 import { hasScheduledFullFileAccess, retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
 import { scheduledCompletionIssue, scheduledOutcomeHasBlocker, scheduledOutcomesVerified, scheduledVerifiedWithWarnings } from '../../src/shared/scheduled-assessment'
@@ -15,13 +17,13 @@ import type { TaskRunStore } from '../data/task-run-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { arrangementNodeWorkContractSchema, effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
 import { isTaskExecutionStatus } from '../domain/task-state-machine'
-import { classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
+import { classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledGoalDestination, scheduledGoalDestinationIssue, scheduledGoalFilenameIssue, scheduledReadOnlyOutputDenied, scheduledReadOnlyOutputIssue, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
 import { BeforeScheduledAdmissionError, type ScheduledRunnerPort } from './scheduled-dispatcher'
 import { logger } from '../common/logger'
 import type { ScheduledWorkSource } from './scheduled-work-source'
 import { readScheduledContentEvidence } from './scheduled-content-evidence'
-import { checkScheduledOutputPaths, publishScheduledOutputs, ScheduledPublicationUncertainError } from '../data/scheduled-output-directory'
+import { checkScheduledOutputPaths, inspectGoalOutputDirectory, publishScheduledOutputs, ScheduledPublicationUncertainError } from '../data/scheduled-output-directory'
 import { scheduledEffectsAuthorized, scheduledFilePublicationTool, scheduledOperationIssue, trackScheduledFilePublication } from './scheduled-operations'
 import { assertWechatWorkspace } from '../data/wechat-workspace'
 
@@ -34,6 +36,7 @@ const runLogFields = (run: ScheduledOccurrence) => ({
 })
 
 export interface ScheduledRunnerOptions {
+  desktopDirectory?(): string
   source?: ScheduledWorkSource
   scope: { currentScope(): TaskOwnerScope | null }
   tasks: TaskManager; workPlans: WorkPlanStore; metadata: TaskMetadataStore
@@ -46,6 +49,33 @@ export interface ScheduledRunnerOptions {
 }
 export class ScheduledTaskRunner implements ScheduledRunnerPort {
   constructor(private readonly options: ScheduledRunnerOptions) {}
+  private async publicationTarget(run: ScheduledOccurrence) {
+    if (scheduledReadOnlyOutputDenied(run.input, run.plan)) throw new ScheduledPathDeniedError(scheduledReadOnlyOutputIssue)
+    if (run.plan.kind === 'arrangement' && run.plan.source) return undefined
+    const requested = scheduledGoalDestination(run.input.goal)
+    const legacy = run.input.outputDirectory
+    const target = requested.target ?? legacy?.path
+    if (requested.conflict || (target && run.input.localWorkspaceIdentity)) throw new ScheduledPathDeniedError(scheduledGoalDestinationIssue)
+    if (!target) return undefined
+    const createOnly = !!requested.target
+    try {
+      const full = hasScheduledFullFileAccess(run.input.permissions)
+      if (!full && run.input.permissions.preset !== 'workspace-edit') throw new ScheduledPathDeniedError()
+      const path = target === 'desktop' ? this.options.desktopDirectory?.() ?? '' : target
+      if (requested.desktopFilePath) {
+        const file = requested.desktopFilePath
+        const parent = dirname(file)
+        const conventionalDesktop = process.platform === 'win32' && !relative(join(homedir(), 'Desktop'), parent)
+        if (!isAbsolute(file) || /(?:^|[\\/])\.{1,2}(?:[\\/]|$)/u.test(file) || (relative(path, parent) && !conventionalDesktop)) throw new ScheduledPathDeniedError()
+      }
+      const destination = await inspectGoalOutputDirectory(
+        path,
+        this.options.runs.userDataDir, full ? undefined : run.input.workDir,
+      )
+      if (!createOnly && destination.identity !== legacy?.identity) throw new ScheduledPathDeniedError()
+      return { destination, createOnly, filename: requested.filename }
+    } catch { throw new ScheduledPathDeniedError(scheduledGoalDestinationIssue) }
+  }
   private scope(): TaskOwnerScope { const scope = this.options.scope.currentScope(); if (!scope) throw new AppError('AUTH_REQUIRED'); return scope }
   private guard(scope: TaskOwnerScope): void { const current = this.scope(); if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED') }
   async conflicts(left: ScheduledOccurrence, right: ScheduledOccurrence): Promise<boolean> {
@@ -78,11 +108,13 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     if (localIdentity && (arrangement || (run.plan as EmployeeWorkPlan).mediaRequirements?.length ||
         (run.plan as EmployeeWorkPlan).deliverables.some(file => file.artifact != null))) throw new AppError('INVALID_STATE')
     const goal = scheduledWorkspaceGoal(run.input)
+    const publication = await this.publicationTarget(run)
+    if (!arrangement?.source && requestsRestrictedWindowsSchedulePath(run.input.permissions, goal)) throw new ScheduledPathDeniedError()
+    const destination = publication?.destination
+    const goalPublication = publication?.createOnly ?? false
+    guard()
     if (!localIdentity && missingScheduledConnectors(run.input.goal, run.plan, run.connectorCatalog).length) {
       throw new ScheduledConnectorError('authorization-changed')
-    }
-    if (!arrangement?.source && requestsRestrictedWindowsSchedulePath(run.input.permissions, goal)) {
-      throw new ScheduledPathDeniedError()
     }
     const employeePlan = arrangement ? null : run.plan as EmployeeWorkPlan
     const template = arrangement?.source ? await this.options.source?.load(scope, arrangement.source) : null
@@ -125,7 +157,8 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const range = run.resolvedDataRange
     if (run.input.dataRange && !range) throw new AppError('INVALID_STATE', { message: '本次数据范围尚未确定。' })
     const dataContext = range ? `\n【客户端已确定的数据范围】${localTime.format(range.from)} 至 ${localTime.format(range.until)}（含起点，不含终点）。UTC：${new Date(range.from).toISOString()} 至 ${new Date(range.until).toISOString()}。执行此数据范围时使用上述起止时间，不从规划文字、原计划时间或当前时钟重新推算，也不因无结果扩大或回溯范围。\n` : '\n'
-    const context = `\n【本次执行上下文】\n原计划时间（UTC）：${new Date(run.scheduledAt).toISOString()}\n时区：${run.input.timezone}\n原计划当地时间：${localTime.format(run.scheduledAt)}\n本次启动基准（UTC）：${new Date(startedAt).toISOString()}\n${dateRule}用户明确指定的固定数据日期或实际启动时间口径不变。${dataContext}${externalContext}缺少必要输入时明确报告，不编造，不重复已完成操作。`
+    const publicationContext = goalPublication ? '\n【本次交付位置】客户端已确认会话指定的最终目录。先在本次工作目录生成全部文件并按相对路径提交验收；通过后客户端发布且不覆盖同名文件。无需探测、写入最终目录或等待发布回执再提交。旧计划中任何要求工作节点先检查最终目录或等发布的指令以此为准。' : ''
+    const context = `\n【本次执行上下文】\n原计划时间（UTC）：${new Date(run.scheduledAt).toISOString()}\n时区：${run.input.timezone}\n原计划当地时间：${localTime.format(run.scheduledAt)}\n本次启动基准（UTC）：${new Date(startedAt).toISOString()}\n${dateRule}用户明确指定的固定数据日期或实际启动时间口径不变。${dataContext}${externalContext}缺少必要输入时明确报告，不编造，不重复已完成操作。${publicationContext}`
     const workNodes = resolveScheduledDeliveryNodes(arrangement
       ? (template?.nodes ?? arrangement.nodes).map(node => ({ ...structuredClone(node), skillIds: [], instruction: node.instruction + context,
         mediaRequirements: arrangementNodeWorkContractSchema.shape.mediaRequirements.parse(node.mediaRequirements) }))
@@ -137,9 +170,13 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
         dependsOn: [], skillIds: [], requiresUserConfirmation: false }],
     { scheduledAt: run.scheduledAt, startedAt, timezone: run.input.timezone }, !template)
     guard()
+    const plannedPaths = workNodes.flatMap(node => (node.deliverables ?? []).map(file => file.path))
+    if (goalPublication && !plannedPaths.length) throw new ScheduledPathDeniedError(scheduledGoalDestinationIssue)
+    if (publication?.filename && (plannedPaths.length !== 1 || basename(plannedPaths[0]!.replaceAll('\\', '/')) !== publication.filename)) {
+      throw new ScheduledPathDeniedError(scheduledGoalFilenameIssue)
+    }
     const directory = await this.options.storage.prepareWorkspace(run.input.workDir, run.id)
-    await checkScheduledOutputPaths(directory, workNodes.flatMap(node => (node.deliverables ?? []).map(file => file.path)),
-      run.input.outputDirectory, guard)
+    await checkScheduledOutputPaths(directory, plannedPaths, destination, guard, goalPublication)
     guard()
     const primarySubscriptionId = nodes[0]!.subscriptionId
     const task = await this.options.tasks.createTask(run.input.name, goal, directory, general ? null : primarySubscriptionId,
@@ -162,7 +199,8 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
         ...(run.wechatIntent ? { wechatIntent: run.wechatIntent } : {}),
         ...(localIdentity ? { localOnly: true as const } : {}),
         ...(fullFileAccess && !template ? { fullFileAccess: true as const } : {}),
-        ...(run.input.outputDirectory ? { publicationDirectory: run.input.outputDirectory.path } : {}),
+        ...(destination ? { publicationDirectory: destination.path } : {}),
+        ...(goalPublication && destination?.identity ? { goalPublicationIdentity: destination.identity } : {}),
         ...(general ? { execution: 'general' } : {}) } }
     await this.options.workPlans.save(scope, plan)
     guard()
@@ -283,14 +321,31 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
         nodeId: node.nodeId, status: node.status, finalFiles: node.delivery?.finalFiles ?? [],
       }))
       const requiredIssue = scheduledCompletionIssue(snapshot, { nodes }, needsTimeline ? scheduledAttachmentEvidence(deliveryEvents, task.id) : [])
-      if (run.input.outputDirectory && expectedNodes.some(node => node.deliverables?.length)) {
+      let publication: Awaited<ReturnType<ScheduledTaskRunner['publicationTarget']>>
+      try { publication = await this.publicationTarget(run) }
+      catch (error) { return { state: 'failed', error: classifyScheduledError(error) } }
+      this.guard(scope)
+      const destination = publication?.destination
+      const goalPublication = publication?.createOnly ?? false
+      if (goalPublication) {
+        const origin = (await this.options.workPlans.get(scope, task.id))?.scheduledOrigin
+        this.guard(scope)
+        if (origin?.occurrenceId !== run.id || origin.publicationDirectory !== destination?.path || origin.goalPublicationIdentity !== destination?.identity) {
+          return { state: 'failed', error: scheduledOutputNotDelivered }
+        }
+      }
+      if (destination && expectedNodes.some(node => node.deliverables?.length)) {
+        const files = checkpoint.state.nodes.flatMap(node => node.delivery?.finalFiles ?? [])
+        if (publication?.filename && (files.length !== 1 || basename(files[0]!.path.replaceAll('\\', '/')) !== publication.filename)) {
+          return { state: 'failed', error: classifyScheduledError(new ScheduledPathDeniedError(scheduledGoalFilenameIssue)) }
+        }
         try {
           if (!task.workDir) throw new Error('Missing scheduled workspace.')
-          await publishScheduledOutputs({ destination: run.input.outputDirectory, workspace: task.workDir,
+          await publishScheduledOutputs({ destination, workspace: task.workDir, createOnly: goalPublication,
             taskDirectory: this.options.runs.getPaths(scope, task.id, run.id).taskDir,
             occurrenceId: run.id,
-            files: checkpoint.state.nodes.flatMap(node => node.delivery?.finalFiles ?? []),
-            track: (name, publish) => trackScheduledFilePublication({ repository: this.options.storage, scope, run, name,
+            files,
+            track: (name, publish) => trackScheduledFilePublication({ repository: this.options.storage, scope, run, name, destinationIdentity: destination.identity,
               guard: () => this.guard(scope), publish, isUncertain: error => error instanceof ScheduledPublicationUncertainError }),
             assertCurrent: async () => {
               this.guard(scope)

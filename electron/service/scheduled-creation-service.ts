@@ -4,7 +4,7 @@ import { isScheduledCreationFinished, isScheduledCreationWorking, scheduledCreat
 import { isWechatScheduledFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduledClientImagesMissing, type ModelScheduledInput, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
-import { occurrenceId, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledWorkspaceErrorMessage } from '../domain/scheduled-task'
+import { occurrenceId, requestsRestrictedWindowsSchedulePath, scheduledGoalDestination, scheduledPathDenied, scheduledWorkspaceErrorMessage, scheduledWorkspacePathCheck } from '../domain/scheduled-task'
 import { applyConversationScheduleTime, conversationScheduleClock, conversationScheduleRestart, conversationScheduleRetry, reviseConversationScheduleClock, scheduleCandidateInput, ScheduleCandidateError } from '../domain/scheduled-creation'
 import { cronPreview } from '../../src/shared/cron-schedule'
 import { AppError } from '../errors/app-error'
@@ -394,6 +394,16 @@ export class ScheduledCreationService {
         if (clock && !previousDraft && proposal && review?.continuation === 'contextual' && parsed.status !== 'blocked') {
           parsed = reviseConversationScheduleClock(parsed, clock) ?? parsed
         }
+        if (parsed.status === 'ready' && parsed.task.goal) {
+          const requested = scheduledGoalDestination(record.messages.at(-1)?.content ?? input.message)
+          const planned = scheduledGoalDestination([parsed.task.goal, ...parsed.task.deliverables].join('\n'))
+          if (requested.conflict) {
+            parsed = { ...parsed, status: 'needs_input', questions: [{ field: 'goal', question: '请确认这项任务唯一的交付位置。' }], reasons: [] }
+          } else if (requested.target && !planned.target && !planned.conflict) {
+            const location = requested.target === 'desktop' ? '桌面' : `「${requested.target}」`
+            parsed = { ...parsed, task: { ...parsed.task, goal: `${parsed.task.goal}\n保存到${location}。` } }
+          }
+        }
         // The conversation tool can supply a ready proposal without invoking the intent interpreter.
         const candidate: ScheduleInterpretation = parsed.status === 'ready' && !parsed.task.clientImages &&
           (mentionsCountedScheduledClientImages(input.message) || mentionsCountedScheduledClientImages([parsed.task.goal, ...parsed.task.deliverables].join('，')))
@@ -404,7 +414,8 @@ export class ScheduledCreationService {
       }
       const candidate = scheduleInterpretationSchema.parse(record.interpretation)
       if (candidate.status === 'ready' && requestsRestrictedWindowsSchedulePath(input.permissions,
-        ...(record.fromConversation ? record.messages.map(message => message.content) : [input.message]), candidate.task.goal ?? '', ...candidate.task.deliverables)) {
+        ...[...(record.fromConversation ? record.messages.map(message => message.content) : [input.message]), candidate.task.goal ?? '', ...candidate.task.deliverables]
+          .map(text => !localIdentity && input.permissions.preset === 'workspace-edit' ? scheduledWorkspacePathCheck(text, input.workDir) : text))) {
         await change(item => {
           item.stage = 'blocked'
           item.interpretation = { ...candidate, status: 'blocked', questions: [],

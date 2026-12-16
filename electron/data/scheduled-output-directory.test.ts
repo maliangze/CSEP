@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
-import { checkScheduledOutputPaths, inspectScheduledOutputDirectory, publishScheduledOutputs } from './scheduled-output-directory'
+import { checkScheduledOutputPaths, inspectGoalOutputDirectory, inspectScheduledOutputDirectory, publishScheduledOutputs } from './scheduled-output-directory'
 
 test('publishes only approved bytes, reconciles an existing result, and rejects a replaced directory', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-scheduled-output-')))
@@ -39,6 +39,29 @@ test('publishes only approved bytes, reconciles an existing result, and rejects 
   await assert.rejects(publishScheduledOutputs(input), /directory changed/)
   assert.deepEqual(await readdir(output), [])
   assert.equal(await readFile(join(workspace, file.path), 'utf8'), 'report')
+})
+
+test('goal publication does not accept a private directory or overwrite a file that appears after preflight', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-goal-output-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = join(root, 'work'), output = join(root, 'out'), privateRoot = join(root, 'private')
+  await Promise.all([mkdir(workspace), mkdir(output), mkdir(join(privateRoot, 'logs'), { recursive: true })])
+  await assert.rejects(inspectGoalOutputDirectory(join(privateRoot, 'logs'), privateRoot))
+  await assert.rejects(inspectGoalOutputDirectory(join(root, 'missing'), privateRoot))
+  const destination = await inspectGoalOutputDirectory(output, privateRoot)
+  const path = 'report.txt'
+  await checkScheduledOutputPaths(workspace, [path], destination, () => {}, true)
+  const file = { id: 'report', path, format: 'txt', size: 6, sha256: createHash('sha256').update('report').digest('hex'), nodeRunId: 'run', validatedAt: 1 }
+  await writeFile(join(workspace, path), 'report')
+  await writeFile(join(output, path), 'untouched')
+  const request = { destination, workspace, files: [file], taskDirectory: workspace, occurrenceId: 'run', createOnly: true, assertCurrent() {} }
+  await assert.rejects(publishScheduledOutputs(request), /同名文件已存在/)
+  assert.deepEqual(await readdir(output), [path])
+  assert.equal(await readFile(join(output, path), 'utf8'), 'untouched')
+  await rename(output, join(root, 'old-out'))
+  await mkdir(output)
+  await assert.rejects(publishScheduledOutputs(request), /directory changed/)
+  assert.deepEqual(await readdir(output), [])
 })
 
 async function replacementFixture(t: TestContext) {
