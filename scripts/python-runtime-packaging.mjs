@@ -25,7 +25,7 @@ export function verifyPythonArchive(spec, bytes) {
   }
 }
 
-async function archiveBytes(spec, cache) {
+export async function pythonArchiveBytes(spec, cache) {
   if (cache) return readFile(join(cache, spec.archive))
   const response = await fetch(spec.url, { signal: AbortSignal.timeout(120_000) })
   if (!response.ok || !response.body) throw new Error(`Cannot download ${spec.archive}: HTTP ${response.status}`)
@@ -97,7 +97,7 @@ export async function stagePythonRuntime(resources, target, cache = process.env.
   const stage = await mkdtemp(join(root, '.python-stage-'))
   try {
     const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : '/usr/bin/tar'
-    const [wasmtimeBytes, pythonBytes] = await Promise.all([archiveBytes(spec, cache), archiveBytes(spec.python, cache)])
+    const [wasmtimeBytes, pythonBytes] = await Promise.all([pythonArchiveBytes(spec, cache), pythonArchiveBytes(spec.python, cache)])
     const wasmDir = join(stage, 'wasi-python')
     const payload = join(stage, 'payload')
     await Promise.all([mkdir(wasmDir), mkdir(payload)])

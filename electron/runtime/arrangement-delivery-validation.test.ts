@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ArrangementNode } from '../domain/arrangement-plan'
 import { readDeliveryPreviewFile, type DeliveryFileOptions } from '../data/arrangement-delivery-files'
-import { buildDeliveryCorrection, DeliveryExecutionError, type DeliverySubmission, type NodeDeliveryProgress } from '../domain/arrangement-delivery'
+import { buildDeliveryCorrection, DeliveryExecutionError, externalOutcomeUncertainCode, type DeliverySubmission, type NodeDeliveryProgress } from '../domain/arrangement-delivery'
 import { ArrangementMediaRecoveryError, ArrangementMediaSubmissionError, type ArrangementMediaSession } from '../domain/arrangement-media-runtime'
 import { AppError } from '../errors/app-error'
 import { ArrangementDeliveryValidation, buildArrangementDeliveryCorrection, resolveArrangementNodeFailure,
@@ -66,6 +66,56 @@ test('normal validation waits before incrementing attempts and accepts real docu
   assert.equal(f.progress().summary, f.submission.summary)
   assert.equal(f.checked[0]?.accepted, true)
   assert.equal(f.checked[0]?.validationKind, 'files')
+})
+
+for (const path of ['settlement', 'recovery'] as const) {
+  test(`ordinary external work is blocked before saving an accepted delivery during ${path}`, async () => {
+    let materializations = 0
+    const f = await fixture({ async materialize() { materializations++; return [] } })
+    await f.write()
+    const submission: DeliverySubmission = { ...f.submission, externalWorkBlocked: true }
+    await f.options.saveProgress({ ...f.progress(), pendingSubmission: submission })
+    const result = path === 'settlement' ? await f.validation.settle({ text: JSON.stringify(submission), stopReason: 'stop' }) : await f.validation.resume()
+    assert.equal(result.status, 'failed')
+    assert.equal(materializations, 0)
+    assert.equal(f.progress().acceptedRunId, undefined)
+    assert.equal(f.progress().executionBlocker?.code, 'EXTERNAL_WORK_BLOCKED')
+    assert.ok(f.saved.every(progress => !progress.acceptedRunId))
+  })
+}
+
+test('a saved uncertain outcome blocks media automatic completion and ordinary settlement', async () => {
+  const f = await fixture({ async automaticSubmission() { return f.submission } })
+  await f.write()
+  const blocker = { code: externalOutcomeUncertainCode, message: '请先核实操作' }
+  await f.options.saveProgress({ ...f.progress(), executionBlocker: blocker })
+  assert.equal((await f.validation.resume()).status, 'failed')
+  assert.equal((await f.validation.settle({ text: JSON.stringify(f.submission), stopReason: 'stop' })).status, 'failed')
+  assert.equal(f.progress().acceptedRunId, undefined)
+  assert.deepEqual(f.progress().executionBlocker, blocker)
+})
+
+test('scheduled text-only results do not override an explicit external blocker', async () => {
+  const f = await fixture()
+  f.node.deliverables = []
+  f.node.textResultOnly = true
+  f.options.scheduled = true
+  const text = JSON.stringify({ ...f.submission, finalDeliverables: [], externalWorkBlocked: true })
+  assert.equal((await f.validation.settle({ text, stopReason: 'stop' })).status, 'failed')
+  assert.equal(f.progress().acceptedRunId, undefined)
+  assert.equal(f.progress().executionBlocker?.code, 'EXTERNAL_WORK_BLOCKED')
+})
+
+test('ordinary media fallback cannot override blocked external work with an invalid file manifest', async () => {
+  let fallbackCalls = 0
+  const f = await fixture({ async automaticSubmission() { fallbackCalls++; return f.submission } })
+  await f.write()
+  const response = { ...f.submission, summary: 'External send is not confirmed', finalDeliverables: [], externalWorkBlocked: true }
+  const result = await f.validation.settle({ text: JSON.stringify(response), stopReason: 'stop' })
+  assert.equal(result.status, 'failed')
+  assert.equal(fallbackCalls, 0)
+  assert.equal(f.progress().acceptedRunId, undefined)
+  assert.equal(f.progress().executionBlocker?.code, 'EXTERNAL_WORK_BLOCKED')
 })
 
 test('submission errors include real diagnostics and file errors retain their original prompt', async () => {

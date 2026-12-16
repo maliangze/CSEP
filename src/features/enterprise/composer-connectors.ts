@@ -13,6 +13,7 @@ export const composerConnectorNames: Record<ConnectorId, string> = {
   yutong: '宇彤云 OS',
   wangdiantong: WANGDIANTONG_NAME,
   'cad-toolbox': 'CAD 建模工具箱',
+  database: '数据库',
 }
 
 export function withComposerConnector(text: string, connectorId?: ConnectorId): string {

@@ -20,6 +20,25 @@ import { MockVideoHostService, type MockVideoHostOptions } from './mock-video-ho
 import { SepRealVideoGateway } from '../data/sep-video-media-gateway'
 import { MOCK_MEDIA_PNG } from '../data/mock-media-gateway'
 import { referenceImages } from '../data/media-reference.test-helper'
+import { setLogSink } from '../common/logger'
+
+test('automatic video recovery skips unbound tasks but reports lookup failures and keeps explicit reads strict', async t => {
+  const { host } = await setup({ getTask: async id => {
+    if (id === 'broken') throw new AppError('AUTH_REQUIRED')
+    if (id === 'missing') throw new AppError('NOT_FOUND')
+    return { subscriptionId: null }
+  } })
+  t.after(() => host.stopAll())
+  const warnings: unknown[] = []
+  const restore = setLogSink(record => {
+    if (record.message === 'mock video recovery unavailable') warnings.push(record.fields.taskId)
+  })
+  try {
+    await host.resumePending(['unbound', 'broken', 'missing', 'other'])
+    assert.deepEqual(warnings, ['broken', 'missing'])
+    await assert.rejects(host.getTaskVideo('unbound'), (error: unknown) => error instanceof AppError && error.code === 'NOT_FOUND')
+  } finally { restore() }
+})
 
 test('video-to-video freezes ordered reference IDs, recovers a lost submission and never uploads or submits it again', async t => {
   const f = await realSetup()

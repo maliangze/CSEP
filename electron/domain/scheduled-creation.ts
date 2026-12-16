@@ -14,7 +14,7 @@ export class ScheduleCandidateError extends Error {
 
 function candidateGoalText(task: { goal?: unknown; deliverables?: unknown }): string | null {
   if (typeof task.goal !== 'string' || !Array.isArray(task.deliverables) || !task.deliverables.every(value => typeof value === 'string')) return null
-  return `${task.goal}\n\nDeliverables:\n${task.deliverables.map(value => `- ${value}`).join('\n')}`
+  return task.deliverables.length ? `${task.goal}\n\nDeliverables:\n${task.deliverables.map(value => `- ${value}`).join('\n')}` : task.goal
 }
 
 const clockReply = /^(?:(?:改成|改为|调整为|调整到|提前到|推迟到|设为)\s*)?(?:每天\s*|每日\s*|天天\s*)?(?:(凌晨|早上|上午|中午|下午|晚上|傍晚)\s*)?(?:([01]?\d|2[0-3])\s*:\s*([0-5]\d)|([01]?\d|2[0-3]|[零〇一二两三四五六七八九十]{1,3})\s*[点點时時](?:\s*(半|一刻|三刻|[0-5]?\d\s*分?|[零〇一二两三四五六七八九十]{1,3}\s*分))?)\s*[。!]?$/u
@@ -140,11 +140,12 @@ export function scheduleCandidateInput(
     throw new ScheduleCandidateError('schedule', 'Choose a valid, unambiguous schedule in the selected timezone.')
   }
   if (scheduledAt <= now) throw new ScheduleCandidateError('schedule', 'Choose a future execution date and time.')
-  const goal = `${task.goal!}\n\nDeliverables:\n${task.deliverables.map(value => `- ${value}`).join('\n')}`
+  const goal = candidateGoalText(task)!
   if (goal.length > 16000) throw new ScheduleCandidateError('goal', 'The goal and deliverable requirements together must fit 16000 characters.')
   const input = scheduleInputSchema.parse({
     mode: task.execution.mode, name: task.title!,
     goal,
+    ...(task.deliverables.length ? { requiredFiles: task.deliverables } : {}),
     ...(task.dataRange ? { dataRange: task.dataRange } : {}),
     ...(task.clientImages ? { clientImages: task.clientImages } : {}),
     ...(task.execution.mode === 'general' ? { modelId: settings.modelId }
@@ -167,7 +168,7 @@ Return exactly one strict JSON object, without markdown or extra fields. Use the
 {"status":"ready|needs_input|blocked","task":{"title":"string or null","goal":"string or null","deliverables":["deliverable requirements"],"execution":{"mode":"general|employee|auto","subscriptionId":"catalog subscriptionId or null"},"schedule":{"kind":"once|cron or null","timezone":"IANA timezone","localDateTime":"YYYY-MM-DDTHH:mm or null","expression":"five-field Cron or null","description":"string or null"}},"questions":[{"field":"goal|deliverables|execution|schedule","question":"specific question"}],"reasons":[{"code":"reason code","message":"specific reason"}]}.
 status is one of ready, needs_input, blocked (not the pipe-separated examples). title is 1..160 characters, goal 1..16000, deliverables at most 32 nonempty strings of at most 2000 characters. Together goal plus the deliverable list must fit 16000 characters. All non-null strings are nonempty. questions and reasons each have at most 20 entries; their text is at most 2000 characters.
 Optional task.clientImages is required when the user explicitly requests a known number of images generated or edited and saved by the client (including a cover and body illustrations delivered via the client's image tool). Set {"generate":3,"edit":1} for three newly generated illustrations and one reference-based cover; use 0 for the unused operation. A reference-based edit remains an edit even if reference availability will only be checked at run time. Omit for ordinary PNG chart exports, saving existing images, or no client image request. Ask a deliverables question if the requested count or operation is genuinely ambiguous. Keep this field unchanged on time-only corrections.
-ready requires a title, clear goal, at least one concrete deliverable, resolved execution and schedule, and empty questions/reasons. Do not invent missing required inputs or pretend prerequisites are available.
+ready requires a title, clear goal, resolved execution and schedule, and empty questions/reasons. Do not invent missing required inputs or pretend prerequisites are available.
 ${scheduleCreationDeliverableRule}
 needs_input requires at least one actionable question with field goal, deliverables, execution or schedule; needs_input requires empty reasons. Preserve known facts and use null for unresolved nullable fields, [] for unknown lists. If an explicitly named employee is unresolved, use employee with subscriptionId:null and ask an execution question. blocked requires at least one reason; blocked requires empty questions. Preserve all known task fields in both cases; never return only status and reasons.
 Allowed reason codes: UNSUPPORTED_SCHEDULE, EMPLOYEE_UNAVAILABLE, CAPABILITY_MISMATCH, UNSUPPORTED_SETTING, AMBIGUOUS_SCHEDULE, PAST_SCHEDULE, INVALID_SCHEDULE, MISSING_INFORMATION, MODEL_NOT_ALLOWED.

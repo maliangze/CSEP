@@ -1,4 +1,4 @@
-import { Box, CheckCircle2, Info, LoaderCircle, Mail, Plug, RefreshCw, Search, Unplug } from 'lucide-react';
+import { Box, CheckCircle2, Database, Info, LoaderCircle, Mail, Plug, RefreshCw, Search, Unplug } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { CONNECTOR_CATALOG } from '../../features/enterprise/connector-catalog';
 import type { ConnectorDefinition } from '../../features/enterprise/connector-catalog';
@@ -9,6 +9,7 @@ import { GitHubConnectDialog } from '../../components/enterprise/GitHubConnectDi
 import { WangdiantongConnectDialog } from '../../components/enterprise/WangdiantongConnectDialog'
 import { YutongConnectDialog } from '../../components/enterprise/YutongConnectDialog';
 import { MailAssistantConnectDialog } from '../../components/enterprise/MailAssistantConnectDialog';
+import { DatabaseConnectDialog } from '../../components/enterprise/DatabaseConnectDialog';
 import { DouyinConnectorActions } from '../../components/enterprise/DouyinConnectorActions';
 import { WechatConnectorCard, wechatConnectorName, wechatConnectorCategory, wechatConnectorDescription } from '../../components/enterprise/WechatConnectorCard';
 import '../../styles/connectors.css';
@@ -16,7 +17,7 @@ import '../../styles/connectors.css';
 function ConnectorLogo({ connector }: { connector: ConnectorDefinition }): React.JSX.Element {
   const [failed, setFailed] = useState(false);
   return <span className="connector-logo">
-    {connector.id === 'mail-assistant' ? <Mail size={25} aria-hidden /> : connector.id === 'cad-toolbox' ? <Box size={25} aria-hidden /> : failed ? <Plug size={25} aria-hidden /> : <img className={connector.id === 'yutong' ? 'yutong-logo' : undefined} src={connector.logoUrl} alt="" onError={() => setFailed(true)} />}
+    {connector.id === 'database' ? <Database size={25} aria-hidden /> : connector.id === 'mail-assistant' ? <Mail size={25} aria-hidden /> : connector.id === 'cad-toolbox' ? <Box size={25} aria-hidden /> : failed ? <Plug size={25} aria-hidden /> : <img className={connector.id === 'yutong' ? 'yutong-logo' : undefined} src={connector.logoUrl} alt="" onError={() => setFailed(true)} />}
   </span>;
 }
 
@@ -27,7 +28,9 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
   const [wangdiantongOpen, setWangdiantongOpen] = useState(false)
   const [yutongOpen, setYutongOpen] = useState(false);
   const [mailAssistantOpen, setMailAssistantOpen] = useState(false);
+  const [databaseOpen, setDatabaseOpen] = useState(false);
   const connectButton = useRef<HTMLButtonElement>(null);
+  const disconnectButton = useRef<HTMLButtonElement>(null);
   const { state, loading, busy, available } = connection;
   const connected = state.status === 'connected';
   const localCad = selected.id === 'cad-toolbox';
@@ -43,7 +46,7 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
   const statusText = !available ? '仅限桌面客户端' : loading ? '加载中' : state.dependency?.phase === 'downloading' ? '组件下载中' : state.dependency?.phase === 'verifying' ? '组件校验中' : cadConnecting ? '准备中' : cadConnectionFailed ? '连接失败' : connection.error ? '状态不可用' : connected ? '已连接' : preparing ? '准备中' : authorizing ? '授权中' : state.status === 'error' ? '连接失败' : '未连接';
   const status = <span className={`connector-status${showConnected ? ' connected' : ''}`}>{showConnected && !state.dependency ? <CheckCircle2 size={13} aria-hidden /> : preparing || cadConnecting || authorizing || loading || Boolean(state.dependency) ? <LoaderCircle size={13} className="spin" aria-hidden /> : <Unplug size={13} aria-hidden />}{statusText}</span>;
   if (!matchesConnector(selected, query)) return null;
-  const formOpen = mailOpen || githubOpen || mailAssistantOpen || yutongOpen || wangdiantongOpen;
+  const formOpen = mailOpen || githubOpen || mailAssistantOpen || databaseOpen || yutongOpen || wangdiantongOpen;
   const failure = connection.error && !formOpen ? <div className="connector-error" role="alert">{connection.error}{cadConnectionFailed ? null : <button type="button" className="ent-btn ghost" onClick={() => { void connection.refresh(); }}><RefreshCw size={14} aria-hidden />重试</button>}</div> : null;
   const providerNotice = selected.id === 'kdocs' ? state.notice || '支持 WPS 个人账号；企业账号请使用 WPS 365' : selected.id === 'wecom' && connected ? undefined : state.notice || (douyin && authorizing ? '请用抖音「扫一扫」完成授权。' : undefined);
   const notice = cadConnecting && !preparationText ? '正在检查本地 CAD 环境，缺少组件时会下载。首次准备可能需要几分钟。'
@@ -63,6 +66,7 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
         <footer>
           <span>{localCad ? 'cadgen MCP 0.7.21' : selected.id === 'mail-assistant' ? connected ? state.accountLabel || '邮箱已连接' : '邮箱授权码连接'
             : preparing ? '准备连接器组件'
+            : selected.id === 'database' ? connected ? state.accountLabel : authorizing ? '验证数据库连接' : '本机连接'
             : documentsOnly ? '文档已连接，可升级授权'
             : connected ? (['qqmail', 'github', 'douyin'].includes(selected.id) && state.accountLabel) || `${selected.name}账号已连接`
             : selected.id === 'github' ? authorizing ? '验证 GitHub 中' : '个人访问令牌连接'
@@ -72,15 +76,16 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
             : authorizing ? douyin ? '个人账号扫码授权' : '等待浏览器授权'
             : selected.id === 'wecom' ? '企业微信扫码授权' : '个人账号授权'}</span>
           <div className="connector-actions" role="group" aria-label={`${selected.name}连接操作`}>
-            {connected || authorizing || preparing || state.canDisconnect ? <button type="button" className="ent-btn ghost" disabled={!available || loading || busy} onClick={() => { void connection.disconnect(); }}><Unplug size={15} aria-hidden />{preparing ? '取消准备' : authorizing ? '取消授权' : '断开连接'}</button> : null}
+            {connected || authorizing || preparing || state.canDisconnect ? <button ref={disconnectButton} type="button" className="ent-btn ghost" disabled={!available || loading || busy} onClick={() => { void connection.disconnect(); }}><Unplug size={15} aria-hidden />{preparing ? '取消准备' : authorizing ? selected.id === 'database' ? '取消连接' : '取消授权' : '断开连接'}</button> : null}
             {!preparing && (!authorizing || formOpen) && !state.unavailable ? <button ref={connectButton} type="button" className="ent-btn" disabled={!available || loading || busy || !selected.authorizationAvailable} onClick={() => {
               if (selected.id === 'github') setGithubOpen(true);
               else if (selected.id === 'wangdiantong') setWangdiantongOpen(true);
               else if (selected.id === 'yutong') setYutongOpen(true);
               else if (selected.id === 'qqmail') setMailOpen(true);
               else if (selected.id === 'mail-assistant') setMailAssistantOpen(true);
+              else if (selected.id === 'database') setDatabaseOpen(true);
               else void connection.connect();
-            }}>{busy ? <LoaderCircle size={15} className="spin" aria-hidden /> : <Plug size={15} aria-hidden />}{cadConnecting ? '正在连接' : cadConnectionFailed ? '重试连接' : documentsOnly ? '升级授权' : connected ? localCad ? '重新连接' : '重新授权' : state.status === 'error' ? '重试连接' : `连接${selected.name}`}</button> : null}
+            }}>{busy ? <LoaderCircle size={15} className="spin" aria-hidden /> : <Plug size={15} aria-hidden />}{cadConnecting ? '正在连接' : cadConnectionFailed ? '重试连接' : documentsOnly ? '升级授权' : connected ? localCad || selected.id === 'database' ? '重新连接' : '重新授权' : state.status === 'error' ? '重试连接' : `连接${selected.name}`}</button> : null}
           </div>
         </footer>
         {mailOpen ? <QQMailConnectDialog busy={busy} error={connection.error} account={state.accountLabel} onConnect={connection.connect} onClose={() => setMailOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}
@@ -88,6 +93,10 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
         {wangdiantongOpen ? <WangdiantongConnectDialog busy={busy} error={connection.error} onConnect={connection.connect} onClose={() => setWangdiantongOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}
         {yutongOpen ? <YutongConnectDialog busy={busy} error={connection.error} onConnect={connection.connect} onClose={() => setYutongOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}
         {mailAssistantOpen ? <MailAssistantConnectDialog busy={busy} error={connection.error} account={state.accountLabel} onConnect={connection.connect} onClose={() => setMailAssistantOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}
+        {databaseOpen ? <DatabaseConnectDialog busy={busy} progress={preparationText} error={connection.databaseConnectError} onConnect={connection.connect} onClose={() => {
+          setDatabaseOpen(false);
+          connection.clearDatabaseConnectError();
+        }} restoreFocus={() => (connectButton.current ?? disconnectButton.current)?.focus()} /> : null}
       </article>;
 }
 

@@ -7,9 +7,9 @@ import { AuthenticationRequiredError } from './authentication-required-error'
 import { platformSourceHeaders } from './platform-source-headers'
 import { logger } from '../logger'
 import { AuthApiError } from './platform-api'
-import { parseRetryAfter, readApiDiagnostic, safeApiDiagnostic, transportApiDiagnostic } from './api-diagnostic'
+import { readApiDiagnostic, safeApiDiagnostic, transportApiDiagnostic } from './api-diagnostic'
 import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
-import { rateLimitRetryDelay } from '../rate-limit-retry'
+import { createRateLimitBudget, responseRetryDelay } from '../rate-limit-retry'
 
 export class KnowledgeApiError extends Error {
   readonly diagnostic: ApiDiagnostic | undefined
@@ -119,6 +119,7 @@ export class KnowledgeApi {
     const request = knowledgeRequestSchema.parse(raw)
     const endpoint = definition(request)
     const control = external ?? new AbortController().signal
+    const reserve = createRateLimitBudget(10 * 60_000)
     let refreshed = false
     let forceRefresh = false
     let retries = 0
@@ -152,7 +153,8 @@ export class KnowledgeApi {
             refreshed = true; forceRefresh = true; continue
           }
           if (response.status === 429) {
-            const delay = rateLimitRetryDelay(error.diagnostic ?? {}) ?? error.retryAfterMs ?? Math.min(30_000, 2000 * 2 ** Math.min(retries, 4))
+            const delay = error.retryAfterMs || 2000 * 2 ** retries
+            if (!reserve(delay)) throw error
             retries++
             await knowledgeAbortable((this.options.sleep ?? sleep)(delay, control), control)
             continue
@@ -221,8 +223,8 @@ export class KnowledgeApi {
     signal.throwIfAborted()
     const code = response.status === 403 && diagnostic.source !== 'upstream' && /Origin|Referer|CSRF/.test(diagnostic.message ?? '')
       ? 'SOURCE_REJECTED' : typeof diagnostic.code === 'string' ? diagnostic.code : undefined
-    return new KnowledgeApiError(response.status, code, diagnostic.sepRequestId,
-      parseRetryAfter(response.headers.get('Retry-After'), (this.options.now ?? Date.now)()), diagnostic)
+    const now = (this.options.now ?? Date.now)()
+    return new KnowledgeApiError(response.status, code, diagnostic.sepRequestId, responseRetryDelay(response, diagnostic, now), diagnostic)
   }
 }
 

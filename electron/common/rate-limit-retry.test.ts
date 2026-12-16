@@ -14,6 +14,44 @@ test('SEP 429 delay accepts all documented envelopes and prefers the standard he
   assert.equal(rateLimitRetryDelay({ httpStatus: 429, body: { retryAfterSeconds: -1 } }, 0), undefined)
 })
 
+test('overflowing cooldowns stop bounded retries without changing the media hint parser', async () => {
+  for (const diagnostic of [{ httpStatus: 429, body: { retryAfterSeconds: 1e308 } },
+    { httpStatus: 429, headers: { 'retry-after': '9'.repeat(400) } }]) {
+    assert.equal(rateLimitRetryDelay(diagnostic), undefined)
+    const error = new AppError('RATE_LIMITED', { diagnostic })
+    await assert.rejects(retryRateLimited(async () => { throw error }, {
+      maxRetryWaitMs: 15000, sleep: async () => assert.fail('Unexpected retry'),
+    }), failure => failure === error)
+  }
+})
+
+test('bounded retries back off on zero hints, stop after three retries and clear the wait state', async () => {
+  const waits: number[] = []
+  const transitions: boolean[] = []
+  let calls = 0
+  const failure = new AppError('RATE_LIMITED', { diagnostic: { httpStatus: 429, headers: { 'retry-after': '0' } } })
+  await assert.rejects(retryRateLimited(async () => {
+    assert.ok(++calls <= 4)
+    throw failure
+  }, { maxRetryWaitMs: 15000, sleep: async ms => { waits.push(ms) }, onWait: wait => { transitions.push(!!wait) } }),
+  error => error === failure)
+  assert.equal(calls, 4)
+  assert.deepEqual(waits, [1000, 2000, 4000])
+  assert.deepEqual(transitions, [true, true, true, false])
+})
+
+test('a bounded request never shortens the next cooldown to fit its remaining budget', async () => {
+  const waits: number[] = []
+  let calls = 0
+  const failure = { statusCode: 429, retryAfterMs: 8000, diagnostic: { headers: { 'x-request-id': 'trace' } } }
+  await assert.rejects(retryRateLimited(async () => {
+    assert.ok(++calls <= 2)
+    throw failure
+  }, { maxRetryWaitMs: 15000, sleep: async ms => { waits.push(ms) } }), error => error === failure)
+  assert.equal(calls, 2)
+  assert.deepEqual(waits, [8000])
+})
+
 test('SEP 429 retries the same operation beyond five attempts without shortening server waits', async () => {
   let calls = 0
   const waits: number[] = []

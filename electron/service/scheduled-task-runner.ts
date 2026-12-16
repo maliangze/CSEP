@@ -1,9 +1,10 @@
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduledOccurrence, ScheduledIssue } from '../../src/shared/scheduled-tasks'
 import { hasScheduledFullFileAccess, retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
-import { scheduledOutcomeHasBlocker, scheduledOutcomesVerified, scheduledVerifiedWithWarnings } from '../../src/shared/scheduled-assessment'
+import { scheduledCompletionIssue, scheduledOutcomeHasBlocker, scheduledOutcomesVerified, scheduledVerifiedWithWarnings } from '../../src/shared/scheduled-assessment'
 import { missingScheduledConnectors } from '../domain/scheduled-connector-intent'
 import { ScheduledConnectorError } from '../domain/connectors'
 import { scheduledWechatSubmittedCode } from '../../src/shared/scheduled-wechat-delivery'
+import { scheduledAttachmentEvidence, selectScheduledDeliveryEvent } from '../../src/shared/scheduled-delivery-evidence'
 import type { TaskManager } from '../runtime/task-manager'
 import type { ScheduledNativeAdmission } from '../runtime/run-types'
 import type { WorkPlanStore } from '../data/work-plan-store'
@@ -231,11 +232,18 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const showActionIssue = actionIssue?.outcomeUncertain || ['completed', 'failed', 'interrupted'].includes(task.status)
     const actionFailure = actionIssue && actionIssue.action !== 'warn' && showActionIssue ? { state: actionIssue.outcomeUncertain ? 'interrupted' as const : 'failed' as const, error: actionIssue } : undefined
     const records = await this.options.runs.list(scope, task.id)
+    const needsTimeline = workCompleted && snapshot.plan.completionRequirements?.some(item =>
+      item.kind === 'action' && item.attachment && item.tool === 'dingtalk_execute' && item.action === 'chat +messages-send')
+    const deliveryEvents: NonNullable<ReturnType<typeof selectScheduledDeliveryEvent>>[] = []
     let outcomeBlocked = false
     const connectorFailures = new Map<string, string>()
     for (const record of records) {
       const events = await this.options.runs.events.getTimeline(scope, task.id, record.id)
       for (const event of events) {
+        if (needsTimeline) {
+          const delivery = selectScheduledDeliveryEvent(event)
+          if (delivery) deliveryEvents.push(delivery)
+        }
         if (event.type !== 'scheduled_connector_outcome' || !event.data || typeof event.data !== 'object') continue
         const { operation, outcome } = event.data as { operation?: string; outcome?: string }
         if (operation && outcome === 'succeeded') connectorFailures.delete(operation)
@@ -266,10 +274,16 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       const delivered = checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'completed'
         && checkpoint.state.nodes.length === expectedNodes.length && expectedNodes.every(node => {
           const state = checkpoint.state.nodes.find(item => item.nodeId === node.id)
-          return state?.status === 'completed' && state.delivery?.finalFiles.length === (node.deliverables?.length ?? 0)
+          return state?.status === 'completed' && state.delivery?.finalFiles.length === (node.deliverables?.length ?? 0) &&
+            (node.deliverables?.length ? node.deliverables.every(file => state.delivery?.finalFiles.some(entry => entry.id === file.id))
+              : !!state.delivery.acceptedRunId && !!state.delivery.summary?.trim())
         })
       if (!delivered) return actionFailure ?? { state: 'interrupted' }
-      if (run.input.outputDirectory) {
+      const nodes = checkpoint.state.nodes.map(node => ({
+        nodeId: node.nodeId, status: node.status, finalFiles: node.delivery?.finalFiles ?? [],
+      }))
+      const requiredIssue = scheduledCompletionIssue(snapshot, { nodes }, needsTimeline ? scheduledAttachmentEvidence(deliveryEvents, task.id) : [])
+      if (run.input.outputDirectory && expectedNodes.some(node => node.deliverables?.length)) {
         try {
           if (!task.workDir) throw new Error('Missing scheduled workspace.')
           await publishScheduledOutputs({ destination: run.input.outputDirectory, workspace: task.workDir,
@@ -308,19 +322,19 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       let contentEvidence: ScheduledOccurrence['contentEvidence']
       if (fresh && !fresh.stopReason && !run.stopReason && !actionFailure?.error.outcomeUncertain) {
         try {
-          const nodes = checkpoint.state.nodes.map(node => ({
-            nodeId: node.nodeId, status: node.status, finalFiles: node.delivery?.finalFiles ?? [],
-          }))
           if (task.workDir) contentEvidence = await readScheduledContentEvidence(snapshot, nodes, task.workDir,
             this.options.runs.getPaths(scope, task.id, run.id).taskDir)
-          if (!outcomeBlocked && actionIssue?.code !== 'SCHEDULED_WECHAT_NOT_DELIVERED' && actionIssue?.code !== scheduledWechatSubmittedCode &&
+          if (!requiredIssue && !outcomeBlocked && actionIssue?.code !== 'SCHEDULED_WECHAT_NOT_DELIVERED' && actionIssue?.code !== scheduledWechatSubmittedCode &&
               (task.status === 'completed' || (task.status === 'failed' && actionFailure?.state === 'failed')) &&
               scheduledOutcomesVerified({ ...snapshot, contentEvidence }, { nodes })) {
             return { state: 'completed', error: verifiedWithWarnings, contentEvidence }
           }
         } catch { /* Optional outcome verification must never change the original result on error. */ }
       }
-      return actionFailure ? { ...actionFailure, contentEvidence } : { state: 'completed', contentEvidence, ...(actionIssue?.action === 'warn' ? { error: actionIssue } : {}) }
+      if (actionFailure) return { ...actionFailure, contentEvidence }
+      if (requiredIssue?.action === 'fail') return { state: 'failed', error: requiredIssue, contentEvidence }
+      const warning = actionIssue?.action === 'warn' ? actionIssue : requiredIssue
+      return { state: 'completed', contentEvidence, ...(warning ? { error: warning } : {}) }
     }
     if (actionFailure) return actionFailure
     if (task.status === 'failed') {

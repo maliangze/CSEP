@@ -14,7 +14,7 @@ import { cleanupRun } from './run-cleanup'
 import { WriteChain } from '../data/write-chain'
 import { recoverArrangementSession } from '../data/arrangement-session-recovery'
 import { readWorkspaceFile, resolveDeliveryFiles } from '../data/arrangement-delivery-files'
-import { deliveryPathKey, DeliveryExecutionError, deliveryPlanIssues, matchesDeliveryPath, parseRecordedDeliverySubmission, SCHEDULED_TEXT_DELIVERY_TOOL, type DeliveryIssue, type FinalDeliveryFile, type NodeDeliveryProgress } from '../domain/arrangement-delivery'
+import { deliveryPathKey, DeliveryExecutionError, deliveryPlanIssues, externalOutcomeUncertainCode, matchesDeliveryPath, parseRecordedDeliverySubmission, SCHEDULED_TEXT_DELIVERY_TOOL, type DeliveryIssue, type FinalDeliveryFile, type NodeDeliveryProgress } from '../domain/arrangement-delivery'
 import { isManagedTextPath } from '../common/managed-text-files'
 import { hasScheduledImageContract, scheduledCreateOnlyRule, scheduledFileConflict, scheduledFullFileAccessRule, scheduledSkillUnavailable, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
@@ -147,7 +147,7 @@ class EmployeeReplacementRequiredError extends Error {
 }
 
 export function buildArrangementNodePrompt(plan: WorkPlan, node: ArrangementNode, dependencies: readonly { node: ArrangementNode; output?: string | null; files?: readonly (FinalDeliveryFile & { readPath?: string })[] }[], knowledgeContext = ''): string {
-  if (plan.mode === 'auto' || node.deliverables?.length || node.mediaRequirements?.length) {
+  if (plan.mode === 'auto' || plan.scheduledOrigin || node.deliverables || node.mediaRequirements?.length) {
     const mediaDeliverables = (node.deliverables ?? []).filter(file =>
       (file.artifact?.kind === 'image' || file.artifact?.kind === 'video') && file.artifact.source === 'media-output',
     )
@@ -214,7 +214,8 @@ ${mediaDeliverables.length ? '媒体提交成功后，由主进程跟踪原任�
 执行中、进度说明、等待处理、修正过程中，不得以 JSON 作为回复；工具调用的 JSON 参数和要求生成的 JSON 文件不受此限制。
 确认节点工作结束后，只返回以下严格 JSON，不附加其他文字、Markdown 或推理过程：
 ${JSON.stringify(ending, null, 2)}
-${plan.scheduledOrigin ? '定时任务专用：如果本节点有必要的外部操作未执行、失败或无法核实，仍提交已保存的报告，并在结束 JSON 增加 "externalWorkBlocked": true，在 summary 写明原因。文件交付不代表外部操作成功。' : ''}
+${node.deliverables?.length === 0 ? '无文件交付时，finalDeliverables 返回 []，summary 写实际结果，不创建占位文件。' : ''}
+必要的查询或外部操作未完成或无法核实时，在结束 JSON 增加 "externalWorkBlocked": true，在 summary 写明原因，并保留已保存的成果。仅受理不代表完成，不得重复提交结果未知的请求。
 提交只是申请结束，后端校验通过才算完成。收到校验失败原因后，修复问题，保留有效成果，不重复已完成的操作。
 修复并重新确认节点全部工作结束后，再提交完整最终 JSON。`
   }
@@ -535,7 +536,7 @@ export class ArrangementExecutor {
     const paths = this.options.scope && this.options.taskRunStore
       ? this.options.taskRunStore.getPaths(this.options.scope, taskId, nodeRunId)
       : null
-    const structured = plan.mode === 'auto' || !!node.deliverables?.length
+    const structured = plan.mode === 'auto' || !!plan.scheduledOrigin || node.deliverables !== undefined
     const outputRequirements = plan.scheduledOrigin?.outputRequirements?.filter(rule => rule.nodeId === node.id) ?? []
     const fileOptions = { taskDirectory: paths?.taskDir, allowWorkspaceChanges: true, repairSnapshots: true,
       inspectContent: outputRequirements.length
@@ -555,12 +556,15 @@ export class ArrangementExecutor {
     let created = false
     let startedAt: string | undefined
     const metadata = () => ({ title: node.title, modelId: node.modelId, ...(startedAt ? { startedAt } : {}) })
+    const completionOutput = () => ({ output: output || null,
+      ...((!plan.scheduledOrigin || node.textResultOnly) && node.deliverables?.length === 0 && output ? { resultSummary: output } : {}) })
     let delivery: NodeDeliveryProgress = checkpoint.delivery ?? { validationAttempts: 0, issues: [], finalFiles: [] }
     let accepted = !structured
     let mediaSession: ArrangementMediaSession | undefined
     let terminalMediaFailure: unknown
     let scheduledAccessError: ScheduledPathDeniedError | undefined
     let browserIssue: { code: string; reason: string } | undefined
+    const externalOutcomeUncertain = (): DeliveryIssue | undefined => delivery.executionBlocker?.code === externalOutcomeUncertainCode ? delivery.executionBlocker : undefined
     let diagnosticPhase: DiagnosticPhase = 'node-setup'
     const mediaEvidence = this.options.arrangementDiagnostics ? trackMediaToolFailureEvidence() : undefined
     const requiresMediaBridge = !!node.mediaRequirements?.length ||
@@ -604,6 +608,8 @@ export class ArrangementExecutor {
     }
     try {
       checkControl()
+      const previousUncertain = externalOutcomeUncertain()
+      if (previousUncertain) throw new DeliveryExecutionError(previousUncertain.message)
       if (requiresMediaBridge && !this.options.arrangementMedia) {
         throw new DeliveryExecutionError('编排媒体资产流转和最终交付尚未接通，当前节点暂不可执行。请保留已保存的媒体资产，待接入后继续，不要重新提交生成请求。')
       }
@@ -614,7 +620,8 @@ export class ArrangementExecutor {
         for (const dependency of dependencies) {
           const progress = state.nodes.find(item => item.nodeId === dependency.node.id)
           if (progress?.status !== 'completed' || progress.pendingConfirmation) throw new DeliveryExecutionError('前置节点尚未确认完成，不能启动下游节点。')
-          const recorded = parseRecordedDeliverySubmission(dependency.node, dependency.files, undefined, !!plan.scheduledOrigin)
+          const recorded = parseRecordedDeliverySubmission(dependency.node, dependency.files,
+            dependency.node.deliverables?.length === 0 ? dependency.output ?? '' : undefined, !!plan.scheduledOrigin)
           if (!recorded.ok) throw new PredecessorRepairRequired(dependency.node.id, recorded.issues)
           const resolved = await resolveDeliveryFiles(workspaceDir, dependency.files, signal, fileOptions)
           if (resolved.issues.length) throw new PredecessorRepairRequired(dependency.node.id, resolved.issues)
@@ -628,8 +635,8 @@ export class ArrangementExecutor {
           })
           dependency.files = resolved.files.map((file, index) => ({ ...file, readPath: resolved.readPaths[index] }))
         }
-        if (delivery.finalFiles.length) {
-          const recorded = parseRecordedDeliverySubmission(node, delivery.finalFiles, delivery.summary ?? 'verified', !!plan.scheduledOrigin)
+        if (!delivery.executionBlocker && (delivery.finalFiles.length || node.deliverables?.length === 0 && delivery.acceptedRunId && !delivery.issues.length)) {
+          const recorded = parseRecordedDeliverySubmission(node, delivery.finalFiles, delivery.summary ?? (node.deliverables?.length ? 'verified' : ''), !!plan.scheduledOrigin)
           const resolved = recorded.ok ? await resolveDeliveryFiles(workspaceDir, delivery.finalFiles, signal, fileOptions) : null
           const issues = !recorded.ok ? recorded.issues : resolved?.issues ?? []
           if (issues.length) {
@@ -648,14 +655,14 @@ export class ArrangementExecutor {
               await this.options.taskRunStore.create(this.options.scope, {
                 taskId, runId: nodeRunId, subscriptionId: node.subscriptionId, modelId: node.modelId,
                 runtimeKey: `${node.subscriptionId}:${node.modelId}`, workspaceDir, prompt,
-                arrangementNodeId: node.id, resumedFromRunId: delivery.finalFiles[0]!.nodeRunId,
+                arrangementNodeId: node.id, resumedFromRunId: delivery.finalFiles[0]?.nodeRunId ?? delivery.acceptedRunId,
               })
               created = true
               await this.options.taskRunStore.finish(this.options.scope, taskId, nodeRunId, 'completed')
             }
             return { ok: true, nodeId: node.id, output: output || null, completion: { type: 'arrangement_node_completed', arrangementRunId, nodeId: node.id,
               nodeRunId, subscriptionId: node.subscriptionId, attempt: checkpoint.attempt,
-              data: { ...metadata(), output: output || null, finalDeliverables: delivery.finalFiles, status: 'COMPLETED', completedAt: new Date().toISOString() } } }
+              data: { ...metadata(), ...completionOutput(), finalDeliverables: delivery.finalFiles, status: 'COMPLETED', completedAt: new Date().toISOString() } } }
           }
         }
 
@@ -873,7 +880,7 @@ export class ArrangementExecutor {
           if (created && this.options.scope && this.options.taskRunStore) await this.options.taskRunStore.finish(this.options.scope, taskId, nodeRunId, 'completed')
           return { ok: true, nodeId: node.id, output, completion: { type: 'arrangement_node_completed', arrangementRunId, nodeId: node.id,
             nodeRunId, subscriptionId: node.subscriptionId, attempt: checkpoint.attempt,
-            data: { ...metadata(), output, finalDeliverables: delivery.finalFiles, status: 'COMPLETED', completedAt: new Date().toISOString() } } }
+            data: { ...metadata(), ...completionOutput(), finalDeliverables: delivery.finalFiles, status: 'COMPLETED', completedAt: new Date().toISOString() } } }
         }
       }
       let mediaHandoffUsed = mediaSession?.readyForTracking() === true
@@ -1024,6 +1031,11 @@ export class ArrangementExecutor {
         onEvent: async event => {
           if (event.type === 'tool_execution_end') {
             const result = event.data as { toolName?: unknown; success?: unknown; failureReason?: unknown } | null
+            if (!plan.scheduledOrigin && result?.failureReason === 'execution-uncertain') {
+              delivery = { ...delivery, finalFiles: [], acceptedRunId: undefined, pendingSubmission: undefined,
+                executionBlocker: { code: externalOutcomeUncertainCode, message: RUNTIME_FAILURE_MESSAGES.SIDE_EFFECT_UNCONFIRMED } }
+              await saveDelivery(delivery)
+            }
             // A successful navigation is not evidence: login walls and unrelated pages can return HTTP 200.
             if (result?.success === false && typeof result.failureReason === 'string') browserIssue = browserIssues.get(result.failureReason) ?? browserIssue
           }
@@ -1058,6 +1070,7 @@ export class ArrangementExecutor {
             for (const key of ['text', 'toolId', 'toolName', 'success', 'requestId', 'approved']) {
               if (typeof raw[key] === 'string' || typeof raw[key] === 'boolean') progress[key] = raw[key]
             }
+            if (event.type === 'tool_execution_end' && raw.failureReason === 'execution-uncertain') progress.failureReason = raw.failureReason
             await this.emitNodeEvent(taskId, arrangementRunId, { type: 'arrangement_node_progress', arrangementRunId,
               nodeId: node.id, nodeRunId, subscriptionId: node.subscriptionId, attempt: checkpoint.attempt, data: progress })
           }
@@ -1093,6 +1106,8 @@ export class ArrangementExecutor {
       }
       if (scheduledAccessError) throw scheduledAccessError
       if (scheduledImageAuthorizationError) throw scheduledImageAuthorizationError
+      const uncertain = externalOutcomeUncertain()
+      if (uncertain) throw new DeliveryExecutionError(uncertain.message)
       if (terminalMediaFailure !== undefined) { diagnosticPhase = 'media-wait'; throw terminalMediaFailure }
       if (inputRequired) throw new ArrangementInputRequiredError(inputRequired)
       if (runError !== undefined) throw runError
@@ -1106,7 +1121,7 @@ export class ArrangementExecutor {
       if (this.options.scope && this.options.taskRunStore) await this.options.taskRunStore.finish(this.options.scope, taskId, nodeRunId, 'completed')
       const completion: ArrangementNodeEvent = {
         type: 'arrangement_node_completed', arrangementRunId, nodeId: node.id, nodeRunId, subscriptionId: node.subscriptionId,
-        attempt: checkpoint.attempt, data: { ...metadata(), output: output || null, ...(structured ? { finalDeliverables: delivery.finalFiles } : {}), status: 'COMPLETED', completedAt: new Date().toISOString() },
+        attempt: checkpoint.attempt, data: { ...metadata(), ...completionOutput(), ...(structured ? { finalDeliverables: delivery.finalFiles } : {}), status: 'COMPLETED', completedAt: new Date().toISOString() },
       }
       return { ok: true, nodeId: node.id, output: output || null, completion }
     } catch (error) {
@@ -1159,7 +1174,8 @@ export class ArrangementExecutor {
         : undefined
       const imageRecoveryIssue = !interrupted && scheduledGeneralImage && error instanceof ArrangementMediaRecoveryError
         ? runtimeFeedback(error) : undefined
-      const executionBlocker = imageBlocker ?? imageAuthorizationBlocker ?? imageSpecBlocker ?? browserBlocker
+      const executionBlocker = externalOutcomeUncertain() ?? imageBlocker ?? imageAuthorizationBlocker ?? imageSpecBlocker ?? browserBlocker ??
+        (error instanceof DeliveryExecutionError && delivery.executionBlocker?.code === 'EXTERNAL_WORK_BLOCKED' ? delivery.executionBlocker : undefined)
       if (executionBlocker) {
         delivery = { ...delivery, executionBlocker, correctionStopped: true }
         await saveDelivery(delivery)

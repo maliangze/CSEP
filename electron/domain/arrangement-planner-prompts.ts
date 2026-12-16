@@ -24,7 +24,7 @@ export interface ArrangementPlannerInput {
   unresolvedSteps: NonNullable<ArrangementDraft['unresolvedSteps']>
   existingNodes: Array<Pick<ArrangementDraft['nodes'][number],
     'id' | 'stepId' | 'subscriptionId' | 'modelId' | 'title' | 'objective' | 'instruction' |
-    'expectedOutput' | 'knowledgeQuery' | 'deliverables' | 'dependsOn' | 'mediaRequirements' | 'inputRefs'>>
+    'expectedOutput' | 'knowledgeQuery' | 'deliverables' | 'textResultOnly' | 'dependsOn' | 'mediaRequirements' | 'inputRefs'>>
   existingCandidateMatches: NonNullable<ArrangementDraft['candidateMatches']>
   employeeCatalog: Array<Pick<ArrangementPlannerEmployee,
     'subscriptionId' | 'employeeId' | 'name' | 'description' | 'position' | 'functionalCategory' |
@@ -218,7 +218,9 @@ requiredCapabilities 描述工作所需能力；requiredCapabilityIds 只能引�
 
 ## 交付物
 
-每个执行节点必须至少包含一项具体交付物。
+每个执行节点必须有明确、可检查的结果，但不默认交付文件。只需文字答复、查询结果或执行外部操作时，deliverables 返回 []，在 expectedOutput 写清实际应返回的内容或应核验的操作回执，不生成占位文件。
+
+只有文字本身就是全部成果，且无需查询外部系统、执行外部操作或生成媒体时，才设置 textResultOnly: true（例如总结用户提供的文字）。文字形式的查询结果、发送结果或回执不属于此类，必须省略该字段。
 
 - 优先满足用户明确指定的内容、格式和数量。
 - 用户未指定时，根据行业、场景和用途选择合适的交付形式，但不得擅自增加不必要的数量、章节、样本或脚本要求。
@@ -230,7 +232,7 @@ requiredCapabilities 描述工作所需能力；requiredCapabilityIds 只能引�
 - contentOutline 必须具体到章节、表格字段或成果组成。
 - acceptanceCriteria 必须可检查，不得只使用“专业”“高质量”“内容完整”等笼统描述。
 - 后续节点处理前置成果时，必须明确新增的业务价值。
-- 不得以聊天文字代替明确要求生成的文件。
+- 用户明确要求文件、媒体成果或下游确实需要读取文件时，必须在相应节点列出文件，不得以聊天文字代替。外部操作应区分已确认完成、仅受理和结果未知。
 - 规划中的文件路径只是预计交付位置，不代表文件已经存在。
 
 ## 工作依赖
@@ -316,7 +318,8 @@ candidateMatches 中每项结构：
 - nodes 是最多 32 项的数组。每个节点的 id、stepId、subscriptionId、modelId、title、objective、instruction、expectedOutput 是字符串；新建执行节点须完整填写。dependsOn 是节点 ID 字符串数组。没有可执行工作时 nodes=[]，必要工作保留在 unresolvedSteps，不能返回空计划。
 - knowledgeQuery 仅需要内部知识时添加，去除首尾空白后为 1 至 1000 字符；不用时省略，不填空字符串或 null。knowledgeSelection、knowledgeCatalog 是只读输入，不在节点输出中填写 knowledge 或扩大知识库范围。
 - 节点 objective、交付物 name、contentOutline 和 acceptanceCriteria 中的每个字符串，去除首尾空白后为 1 至 4000 字符。
-- 每节点 deliverables 为 1 至 32 项的数组，每项只能含 id、name、format、path、contentOutline、acceptanceCriteria 和可选 artifact。contentOutline、acceptanceCriteria 各为 1 至 128 项非空字符串数组。
+- 每节点 deliverables 为 0 至 32 项的数组，无文件时显式返回 []，不得省略该字段。每项只能含 id、name、format、path、contentOutline、acceptanceCriteria 和可选 artifact。contentOutline、acceptanceCriteria 各为 1 至 128 项非空字符串数组。
+- textResultOnly 是可选字段，仅纯文字成果可设为 true，同时 deliverables 必须是 []，不得包含 mediaRequirements；其他情况省略。
 - format 是 1 至 32 位的扩展名字符串，不带点，以英文字母或数字开头，其余仅可用英文字母、数字、下划线、加号、连字符。path 为 1 至 1024 字符，扩展名必须与 format 一致；各节点最终路径不得相互覆盖，交付物 ID 在所属节点唯一。
 - 安全路径不能以斜线起始，不能包含盘符、上级跳转、空目录段、控制字符或 < > : " | ? *；路径段不能以空格或点结尾，也不能使用 Windows 保留名 con、prn、aux、nul、com1 至 com9、lpt1 至 lpt9。
 - 附件 attachmentId 采用 1 至 128 位英文字母、数字、下划线、连字符；sha256 是 64 位十六进制字符串，必须使用目录原值。mustUse、附件摘要和员工目录是只读数据，不能修改。
@@ -395,6 +398,7 @@ export function buildArrangementPlannerInput(
       id: node.id, stepId: node.stepId, subscriptionId: node.subscriptionId, modelId: node.modelId,
       title: node.title, objective: node.objective, instruction: node.instruction, expectedOutput: node.expectedOutput,
       knowledgeQuery: node.knowledgeQuery, deliverables: node.deliverables, dependsOn: node.dependsOn,
+      ...(node.textResultOnly ? { textResultOnly: node.textResultOnly } : {}),
       ...(node.mediaRequirements?.length ? { mediaRequirements: node.mediaRequirements } : {}),
       ...(node.inputRefs?.length ? { inputRefs: node.inputRefs } : {}),
     })),

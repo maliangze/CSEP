@@ -9,6 +9,7 @@ import * as icons from 'lucide-react'
 import * as ts from 'typescript'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ConversationProcessView } from '../../components/enterprise/ConversationProcess'
+import { CreationProgress } from '../../components/enterprise/scheduled/CreationProgress'
 import { DiagnosticExport } from '../../components/enterprise/DiagnosticExport'
 import * as transcript from './conversation-transcript'
 import { buildConversationTranscript } from './conversation-transcript'
@@ -35,6 +36,7 @@ const dependencies: Record<string, unknown> = {
   '../../features/enterprise/use-arrangement-transcript': {},
   '../../features/enterprise/conversation-transcript': transcript,
   './ConversationProcess': { ConversationProcessView },
+  './scheduled/CreationProgress': { CreationProgress },
   './DiagnosticExport': { DiagnosticExport },
   './EmployeeFace': { EmployeeFace: () => null },
   './MessageContent': { MessageContent: ({ content }: { content: string }) => React.createElement('div', null, content) },
@@ -104,13 +106,14 @@ test('shows scheduling correction progress and does not treat a failed business 
   ] } as WorkItem
   const event = (sequence: number, type: string, data: unknown): TaskExecutionEvent =>
     ({ taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence, type, data, occurredAt: sequence })
-  const pending = event(1, scheduledCreation.CONVERSATION_SCHEDULE_EVENT, { status: 'pending', phase: 'planning', correctionAttempt: 1 })
+  const pending = event(1, scheduledCreation.CONVERSATION_SCHEDULE_EVENT, { status: 'pending', phase: 'planning', correctionAttempt: 1,
+    correctionReason: 'media', phaseStartedAt: Date.now() - 35_000 })
   const finished = event(3, 'tool_execution_end', { toolId: 'schedule', toolName: scheduledCreation.CREATE_SCHEDULED_TASK_TOOL, success: true })
   const failed = event(2, scheduledCreation.CONVERSATION_SCHEDULE_EVENT, { status: 'failed', message: '校验失败，已停止自动修正。任务未启用，草稿已保留。' })
   const runs = buildConversationTranscript([pending])
   assert.match(renderWithFeedback(React.createElement(ConversationMessagesView, {
     work, employees: [], preparing: false, loading: false, error: null, onReload() {}, runs,
-  })), /正在修正执行计划（1\/2）/)
+  })), /正在修正执行计划（1\/2）.*媒体交付要求不完整.*已等待 \d+ 秒/)
   assert.equal(buildConversationTranscript([pending, failed, finished])[0]?.entries[0]?.state, 'failed')
   const uncertain = event(4, 'tool_execution_end', { toolId: 'write', toolName: 'mcp_write', failureReason: 'execution-uncertain', success: false })
   assert.equal(buildConversationTranscript([uncertain])[0]?.entries[0]?.state, 'unconfirmed')

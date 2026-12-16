@@ -1,4 +1,5 @@
 import { useId } from 'react'
+import { CreationProgress } from './CreationProgress'
 import { ArrowRight, LoaderCircle, RotateCcw, Trash2, X } from 'lucide-react'
 import { formatScheduleReceiptTime, isScheduledCreationFinished, isScheduledCreationWorking, scheduledCreationProgressAction, type ScheduledCreation } from '../../../shared/scheduled-creation'
 import { cronPreview } from '../../../shared/cron-schedule'
@@ -76,7 +77,7 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
             : !terminal ? '创建尚未结束，暂不可删除。' : null
       const deleteHintId = deleteHint ? `${deleteHintPrefix}-${creation.id}` : undefined
       return <article className="ent-sch-creation" key={creation.id} aria-label={`创建任务：${creation.interpretation?.task.title ?? creation.request.message}`}>
-        <header>{canResume && !enables ? <button type="button" className="ent-sch-creation-title" aria-label={`继续创建：${title}`} title="继续创建" disabled={disabled} onClick={resume}><strong>{title}</strong></button> : <strong>{title}</strong>}<span className={`ent-sch-status ${creation.stage}`} role="status">{working ? <LoaderCircle className="ent-sch-spin" size={13} aria-hidden /> : null}{scheduledCreationLabels[creation.stage]}</span></header>
+        <header>{canResume && !enables ? <button type="button" className="ent-sch-creation-title" aria-label={`继续创建：${title}`} title="继续创建" disabled={disabled} onClick={resume}><strong>{title}</strong></button> : <strong>{title}</strong>}<span className={`ent-sch-status ${creation.stage}`} role="status">{working ? <LoaderCircle className="ent-sch-spin" size={13} aria-hidden /> : null}{working ? <CreationProgress label={creation.correction ? `正在修正（${creation.correction.attempt}/2）` : scheduledCreationLabels[creation.stage]} reason={creation.correction?.reason} startedAt={creation.correction?.startedAt ?? creation.updatedAt} /> : scheduledCreationLabels[creation.stage]}</span></header>
         <p className="ent-sch-creation-message">{creation.messages[0]?.content}</p>
         {working ? <ol className="ent-sch-creation-steps" aria-label="创建步骤">{['理解任务', '生成计划', '启用调度'].map((label, index) => <li key={label} aria-current={index === ['parsing', 'planning', 'enabling'].indexOf(creation.stage) ? 'step' : undefined}>{label}</li>)}</ol> : null}
         {creation.messages.length > 1 ? <details><summary>已补充的信息</summary>{creation.messages.slice(1).map((message, index) => <p key={index} className="ent-sch-creation-message">{message.content}</p>)}</details> : null}

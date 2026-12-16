@@ -70,6 +70,7 @@ export class ScheduledWorkSource {
       nodes: plan.nodes.map(node => ({ id: node.id, subscriptionId: node.subscriptionId, modelId: node.modelId,
         title: node.title, ...(node.objective ? { objective: node.objective } : {}), instruction: node.instruction,
         expectedOutput: node.expectedOutput, deliverables: structuredClone(node.deliverables!), dependsOn: [...node.dependsOn], skillIds: [], requiresUserConfirmation: false,
+        ...(node.textResultOnly ? { textResultOnly: true as const } : {}),
         ...(node.stepId ? { stepId: node.stepId } : {}) })) }
   }
   async load(scope: TaskOwnerScope, source: ScheduledWorkSourceRef): Promise<WorkPlan> {

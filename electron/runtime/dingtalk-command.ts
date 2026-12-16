@@ -137,7 +137,17 @@ export function describeScheduledDingTalkOperation(args: string[], bindingRevisi
     return { identity: ['message', targetType, target, body], target, ...description }
   }
   const replayIdentity = bindingRevision ? scheduledDingTalkReplayIdentity(args, bindingRevision) : undefined
-  return { identity: ['command', args], ...description, ...(replayIdentity ? { replayIdentity } : {}) }
+  let target = replayIdentity?.[3]
+  if (dingTalkAction === 'aitable record update' || dingTalkAction === 'aitable record create' || dingTalkAction === 'aitable record delete') {
+    const flags = args.slice(3)
+    const id = (name: string) => {
+      const values = flags.flatMap((arg, index) => arg === name ? [flags[index + 1]] : arg.startsWith(`${name}=`) ? [arg.slice(name.length + 1)] : [])
+      return values.length === 1 && values[0] && /^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,126}$/.test(values[0]) ? values[0] : undefined
+    }
+    const base = id('--base-id'), table = id('--table-id')
+    if (base && table) target = `${base}/${table}`
+  }
+  return { identity: ['command', args], ...description, ...(target ? { target } : {}), ...(replayIdentity ? { replayIdentity } : {}) }
 }
 
 export function dingTalkFailureReason(text: string): ConnectorCommandResult['scheduledReason'] {

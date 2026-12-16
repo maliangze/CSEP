@@ -50,7 +50,7 @@ export interface ScheduledCreationOptions {
   catalog(): Promise<Employee[]>
   authorize(subscriptionId: string, modelId: string): Promise<unknown>
   validateWorkspace(workDir: string): Promise<void>
-  interpret(input: ScheduledCreationInterpreterInput, signal: AbortSignal, report?: (attempt: 1 | 2) => void): Promise<unknown>
+  interpret(input: ScheduledCreationInterpreterInput, signal: AbortSignal, report?: import('../../src/shared/scheduled-creation').ReportCorrection): Promise<unknown>
   now?: () => number
 }
 
@@ -314,13 +314,28 @@ export class ScheduledCreationService {
         const item = data.creations?.find(value => value.id === requestId)
         if (!item || item.revision !== record.revision) throw new AppError('DRAFT_REVISION_CONFLICT')
         if (item.stage === 'cancelled' || item.stage === 'completed') throw new AppError('INVALID_STATE')
+        delete item.correction
         mutate(item); item.revision++; item.updatedAt = this.now()
         return item
       })
       log.info('scheduled creation progress saved', { creationId: record.id, scheduledTaskId: record.definitionId, stage: record.stage, revision: record.revision })
     }
-    const progress = (phase: 'interpreting' | 'planning', correctionAttempt?: 1 | 2): void => {
-      try { guard(); review?.onProgress?.({ status: 'pending', phase, correctionAttempt }) } catch { /* Progress must not affect creation. */ }
+    let phaseStartedAt = this.now()
+    const progress = (phase: 'interpreting' | 'planning', correctionAttempt?: 1 | 2, correctionReason?: import('../../src/shared/scheduled-creation').CorrectionReason): void => {
+      const startedAt = this.now()
+      if (correctionAttempt) {
+        log.info('scheduled creation phase finished', { creationId: record.id, phase, elapsedMs: startedAt - phaseStartedAt, attempt: correctionAttempt - 1 })
+        const revision = record.revision
+        if (!transient) void this.options.repository.update(scope, data => {
+          guard()
+          const item = data.creations?.find(entry => entry.id === requestId && entry.revision === revision)
+          if (item?.stage === (phase === 'interpreting' ? 'parsing' : 'planning')) {
+            item.correction = { attempt: correctionAttempt, reason: correctionReason, startedAt }
+          }
+        }).catch(() => undefined)
+      }
+      phaseStartedAt = startedAt
+      try { guard(); review?.onProgress?.({ status: 'pending', phase, correctionAttempt, phaseStartedAt, ...(correctionReason ? { correctionReason } : {}) }) } catch { /* Progress must not affect creation. */ }
     }
     try {
       const stored = scheduleInterpretationSchema.safeParse(record.interpretation)
@@ -350,10 +365,13 @@ export class ScheduledCreationService {
             const result = await withTimeout(this.options.interpret({ subscriptionId: planningEmployee.subscriptionId, modelId: input.modelId,
               ...(record.fromConversation ? { fromConversation: true } : {}),
               referenceNow: record.referenceNow, timezone: input.timezone, employeeCatalog: catalog,
-              currentDraft: previousDraft, messages: record.messages }, signal, attempt => progress('interpreting', attempt)), 45000, 'scheduled-creation-interpretation')
+              currentDraft: previousDraft, messages: record.messages }, signal, (attempt, reason) => progress('interpreting', attempt, reason)), 45000, 'scheduled-creation-interpretation')
             guard()
             parsed = scheduleInterpretationSchema.parse(result)
-          } finally { clearTimeout(timeout) }
+          } finally {
+            clearTimeout(timeout)
+            log.info('scheduled interpretation finished', { creationId: record.id, elapsedMs: this.now() - phaseStartedAt })
+          }
           if (review?.reissueSource && parsed.status !== 'blocked') {
             parsed = actionTime ? applyConversationScheduleTime(parsed, actionTime) ?? timeOnly(parsed)
               : clock ? reviseConversationScheduleClock(parsed, clock) ?? timeOnly(parsed) : parsed
@@ -508,7 +526,7 @@ export class ScheduledCreationService {
       const wechatGoal = review ? undefined : scheduledWechatRequestText(record.messages)
       progress('planning')
       try { definition = await this.options.schedules.plan(definition.id, definition.revision, signal, guard,
-        { id: record.id, revision: record.revision, wechatGoal, onCorrection: attempt => progress('planning', attempt) }) }
+        { id: record.id, revision: record.revision, wechatGoal, onCorrection: (attempt, reason) => progress('planning', attempt, reason) }) }
       catch (error) {
         if (!(error instanceof AppError) || error.code !== 'INVALID_ARGUMENT') throw error
         await change(item => {
@@ -517,6 +535,7 @@ export class ScheduledCreationService {
         })
         return record
       }
+      finally { log.info('scheduled planning finished', { creationId: record.id, elapsedMs: this.now() - phaseStartedAt }) }
       guard()
       const nodes = configured.mode === 'general' ? [] : definition.plan?.kind === 'arrangement' ? definition.plan.nodes : [{ subscriptionId: configured.subscriptionId, modelId: configured.modelId }]
       for (const node of nodes) {

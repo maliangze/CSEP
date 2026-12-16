@@ -12,7 +12,7 @@ import type { SendMailOptions } from 'nodemailer'
 import { simpleParser } from 'mailparser'
 import { MAIL_ATTACHMENT_MAX_BYTES, type MailAttachment } from '../../src/shared/mail-assistant'
 import type { ToolPolicy } from '../../pi-extension/guard'
-import type { ScheduledConnectorCatalog, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
+import type { ScheduledConnectorCatalog, ScheduledDefinition, ScheduledDeliveryReceipt, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import type { ScheduledToolExecution } from '../domain/connectors'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import { ScheduledOperations } from '../service/scheduled-operations'
@@ -222,6 +222,7 @@ test('forward uses the original Excel bytes after a short IMAP range, without lo
     assert.throws(() => mailRequest(argv('message.forward', { ...data, ...extra })))
   }
   assert.equal(command.evaluateCommand?.(args)?.kind, 'approval')
+  assert.equal(command.scheduledOperation?.(args)?.action, 'message.forward')
   assert.notDeepEqual(command.scheduledOperation?.(args)?.replayIdentity,
     command.scheduledOperation?.(argv('message.forward', { ...data, uid: 2198 }))?.replayIdentity)
   const preview = await command.execute(argv('message.get', id), '.')
@@ -350,7 +351,12 @@ for (const mode of ['interactive', 'scheduled', 'scheduled-catalog'] as const) {
       commandPolicy: 'disabled', approvalMode: 'confirm-each', unattended: mode !== 'interactive',
       attachmentNamesByPath: new Map([[path, 'report.txt']]) }
     const files = mailAssistantFileReader(root, policy)
-    const scheduled: ScheduledToolExecution = { issue: async () => undefined, submit: async (_tool, _operation, _signal, invoke) => invoke() }
+    let receipt: ScheduledDeliveryReceipt | undefined
+    const scheduled: ScheduledToolExecution = { issue: async () => undefined, submit: async (_tool, _operation, _signal, invoke) => {
+      const result = await invoke()
+      receipt = result.delivery
+      return result
+    } }
     const catalog: ScheduledConnectorCatalog = { version: 1, connectors: [{ id: 'mail-assistant', revision: binding.revision,
       authorization: { account: 'a'.repeat(64), remote: false }, tools: [{ connectorId: 'mail-assistant', name: 'mail_assistant_execute',
         kind: 'command', commandKind: 'execute', label: 'Mail', description: 'Mail', promptSnippet: 'Mail', parameters: {} }] }] }
@@ -367,12 +373,17 @@ for (const mode of ['interactive', 'scheduled', 'scheduled-catalog'] as const) {
     }) }, undefined)
     assert.equal(stale.details.notExecuted, true)
     const args = argv('message.send', { to: ['recipient@example.com'], subject: 'Report', text: 'Body', attachments: [file] })
+    assert.equal(binding.commands![0].scheduledOperation!(args)?.action, 'message.send')
     const decision = tools.evaluateConnectorCommand?.('mail_assistant_execute', { args })
     assert.equal(decision?.kind, 'approval')
     const message = toolApprovalSummaryMessage({ registeredTool: true, toolName: 'mail_assistant_execute', summary: decision?.kind === 'approval' ? decision.summary : undefined })!
     assert.match(message, /report.txt[\s\S]*6 字节/)
     assert.doesNotMatch(message, /sha256|csep-mail-flow/)
     assert.equal((await execute.execute('send', { args }, undefined)).details.isError, false)
+    if (mode !== 'interactive') {
+      assert.equal(receipt?.attachmentSha256, file.sha256)
+      assert.equal(receipt?.confirmation, 'submitted')
+    }
     await writeFile(path, 'after!') // Same size, different hash.
     const changed = await execute.execute('changed', { args }, undefined)
     assert.equal(changed.details.notExecuted, true)

@@ -23,16 +23,11 @@ export function createConnectorRegistry(options: {
 }): ConnectorRegistryPort {
   const { userDataDir, encryption, currentScope, open } = options
   const packageRoot = (name: string): string | undefined => options.packaged ? undefined : dirname(createRequire(import.meta.url).resolve(`${name}/package.json`))
-  const assets = async (id: 'dingtalk' | 'feishu' | 'wecom', packageName: string, executable: string, subdirectory: string): Promise<{ binary: string; skillsArchive?: string; dependency: ConnectorDependencyPort }> => {
-    const root = packageRoot(packageName)
-    if (root) {
-      const source = join(root, subdirectory, executable)
-      const runtimeRoot = join(userDataDir, 'connector-runtime', id)
-      const hash = createHash('sha256').update(await readFile(source)).digest('hex')
-      const binary = join(runtimeRoot, hash, executable)
-      return { binary, skillsArchive: id === 'dingtalk' ? join(root, 'assets/dws-skills.zip') : undefined,
-        dependency: { ensure: async signal => { signal.throwIfAborted(); await prepareConnectorBinary(source, runtimeRoot); signal.throwIfAborted() } } }
-    }
+  const request: typeof fetch = options.request ?? (async (input, init) => {
+    const { net } = await import('electron')
+    return net.fetch(input instanceof URL ? input.href : input, init)
+  })
+  const packagedAssets = async (id: 'dingtalk' | 'feishu' | 'wecom' | 'database') => {
     const manifestPath = join(options.resourcesPath, 'connector-dependencies.json')
     const metadata = await lstat(manifestPath)
     if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 8 * 1024 * 1024) throw new Error('Invalid connector dependency manifest')
@@ -41,13 +36,28 @@ export function createConnectorRegistry(options: {
     if (!component) throw new Error('Connector component unavailable for this platform')
     const store = new ConnectorAssetStore(userDataDir, component)
     return { binary: store.path(component.binary), skillsArchive: id === 'dingtalk' ? store.path('dws-skills.zip') : undefined,
-      dependency: new ConnectorDependencies(store, options.request ?? (async (input, init) => {
-        const { net } = await import('electron')
-        return net.fetch(input instanceof URL ? input.href : input, init)
-      })) }
+      dependency: new ConnectorDependencies(store, request) }
+  }
+  const assets = async (id: 'dingtalk' | 'feishu' | 'wecom', packageName: string, executable: string, subdirectory: string): Promise<{ binary: string; skillsArchive?: string; dependency: ConnectorDependencyPort }> => {
+    const root = packageRoot(packageName)
+    if (!root) return packagedAssets(id)
+    const source = join(root, subdirectory, executable)
+    const runtimeRoot = join(userDataDir, 'connector-runtime', id)
+    const hash = createHash('sha256').update(await readFile(source)).digest('hex')
+    const binary = join(runtimeRoot, hash, executable)
+    return { binary, skillsArchive: id === 'dingtalk' ? join(root, 'assets/dws-skills.zip') : undefined,
+      dependency: { ensure: async signal => { signal.throwIfAborted(); await prepareConnectorBinary(source, runtimeRoot); signal.throwIfAborted() } } }
   }
   const managed = (runtime: ConnectorRuntimePort, dependency: ConnectorDependencyPort): ConnectorRuntimePort => new ManagedConnector(runtime, dependency, currentScope)
   const registry = new ConnectorRegistry({
+    database: async () => {
+      const { DatabaseWorkspaceRuntime } = await import('../runtime/database-workspace')
+      const { createDatabaseAssets } = await import('../runtime/database-assets')
+      const asset = options.packaged ? await packagedAssets('database') : createDatabaseAssets(userDataDir, request)
+      const runtime = new DatabaseWorkspaceRuntime(new ConnectorStore(userDataDir, encryption, 'database'),
+        new ConnectorProcessDirectories(userDataDir, 'database'), currentScope, asset?.binary)
+      return asset ? new ManagedConnector(runtime, asset.dependency, currentScope, { waitForConnect: true }) : runtime
+    },
     'cad-toolbox': async () => {
       const { CadgenWorkspaceRuntime } = await import('../runtime/cadgen-workspace')
       const { findUvx } = await import('../runtime/cadgen-environment')

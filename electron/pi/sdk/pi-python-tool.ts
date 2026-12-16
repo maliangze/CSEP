@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
 import { NATIVE_EXECUTION_FIXTURE_OPERATIONS, type NativeExecutionFixture } from '../../domain/native-execution-fixture'
 import { redactText } from '../../common/redact'
+import { logger } from '../../common/logger'
 import { boundOriginal, canRequestManagedFileWrite, externalFileCandidate, isManagedReadException, managedFilePath, managedPythonOutputPath, managedWriteTarget } from '../../../pi-extension/guard'
 import { prepareOfficeInputBytes } from '../../runtime/original-document-formats'
 import { PYTHON_CODE_LIMIT, PYTHON_FILE_LIMIT, PYTHON_TIMEOUT_SECONDS, pythonGuestFilename, readPythonFile, runPython } from '../../runtime/python-runtime'
@@ -17,8 +18,11 @@ import type { PiAgentSessionConfig } from './pi-agent-runtime'
 import { isManagedTextPath, managedTextMaxBytes } from '../../common/managed-text-files'
 import { canReplaceOriginalDocument, prepareOriginalDocument } from './pi-original-document'
 import { allowsScheduledNativeScripts } from '../../runtime/file-tool-policy'
+import { prepareScriptInputDirectory, type SkillDirectoryAlias } from './pi-scheduled-skill-read'
+import type { ScriptInputDirectory } from '../../data/python-file-tree'
 
 const purposeLimit = 240
+const log = logger.child('script-tool')
 const running = new Set<string>()
 const maxInputs = 16
 const filePath = z.string().min(1).max(1024)
@@ -66,8 +70,8 @@ export function pythonFixtureTool(execute: NativeExecutionFixture) {
   })
 }
 
-export function pythonTool(config: PiAgentSessionConfig, executable: string, execute = runPython) {
-  return scriptFileTool(config, executable, execute, RUN_PYTHON_TOOL)
+export function pythonTool(config: PiAgentSessionConfig, executable: string, execute = runPython, skillAlias?: SkillDirectoryAlias) {
+  return scriptFileTool(config, executable, execute, RUN_PYTHON_TOOL, skillAlias)
 }
 
 export function powerShellToolAllowed(config: PiAgentSessionConfig): boolean {
@@ -78,11 +82,12 @@ export function powerShellToolAllowed(config: PiAgentSessionConfig): boolean {
       policy.allowedTools.includes('read') && policy.allowedTools.includes('write'))
 }
 
-export function powerShellTool(config: PiAgentSessionConfig, execute: NonNullable<PiAgentSessionConfig['executePowerShell']>) {
-  return scriptFileTool(config, '', execute, RUN_POWERSHELL_TOOL)
+export function powerShellTool(config: PiAgentSessionConfig, execute: NonNullable<PiAgentSessionConfig['executePowerShell']>, skillAlias?: SkillDirectoryAlias) {
+  return scriptFileTool(config, '', execute, RUN_POWERSHELL_TOOL, skillAlias)
 }
 
-function scriptFileTool(config: PiAgentSessionConfig, executable: string, execute: typeof runPython, toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL) {
+function scriptFileTool(config: PiAgentSessionConfig, executable: string, execute: typeof runPython,
+  toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL, skillAlias?: SkillDirectoryAlias) {
   const isPython = toolName === RUN_PYTHON_TOOL
   const language = isPython ? 'Python' : 'PowerShell'
   const policy = config.toolPolicy
@@ -102,6 +107,7 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
     executionMode: 'sequential',
     description: `Run ${language} in a temporary workspace using ${isPython ? 'the bundled runtime' : 'Windows PowerShell'}. Use ordinary file APIs and use scratch/ for intermediate files. ${limitations} Check the execution result and save receipt before claiming delivery.` +
       (canRead ? ' Import permitted files with inputs and permitted workspace directories with inputDirs as editable {path,name} copies under inputs/<name>. Directories preserve bytes. Changes to imported copies are not written back.' +
+        (skillAlias && !config.disableSkills ? ' Use inputDirs with an advertised @skill/<name> alias to copy an approved package, or append a package-root-relative subdirectory. Do not pass the parent skill cache or ask the user to re-upload approved files.' : '') +
         (isPython ? ' Use inputs mode raw for original bytes. Legacy Office inputs or mode office-compat use uncompressed ZIP copies.' : ' PowerShell imports files as original bytes.') : ' This run cannot import host files.') +
       (canWrite ? ` Use this instead of write for new UTF-8 files larger than 128 KiB. Generate the content in ${language} or use an authorized input rather than embedding a large payload in code. This does not grant permission to overwrite existing files.` : '') +
       (canWrite ? ` Set outputDir to an allowed workspace-relative directory ("." for the workspace root) and put final files under outputs/. Nested regular files are saved as bytes, without declaring each file or converting to text. Existing files are not overwritten by directory export. For a single file, output.name must exactly match the filename the code creates under outputs/, including its extension. output.path is the separate destination. Example: write outputs/report.txt and declare {"name":"report.txt","path":"results/report.txt"}. For a recoverable export failure, use resumeExport with the returned receipt and the same destination, without code. Do not rerun ${language} to repair registration.` : ` This run cannot save results to host files; use ${isPython ? 'print()' : 'Write-Output'} to return results.`) +
@@ -177,17 +183,15 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
           }
         }
         const files = new Map<string, Buffer>()
-        const directories = new Map<string, { path: string; authorize: (path: string) => boolean }>()
+        const directories = new Map<string, ScriptInputDirectory>()
         const original = replaceOriginal && await prepareOriginalDocument(config, replaceOriginal.path, replaceOriginal.name, signal)
         if (original && replaceOriginal) files.set(replaceOriginal.name, original.bytes)
         let remaining = (original ? PYTHON_FILE_LIMIT : pythonTreeBytes) - (original?.bytes.length ?? 0)
         let compatibilityRemaining = PYTHON_FILE_LIMIT - (original?.bytes.length ?? 0)
         for (const dir of inputDirs) {
-          const workspacePolicy = { ...policy!, fileAccess: 'workspace' as const }
-          const authorize = (path: string) => managedFilePath(path, workspacePolicy) === path
-          const path = managedFilePath(dir.path, workspacePolicy)
-          if (!path || !await lstat(path).then(item => item.isDirectory())) throw denied()
-          directories.set(dir.name, { path, authorize })
+          checkLifetime()
+          signal?.throwIfAborted()
+          directories.set(dir.name, await prepareScriptInputDirectory(dir.path, policy!, skillAlias, !config.disableSkills))
         }
         for (const file of inputs) {
           const activePolicy = policy!
@@ -217,6 +221,7 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
         }
         let exported: PythonExportResult = { status: exporter ? 'failed' : 'not_requested', files: [] }
         checkLifetime()
+        if (process.defaultApp) log.info('script backend selected', { tool: isPython ? RUN_PYTHON_TOOL : RUN_POWERSHELL_TOOL, backend: execute === runPython ? 'wasi' : 'native' })
         const { binaryFile, status, exitCode, stdout, stderr, truncated } = await execute(executable, code!, signal, {
           inputs: files, inputDirectories: directories, binaryOutput: replaceOriginal?.name,
           visitOutputs: exporter && (async root => {

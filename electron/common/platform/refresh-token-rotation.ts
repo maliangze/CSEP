@@ -28,15 +28,16 @@ export class RefreshTokenRotationQueue {
   async run<T extends RefreshTokenRotationResponse>(
     request: (refreshToken: string) => Promise<T>,
   ): Promise<T> {
+    const requestGeneration = this.generation
     const previousRotation = this.queue
     let releaseRotation!: () => void
     this.queue = new Promise<void>(resolve => { releaseRotation = resolve })
 
     await previousRotation
-    let requestGeneration: number | null = null
     try {
-      if (this.requiresAuthentication) throw new AuthenticationRequiredError()
-      requestGeneration = this.generation
+      if (requestGeneration !== this.generation || this.requiresAuthentication) {
+        throw new AuthenticationRequiredError()
+      }
       const currentRefreshToken = this.getCurrentRefreshToken()
       const response = await request(currentRefreshToken)
       const nextRefreshToken: unknown = response && response.refreshToken
@@ -54,7 +55,7 @@ export class RefreshTokenRotationQueue {
       }
       return response
     } catch (error) {
-      if (requestGeneration === this.generation && isUnauthorized(error)) this.invalidate()
+      if (requestGeneration === this.generation && !this.requiresAuthentication && isUnauthorized(error)) this.invalidate()
       throw error
     } finally {
       releaseRotation()

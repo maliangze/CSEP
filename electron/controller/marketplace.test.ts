@@ -19,6 +19,7 @@ function setup(open: (url: string) => Promise<void>, channel: string = INVOKE_CH
     zod: { z },
     '../../common/config': { config: { SEP_WEB_BASE_URL: webBaseUrl } },
     '../../common/external-web-link': { externalWebLink },
+    '../../common/logger': { logger: { child: () => ({ error() {}, warn() {}, info() {}, debug() {} }) } },
     '../../errors/app-error': { appError },
     '../../../src/shared/login-feedback': { FORGOT_PASSWORD_OPEN_ERROR },
     '../../../src/shared/window-close': { windowCloseCommand },

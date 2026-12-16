@@ -26,19 +26,22 @@ describe('main window background import startup', () => {
   class Window extends EventEmitter {
     visible = false
     shows = 0
-    webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} })
-    loadURL() {}
-    loadFile() {}
+    loads = 0
+    webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, isDestroyed: () => false })
+    loadURL() { this.loads++ }
+    loadFile() { this.loads++ }
+    isMinimized() { return false }
     isDestroyed() { return false }
     isVisible() { return this.visible }
-    show() { this.visible = true; this.shows++ }
+    show() { this.visible = true; this.shows++; this.emit('show') }
   }
   const filename = fileURLToPath(new URL('./main-window.ts', import.meta.url))
+  let response = 1
   const compiled = ts.transpileModule(readFileSync(filename, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }, fileName: filename,
   }).outputText
   const dependencies: Record<string, unknown> = {
-    electron: { BrowserWindow: Window, Menu: { setApplicationMenu() {} }, shell: {} },
+    electron: { app: Object.assign(new EventEmitter(), { getVersion: () => 'test' }), dialog: { showMessageBox: async () => ({ response }) }, BrowserWindow: Window, Menu: { setApplicationMenu() {} }, shell: {} },
     'node:path': { join }, 'node:url': { pathToFileURL },
     '../common/logger': { logger: { child: () => ({ info() {}, debug() {}, error() {} }) } },
     '../common/external-web-link': { externalWebLink() {} },
@@ -54,6 +57,37 @@ describe('main window background import startup', () => {
     }, pageModule.exports, pageModule, dirname(filename),
   )
   const { createMainWindow } = pageModule.exports as typeof import('./main-window')
+
+  it('ignores subframes, aborts and clean exits, offering one controlled retry on a visible failure', async () => {
+    const window = createMainWindow({ showOnReady: false, onClosed() {} }) as unknown as Window
+    window.webContents.emit('did-fail-load', {}, -2, 'private', '', false)
+    window.webContents.emit('did-fail-load', {}, -3, 'cancelled', '', true)
+    window.webContents.emit('render-process-gone', {}, { reason: 'clean-exit' })
+    window.show()
+    await Promise.resolve()
+    assert.equal(window.loads, 1)
+    window.visible = false
+    window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+    await Promise.resolve()
+    assert.equal(window.loads, 1)
+    assert.equal(window.visible, false)
+    window.show()
+    window.webContents.emit('did-fail-load', {}, -2, 'private', '', true)
+    await Promise.resolve()
+    assert.equal(window.loads, 2)
+  })
+
+  it('does not reload after cancellation and can retry when the window is restored', async () => {
+    const window = createMainWindow({ onClosed() {} }) as unknown as Window
+    response = 0
+    window.webContents.emit('did-fail-load', {}, -2, 'private', '', true)
+    await Promise.resolve()
+    response = 1
+    assert.equal(window.loads, 1)
+    window.emit('restore')
+    await Promise.resolve()
+    assert.equal(window.loads, 2)
+  })
 
   it('keeps Web-launched windows hidden through ready, load completion and renderer reload', () => {
     const window = createMainWindow({ showOnReady: false, onClosed() {} }) as unknown as Window

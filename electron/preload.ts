@@ -187,6 +187,8 @@ const electronAPI = {
   connectQQMail: (credentials: import('../src/shared/connectors').QQMailCredentials) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_QQ_MAIL_CONNECT, credentials),
   connectMailAssistant: (credentials: import('../src/shared/mail-assistant').MailAssistantCredentials) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_MAIL_ASSISTANT_CONNECT, credentials),
   connectGitHub: (credentials: import('../src/shared/connectors').GitHubCredentials) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_GITHUB_CONNECT, credentials),
+  connectDatabase: (credentials: import('../src/shared/connectors').DatabaseCredentials) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_DATABASE_CONNECT, credentials),
+  pickDatabaseFile: () => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_DATABASE_PICK_FILE),
   connectYutong: (credentials: import('../src/shared/connectors').YutongCredentials) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_YUTONG_CONNECT, credentials),
   connectWangdiantong: (credentials: import('../src/shared/connectors').WangdiantongCredentials) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_WANGDIANTONG_CONNECT, credentials),
   disconnectConnector: (id: import('../src/shared/connectors').ConnectorId) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_DISCONNECT, id),
@@ -352,6 +354,7 @@ const electronAPI = {
   selectDefaultWorkspaceDirectory: () => ipcRenderer.invoke(INVOKE_CHANNELS.WORKSPACE_SELECT_DEFAULT_DIRECTORY),
   clearDefaultWorkspaceDirectory: () => ipcRenderer.invoke(INVOKE_CHANNELS.WORKSPACE_CLEAR_DEFAULT_DIRECTORY),
   setWindowTheme: theme => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_SET_THEME, theme),
+  reportRenderFailure: kind => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_RENDER_FAILURE, kind),
   windowClose: command => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_CLOSE, command),
   onWindowCloseRequested: callback => {
     windowCloseListeners.add(callback);

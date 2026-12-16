@@ -12,6 +12,7 @@ import { Arch, DebugLogger } from 'builder-util'
 import { normalizeOptions } from 'electron-builder/out/builder.js'
 import { computeArchToTargetNamesMap } from 'app-builder-lib/out/targets/targetFactory.js'
 import { createBuilderConfig } from './generate-builder-config.mjs'
+import { afterMacNativePythonPack, verifyMacNativePythonPack } from './mac-native-python-assets.mjs'
 import signAdhoc from './mac-adhoc-sign.cjs'
 
 const root = process.cwd()
@@ -197,6 +198,36 @@ test('release workflow builds macOS architectures in parallel without rebuilding
   assert.equal(install.run, 'npm install --no-save --package-lock=false --ignore-scripts --force sherpa-onnx-darwin-${{ matrix.arch }}@1.13.8')
   const upload = job.steps.find(step => step.uses === 'actions/upload-artifact@v4')
   assert.equal(upload.with.name, 'sep-client-mac-${{ matrix.arch }}')
+})
+
+test('macOS release tests native Python and the retained WASI runtime from the package before upload', () => {
+  const workflow = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
+  const steps = workflow.jobs['build-mac'].steps
+  const pack = steps.findIndex(step => step.run?.startsWith('npm run package:ci:stable:mac'))
+  const wasi = steps.findIndex(step => step.name === 'Exercise signed bundled Python (macOS)')
+  const native = steps.findIndex(step => step.name === 'Exercise bundled native Python sandbox (macOS)')
+  const upload = steps.findIndex(step => step.uses === 'actions/upload-artifact@v4')
+  assert.ok(pack >= 0 && pack < wasi && pack < native && wasi < upload && native < upload)
+  assert.match(steps[wasi].run, /python-runtime-packaging\.mjs --smoke/)
+  assert.match(steps[native].run, /SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES[^\n]*\/\$\{paths\[0\]\}/)
+  assert.match(steps[native].run, /test -f [^\n]*mac-native-python\.tar\.gz/)
+  assert.match(steps[native].run, /mac-python-broker\.test\.ts/)
+})
+
+test('macOS arm64 and x64 package probes require the native archive without any opt-in', async t => {
+  const appOutDir = mkdtempSync(resolve(tmpdir(), 'csep-mac-python-package-'))
+  t.after(() => rmSync(appOutDir, { recursive: true, force: true }))
+  const mac = { electronPlatformName: 'darwin', appOutDir, packager: { appInfo: { productFilename: 'Package Probe' } } }
+  const resources = resolve(appOutDir, 'Package Probe.app', 'Contents', 'Resources')
+  mkdirSync(resources, { recursive: true })
+  for (const arch of [Arch.arm64, Arch.x64]) {
+    await assert.rejects(verifyMacNativePythonPack({ ...mac, arch }), { code: 'ENOENT' })
+  }
+  writeFileSync(resolve(resources, 'mac-native-python.tar.gz'), 'not a valid archive')
+  await assert.rejects(verifyMacNativePythonPack({ ...mac, arch: Arch.arm64 }), /Invalid packaged macOS Python archive/)
+  const windows = { ...mac, electronPlatformName: 'win32', arch: Arch.x64 }
+  await afterMacNativePythonPack(windows)
+  await verifyMacNativePythonPack(windows)
 })
 
 test('client packages exclude OpenMotion and releases do not require its assets', () => {

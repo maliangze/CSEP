@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowLeft, Box, Check, ChevronRight, Link, LoaderCircle, Mail, Paperclip, Plus, RefreshCw, Settings, X } from 'lucide-react'
+import { ArrowLeft, Box, Check, ChevronRight, Database, Link, LoaderCircle, Mail, Paperclip, Plus, RefreshCw, Settings, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { CONNECTOR_CATALOG } from '../../../features/enterprise/connector-catalog'
@@ -70,6 +70,7 @@ export function ComposerAddMenu({ disabled, demo = false, selected, onFile, onSe
           onWangdiantongConnect={() => { close(); setWangdiantongOpen(true) }}
           onYutongConnect={() => { close(); setYutongOpen(true) }}
           onMailAssistantConnect={() => { close(); setMailAssistantOpen(true) }}
+          onDatabaseConnect={() => { close(); if (onManage) onManage(); else setManaging(true) }}
           onDouyinConnect={() => { close(); if (onManage) onManage(); else setManaging(true) }} />
         <div role="separator" />
         <button type="button" role="menuitem" onClick={() => { close(); if (onManage) onManage(); else setManaging(true) }}><Settings size={16} aria-hidden /><span>管理连接器</span><ChevronRight size={15} aria-hidden /></button>
@@ -123,6 +124,7 @@ type ConnectorChoicesProps = Pick<Props, 'demo' | 'selected' | 'onSelect'> & {
   onWangdiantongConnect(): void
   onYutongConnect(): void
   onMailAssistantConnect(): void
+  onDatabaseConnect(): void
   onDouyinConnect(): void
 }
 
@@ -130,7 +132,7 @@ function ConnectorChoices(props: ConnectorChoicesProps): React.JSX.Element {
   return <>{CONNECTOR_CATALOG.map(connector => <ConnectorChoice key={connector.id} connector={connector} {...props} />)}</>
 }
 
-function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect, onWangdiantongConnect, onYutongConnect, onMailAssistantConnect, onDouyinConnect }: ConnectorChoicesProps & { connector: ConnectorDefinition }): React.JSX.Element {
+function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect, onWangdiantongConnect, onYutongConnect, onDatabaseConnect, onMailAssistantConnect, onDouyinConnect }: ConnectorChoicesProps & { connector: ConnectorDefinition }): React.JSX.Element {
   const connection = useConnectors(connector.id)
   const connected = !demo && connection.state.status === 'connected'
   const authorizing = !demo && connection.state.status === 'authorizing'
@@ -145,10 +147,12 @@ function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect,
         else if (connector.id === 'wangdiantong') onWangdiantongConnect()
         else if (connector.id === 'yutong') onYutongConnect()
         else if (connector.id === 'mail-assistant') onMailAssistantConnect()
+        else if (connector.id === 'database') onDatabaseConnect()
         else if (connector.id === 'douyin') onDouyinConnect()
         else void connection.connect()
       }}>
       {connector.id === 'cad-toolbox' ? <Box size={22} aria-hidden />
+        : connector.id === 'database' ? <Database size={18} aria-hidden />
         : connector.id === 'mail-assistant' ? <Mail size={18} aria-hidden />
           : <img src={connector.logoUrl} alt="" />}
       <span>{connector.name}<small>{status}</small></span>

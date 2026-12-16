@@ -6,6 +6,26 @@ import { setLogSink, type LogRecord } from '../logger'
 const requestId = 'c49b8f02-2143-4a61-9d62-459c2cb82193'
 const noMatch = { status: 'NO_MATCH', results: [], actualStrategy: 'LEXICAL', degraded: false, partial: false, durationMs: 1 }
 describe('knowledge platform adapter', () => {
+  it('limits repeated 429s without forcing token refresh or cutting the server wait short', async () => {
+    for (const [seconds, waits] of [[0, [2000, 4000, 8000]], [301, [301000]], [601, []]] as const) {
+      const delays: number[] = []
+      let calls = 0
+      const api = new KnowledgeApi({ getAccessToken: async force => { assert.equal(force, false); return 'token' },
+        sleep: async ms => { delays.push(ms) }, fetch: async () => {
+          assert.ok(++calls <= waits.length + 1)
+          return Response.json({ error: { retryAfterSeconds: seconds } }, { status: 429, headers: { 'X-Request-ID': `kb-${calls}` } })
+        } })
+      await assert.rejects(api.execute({ requestId, action: 'getBase', kbId: 'kb' }), error => {
+        assert.ok(error instanceof KnowledgeApiError)
+        assert.equal(error.statusCode, 429)
+        assert.equal(error.requestId, `kb-${waits.length + 1}`)
+        assert.equal(error.retryAfterMs, seconds * 1000)
+        return true
+      })
+      assert.deepEqual(delays, waits)
+      assert.equal(calls, waits.length + 1)
+    }
+  })
   it('reads a versioned source through the authenticated source endpoint', async () => {
     let url = ''
     const source = { sourceId: 'source/a', knowledgeBaseId: 'kb/a', documentId: 'd', documentName: '制度.md', versionId: 'v1', content: '原文', location: {}, isCurrent: false }

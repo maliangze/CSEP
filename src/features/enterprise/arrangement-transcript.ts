@@ -90,6 +90,9 @@ export function selectTranscriptEvent(event: TaskExecutionEvent): TaskExecutionE
     const value = data[key]
     if (typeof value === 'string' || typeof value === 'boolean') safe[key] = value
   }
+  if (event.type === 'arrangement_node_completed' && typeof data.resultSummary === 'string' && data.resultSummary.trim()) {
+    safe.resultSummary = data.resultSummary.slice(0, 4_000)
+  }
   if (event.type === 'arrangement_node_failed' && data.diagnosticAvailable === true) safe.diagnosticAvailable = true
   if (type === 'message_end' || type === 'turn_end') {
     const thinking = snapshotThinking(data)
@@ -105,10 +108,12 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
   const nodes = new Map(result.map(node => [node.step.id, node]))
   const runNodes = new Map<string, string>()
   const wrappedRuns = new Set<string>()
+  const latestLifecycle = new Map<string, TaskExecutionEvent>()
   for (const event of events) {
     const data = record(event.data)
     const node = typeof data.nodeId === 'string' ? nodes.get(data.nodeId) : undefined
     if (node && ['arrangement_node_started', 'arrangement_node_completed', 'arrangement_node_failed'].includes(event.type)) {
+      latestLifecycle.set(node.step.id, event)
       node.diagnosticRunId = event.type === 'arrangement_node_failed' && data.diagnosticAvailable === true && typeof data.nodeRunId === 'string'
         ? data.nodeRunId : undefined
     }
@@ -122,6 +127,13 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
   const streamedThinking = new Set<string>()
   for (const event of events) {
     const data = record(event.data)
+    if (event.type === 'arrangement_node_completed') {
+      const node = typeof data.nodeId === 'string' ? nodes.get(data.nodeId) : undefined
+      if (node && latestLifecycle.get(node.step.id) === event && typeof data.resultSummary === 'string') {
+        node.entries.push({ id: `${event.runId}:${event.sequence}:result`, kind: 'text', text: data.resultSummary, at: event.occurredAt })
+      }
+      continue
+    }
     const wrapped = event.type === 'arrangement_node_progress'
     const runId = wrapped && typeof data.nodeRunId === 'string' ? data.nodeRunId : event.runId
     if (!wrapped && wrappedRuns.has(runId) && !['message_end', 'turn_end'].includes(event.type)) continue
@@ -179,7 +191,7 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
   }
   return result.map(node => ({ ...node, entries: node.entries.flatMap(entry => {
     if (entry.kind !== 'text') return [entry]
-    const text = visibleModelText(entry.text)
+    const text = entry.id.endsWith(':result') ? entry.text : visibleModelText(entry.text)
     return text ? [{ ...entry, text }] : []
   }) }))
 }

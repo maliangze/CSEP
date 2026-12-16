@@ -221,6 +221,32 @@ it('sends 30-second heartbeat and reconnects when its pong watchdog expires', as
   assert.equal(h.clock.jobs.size, 0)
 })
 
+it('resyncs only once per authenticated connection and releases timers across repeated reconnects', async () => {
+  const h = harness()
+  h.transport.start()
+  for (let index = 0; index < 100; index++) {
+    await flush()
+    assert.equal(h.sockets.length, index + 1)
+    const socket = h.sockets[index]
+    socket.open()
+    socket.message({ type: 'connected', data: { unreadCount: 2 } })
+    socket.message({ type: 'connected', data: { unreadCount: 2 } })
+    assert.equal(h.updates.length, index + 1)
+    assert.equal(h.clock.jobs.size, 1)
+    h.clock.tick(30_000)
+    socket.message({ type: 'pong' })
+    socket.close()
+    assert.equal(socket.eventNames().length, 0)
+    assert.equal(h.clock.jobs.size, 1)
+    h.clock.tick(1_000)
+  }
+  h.transport.stop()
+  await flush()
+  assert.equal(h.removed, 1)
+  assert.equal(h.sockets.length, 100)
+  assert.equal(h.clock.jobs.size, 0)
+})
+
 it('reconnects with fresh auth and capped exponential delay, resetting only after connected for REST resync', async () => {
   const h = harness()
   let socket = await connect(h)

@@ -144,7 +144,7 @@ export class MailAssistantWorkspaceRuntime implements ConnectorRuntimePort {
         try {
           const request = mailRequest(args)
           if (isMailWrite(request)) return {
-            identity: [request.method, request.data],
+            identity: [request.method, request.data], action: request.method,
             replayIdentity: [record.credentials.email, record.credentials.servers?.smtp.host ?? '', request.method, JSON.stringify([...request.data.to].sort()), request.data.text ?? '',
               ...(request.method === 'message.send'
                 ? [JSON.stringify([...(request.data.cc ?? [])].sort()), request.data.subject]
@@ -198,7 +198,9 @@ export class MailAssistantWorkspaceRuntime implements ConnectorRuntimePort {
           return { text: JSON.stringify(result, (_key, value: unknown) =>
             typeof value === 'string' ? value.replaceAll(authorizationCode, '[redacted]') : value),
             isError: mutating && recipientRejections.safeParse(result).success,
-            ...(target && submission?.accepted[0] === target ? { delivery: { action: request.method, target, confirmation: 'submitted' as const } } : {}) }
+            ...(target && submission?.accepted[0] === target ? { delivery: { action: request.method, target, confirmation: 'submitted' as const,
+              ...(attachments.length === 1 ? { attachmentSha256: createHash('sha256').update(attachments[0].content).digest('hex') } : {}),
+            } } : {}) }
         } catch (error) {
           const failure = mailFailure(error)
           if (failure.kind === 'auth' && valid()) {

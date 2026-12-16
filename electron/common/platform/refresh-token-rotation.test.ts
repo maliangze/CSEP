@@ -157,4 +157,34 @@ describe('refresh token rotation', () => {
     assert.equal(currentToken, 'refresh-after-login-rotated')
   })
 
+  it('rejects old queued requests before they can read or rotate the next login credentials', async () => {
+    let currentToken = 'old-refresh'
+    const started = gate<void>(), release = gate<void>()
+    const reads: string[] = [], writes: string[] = []
+    const queue = new RefreshTokenRotationQueue(() => { reads.push(currentToken); return currentToken }, next => {
+      writes.push(next)
+      currentToken = next
+    })
+    const active = queue.run(async () => {
+      started.resolve()
+      await release.promise
+      return { refreshToken: 'old-rotated' }
+    })
+    const queued = queue.run(async () => ({ refreshToken: 'unexpected-rotation' }))
+    const oldActive = assert.rejects(active, { name: 'AuthenticationRequiredError' })
+    const oldQueued = assert.rejects(queued, { name: 'AuthenticationRequiredError' })
+    await started.promise
+    queue.invalidate()
+    currentToken = 'new-refresh'
+    queue.reset()
+    const next = queue.run(async refreshToken => {
+      assert.equal(refreshToken, 'new-refresh')
+      return { refreshToken: 'new-rotated' }
+    })
+    release.resolve()
+    await Promise.all([oldActive, oldQueued, next])
+    assert.deepEqual(reads, ['old-refresh', 'new-refresh'])
+    assert.deepEqual(writes, ['new-rotated'])
+  })
+
 })

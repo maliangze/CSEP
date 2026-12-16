@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { ScheduledOperations } from './scheduled-operations'
+import { ScheduledOperations, scheduledOperationIssue } from './scheduled-operations'
+import { scheduledCompletionIssue } from '../../src/shared/scheduled-assessment'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { ScheduledDefinition, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 
@@ -38,4 +39,90 @@ test('pre-dispatch connection failures can be checked again, while uncertain wri
   })
   assert.equal(second.executionUncertain, true)
   assert.equal(attempts, 3)
+})
+
+test('conditions require a successful business query and a typed value, never a model claim', async () => {
+  const owner = { enterpriseId: 'e', memberId: 'm' }
+  const run = { id: 'run', definitionId: 'def', revision: 1, taskId: 'task', status: 'running',
+    plan: { status: 'ready', deliverables: [], completionRequirements: [
+      { kind: 'query', id: 'stock', tool: 'dingtalk_execute', action: 'aitable record query' },
+      { kind: 'action', id: 'send', tool: 'dingtalk_execute', action: 'chat +dm', target: '张三',
+        when: { queryId: 'stock', path: ['records', '0', 'stock'], operator: 'lt', value: 100 } },
+    ] } } as unknown as ScheduledOccurrence
+  const data = { definitions: [{ id: 'def', revision: 1 }], occurrences: [run] } as never
+  const tools = new ScheduledOperations({ async read() { return data }, async update(_scope, mutate) { return mutate(data) } }, () => owner)
+    .bind(owner, { definitionId: 'def', occurrenceId: 'run' }, 'task', 'run:1')
+  const readStock = async (stock: unknown, isError = false) => tools.recordQuery!('dingtalk_execute', 'aitable record query',
+    { text: JSON.stringify({ records: [{ stock, privateData: 'secret value' }] }), isError })
+  let sent = 0
+  const notify = () => tools.submit('dingtalk_execute', { identity: ['send'], target: '张三', dingTalkAction: 'chat +dm' }, undefined,
+    async () => { sent++; return { text: 'OK', isError: false } })
+  assert.equal((await notify()).notExecuted, true)
+  await readStock(150, true)
+  assert.equal((await notify()).notExecuted, true)
+  assert.equal((await tools.issue(true))?.action, 'fail')
+  await readStock(undefined)
+  assert.equal((await notify()).notExecuted, true)
+  assert.equal((await tools.issue(true))?.action, 'fail')
+  await readStock('150')
+  assert.equal((await notify()).notExecuted, true)
+  assert.equal((await tools.issue(true))?.action, 'fail')
+  await readStock(150)
+  assert.equal((await notify()).notExecuted, true)
+  assert.equal(sent, 0)
+  assert.equal(run.operations?.length ?? 0, 0)
+  assert.equal(await tools.issue(true), undefined)
+  assert.doesNotMatch(JSON.stringify(run.queryEvidence), /privateData|secret value/)
+  await readStock(80)
+  assert.equal((await tools.issue(true))?.action, 'fail')
+  await readStock(0, true)
+  assert.equal((await notify()).notExecuted, true)
+  assert.equal(run.queryEvidence?.length, 0)
+  await readStock(80)
+  for (const operation of [
+    { target: '李四', dingTalkAction: 'chat +dm' }, { target: '张三', dingTalkAction: 'chat +messages-send' },
+    { target: '张三' }, { dingTalkAction: 'chat +dm' },
+  ] as const) {
+    const result = await tools.submit('dingtalk_execute', { identity: ['unexpected'], ...operation }, undefined,
+      async () => { sent++; return { text: 'unexpected', isError: false } })
+    assert.equal(result.notExecuted, true)
+  }
+  assert.equal(sent, 0)
+  await notify()
+  await notify()
+  assert.equal(sent, 1)
+  assert.equal(await tools.issue(true), undefined)
+})
+
+test('a submitted attachment must match the approved snapshot and is not confirmed delivery', () => {
+  const run = { plan: { deliverables: [{ id: 'report' }], completionRequirements: [
+    { kind: 'action', id: 'send', tool: 'mail', action: 'send', target: 'user', attachment: { deliverableId: 'report' } },
+  ] }, operations: [{ tool: 'mail', status: 'succeeded', key: 'a'.repeat(64), delivery: {
+    action: 'send', target: 'user', confirmation: 'submitted', attachmentSha256: 'a'.repeat(64),
+  } }] } as unknown as ScheduledOccurrence
+  const verify = (sha256: string) => scheduledCompletionIssue(run, { nodes: [{ nodeId: 'employee-work', status: 'completed', finalFiles: [
+    { id: 'report', path: 'report.txt', format: 'txt', size: 7, sha256, nodeRunId: 'node', validatedAt: 1 },
+  ] }] })
+  assert.equal(verify('b'.repeat(64))?.action, 'fail')
+  assert.equal(verify('a'.repeat(64))?.action, 'warn')
+  run.operations = []
+  assert.equal(verify('a'.repeat(64))?.action, 'fail')
+})
+
+test('a copied text contract never settles a required or unconfirmed operation', () => {
+  const run = {
+    plan: { kind: 'arrangement', source: { taskId: 'source' }, nodes: [{ textResultOnly: true, deliverables: [] }] },
+    operations: [],
+  } as unknown as ScheduledOccurrence
+  assert.equal(scheduledOperationIssue(run, true), undefined)
+  run.plan.completionRequirements = [{ kind: 'query', id: 'stock', tool: 'inventory' }]
+  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OUTCOME_MISSING')
+  run.plan.completionRequirements = [{ kind: 'action', id: 'send', tool: 'mail', action: 'send', target: 'user' }]
+  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OUTCOME_MISSING')
+  run.operations = [{ key: 'a'.repeat(64), tool: 'mail', status: 'succeeded', delivery: {
+    action: 'send', target: 'user', confirmation: 'submitted',
+  } }]
+  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OPERATION_SUBMITTED')
+  run.operations[0]!.status = 'unknown'
+  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OPERATION_UNKNOWN')
 })

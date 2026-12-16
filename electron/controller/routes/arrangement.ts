@@ -20,7 +20,7 @@ const commandPolicy = z.enum(['disabled', 'restricted', 'confirm-each'])
 const approvalMode = z.enum(['confirm-each', 'auto-approve'])
 
 const participant = z.object({ subscriptionId: z.string().min(1), modelId: z.string().min(1) })
-const node = z.object({
+const node = arrangementNodeWorkContractSchema.safeExtend({
   id: z.string().min(1),
   stepId: z.string().min(1).optional(),
   subscriptionId: z.string().min(1),
@@ -30,7 +30,7 @@ const node = z.object({
   expectedOutput: z.string(),
   dependsOn: z.array(z.string()),
   skillIds: z.array(z.string()),
-}).extend(arrangementNodeWorkContractSchema.shape)
+})
 const workspace = z.object({ mode: z.literal('shared'), path: z.string().nullable() })
 const permissions = z.object({
   preset: permissionPreset,

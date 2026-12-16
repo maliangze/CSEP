@@ -24,7 +24,7 @@ import type { AttachmentInputPort, ResolvedAttachmentInput } from '../domain/att
 import { KnowledgeApiError } from '../common/platform/knowledge-api'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { ModelOutputJsonError, parseModelOutputJson } from '../common/model-output-json'
-import { correctionStopMessage, fieldIssueKey, ModelOutputCorrection, type ModelOutputStop, type ReportCorrection } from './model-output-correction'
+import { correctionStopMessage, fieldIssueKey, ModelOutputCorrection, SCHEDULED_WORK_PLAN_CORRECTION_MS, type ModelOutputStop, type ReportCorrection } from './model-output-correction'
 import { bindDesktopWechatTools, type WechatOutboundPort } from './wechat-outbound'
 
 export interface EmployeePlannerOptions {
@@ -49,9 +49,11 @@ export class PiEmployeePlanner {
   async plan(input: ModelScheduledInput, employee: unknown, signal: AbortSignal, modelGrantId?: string, report?: ReportCorrection): Promise<EmployeeWorkPlan> {
     const subscriptionId = input.mode === 'general' ? modelGrantId : input.subscriptionId
     if (!subscriptionId) throw new AppError('MODEL_NOT_ALLOWED')
-    const schema = employeePlanSchemaForGoal(input.goal, input.clientImages)
-    return this.generate({ subscriptionId, modelId: input.modelId }, buildEmployeePlanningPrompt(input, employee), input.mode === 'general' ? '请分析任务需求，生成通用助手可直接复用的工作计划。' : '请分析指定员工职责和任务需求，生成一次确认、以后直接复用的工作计划。', value => schema.parse(value), '规划未返回有效的文件交付计划，请重新生成。', signal,
-      'Return only the complete ready file-delivery plan from the system prompt, not a blocked result. Put external connection, permission, tool availability and target checks in the execution instructions; do not verify them here or remove requested actions. Do not execute work.', true, report)
+    const schema = employeePlanSchemaForGoal(input.goal, input.clientImages).superRefine((plan, context) => {
+      if (input.requiredFiles?.length && !plan.deliverables.length) context.addIssue({ code: 'custom', path: ['deliverables'], message: '不能省略用户明确要求的文件。' })
+    })
+    return this.generate({ subscriptionId, modelId: input.modelId }, buildEmployeePlanningPrompt(input, employee), input.mode === 'general' ? '请分析任务需求，生成通用助手可直接复用的工作计划。' : '请分析指定员工职责和任务需求，生成一次确认、以后直接复用的工作计划。', value => schema.parse(value), '规划未返回有效的执行计划，请重新生成。', signal,
+      'Return only the complete ready work plan from the system prompt, not a blocked result. Use deliverables: [] when no files are required. Put external connection, permission, tool availability and target checks in the execution instructions; do not verify them here or remove requested actions. Do not execute work.', true, report)
   }
   async interpretTime(input: ScheduleTimeRequest, signal: AbortSignal): Promise<ScheduleTimeResult> {
     const prompt = `你是定时任务的时间解析器，只理解时间，不执行任务，不调用工具，不配置员工、工作目录、权限或工作内容。
@@ -161,7 +163,7 @@ selectedExecution.scheduled 存在时，本次状态以定时执行记录为准�
     const id = randomUUID()
     let result: T | undefined
     let validationError: AppError | undefined
-    const correction = new ModelOutputCorrection(report)
+    const correction = new ModelOutputCorrection(report, workPlan ? SCHEDULED_WORK_PLAN_CORRECTION_MS : undefined)
     const lifetime = AbortSignal.any([signal, correction.signal])
     const tools = discussion ? this.options.discussionTools : undefined
     const assertCurrent = (toolSignal?: AbortSignal) => {
@@ -180,6 +182,7 @@ selectedExecution.scheduled 存在时，本次状态以定时执行记录为准�
       message: `${stage === 'json' ? 'JSON 格式' : '模型输出'}${correctionStopMessage(stop)}`,
       details: { stage: typeof stage === 'string' ? stage : 'response', correctionStop: stop },
     })
+    let responseStartedAt = Date.now()
     const workerOptions: PiTaskWorkerOptions = {
       context: {
         taskId: discussion?.taskId ?? id, runId: id, subscriptionId: input.subscriptionId, modelId: input.modelId, gatewayUrl: this.options.gatewayUrl,
@@ -210,6 +213,8 @@ selectedExecution.scheduled 存在时，本次状态以定时执行记录为准�
         return approved
       }, onEvent: async () => undefined,
       onResponseSettled: async response => {
+        const receivedAt = Date.now()
+        const attempt = correction.attempts
         lifetime.throwIfAborted()
         result = undefined
         validationError = undefined
@@ -236,7 +241,8 @@ selectedExecution.scheduled 存在时，本次状态以定时执行记录为准�
           if (response.stopReason === 'error' || response.stopReason === 'aborted') throw validationError
           lifetime.throwIfAborted()
           const key = error instanceof ModelOutputJsonError ? error.code : error instanceof z.ZodError ? fieldIssueKey(error.issues) : reason
-          const stop = correction.next(`${stage}:${key}`)
+          const stop = correction.next(`${stage}:${key}`, stage === 'json' ? 'json' :
+            /mediaRequirements|artifact|clientImages/.test(key) ? 'media' : key.includes('deliverables') ? 'files' : 'fields')
           if (stop) {
             logger.child('employee-planner').warn('model output correction stopped', { planningId: id, stage, reason, stop, attempts: correction.attempts })
             throw stopped(stop, stage)
@@ -246,6 +252,12 @@ selectedExecution.scheduled 存在时，本次状态以定时执行记录为准�
             correctionRound: correction.attempts, stopReason: response.stopReason, responseLength: response.text.length, stage, reason,
           })
           return { continueWith: buildOutputCorrection(stage, reason, error, value, correctionPrompt, workPlan) }
+        } finally {
+          if (report || workPlan) logger.child('employee-planner').info('scheduled response timing', {
+            planningId: id, phase: workPlan ? 'planning' : 'interpreting', attempt,
+            responseMs: receivedAt - responseStartedAt, validationMs: Date.now() - receivedAt,
+          })
+          responseStartedAt = Date.now()
         }
       },
     }

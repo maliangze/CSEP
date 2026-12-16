@@ -11,7 +11,7 @@ const textSchema = z.string().trim().min(1).max(16000)
 const timestampSchema = z.number().int().nonnegative().max(8640000000000000)
 const messageSchema = z.object({ role: z.literal('user'), content: textSchema, receivedAt: timestampSchema.optional(), referenceMaterials: referenceMaterialsSchema.optional() }).strict()
 const submissionKeySchema = z.string().trim().min(1).max(256)
-export const scheduleCreationDeliverableRule = 'List the requested work products. Keep external actions and outcome or receipt reporting in the goal, not as extra deliverables unless the user explicitly asks to save a separate file.'
+export const scheduleCreationDeliverableRule = 'List the requested file outputs. Use deliverables: [] for tasks without files. Keep external actions and outcome or receipt reporting in the goal, not as extra deliverables unless the user explicitly asks to save a separate file.'
 export const scheduleCreationDataRangeRule = 'Separate the trigger (schedule) from the data to read (task.dataRange). For “今天上午九点调研前一天的开奖”, resolve 今天上午九点 from the user turn only for the trigger. Keep 前一天 in the goal and set dataRange to {"kind":"calendar","unit":"day","offset":-1,"basis":"reference"}; do not turn it into a fixed date. The same applies to yesterday, last week, and this month (units day/week/month, Monday-based weeks, offsets -1 for previous or 0 for current). Use {"kind":"rolling","hours":24,"basis":"reference"} for the last 24 hours; use basis="started" only for an explicit actual-start reference. Use {"kind":"fixed","from":"YYYY-MM-DD","through":"YYYY-MM-DD"} (inclusive dates) for an explicit fixed data period. Preserve relative data wording in goals and deliverables, including during time-only corrections. Do not turn relative references to known past events or particular files into a moving data range. “Latest draw” is an event lookup, not a calendar period. Omit dataRange when there is no single supported data period; ask if the data reference is ambiguous. Do not infer unsupported holiday/business-day calendars.'
 
 const scheduleInterpretationFields = z.object({
@@ -52,7 +52,6 @@ export const scheduleInterpretationSchema = scheduleInterpretationFields.superRe
   const { task } = value
   if (!task.title) issue(['task', 'title'], 'A title is required.')
   if (!task.goal) issue(['task', 'goal'], 'A goal is required.')
-  if (!task.deliverables.length) issue(['task', 'deliverables'], 'At least one deliverable is required.')
   const combinedGoal = task.goal && task.deliverables.length
     ? `${task.goal}\n\nDeliverables:\n${task.deliverables.map(value => `- ${value}`).join('\n')}`
     : null
@@ -125,9 +124,16 @@ export const conversationScheduleApprovalSchema = z.object({
   fullFileAccess: z.literal(true).optional(),
   delivery: z.string().max(4500).optional(),
 }).strict()
+const correctionReasonSchema = z.enum(['json', 'media', 'files', 'fields'])
+export type CorrectionReason = z.infer<typeof correctionReasonSchema>
+export type ReportCorrection = (attempt: 1 | 2, reason?: CorrectionReason) => void
+export const correctionLabels: Record<CorrectionReason, string> = {
+  json: '返回格式不完整', media: '媒体交付要求不完整', files: '文件清单不符合要求', fields: '必填信息不符合要求',
+}
 export const conversationScheduleReceiptSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('pending'), phase: z.enum(['interpreting', 'planning']).optional(),
-    correctionAttempt: z.union([z.literal(1), z.literal(2)]).optional() }).strict(),
+    correctionAttempt: z.union([z.literal(1), z.literal(2)]).optional(), phaseStartedAt: timestampSchema.optional(),
+    correctionReason: correctionReasonSchema.optional() }).strict(),
   z.object({ status: z.literal('needs_context'), message: z.string().min(1).max(4000) }).strict(),
   z.object({ status: z.literal('created'), id: z.string().min(1).max(128), title: z.string().min(1).max(160),
     nextRunAt: timestampSchema, timezone: timezoneSchema, draft: conversationScheduleDraftSchema.optional(), sourceTurns: sourceTurnsSchema.optional() }).strict(),
@@ -158,6 +164,7 @@ export const scheduledCreationSchema = z.object({
   contextSourceTurns: sourceTurnsSchema.optional(),
   reissuedFrom: z.string().uuid().optional(),
   confirmationOutcome: z.enum(['pending', 'timeout', 'dismissed', 'interrupted']).optional(),
+  correction: z.object({ attempt: z.union([z.literal(1), z.literal(2)]), reason: correctionReasonSchema.optional(), startedAt: timestampSchema }).strict().optional(),
   deleted: z.literal(true).optional(),
   stage: z.enum(['parsing', 'needs_input', 'needs_confirmation', 'blocked', 'planning', 'enabling', 'completed', 'failed', 'cancelled']),
   request: z.object(creationRequestFields).strict(), submissionKey: submissionKeySchema,

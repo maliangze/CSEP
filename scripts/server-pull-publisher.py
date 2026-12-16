@@ -116,13 +116,15 @@ def validate_plan(plan, request):
     artifacts = plan.get('artifacts', [])
     require(len(artifacts) == 10 and {item['name'] for item in artifacts} == expected, 'incomplete installer set')
     connectors = plan.get('connectorArtifacts', [])
-    require(len(connectors) == 12, 'incomplete connector set')
+    require(len(connectors) == 15, 'incomplete connector set')
+    component_ids = {'dingtalk', 'feishu', 'wecom', 'cad-toolbox', 'database'}
+    expected_targets = {(component, platform) for component in component_ids for platform in ('win32-x64', 'darwin-x64', 'darwin-arm64')}
     targets = set()
     for item in connectors:
-        match = re.fullmatch(r'(dingtalk|feishu|wecom|cad-toolbox)-\d+\.\d+\.\d+-(win32-x64|darwin-x64|darwin-arm64)-([a-f0-9]{64})\.zip', item['name'])
+        match = re.fullmatch(r'(dingtalk|feishu|wecom|cad-toolbox|database)-\d+\.\d+\.\d+-(win32-x64|darwin-x64|darwin-arm64)-([a-f0-9]{64})\.zip', item['name'])
         require(match is not None and match[3] == item['sha256'], 'invalid connector name')
         targets.add((match[1], match[2]))
-    require(len(targets) == 12, 'duplicate connector target')
+    require(targets == expected_targets, 'incomplete or duplicate connector target')
     manifests = plan.get('manifests', [])
     require(len(manifests) == 3 and {item['name'] for item in manifests} == set(POINTERS), 'incomplete manifest set')
     records = {'server-pull-plan.json': None}
@@ -346,13 +348,15 @@ def publish(payload, plan, root, work, verify=verify_public, precheck=precheck_p
         state = dict(identity=identity, before={name: None if data is None else base64.b64encode(data).decode() for name, data in before.items()})
         write_atomic(state_path, json.dumps(state).encode())
     desired = {name: (payload / name).read_bytes() for name in POINTERS}
+    receipt = dict(status='published', version=plan['version'],
+                   verifiedInstallers=len(plan['downloads']), verifiedComponents=len(plan['connectorArtifacts']))
     current = manifest_snapshot(root)
     for name, data in current.items():
         require(data in (before[name], desired[name]), 'production manifest changed; refusing overwrite')
     if (work / 'success.json').exists():
         require(current == desired, 'a completed release is no longer current; refusing republish')
         verify(plan, payload)
-        return {'status': 'published', 'version': plan['version'], 'verifiedInstallers': 5, 'verifiedComponents': 12}
+        return receipt
     components = root / 'connector-assets'
     components.mkdir(mode=0o755, exist_ok=True)
     directory(components)
@@ -400,7 +404,9 @@ def publish(payload, plan, root, work, verify=verify_public, precheck=precheck_p
         print('Update manifests switched; verifying public downloads', flush=True)
         verify(plan, payload)
         check_active()
-        write_atomic(work / 'success.json', json.dumps(dict(identity=identity, publishedAt=time.time(), method='server-pull', verifiedInstallers=5, verifiedComponents=12)).encode())
+        write_atomic(work / 'success.json', json.dumps(dict(identity=identity, publishedAt=time.time(), method='server-pull',
+                                                          verifiedInstallers=receipt['verifiedInstallers'],
+                                                          verifiedComponents=receipt['verifiedComponents'])).encode())
     except BaseException:
         if switched:
             # Rollback does not consult the cancellation flag: it must finish after cancellation.
@@ -413,7 +419,7 @@ def publish(payload, plan, root, work, verify=verify_public, precheck=precheck_p
                     write_atomic(root / name, data, 0o644)
             print('Restored previous update manifests', flush=True)
         raise
-    return {'status': 'published', 'version': plan['version'], 'verifiedInstallers': 5, 'verifiedComponents': 12}
+    return receipt
 
 
 @contextmanager

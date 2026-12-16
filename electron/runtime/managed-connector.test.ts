@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import type { ConnectorDependencyPort } from '../domain/connector-dependencies'
 import type { ConnectorRuntimePort } from '../domain/connectors'
+import { ConnectorInputError } from '../domain/connectors'
 import { ManagedConnector } from './managed-connector'
 import type { ConnectorWorkspaceOutput } from '../domain/connectors'
 
@@ -133,6 +134,68 @@ test('cancelling while authorization starts does not wait for the browser before
   await tick()
   await managed.disconnect(owner)
   assert.equal((await managed.state(owner)).status, 'disconnected')
+})
+
+test('awaited database connections report progress and return validation errors only to the caller', async () => {
+  let prepared!: () => void
+  let validate!: (error?: Error) => void
+  let saved = false
+  const runtime: ConnectorRuntimePort = {
+    state: async () => ({ id: 'database', status: saved ? 'connected' : 'disconnected' }),
+    connect: async () => {
+      await new Promise<void>((resolve, reject) => { validate = error => error ? reject(error) : resolve() })
+      saved = true
+    },
+    disconnect: async () => {}, cancel() {}, binding: async () => undefined,
+  }
+  const managed = new ManagedConnector(runtime, { ensure: async (_signal, progress) => {
+    progress({ phase: 'downloading', received: 50, total: 100 })
+    await new Promise<void>(resolve => { prepared = resolve })
+  } }, () => owner, { waitForConnect: true })
+
+  const first = managed.connect(owner)
+  const rejection = assert.rejects(first, /请检查数据库账号/)
+  assert.equal((await managed.state(owner)).dependency?.received, 50)
+  await assert.rejects(managed.connect(owner), /已有连接正在处理/)
+  prepared()
+  await tick()
+  assert.equal((await managed.state(owner)).status, 'authorizing')
+  validate(new ConnectorInputError('请检查数据库账号'))
+  await rejection
+  assert.deepEqual(await managed.state(owner), { id: 'database', status: 'disconnected' })
+
+  const retry = managed.connect(owner)
+  prepared()
+  await tick()
+  validate()
+  await retry
+  assert.equal((await managed.state(owner)).status, 'connected')
+
+  const reconnect = managed.connect(owner)
+  const reconnectFailure = assert.rejects(reconnect, /请检查数据库账号/)
+  prepared()
+  await tick()
+  assert.equal((await managed.state(owner)).status, 'authorizing')
+  validate(new ConnectorInputError('请检查数据库账号'))
+  await reconnectFailure
+  assert.deepEqual(await managed.state(owner), { id: 'database', status: 'connected' })
+})
+
+test('awaited database preparation rejects a failed download and a cancelled attempt', async () => {
+  const runtime: ConnectorRuntimePort = {
+    state: async () => ({ id: 'database', status: 'disconnected' }),
+    connect: async () => assert.fail('Database validation must not start'), disconnect: async () => {}, cancel() {}, binding: async () => undefined,
+  }
+  let fail = true
+  const managed = new ManagedConnector(runtime, { ensure: async signal => {
+    if (fail) throw new Error('network')
+    await new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  } }, () => owner, { waitForConnect: true })
+  await assert.rejects(managed.connect(owner), /组件下载或校验失败/)
+  fail = false
+  const cancelled = assert.rejects(managed.connect(owner), /连接已取消/)
+  await managed.disconnect(owner)
+  await cancelled
 })
 
 test('managed CAD commands retain the conversation output publisher', async () => {

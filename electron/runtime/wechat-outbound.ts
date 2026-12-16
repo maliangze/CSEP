@@ -43,7 +43,7 @@ export function bindDesktopWechatTools(options: {
 async function submitScheduledWechat(execution: ScheduledToolExecution, recipientKey: string | undefined, identity: readonly string[],
   wechatItem: ScheduledWechatItem, signal: AbortSignal | undefined, invoke: () => Promise<unknown>, attachmentSha256?: string): Promise<void> {
   const result = await execution.submit(WECHAT_SEND_TOOL, { identity: wechatItem.kind === 'file' ? [...identity, wechatItem.nodeId, wechatItem.fileId] : identity,
-    target: scheduledWechatTarget, wechatItem,
+    target: scheduledWechatTarget, action: 'send', wechatItem,
     ...(recipientKey ? { replayIdentity: [recipientKey, ...identity] } : {}) }, signal, async () => {
     try {
       await invoke()

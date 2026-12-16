@@ -9,7 +9,8 @@ const maxDepth = 16
 const noFollow = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 
 export type PythonFileErrorCode = 'PATH_DENIED' | 'OUTPUT_CONFLICT' | 'OUTPUT_LIMIT_EXCEEDED' | 'INPUT_LIMIT_EXCEEDED' |
-  'NO_OUTPUT' | 'OUTPUT_SAVE_FAILED' | 'OUTPUT_REGISTRATION_FAILED' | 'WORKSPACE_LIMIT_EXCEEDED'
+  'NO_OUTPUT' | 'OUTPUT_SAVE_FAILED' | 'OUTPUT_REGISTRATION_FAILED' | 'WORKSPACE_LIMIT_EXCEEDED' |
+  'SKILL_INPUT_NOT_AUTHORIZED' | 'SKILL_INPUT_UNAVAILABLE' | 'SKILL_INPUT_INTEGRITY'
 
 export class PythonFileError extends Error {
   constructor(readonly code: PythonFileErrorCode, message: string) { super(message) }
@@ -52,6 +53,14 @@ export async function pythonDirectory(path: string, create = false): Promise<Big
 
 export interface PythonTreeFile { path: string; parts: string[]; stat: BigIntStats }
 
+interface VerifiedInputEntry { readonly sha256: string; readonly byteLength: number }
+export interface ScriptInputDirectory {
+  readonly path: string
+  readonly authorize: (path: string) => boolean
+  /** If present, enumerate only the frozen package entries, not the source directory. */
+  readonly entries?: ReadonlyMap<string, VerifiedInputEntry | 'directory'>
+}
+
 export function pythonTreeBudget(kind: 'input' | 'output') {
   let count = 0, bytes = 0
   return (size: bigint, depth: number) => {
@@ -65,9 +74,18 @@ export function pythonTreeBudget(kind: 'input' | 'output') {
 export async function scanPythonTree(root: string, options: {
   account: ReturnType<typeof pythonTreeBudget>; signal?: AbortSignal; authorize?: (path: string) => boolean
   files?: readonly string[]; onDirectory?: (parts: string[]) => Promise<void>
+  entries?: ScriptInputDirectory['entries']
 }): Promise<PythonTreeFile[]> {
   const files: PythonTreeFile[] = [], names = new Set<string>()
-  const { signal, authorize, account } = options
+  const { signal, authorize, account, entries } = options
+  const children = new Map<string, string[]>()
+  for (const path of entries?.keys() ?? []) {
+    const index = path.lastIndexOf('/')
+    const parent = path.slice(0, Math.max(0, index)), name = path.slice(index + 1)
+    const list = children.get(parent) ?? []
+    list.push(name)
+    children.set(parent, list)
+  }
   const check = (path: string) => { signal?.throwIfAborted(); if (authorize && !authorize(path)) throw denied() }
   const walk = async (path: string, parts: string[]): Promise<void> => {
     check(path)
@@ -82,6 +100,9 @@ export async function scanPythonTree(root: string, options: {
       check(child)
       const stat = await lstat(child, { bigint: true })
       if (stat.isSymbolicLink() || await realpath(child) !== child) throw denied()
+      const expected = entries?.get(suffix.join('/'))
+      if (expected !== undefined && (expected === 'directory' ? !stat.isDirectory() :
+        !stat.isFile() || stat.size !== BigInt(expected.byteLength))) throw skillInputIntegrity()
       if (!options.files && stat.isDirectory()) {
         account(0n, suffix.length)
         await walk(child, suffix)
@@ -91,7 +112,9 @@ export async function scanPythonTree(root: string, options: {
         files.push({ path: child, parts: suffix, stat })
       }
     }
-    if (options.files) {
+    if (entries) {
+      for (const name of children.get(parts.join('/')) ?? []) await visit(name)
+    } else if (options.files) {
       for (const name of options.files) await visit(name)
     } else {
       for await (const entry of await opendir(path)) await visit(entry.name)
@@ -100,6 +123,29 @@ export async function scanPythonTree(root: string, options: {
   }
   await walk(root, [])
   return files.sort((a, b) => a.parts.join('/').localeCompare(b.parts.join('/')))
+}
+
+export function skillInputIntegrity(): PythonFileError {
+  return new PythonFileError('SKILL_INPUT_INTEGRITY', 'Approved skill package files changed or failed integrity validation. Reload the skill before retrying.')
+}
+
+export async function copyScriptInputDirectory(directory: ScriptInputDirectory, destination: string,
+  account: ReturnType<typeof pythonTreeBudget>, signal?: AbortSignal): Promise<void> {
+  account(0n, 0)
+  await mkdir(destination)
+  try {
+    const sources = await scanPythonTree(directory.path, { account, signal, authorize: directory.authorize, entries: directory.entries,
+      onDirectory: async parts => { await mkdir(join(destination, ...parts)) } })
+    for (const source of sources) {
+      if (!directory.authorize(source.path)) throw denied()
+      const hash = await copyPythonBytes(source, join(destination, ...source.parts), signal)
+      const expected = directory.entries?.get(source.parts.join('/'))
+      if (expected && (expected === 'directory' || hash !== expected.sha256)) throw skillInputIntegrity()
+    }
+  } catch (error) {
+    if (directory.entries && pythonErrno(error, 'ENOENT')) throw skillInputIntegrity()
+    throw error
+  }
 }
 
 /** Copy and hash an already bounded file, or just verify its bytes when no destination is supplied. */

@@ -41,7 +41,7 @@ class PublisherTests(unittest.TestCase):
                     artifacts.append(dict(name=filename, size=len(data), sha256=hashlib.sha256(data).hexdigest(), destination='1.2.3/' + filename, url=p.FEED + '1.2.3/' + filename))
                 downloads.append(dict(url='1.2.3/' + name, size=len(name), sha512=base64.b64encode(hashlib.sha512(name.encode()).digest()).decode()))
         for platform in ['win32-x64', 'darwin-x64', 'darwin-arm64']:
-            for component in ['dingtalk', 'feishu', 'wecom', 'cad-toolbox']:
+            for component in ['dingtalk', 'feishu', 'wecom', 'cad-toolbox', 'database']:
                 data = f'{component}-{platform}'.encode()
                 digest = hashlib.sha256(data).hexdigest()
                 name = f'{component}-1.0.0-{platform}-{digest}.zip'
@@ -83,8 +83,10 @@ class PublisherTests(unittest.TestCase):
             self.assertEqual((self.root / name).read_bytes(), b'version: 1.2.2\n')
 
     def test_safe_bundle_and_successful_idempotent_publication(self):
-        self.publish()
-        self.publish()
+        receipt = self.publish()
+        self.assertEqual(receipt['verifiedInstallers'], 5)
+        self.assertEqual(receipt['verifiedComponents'], 15)
+        self.assertEqual(self.publish(), receipt)
         for name in p.POINTERS:
             self.assertEqual((self.root / name).read_bytes(), self.files[name])
             self.assertEqual((self.work / 'previous-manifests' / name).read_bytes(), b'version: 1.2.2\n')
@@ -255,7 +257,7 @@ class PublisherTests(unittest.TestCase):
                 self.headers = {'Content-Length': str(size)}
         with patch.object(p, 'open_public', side_effect=lambda url, method: Response(sizes[url])) as fetch:
             p.precheck_public(self.plan)
-        self.assertEqual(fetch.call_count, 17)
+        self.assertCountEqual([call.args for call in fetch.call_args_list], [(url, 'HEAD') for url in sizes])
         with patch.object(p, 'open_public', return_value=Response(1)):
             with self.assertRaises(p.ReleaseError):
                 p.precheck_public(self.plan)

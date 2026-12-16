@@ -56,6 +56,15 @@ describe('authorized candidate node binding', () => {
   })
 })
 
+it('allows fileless nodes in ordinary and scheduled planning and preserves dependencies', () => {
+  const node = { id: 'first', subscriptionId: authorized.subscriptionId, modelId: 'model-a', title: '查询',
+    instruction: '查询库存', expectedOutput: '库存数量', dependsOn: [], deliverables: [] }
+  const raw = JSON.stringify({ title: '库存提醒', nodes: [node, { ...node, id: 'second', dependsOn: ['first'], instruction: '按条件通知' }] })
+  assert.deepEqual(parseArrangementPlannerOutput(raw, draft, [authorized]).nodes.map(item => item.deliverables), [[], []])
+  const result = parseArrangementPlannerOutput(raw, draft, [authorized], undefined, true)
+  assert.deepEqual(result.nodes.map(item => [item.deliverables, item.dependsOn]), [[[], []], [[], ['first']]])
+})
+
 it('keeps advisory assessment only for scheduled plans without changing executable nodes', () => {
   const scheduledDraft = { ...draft, goal: '生成接待报告并发送给张三' }
   const nodes = [{ id: 'node-1', stepId: 'step-1', subscriptionId: authorized.subscriptionId, modelId: 'model-a',
@@ -219,6 +228,18 @@ describe('arrangement node work contract parsing', () => {
     assert.deepEqual(result.nodes[0]?.deliverables, [deliverable])
   })
 
+  it('accepts an explicit empty list while retaining compatibility with legacy node fields', () => {
+    const fileless = parse({ objective: 'Check inventory and report the result', deliverables: [] })
+    assert.deepEqual(fileless.nodes[0]?.deliverables, [])
+    assert.equal(fileless.nodes[0]?.textResultOnly, undefined)
+    assert.equal(parse({ objective: 'Summarize the supplied note', deliverables: [], textResultOnly: true }).nodes[0]?.textResultOnly, true)
+    assert.throws(() => parse({ textResultOnly: true, deliverables: [deliverable] }))
+    assert.equal(parse({ objective: 'Check inventory and report the result' }).nodes[0]?.deliverables, undefined)
+    assert.throws(() => parse({ objective: 'Generate a required image', deliverables: [], mediaRequirements: [{
+      id: 'poster', kind: 'image', operation: 'generate', required: true,
+    }] }))
+  })
+
   it('ignores model supplied knowledge scope and restores the user node override', () => {
     const selected = { mode: 'manual' as const, knowledgeBaseIds: ['kb-a'], sources: [{ knowledgeBaseId: 'kb-a', sourceId: 'source-a' }] }
     const existing = { ...draft.nodes[0], id: 'node-1', knowledge: selected }
@@ -374,7 +395,7 @@ describe('arrangement node work contract parsing', () => {
 
   it('rejects invalid new fields when supplied', () => {
     for (const extra of [
-      { objective: 42 }, { objective: ' ' }, { deliverables: [] }, { deliverables: 'file' },
+      { objective: 42 }, { objective: ' ' }, { deliverables: 'file' },
       { deliverables: [{ ...deliverable, contentOutline: [42] }] },
       { deliverables: [{ ...deliverable, acceptanceCriteria: [] }] },
       ...['../report.docx', 'C:\\report.docx', '/report.docx', 'deliverables/../../report.docx'].map(path => ({ deliverables: [{ ...deliverable, path }] })),

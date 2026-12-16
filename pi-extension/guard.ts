@@ -15,6 +15,7 @@ export type ToolPermissionPreset = 'read-only' | 'workspace-edit' | 'full-local'
 export interface ApprovedSkillReadPath {
   readonly entryPath: string
   readonly packageRoot?: string
+  readonly packageManifestSha256?: string
   readonly sha256?: string
   readonly label?: Readonly<{ name: string; description: string }>
 }
@@ -272,6 +273,25 @@ function containsNativePath(root: string, candidate: string): boolean {
   return remainder === '' || (!isAbsolute(remainder) && remainder !== '..' && !remainder.startsWith(`..${sep}`))
 }
 
+/** Only host-bound ZIP snapshots can supply directory inputs. */
+export function approvedSkillDirectory(candidate: string, policy: ToolPolicy): { path: string; grant: ApprovedSkillReadPath } | undefined {
+  if (!isAbsolute(candidate) || candidate !== candidate.trim() || [...candidate].some(char => char.charCodeAt(0) < 32) ||
+    /(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(candidate) ||
+    (process.platform === 'win32' && (!/^[A-Za-z]:[\\/]/.test(candidate) || candidate.slice(2).includes(':')))) return undefined
+  const path = resolve(candidate)
+  const grant = policy.approvedSkillPaths?.find(item => item.packageRoot && containsNativePath(item.packageRoot, path))
+  return grant && { path, grant }
+}
+
+/** Skill reads retain explicit denies, including a deny written through another spelling. */
+export function isDeniedSkillPath(absolute: string, actual: string, policy: ToolPolicy): boolean {
+  return policy.deniedPaths.some(configured => {
+    const denied = resolve(policy.workspaceDir, configured)
+    if (containsNativePath(denied, absolute) || containsNativePath(denied, actual)) return true
+    try { return containsNativePath(realpathSync(denied), actual) } catch { return false }
+  })
+}
+
 function isApprovedDeliveryRead(candidate: string, policy: ToolPolicy): boolean {
   if (!policy.readableDeliveryPaths?.length) return false
   try {
@@ -310,11 +330,7 @@ export function isApprovedSkillRead(candidate: string, policy: ToolPolicy): bool
     const absolute = resolve(policy.workspaceDir, candidate)
     const actual = realpathSync(absolute)
     if (!statSync(actual).isFile()) return false
-    if (policy.deniedPaths.some(configured => {
-      const denied = resolve(policy.workspaceDir, configured)
-      if (containsNativePath(denied, absolute) || containsNativePath(denied, actual)) return true
-      try { return containsNativePath(realpathSync(denied), actual) } catch { return false }
-    })) return false
+    if (isDeniedSkillPath(absolute, actual, policy)) return false
     return policy.approvedSkillPaths.some(({ entryPath, packageRoot }) => {
       // A replaced entry/root symlink must not redefine the frozen grant.
       if (realpathSync(entryPath) !== entryPath) return false

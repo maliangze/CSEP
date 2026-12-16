@@ -232,7 +232,7 @@ test('rejected SQL diagnostics never relax validation or classify writes as read
   assert.equal(describeScheduledDingTalkOperation(['aitable', 'psql', '-d', 'base', '-c', 'UPDATE records SET x=1', '--verbose']).readDiagnostic, undefined)
   assert.equal(describeScheduledDingTalkOperation(['chat', '+messages-send', '--file', 'report.txt']).dingTalkAction, 'chat +messages-send')
 })
-for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'verified-remote', 'wrong-reference', 'optional-evidence-unavailable', 'verified-json-records', 'wrong-json-count', 'unsupported-json-shape', 'submitted-remote', 'broken-receipt', 'qqmail-submitted', 'qqmail-with-auxiliary-rejection', 'qqmail-rejected', 'changed-account', 'unknown', 'table-search', 'diagnostic-warning', 'diagnostic-and-send-failure', 'redirect-log-only', 'redirect-and-required-operation', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only'] as const) {
+for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'verified-remote', 'wrong-reference', 'optional-evidence-unavailable', 'verified-json-records', 'wrong-json-count', 'unsupported-json-shape', 'submitted-remote', 'broken-receipt', 'qqmail-submitted', 'qqmail-with-auxiliary-rejection', 'qqmail-rejected', 'changed-account', 'unknown', 'table-search', 'diagnostic-warning', 'diagnostic-and-send-failure', 'redirect-log-only', 'redirect-and-required-operation', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only', 'fileless', 'self-report', 'missed-recipient'] as const) {
   test(`scheduled messages run within the task without approval: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-message-'))
     const runs = new TaskRunStore(root), tasks = new TaskManager(root, null, undefined, runs)
@@ -244,10 +244,11 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     let now = 1000, approvals = 0, connectionRevision = 'connected-1'
     let stopInjected = false
     const diagnostic = mode === 'diagnostic-warning' || mode === 'diagnostic-and-send-failure'
+    const fileless = mode === 'fileless' || mode === 'self-report' || mode === 'missed-recipient'
     const sendFailed = mode === 'partial' || mode === 'diagnostic-and-send-failure'
     const redirect = mode === 'redirect-log-only' || mode === 'redirect-and-required-operation'
     const externalWorkBlocked = mode === 'report-only' || mode === 'redirect-and-required-operation'
-    const noSend = mode === 'file-only' || mode === 'report-only' || redirect
+    const noSend = mode === 'file-only' || mode === 'report-only' || mode === 'self-report' || redirect
     const jsonRecords = mode === 'verified-json-records' || mode === 'wrong-json-count' || mode === 'unsupported-json-shape'
     const assessRemote = jsonRecords || mode === 'verified-remote' || mode === 'wrong-reference' || mode === 'optional-evidence-unavailable' || mode === 'submitted-remote' || mode === 'broken-receipt'
     const usesRemote = mode === 'remote-connector' || assessRemote
@@ -393,7 +394,7 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
               assert.match(result.content[0].text, /调试参数|受限选项/)
             }
           }
-          for (const target of ['胡锐', '胡锐', '赵宇杭']) {
+          for (const target of mode === 'missed-recipient' ? ['胡锐'] : ['胡锐', '胡锐', '赵宇杭']) {
             const result = await send.execute(target, { args: ['chat', '+dm', '--to', target, '--content', '定时任务钉钉测试'] }, undefined)
             if (result.details.isError) await options.onEvent({ taskId: options.context.taskId, runId: options.context.runId, subscriptionId: employee.subscriptionId,
               type: 'scheduled_operation_failed', data: { toolName: send.name }, occurredAt: now, sequence: 1 })
@@ -411,8 +412,8 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
           await options.onEvent({ taskId: options.context.taskId, runId: options.context.runId, subscriptionId: employee.subscriptionId,
             type: 'tool_call_blocked', data: { toolName, reason }, occurredAt: now, sequence: 1 })
         }
-        await writeFile(join(options.context.workspaceDir, reportPath), reportBody)
-        const reply = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: [{ id: 'report', path: reportPath }],
+        if (!fileless) await writeFile(join(options.context.workspaceDir, reportPath), reportBody)
+        const reply = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: fileless ? [] : [{ id: 'report', path: reportPath }],
           ...(mode === 'changed-account' || externalWorkBlocked ? { externalWorkBlocked: true } : {}) })
         if (noSend) assert.equal(resolutions, before, 'an unused connector is not resolved')
         await connector.dispose()
@@ -422,7 +423,9 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     const runner = new ScheduledTaskRunner({ scope: scopePort, tasks, workPlans, metadata, checkpoints, runs, storage,
       authorize: async () => employee, now: () => now, execution: async () => runtime })
     const service = new ScheduledTaskService({ scope: scopePort, repository: storage, employee: async () => employee,
-      planner: async () => assessRemote || usesQQMail ? { ...plan,
+      planner: async () => fileless ? { ...plan, deliverables: [], completionRequirements: ['胡锐', '赵宇杭'].map((target, index) => ({
+        kind: 'action' as const, id: 'send-' + index, tool: 'dingtalk_execute', action: 'chat +dm', target,
+      })) } : assessRemote || usesQQMail ? { ...plan,
         ...(jsonRecords ? { deliverables: [{ ...plan.deliverables[0], path: reportPath, format: 'json' }] } : {}), assessmentItems: [
         { kind: 'file', title: '报告', source: fileClause, deliverableId: 'report', ...(assessRemote ? { contentCheck: fileClause } : {}) },
         usesQQMail ? { kind: 'external', title: '发送邮件', source: qqMailClause, target: recipient, action: 'message.send', tool: 'qqmail_execute' }
@@ -462,8 +465,9 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     }
     const unknown = mode === 'unknown'
     const warningCode = mode === 'diagnostic-warning' ? 'SCHEDULED_READ_DIAGNOSTIC_REJECTED'
+      : mode === 'qqmail-submitted' ? 'SCHEDULED_OPERATION_SUBMITTED'
       : mode === 'verified-remote' || mode === 'verified-json-records' ? 'SCHEDULED_OUTCOMES_VERIFIED_WITH_WARNINGS' : undefined
-    const completed = ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'qqmail-submitted', 'table-search', 'file-only', 'redirect-log-only', 'optional-evidence-unavailable', 'unsupported-json-shape'].includes(mode) || !!warningCode
+    const completed = ['fileless', 'sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'qqmail-submitted', 'table-search', 'file-only', 'redirect-log-only', 'optional-evidence-unavailable', 'unsupported-json-shape'].includes(mode) || !!warningCode
     assert.equal(occurrence.status, completed ? 'completed' : mode === 'stopped-before-submit' ? 'cancelled' : 'failed')
     assert.equal(occurrence.error?.outcomeUncertain === true, unknown)
     if (boundWorkspace) {
@@ -471,7 +475,7 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       assert.equal((await workPlans.get(scope, occurrence.taskId))?.scheduledOrigin?.localOnly, undefined)
     }
     assert.equal((await tasks.getTask(occurrence.taskId))?.status, completed && (!assessRemote || !requiresAuxiliaryProbe) ? 'completed' : unknown ? 'interrupted' : 'failed')
-    assert.equal(occurrence.error?.code, completed ? warningCode : unknown ? 'SCHEDULED_OPERATION_UNKNOWN'
+    assert.equal(occurrence.error?.code, completed ? warningCode : fileless ? 'SCHEDULED_OUTCOME_MISSING' : unknown ? 'SCHEDULED_OPERATION_UNKNOWN'
       : sendFailed || mode === 'qqmail-rejected' ? 'SCHEDULED_OPERATION_FAILED' : 'SCHEDULED_OPERATION_NOT_EXECUTED')
     if (warningCode) assert.equal(occurrence.error?.action, 'warn')
     if (jsonRecords) {
@@ -488,11 +492,11 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       assert.deepEqual(occurrence.attempts[0].error, occurrence.error)
       assert.equal(occurrence.nextRetryAt, null)
     }
-    const expectedTargets = mode === 'changed-account' || noSend || mode === 'stopped-before-submit' ? []
+    const expectedTargets = mode === 'missed-recipient' ? ['胡锐'] : mode === 'changed-account' || noSend || mode === 'stopped-before-submit' ? []
       : usesQQMail ? [recipient] : mode === 'generic-connector' ? ['mail-reply'] : usesRemote ? ['remote-publish'] : mode === 'table-search' ? ['table-search', 'table-search'] : mode === 'ambiguous' ? ['赵宇杭'] : ['胡锐', '赵宇杭']
     assert.deepEqual(targets, expectedTargets)
     assert.equal(approvals, 0)
-    const expectedResults = mode === 'stopped-before-submit' ? [['胡锐', 'not-executed']]
+    const expectedResults = mode === 'missed-recipient' ? [['胡锐', 'succeeded']] : mode === 'stopped-before-submit' ? [['胡锐', 'not-executed']]
       : usesQQMail ? [[recipient, mode === 'qqmail-rejected' ? 'failed' : 'succeeded']]
         : !expectedTargets.length || mode === 'generic-connector' || usesRemote || mode === 'table-search' ? [] : [
         ['胡锐', mode === 'ambiguous' ? 'not-executed' : unknown ? 'unknown' : 'succeeded'],

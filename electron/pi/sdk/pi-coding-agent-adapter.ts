@@ -830,7 +830,8 @@ export function normalizeEvent(event: AgentSessionEvent): PiAgentEvent | null {
 }
 
 export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, pythonExecutable?: string,
-  scheduledSkills?: { resolve: ReturnType<typeof bindScheduledSkills>['resolve'] }): ExtensionFactory[] {
+  scheduledSkills?: { resolve: ReturnType<typeof bindScheduledSkills>['resolve'] },
+  skillDirectoryAlias?: ReturnType<typeof bindScheduledSkills>['resolveDirectory']): ExtensionFactory[] {
   const systemPromptTransform: ExtensionFactory = pi => {
     if (config.transformSystemPrompt) {
       pi.on('before_agent_start', event => ({ systemPrompt: config.transformSystemPrompt!(event.systemPrompt) }))
@@ -855,10 +856,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
     }
     if (pythonToolAllowed(config)) {
       if (config.nativeExecutionFixture) pi.registerTool(pythonFixtureTool(config.nativeExecutionFixture))
-      else if (config.executePython) pi.registerTool(pythonTool(config, '', config.executePython))
-      else if (pythonExecutable) pi.registerTool(pythonTool(config, pythonExecutable))
+      else if (config.executePython) pi.registerTool(pythonTool(config, '', config.executePython, skillDirectoryAlias))
+      else if (pythonExecutable) pi.registerTool(pythonTool(config, pythonExecutable, undefined, skillDirectoryAlias))
     }
-    if (config.executePowerShell && powerShellToolAllowed(config)) pi.registerTool(powerShellTool(config, config.executePowerShell))
+    if (config.executePowerShell && powerShellToolAllowed(config)) pi.registerTool(powerShellTool(config, config.executePowerShell, skillDirectoryAlias))
     pi.on('tool_result', event => {
       const details: unknown = event.details
       if (isScriptTool(event.toolName) && details && typeof details === 'object' && 'isError' in details && details.isError === true) return { isError: true }
@@ -1055,6 +1056,15 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         await config.scheduledTools.recordBlocked?.(toolName, toolName === BROWSER_MODE_TOOL && mcp.builtinBrowser ? 'interaction-required' : 'scope-unverified')
         await config.reportPolicyEvent?.('scheduled_operation_failed', { toolName })
         return { block: true, reason: '工具或参数不支持无人值守执行，未执行。' }
+      }
+      if (registeredMcp && toolName === 'database_execute') {
+        const decision = mcp.evaluateConnectorCommand?.(toolName, event.input)
+        if (decision?.kind === 'read') return { block: false }
+        if (decision?.kind !== 'approval' || toolPolicy?.preset === 'read-only' || toolPolicy?.unattended) {
+          return { block: true, reason: '当前连接、运行权限或参数不允许写入数据库。' }
+        }
+        const approved = await authorize(toolName, event.input, { toolName, input: {}, registeredTool: true, summary: decision.summary })
+        return approved ? { block: false } : { block: true, reason: '数据库写入未获批准。' }
       }
       if (toolName === OFFICE_TOOL_NAME && mcp.builtinOffice) {
         const decision = evaluateOfficeCommand(event.input, officeTaskPolicy(config))
@@ -1703,33 +1713,39 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         : employeeSkillLoaderOptions(config.workspaceDir, config.agentDir,
           config.disableSkills ? undefined : config.employeeProfile || config.toolPolicy?.unattended ? config.additionalSkillPaths ?? [] : undefined,
           loadSkills, commonPaths)
-      const scheduledPolicy = config.toolPolicy?.unattended && config.toolPolicy.fileAccess && config.toolPolicy.allowedTools.includes('read') && !config.disableTools
+      const skillPolicy = config.toolPolicy?.fileAccess && config.toolPolicy.allowedTools.includes('read') && !config.disableTools
         ? config.toolPolicy : undefined
+      const scheduledPolicy = skillPolicy?.unattended ? skillPolicy : undefined
+      const scriptSkillDirectories = !config.disableSkills && !!skillPolicy?.approvedSkillPaths?.some(skill => skill.packageManifestSha256) &&
+        (!!config.executePowerShell && powerShellToolAllowed(config) || pythonToolAllowed(config) && !config.nativeExecutionFixture &&
+          !!(config.executePython || pythonExecutable))
       let boundSkills: ReturnType<typeof bindScheduledSkills> | undefined
       const scheduledSkills = scheduledPolicy ? { resolve: (input: string) => boundSkills?.resolve(input) ?? null } : undefined
+      const skillDirectoryAlias = scriptSkillDirectories ? (input: string) => boundSkills?.resolveDirectory(input) : undefined
       const resourceLoader = new DefaultResourceLoader({
         cwd: config.workspaceDir,
         agentDir: config.agentDir,
-        extensionFactories: buildExtensions(config, mcp, pythonExecutable, scheduledSkills),
+        extensionFactories: buildExtensions(config, mcp, pythonExecutable, scheduledSkills, skillDirectoryAlias),
         noExtensions: !!config.isolatedWorkspace,
         ...skillLoader,
-        ...(scheduledPolicy ? { skillsOverride: (base: ReturnType<PiLoadSkills>) => {
+        ...(skillPolicy && (scheduledPolicy || scriptSkillDirectories) ? { skillsOverride: (base: ReturnType<PiLoadSkills>) => {
           const result = skillLoader.skillsOverride?.(base) ?? base
-          boundSkills = bindScheduledSkills(result.skills, scheduledPolicy)
+          boundSkills = bindScheduledSkills(result.skills, skillPolicy, scriptSkillDirectories)
           // Keep real paths for SDK bookkeeping, but advertise aliases to the model.
-          return { ...result, skills: result.skills.map(skill => ({ ...skill, disableModelInvocation: true })) }
+          return scheduledPolicy ? { ...result, skills: result.skills.map(skill => ({ ...skill, disableModelInvocation: true })) } : result
         } } : {}),
         noContextFiles: true,
         additionalSkillPaths: config.disableSkills ? commonPaths : [...(config.additionalSkillPaths ?? []), ...commonPaths],
         // Native mode also bypasses discovered SYSTEM.md overrides; employee chats keep literal overrides.
         systemPromptOverride: config.useNativeSystemPrompt ? () => undefined
           : config.systemPrompt === undefined ? undefined : () => config.systemPrompt,
-        appendSystemPromptOverride: employeePrompt || config.fixedSystemPrompt || mediaPrompt || browserPrompt || executionPrompt || common.unavailable.length || scheduledSkills
+        appendSystemPromptOverride: employeePrompt || config.fixedSystemPrompt || mediaPrompt || browserPrompt || executionPrompt || common.unavailable.length || scheduledSkills || scriptSkillDirectories
           ? base => [...base, ...(employeePrompt ? [employeePrompt] : []), ...(config.fixedSystemPrompt ? [config.fixedSystemPrompt] : []),
             ...(mediaPrompt ? [mediaPrompt] : []),
             ...(browserPrompt ? [browserPrompt] : []),
             ...(executionPrompt ? [executionPrompt] : []),
-            ...(boundSkills?.prompt ? [boundSkills.prompt] : []),
+            ...(scheduledPolicy && boundSkills?.prompt ? [boundSkills.prompt] : []),
+            ...(boundSkills?.directoryPrompt ? [boundSkills.directoryPrompt] : []),
             ...(common.unavailable.length ? ['The built-in Office capability is unavailable for this session. Do not claim it was used or install another executable.'] : [])]
           : undefined,
       })

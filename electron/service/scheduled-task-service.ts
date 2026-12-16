@@ -28,11 +28,11 @@ import { applyScheduledOutputRequirementsSchema, supportsScheduledOutputRequirem
 type ManualRunReceipt = { runId: string; queued: boolean; status?: ScheduledOccurrence['status'] }
 
 const log = logger.child('scheduled-tasks')
-const planningTimeoutMs = 150_000
+const planningTimeoutMs = 300_000
 const modelPlanningOperations = new Set(['employee-planning', 'scheduled-general-planning', 'scheduled-arrangement-planning'])
 type SelectOutputDirectory = (path: string) => Promise<string | null>
 type CreationReference = { id: string; revision: number; guard?: () => void }
-type ReportCorrection = (attempt: 1 | 2) => void
+type ReportCorrection = import('../../src/shared/scheduled-creation').ReportCorrection
 type CreationDeliveryReference = CreationReference & { wechatGoal?: string; onCorrection?: ReportCorrection }
 
 function requirementMatchesPlan(rule: NonNullable<ScheduledDefinition['outputRequirements']>[number], plan: ScheduledDefinition['plan']): boolean {
@@ -388,6 +388,8 @@ export class ScheduledTaskService {
     }
     check()
     if (result.status === 'blocked') throw new AppError('INVALID_ARGUMENT', { message: result.reasons.join('；') })
+    const deliveryCount = result.kind === 'arrangement' ? result.nodes.reduce((count, node) => count + node.deliverables.length, 0) : result.deliverables.length
+    if (raw.requiredFiles?.length && !deliveryCount) throw new AppError('PLANNING_FAILED', { message: '执行计划遗漏了用户明确要求的文件，请重新生成。' })
     const mismatch = scheduledClientImageMismatch(raw.clientImages, result)
     if (mismatch) throw new AppError('PLANNING_FAILED', { message: mismatch, details: { stage: 'client-images' } })
     try {
@@ -779,6 +781,24 @@ export class ScheduledTaskService {
     log.info('========== [SCHEDULED TASK] RECOVERY SCAN START ==========')
     await this.dispatcher.recover(scope)
     log.info('========== [SCHEDULED TASK] RECOVERY SCAN COMPLETE ==========')
+  }
+  /** Only the immediately following shutdown may be undone, once, for the same session. */
+  captureUpdateRecovery(): (recoverCreations: () => Promise<void>) => Promise<void> {
+    const owner = this.options.scope.currentScope()
+    const stoppedGeneration = this.generation + 1
+    const initialState: string = this.timer.state
+    const eligible = () => {
+      const current = this.options.scope.currentScope()
+      return initialState === 'running' && owner && current?.memberId === owner.memberId && current.enterpriseId === owner.enterpriseId &&
+        this.generation === stoppedGeneration && this.timer.state === 'stopped'
+    }
+    let used = false
+    return async recoverCreations => {
+      if (used || !eligible()) return
+      used = true
+      await recoverCreations()
+      if (eligible()) await this.resume(undefined, 'stopped')
+    }
   }
   async resume(guard?: () => void, expectedState?: ScheduledSnapshot['schedulerState']): Promise<void> {
     const scope = this.scope()

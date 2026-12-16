@@ -326,6 +326,15 @@ test('signout and cancelled OAuth cannot save old credentials after the same mem
   assert.equal(await f.runtime.binding(owner), undefined)
 })
 
+test('scheduled table writes bind the base and table without guessing missing or conflicting IDs', () => {
+  for (const action of ['create', 'update', 'delete']) {
+    const describe = (...flags: string[]) => describeScheduledDingTalkOperation(['aitable', 'record', action, ...flags]).target
+    assert.equal(describe('--base-id', 'base', '--table-id=table'), 'base/table')
+    assert.equal(describe('--table-id=table'), undefined)
+    assert.equal(describe('--base-id=a', '--base-id=b', '--table-id=table'), undefined)
+  }
+})
+
 test('scheduled DingTalk deduplicates uncertain plain text sends to direct IDs, not names or file paths', async t => {
   const f = await fixture(); t.after(() => f.runtime.cancel())
   await f.runtime.connect(owner)

@@ -56,7 +56,7 @@ describe('planning validation repair requests', () => {
     [{ text: 'PRIVATE_BAD_REPLY', stopReason: 'stop' }, '未能提取到规划 JSON'],
     [{ text: '{"title":', stopReason: 'stop' }, 'JSON 语法错误'],
     [{ text: '{"nodes":[]}', stopReason: 'stop' }, '输出结构与节点工作要求检查'],
-    [{ text: JSON.stringify({ title: 'Bad', nodes: [{ ...node, deliverables: [] }] }), stopReason: 'stop' }, '输出结构与节点工作要求检查'],
+    [{ text: JSON.stringify({ title: 'Bad', nodes: [{ ...node, deliverables: [], mediaRequirements: [{ id: 'image', kind: 'image', operation: 'generate', required: true }] }] }), stopReason: 'stop' }, '输出结构与节点工作要求检查'],
     [{ text: JSON.stringify({ title: 'Bad', nodes: [{ ...node, subscriptionId: 'missing' }] }), stopReason: 'stop' }, '员工有效性检查'],
     [{ text: JSON.stringify({ title: 'Bad', nodes: [{ ...node, modelId: 'missing' }] }), stopReason: 'stop' }, '模型有效性检查'],
     [{ text: JSON.stringify({ title: 'Bad', nodes: [{ ...node, dependsOn: ['missing'] }] }), stopReason: 'stop' }, '草稿与执行节点依赖检查'],

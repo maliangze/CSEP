@@ -8,6 +8,7 @@ import { zipSync } from 'fflate'
 import { prepareDingTalk } from './dingtalk-assets.mjs'
 import { prepareFeishu } from './feishu-assets.mjs'
 import { prepareWecom } from './wecom-assets.mjs'
+import { databaseRelease, prepareDatabase } from './database-assets.mjs'
 import { prepareCadgenBundle } from './cadgen-assets.mjs'
 
 const require = createRequire(import.meta.url)
@@ -17,6 +18,7 @@ const specs = [
   { id: 'dingtalk', version: '1.0.68', binary: 'dws', prepare: prepareDingTalk },
   { id: 'feishu', version: '1.0.100', binary: 'lark-cli', prepare: prepareFeishu },
   { id: 'wecom', version: '1.3.4', binary: 'wecom-cli', prepare: prepareWecom },
+  { id: 'database', version: databaseRelease.version, binary: 'db-mcp-server', prepare: prepareDatabase },
 ]
 
 async function signBinary(context, binary) {

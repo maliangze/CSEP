@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { logger, type LogFields } from '../common/logger'
 import { planningCorrectionIssues, planningErrorFields, type PlanningPhase } from '../errors/planning-diagnostics'
 import { AppError } from '../errors/app-error'
-import { scheduledDeliveryPlanningRules } from '../domain/scheduled-task'
+import { scheduledDeliveryPlanningRules, scheduledCompletionPlanningRule } from '../domain/scheduled-task'
 import { scheduledAssessmentPlanningRule } from '../domain/scheduled-assessment'
 import type { TaskExecutionEvent } from '../../src/shared/types'
 import {
@@ -29,7 +29,7 @@ import type { ModelTraceFactory, ModelTraceRecorder } from '../domain/model-trac
 import { runtimePhaseLabel } from '../common/runtime-log-format'
 import { requiredArrangementMediaTools } from '../domain/arrangement-media-availability'
 import { ModelOutputJsonError, parseModelOutputJson } from '../common/model-output-json'
-import { correctionStopMessage, ModelOutputCorrection, type ModelOutputStop } from './model-output-correction'
+import { correctionStopMessage, ModelOutputCorrection, SCHEDULED_WORK_PLAN_CORRECTION_MS, type ModelOutputStop } from './model-output-correction'
 
 function stoppedCorrection(stop: ModelOutputStop): AppError {
   return new AppError('PLANNING_FAILED', { message: correctionStopMessage(stop), details: { correctionStop: stop } })
@@ -183,7 +183,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
     log.info('planning phase started', { ...context, phase })
     const controller = new AbortController()
     const externalAbortHandler = (): void => controller.abort()
-    const correction = new ModelOutputCorrection(input.onCorrection)
+    const correction = new ModelOutputCorrection(input.onCorrection, input.scheduledDelivery ? SCHEDULED_WORK_PLAN_CORRECTION_MS : undefined)
     this.planningControllers.set(planningId, controller)
     if (signal) {
       if (signal.aborted) controller.abort()
@@ -239,7 +239,8 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
           throwIfAborted(planningSignal)
           const key = JSON.stringify([error.details.phase, error.details.reason, error.details.syntaxCode,
             planningCorrectionIssues(error).map(issue => `${issue.path}:${issue.code}`).sort()])
-          const stop = correction.next(key)
+          const stop = correction.next(key, error.details.phase.startsWith('json') ? 'json' :
+            /mediaRequirements|artifact/.test(key) ? 'media' : key.includes('deliverables') ? 'files' : 'fields')
           if (stop) {
             log.warn('planning output correction stopped', { ...context, stop, attempts: correction.attempts })
             throw stoppedCorrection(stop)
@@ -384,7 +385,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
       disableTools: true,
       jsonObjectResponse: !systemRules, // Replacement can also legitimately return null.
       transformSystemPrompt: systemRules ? () => systemRules : scheduledDelivery
-        ? prompt => `${transformArrangementPlannerSystemPrompt(prompt)}\n\n【定时编排补充协议】\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledAssessmentPlanningRule}`
+        ? prompt => `${transformArrangementPlannerSystemPrompt(prompt)}\n\n【定时编排补充协议】\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledAssessmentPlanningRule}\n${scheduledCompletionPlanningRule}`
         : transformArrangementPlannerSystemPrompt,
       toolPolicy: {
         ...PLANNER_POLICY,

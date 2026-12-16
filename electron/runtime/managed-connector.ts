@@ -1,4 +1,4 @@
-import type { ConnectorState, QQMailCredentials } from '../../src/shared/connectors'
+import type { ConnectorCredentials, ConnectorState } from '../../src/shared/connectors'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { ConnectorDependencyPort, DependencyProgress } from '../domain/connector-dependencies'
 import type { ConnectorBinding, ConnectorRuntimePort, LocalConnectorAuthorization } from '../domain/connectors'
@@ -15,7 +15,7 @@ export class ManagedConnector implements ConnectorRuntimePort {
   private lifetime = new AbortController()
   private readonly leases = new Map<string, AbortController>()
   constructor(private readonly runtime: ConnectorRuntimePort, private readonly dependency: ConnectorDependencyPort,
-    private readonly currentScope: () => TaskOwnerScope | null) {}
+    private readonly currentScope: () => TaskOwnerScope | null, private readonly options: { waitForConnect?: boolean } = {}) {}
   private current(scope: TaskOwnerScope): boolean { const current = this.currentScope(); return !!current && key(current) === key(scope) }
   async state(scope: TaskOwnerScope): Promise<ConnectorState> {
     const state = await this.runtime.state(scope)
@@ -23,13 +23,18 @@ export class ManagedConnector implements ConnectorRuntimePort {
     if (!this.current(scope)) return state
     if (attempt?.error) return { ...state, status: state.status === 'connected' ? 'connected' : 'error', error: attempt.error }
     if (attempt?.preparing) return { ...state, status: 'preparing', dependency: attempt.progress }
+    if (attempt && this.options.waitForConnect) return { ...state, status: 'authorizing' }
     const preparation = this.preparations.get(key(scope))
     return preparation ? { ...state, dependency: preparation.progress } : state
   }
-  async connect(scope: TaskOwnerScope, credentials?: QQMailCredentials): Promise<void> {
+  async connect(scope: TaskOwnerScope, credentials?: ConnectorCredentials): Promise<void> {
     if (!this.current(scope)) throw new Error('Connector account changed')
     const owner = key(scope)
-    if (this.attempts.has(owner) && !this.attempts.get(owner)?.error) return
+    const existing = this.attempts.get(owner)
+    if (existing && !existing.error) {
+      if (this.options.waitForConnect) throw new ConnectorInputError('已有连接正在处理，请稍候。')
+      return
+    }
     const attempt: Attempt = { controller: new AbortController(), done: Promise.resolve(), preparing: true }
     this.attempts.set(owner, attempt)
     const valid = (): boolean => this.current(scope) && !attempt.controller.signal.aborted && this.attempts.get(owner) === attempt
@@ -41,9 +46,15 @@ export class ManagedConnector implements ConnectorRuntimePort {
       await this.runtime.connect(scope, credentials)
       if (valid()) this.attempts.delete(owner)
     })().catch(error => {
-      if (valid()) attempt.error = attempt.preparing ? '连接器组件下载或校验失败，请检查网络和磁盘空间后重试。'
+      if (!valid()) return
+      attempt.error = attempt.preparing ? '连接器组件下载或校验失败，请检查网络和磁盘空间后重试。'
         : error instanceof ConnectorInputError ? error.message : '无法启动连接器，请检查网络和系统安全存储后重试。'
+      if (this.options.waitForConnect) this.attempts.delete(owner)
     })
+    if (!this.options.waitForConnect) return
+    await attempt.done
+    if (attempt.controller.signal.aborted || !this.current(scope)) throw new ConnectorInputError('连接已取消或账号已切换。')
+    if (attempt.error) throw new ConnectorInputError(attempt.error)
   }
   async disconnect(scope: TaskOwnerScope): Promise<void> {
     const owner = key(scope)

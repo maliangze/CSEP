@@ -1,12 +1,33 @@
 import * as assert from 'node:assert/strict'
+import { resolve } from 'node:path'
 import { test } from 'node:test'
-import { nativeScriptAdmission } from './native-script-admission'
+import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission } from './native-script-admission'
 
 const pins = { version: 1, files: {} }
 const ordinary = { packaged: true, platform: 'win32', arch: 'x64', candidate: false, candidatePins: null, standardPins: null }
 
+test('macOS native Python is the default for packaged arm64 and x64 only', () => {
+  const mac = { packaged: true, platform: 'darwin', arch: 'arm64' }
+  assert.equal(macNativePythonAdmitted(mac), true)
+  assert.equal(macNativePythonAdmitted({ ...mac, arch: 'x64' }), true)
+  for (const rejected of [{ packaged: false }, { platform: 'win32' }, { arch: 'ia32' }]) {
+    assert.equal(macNativePythonAdmitted({ ...mac, ...rejected }), false)
+  }
+})
+
 test('ordinary builds cannot enable native scripts through the inherited candidate flag', () => {
   assert.equal(nativeScriptAdmission({ ...ordinary, candidateOptIn: '1' }), undefined)
+})
+
+test('unpackaged native execution requires explicitly supplied resources and a supported host', () => {
+  const windows = { packaged: false, platform: 'win32', arch: 'x64', resourcesPath: resolve('dev-resources') }
+  assert.equal(developmentNativeScriptTarget(windows), 'windows')
+  for (const arch of ['x64', 'arm64']) assert.equal(developmentNativeScriptTarget({ ...windows, platform: 'darwin', arch }), 'mac')
+  assert.equal(developmentNativeScriptTarget({ ...windows, resourcesPath: undefined }), undefined)
+  assert.equal(developmentNativeScriptTarget({ ...windows, packaged: true, resourcesPath: 'invalid' }), undefined)
+  for (const override of [{ resourcesPath: 'relative' }, { resourcesPath: '' }, { arch: 'arm64' }, { platform: 'linux' }]) {
+    assert.throws(() => developmentNativeScriptTarget({ ...windows, ...override }))
+  }
 })
 
 test('standard Windows x64 packages use embedded pins without the candidate flag', () => {

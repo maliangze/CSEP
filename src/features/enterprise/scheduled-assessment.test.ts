@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict'
 import type { ScheduledOccurrence } from '../../shared/scheduled-tasks'
 import type { ArrangementExecutionSnapshot, TaskExecutionEvent } from '../../shared/types'
 import { assessScheduledRun, scheduledDeliveryRunIds } from './scheduled-assessment'
-import { scheduledFilePublicationTool, scheduledOutcomeHasBlocker, scheduledOutcomesVerified } from '../../shared/scheduled-assessment'
+import { scheduledCompletionIssue, scheduledFilePublicationTool, scheduledOutcomeHasBlocker, scheduledOutcomesVerified } from '../../shared/scheduled-assessment'
 import { scheduledDingTalkAttachmentPath } from '../../shared/scheduled-delivery-evidence'
 import { scheduledAttachmentEvidence, selectScheduledDeliveryEvent } from './scheduled-delivery-evidence'
 import { WECHAT_SEND_TOOL } from '../../shared/wechat-connector'
@@ -292,6 +292,31 @@ function dwsAttachmentEvents({ statusId = 'send-id', sendStatus = 'SUCCESS', rec
 }
 
 const readEvidence = (events: TaskExecutionEvent[]) => scheduledAttachmentEvidence(events.flatMap(event => selectScheduledDeliveryEvent(event) ?? []), run.taskId)
+
+test('required attachment uses the confirmed recipient, accepted run and exact sent digest', () => {
+  const schedule = structuredClone(run)
+  schedule.plan.completionRequirements = [{ kind: 'action', id: 'send', tool: 'dingtalk_execute', action: 'chat +messages-send',
+    target: '张三', attachment: { deliverableId: 'report' } }]
+  schedule.operations = [{ key: 'a'.repeat(64), tool: 'dingtalk_execute', status: 'succeeded', dingTalkAction: 'chat +messages-send' }]
+  const evidence = readEvidence(dwsAttachmentEvents({ digest: 'a'.repeat(64) }))
+  assert.equal(scheduledCompletionIssue(schedule, execution, evidence), undefined)
+  schedule.operations[0]!.target = 'person-id'
+  assert.equal(scheduledCompletionIssue(schedule, execution, evidence), undefined)
+  schedule.operations[0]!.target = 'other-person-id'
+  assert.equal(scheduledCompletionIssue(schedule, execution, evidence)?.action, 'fail')
+  delete schedule.operations[0]!.target
+  assert.equal(scheduledCompletionIssue(schedule, execution, [])?.action, 'fail')
+  assert.equal(scheduledCompletionIssue({ ...schedule, operations: [] })?.action, 'fail')
+  const operation = schedule.operations[0]
+  const wrongTarget = { ...schedule, operations: [{ ...operation, target: '李四' }] }
+  assert.equal(scheduledCompletionIssue(wrongTarget, execution, evidence)?.action, 'fail')
+  for (const change of [{ sha256: 'b'.repeat(64) }, { nodeRunId: 'other-run' }, { target: '李四' }, { size: 11 }, { path: 'other/report.md' }]) {
+    assert.equal(scheduledCompletionIssue(schedule, execution, evidence.map(item => ({ ...item, ...change })))?.action, 'fail')
+  }
+  schedule.operations.push({ ...operation, key: 'b'.repeat(64) })
+  schedule.plan.completionRequirements.push({ ...schedule.plan.completionRequirements[0], id: 'second-send' })
+  assert.equal(scheduledCompletionIssue(schedule, execution, evidence)?.action, 'fail')
+})
 
 test('legacy run displays both accepted files, the matching send, and unverified content without reclassifying', () => {
   const legacy: ScheduledOccurrence = { ...run, status: 'failed', plan: { ...run.plan, assessmentItems: undefined },

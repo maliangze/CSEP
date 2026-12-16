@@ -350,7 +350,7 @@ export class SkillStore {
           }
           checkCurrent(input)
           paths.push(target)
-          installed.push(snapshot)
+          installed.push(artifact.format === 'zip' ? { ...snapshot, packageManifestSha256: packageSha256(cache) } : snapshot)
           continue
         }
       }

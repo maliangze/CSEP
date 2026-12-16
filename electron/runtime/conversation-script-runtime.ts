@@ -1,11 +1,13 @@
+import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { redactText } from '../common/redact'
 import type { TaskToolPolicy } from './run-types'
 import { PYTHON_FILE_LIMIT, pythonGuestFilename, readPythonFile, type runPython } from './python-runtime'
 import { runStagedScript } from './staged-script-runtime'
-import { windowsScriptBroker, type ScriptEngine, type ScriptFileAccess, type StagedScriptBroker } from './windows-script-broker'
+import { readDevelopmentWindowsScriptPins, windowsScriptBroker, type ScriptEngine, type ScriptFileAccess, type StagedScriptBroker } from './windows-script-broker'
 import type { TaskManager } from './task-manager'
 import { allowsScheduledNativeScripts } from './file-tool-policy'
+import { macPythonBroker, verifyDevelopmentMacPython } from './mac-python-broker'
 
 interface ConversationScriptTurn {
   readonly policy?: TaskToolPolicy
@@ -76,6 +78,11 @@ export function bindConversationPythonBackend(manager: Pick<TaskManager, 'alloca
   return bindConversationScriptBackend(manager, launch, 'python')
 }
 
+export function macPythonBackend(manager: Pick<TaskManager, 'allocateActiveScriptStaging'>, resourcesPath: string): ConversationPythonBackend {
+  const backend = bindConversationPythonBackend(manager, macPythonBroker(resourcesPath))
+  return turn => turn.policy?.fileAccess === 'workspace' ? backend(turn) : undefined
+}
+
 interface InternalScriptOptions {
   optIn?: string; platform: string; arch: string; packaged: boolean; imagePins?: unknown
   systemRoot?: string; resourcesPath: string; userDataDir: string
@@ -90,11 +97,25 @@ function bindConversationScriptBackends(manager: Pick<TaskManager, 'allocateActi
   return { python: bindConversationPythonBackend(manager, launch), powershell: bindConversationScriptBackend(manager, launch, 'powershell') }
 }
 
-/** Called only after the bootstrap admits the packaged native runtime. */
-export function packagedScriptBackends(options: Parameters<typeof windowsScriptBroker>[0],
+/** Called only after the bootstrap admits the Windows native runtime. */
+export function windowsScriptBackends(options: Parameters<typeof windowsScriptBroker>[0],
   manager: Pick<TaskManager, 'allocateActiveScriptStaging'>, scheduled: boolean) {
   const launch = windowsScriptBroker(options)
   return { conversation: bindConversationScriptBackends(manager, launch), scheduled: scheduled ? bindScheduledScriptBackends(manager, launch) : undefined }
+}
+
+export async function developmentScriptBackends(target: 'windows' | 'mac', options: Omit<Parameters<typeof windowsScriptBroker>[0], 'imagePins'>,
+  manager: Pick<TaskManager, 'allocateActiveScriptStaging'>): Promise<{
+  conversation: { python: ConversationScriptBackend; powershell?: ConversationScriptBackend }
+  scheduled?: Record<ScriptEngine, ConversationScriptBackend>
+}> {
+  const resourcesPath = await realpath(options.resourcesPath)
+  if (target === 'windows') {
+    const imagePins = await readDevelopmentWindowsScriptPins(resourcesPath)
+    return windowsScriptBackends({ ...options, resourcesPath, imagePins }, manager, true)
+  }
+  await verifyDevelopmentMacPython(resourcesPath)
+  return { conversation: { python: macPythonBackend(manager, resourcesPath) } }
 }
 
 export function internalConversationScriptBackends(options: InternalScriptOptions,

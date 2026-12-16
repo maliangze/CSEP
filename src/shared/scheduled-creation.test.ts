@@ -22,12 +22,13 @@ test('creation requests trim text, allow new or revisioned submissions and reuse
   ]) assert.equal(scheduledCreationRequestSchema.safeParse({ ...request, ...invalid }).success, false, JSON.stringify(invalid).slice(0, 120))
 })
 
-test('ready interpretation is strict at every level and requires complete execution and deliverables', () => {
+test('ready interpretation requires a file list but accepts zero files', () => {
   assert.deepEqual(scheduleInterpretationSchema.parse(ready), ready)
+  assert.equal(scheduleInterpretationSchema.safeParse({ ...ready, task: { ...ready.task, deliverables: [] } }).success, true)
   for (const value of [
     { ...ready, extra: true }, { ...ready, task: { ...ready.task, workDir: 'C:/private' } },
     { ...ready, task: { ...ready.task, title: null } }, { ...ready, task: { ...ready.task, goal: null } },
-    { ...ready, task: { ...ready.task, deliverables: [] } },
+    { ...ready, task: { ...ready.task, deliverables: undefined } },
     { ...ready, task: { ...ready.task, execution: { mode: 'employee', subscriptionId: null } } },
     { ...ready, task: { ...ready.task, execution: { mode: 'auto', subscriptionId: 'researcher' } } },
     { ...ready, questions: [{ field: 'goal', question: 'What goal?' }] },

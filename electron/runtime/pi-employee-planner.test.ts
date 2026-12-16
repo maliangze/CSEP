@@ -440,7 +440,7 @@ test('a worker ending after an invalid settlement cannot reuse an earlier valid 
       }, async abort() {}, async dispose() {},
     }),
   })
-  await assert.rejects(planner.plan(input, {}, new AbortController().signal), /有效的文件交付计划/)
+  await assert.rejects(planner.plan(input, {}, new AbortController().signal), { code: 'PLANNING_FAILED', message: /有效的执行计划/ })
 })
 
 test('cancellation terminates correction and releases the worker', async () => {

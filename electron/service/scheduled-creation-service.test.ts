@@ -43,7 +43,7 @@ function harness(connectorRevision?: string) {
   let now = Date.parse('2026-10-21T08:00:00Z')
   let interpretations = 0, plans = 0, launches = 0
   let interpret: (input: ScheduledCreationInterpreterInput) => Promise<ScheduleInterpretation> = async () => interpretation
-  let planner: (input: ModelScheduledInput, employee: unknown, signal: AbortSignal, grantId?: string, report?: (attempt: 1 | 2) => void) => Promise<EmployeeWorkPlan> = async () => plan
+  let planner: (input: ModelScheduledInput, employee: unknown, signal: AbortSignal, grantId?: string, report?: import('../../src/shared/scheduled-creation').ReportCorrection) => Promise<EmployeeWorkPlan> = async () => plan
   let validate: () => Promise<void> = async () => undefined
   let fault: 'before-enable' | 'after-enable' | null = null
   const writes = new WriteChain()
@@ -941,6 +941,56 @@ test('repeated trailing JSON stops after one correction, keeps a disabled draft 
   } finally { h.stop() }
 })
 
+for (const mode of ['general', 'employee'] as const) {
+  test('fileless ' + mode + ' accepts the first valid reply after 151 seconds', async context => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    const h = harness()
+    const waiting = checkpoint()
+    const execution = mode === 'general' ? { mode, subscriptionId: null } : { mode, subscriptionId: 'sub' }
+    h.setInterpret(async () => ({ ...interpretation, task: { ...interpretation.task, execution, goal: '发送钉钉消息', deliverables: [] } }))
+    const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
+      createWorker: options => ({ async run() {
+        await waiting.pause()
+        const text = JSON.stringify({ status: 'ready', objective: '通知', instruction: '发送钉钉消息', expectedOutput: '发送回执', deliverables: [] })
+        assert.equal(await options.onResponseSettled?.({ text, stopReason: 'stop' }), undefined)
+      }, async abort() {}, async dispose() {} }),
+    })
+    h.setPlanner((...args) => planner.plan(...args))
+    try {
+      const pending = h.creation.submit(request)
+      await Promise.race([waiting.entered, pending.then(() => assert.fail('planner did not run'))])
+      context.mock.timers.tick(151_000)
+      waiting.release()
+      assert.equal((await pending).stage, 'completed')
+      assert.equal(h.plans, 1)
+      assert.equal(h.data.definitions[0].input.goal, '发送钉钉消息')
+      assert.deepEqual(h.data.definitions[0].plan, { status: 'ready', objective: '通知', instruction: '发送钉钉消息', expectedOutput: '发送回执', deliverables: [] })
+    } finally { waiting.release(); h.stop() }
+  })
+}
+
+test('explicit files cannot be omitted and correction can finish after 31 seconds', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] })
+  const h = harness()
+  const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
+    createWorker: options => ({ async run() {
+      assert.ok((await options.onResponseSettled?.({ text: JSON.stringify({ ...plan, deliverables: [] }), stopReason: 'stop' }))?.continueWith)
+      context.mock.timers.tick(31_000)
+      await options.onResponseSettled?.({ text: JSON.stringify(plan), stopReason: 'stop' })
+    }, async abort() {}, async dispose() {} }),
+  })
+  const reasons: string[] = []
+  h.setPlanner((...args) => planner.plan(...args))
+  try {
+    const result = await h.creation.submitConversation(request, { receivedAt: Date.parse('2026-10-21T08:00Z'), conversationId: 'chat',
+      signal: new AbortController().signal, approve: async () => true, onProgress: event => {
+        if (event.correctionReason) { assert.ok(event.phaseStartedAt); reasons.push(event.correctionReason) }
+      } })
+    assert.equal(result.status, 'created')
+    assert.deepEqual(reasons, ['files'])
+  } finally { h.stop() }
+})
+
 for (const correctInvalidPlan of [false, true]) {
   test(`creation reports ${correctInvalidPlan ? 'correction' : 'initial planning'} timeout, then retries the same disabled draft`, async context => {
     context.mock.timers.enable({ apis: ['setTimeout'] })
@@ -972,7 +1022,7 @@ for (const correctInvalidPlan of [false, true]) {
     const pending = h.creation.submit(request)
     try {
       await Promise.race([planning.entered, pending.then(() => assert.fail('planner never began waiting'))])
-      context.mock.timers.tick(correctInvalidPlan ? 29_999 : 149_999)
+      context.mock.timers.tick(correctInvalidPlan ? 119_999 : 299_999)
       assert.equal(h.data.creations![0].stage, 'planning')
       assert.equal(aborted, 0)
       context.mock.timers.tick(1)

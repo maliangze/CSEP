@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionResultSchema, scheduledAssessmentItemsSchema, scheduledContentEvidenceSchema, scheduledManualRetrySchema, scheduledOperationSchema, scheduledWorkSourceSchema, type ScheduledDefinition, type ScheduledSnapshot } from '../../shared/scheduled-tasks'
+import {
+  scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionResultSchema, scheduledAssessmentItemsSchema,
+  scheduledCompletionRequirementsSchema, scheduledContentEvidenceSchema, scheduledManualRetrySchema, scheduledOperationSchema,
+  scheduledQueryEvidenceSchema, scheduledWorkSourceSchema, type ScheduledDefinition, type ScheduledSnapshot,
+} from '../../shared/scheduled-tasks'
 import { resolvedScheduledDataRangeSchema } from '../../shared/scheduled-data-range'
 import type { IpcCommandResult } from '../../shared/ipc'
 import { scheduledCreationSchema, type ScheduledCreation, type ScheduledCreationRequest } from '../../shared/scheduled-creation'
@@ -15,12 +19,17 @@ const deliverables = z.array(z.object({
     source: z.enum(['workspace', 'media-output', 'either']).optional(), kind: z.enum(['image', 'video', 'document', 'data', 'other']),
     operation: z.enum(['generate', 'edit', 'text-to-video', 'image-to-video', 'video-to-video']).optional(),
   }).optional(),
-})).min(1)
+})).max(32)
+const planAssessment = {
+  assessmentItems: scheduledAssessmentItemsSchema,
+  completionRequirements: scheduledCompletionRequirementsSchema.optional(),
+}
 const plan = z.union([
-  z.object({ status: z.literal('ready'), kind: z.literal('employee').optional(), objective: z.string().min(1), instruction: z.string().min(1), expectedOutput: z.string().min(1), deliverables, assessmentItems: scheduledAssessmentItemsSchema }),
+  z.object({ status: z.literal('ready'), kind: z.literal('employee').optional(), objective: z.string().min(1),
+    instruction: z.string().min(1), expectedOutput: z.string().min(1), deliverables, ...planAssessment }),
   z.object({ status: z.literal('ready'), kind: z.literal('arrangement'), title: z.string().min(1),
     source: scheduledWorkSourceSchema.optional(),
-    assessmentItems: scheduledAssessmentItemsSchema,
+    ...planAssessment,
     nodes: z.array(z.object({ id, subscriptionId: id, modelId: z.string().min(1), title: z.string(), objective: z.string().optional(), instruction: z.string(), expectedOutput: z.string(), deliverables,
       dependsOn: z.array(id), skillIds: z.array(z.string()), requiresUserConfirmation: z.boolean(), stepId: z.string().optional() })).min(1).max(32),
     intentAnalysis: z.object({ summary: z.string(), steps: z.array(z.object({ id: z.string(), title: z.string(), requiredCapabilities: z.array(z.string()), requiredCapabilityIds: z.array(z.string()).optional(), dependsOn: z.array(z.string()) })) }).nullable(),
@@ -36,6 +45,7 @@ export const scheduledDefinitionSchema = z.object({
 const snapshotSchema = z.object({
   definitions: z.array(scheduledDefinitionSchema),
   occurrences: z.array(z.object({
+    queryEvidence: scheduledQueryEvidenceSchema.optional(),
     outputRequirements: scheduledOutputRequirementsSchema.optional(),
     wechatIntent: scheduledWechatIntentSchema.optional(),
     id, definitionId: id, revision: z.number().int().positive(), scheduledAt: time, taskId: id, input: scheduleInputSchema, plan,

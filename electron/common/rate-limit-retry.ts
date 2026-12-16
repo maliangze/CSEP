@@ -8,20 +8,42 @@ function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
 
-export function rateLimitRetryDelay(diagnostic: { headers?: Record<string, string>; body?: unknown; httpStatus?: number }, now = Date.now()): number | undefined {
+interface RetryHint { headers?: Record<string, string>; body?: unknown; httpStatus?: number }
+
+function retryHint(diagnostic: RetryHint, now: number, bounded: boolean): number | undefined {
+  // Bounded requests must reject an excessive cooldown instead of retrying early.
+  const accepted = (ms: number): boolean => bounded || Number.isSafeInteger(ms)
+  const headerDelay = (value: string | null): number | undefined => {
+    const ms = parseRetryAfter(value, now)
+    if (ms !== undefined && accepted(ms)) return ms
+    return bounded && value && /^\d+(?:\.\d+)?$/.test(value) ? Number.MAX_VALUE : undefined
+  }
   const headers = new Headers(diagnostic.headers)
-  const standard = parseRetryAfter(headers.get('retry-after'), now)
-  if (standard !== undefined && Number.isSafeInteger(standard)) return standard
+  const standard = headerDelay(headers.get('retry-after'))
+  if (standard !== undefined) return standard
   const body = record(diagnostic.body), error = record(body.error), limit = record(error.rateLimit)
   for (const seconds of [body.retryAfterSeconds, error.retryAfterSeconds, limit.retryAfterSeconds]) {
-    if (typeof seconds === 'number' && seconds >= 0 && Number.isFinite(seconds) && Number.isSafeInteger(Math.ceil(seconds * 1000))) return Math.ceil(seconds * 1000)
+    if (typeof seconds !== 'number' || seconds < 0 || !Number.isFinite(seconds)) continue
+    const ms = Math.ceil(seconds * 1000)
+    if (accepted(ms)) return Math.min(Number.MAX_VALUE, ms)
   }
   for (const name of ['retry-after-auth', 'retry-after-chat']) {
-    const named = parseRetryAfter(headers.get(name), now)
-    if (named !== undefined && Number.isSafeInteger(named)) return named
+    const named = headerDelay(headers.get(name))
+    if (named !== undefined) return named
   }
-  const ms = headers.get('retry-after-ms')
-  return ms !== null && /^\d+(?:\.\d+)?$/.test(ms) && Number.isSafeInteger(Math.ceil(Number(ms))) ? Math.ceil(Number(ms)) : undefined
+  const value = headers.get('retry-after-ms')
+  if (value === null || !/^\d+(?:\.\d+)?$/.test(value)) return undefined
+  const ms = Math.ceil(Number(value))
+  return accepted(ms) ? Math.min(Number.MAX_VALUE, ms) : undefined
+}
+
+export function rateLimitRetryDelay(diagnostic: RetryHint, now = Date.now()): number | undefined {
+  return retryHint(diagnostic, now, false)
+}
+
+export function responseRetryDelay(response: Response, diagnostic: ApiDiagnostic, now = Date.now()): number | undefined {
+  return parseRetryAfter(response.headers.get('Retry-After'), now)
+    ?? (response.status === 429 ? retryHint(diagnostic, now, true) : undefined)
 }
 
 export function rateLimitDiagnostic(error: unknown): ApiDiagnostic | undefined {
@@ -30,17 +52,42 @@ export function rateLimitDiagnostic(error: unknown): ApiDiagnostic | undefined {
   const status = diagnostic.httpStatus ?? item.statusCode ?? embedded.statusCode ?? details.statusCode
   if (status !== 429) return undefined
   const retryAfterMs = item.retryAfterMs ?? embedded.retryAfterMs
-  return { ...diagnostic, httpStatus: 429, ...(diagnostic.headers || typeof retryAfterMs !== 'number' ? {} : {
-    headers: { 'retry-after-ms': String(retryAfterMs) },
-  }) }
+  if (typeof retryAfterMs === 'number' && retryAfterMs >= 0 && retryHint(diagnostic, Date.now(), true) === undefined) {
+    return { ...diagnostic, httpStatus: 429, headers: { ...diagnostic.headers,
+      'retry-after-ms': String(Math.ceil(retryAfterMs)) } }
+  }
+  return { ...diagnostic, httpStatus: 429 }
+}
+
+export function checkRateLimitAuth(diagnostic: ApiDiagnostic, error: unknown): void {
+  if (error instanceof AppError && error.code === 'AUTH_REQUIRED') throw error
+  const body = record(diagnostic.body), nested = record(body.error)
+  if ((nested.code ?? body.code ?? diagnostic.code) === 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED') {
+    throw new AppError('AUTH_REQUIRED', { message: '雇佣令牌认证失败次数过多，请恢复有效授权后再试。', diagnostic,
+      details: error instanceof AppError ? error.details : undefined, cause: error })
+  }
 }
 
 export interface RateLimitWait {
   retryAt: number
   diagnostic: ApiDiagnostic
 }
+
+/** Per operation, excluding transfer time. Never shorten a server cooldown to fit. */
+export function createRateLimitBudget(maxWaitMs: number): (delayMs: number) => boolean {
+  let retries = 0
+  let remaining = maxWaitMs
+  return delayMs => {
+    if (retries >= 3 || !Number.isSafeInteger(delayMs) || delayMs < 0 || delayMs > remaining) return false
+    remaining -= delayMs
+    retries++
+    return true
+  }
+}
+
 interface RateLimitRetryOptions {
   signal?: AbortSignal
+  maxRetryWaitMs?: number
   timeoutMs?: number
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   onWait?: (wait: RateLimitWait | undefined) => void | Promise<void>
@@ -80,6 +127,7 @@ async function attempt<T>(call: (signal: AbortSignal) => Promise<T>, parent: Abo
 /** Only an actual HTTP 429 retries the same call. Network uncertainty is left to original-request recovery. */
 export async function retryRateLimited<T>(call: (signal: AbortSignal) => Promise<T>, options: RateLimitRetryOptions = {}): Promise<T> {
   const signal = options.signal ?? new AbortController().signal
+  const reserve = options.maxRetryWaitMs === undefined ? undefined : createRateLimitBudget(options.maxRetryWaitMs)
   let failures = 0
   let waiting = false
   try {
@@ -89,13 +137,11 @@ export async function retryRateLimited<T>(call: (signal: AbortSignal) => Promise
         signal.throwIfAborted()
         const diagnostic = rateLimitDiagnostic(error)
         if (!diagnostic) throw error
-        const body = record(diagnostic.body), nested = record(body.error)
-        if ((nested.code ?? body.code ?? diagnostic.code) === 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED') {
-          throw new AppError('AUTH_REQUIRED', { message: '雇佣令牌认证失败次数过多，请恢复有效授权后再试。', diagnostic,
-            details: error instanceof AppError ? error.details : undefined, cause: error })
-        }
+        checkRateLimitAuth(diagnostic, error)
         if (options.shouldRetry?.(error) === false) throw error
-        const ms = rateLimitRetryDelay(diagnostic) ?? Math.min(30_000, 1000 * 2 ** Math.min(failures, 5))
+        const hint = retryHint(diagnostic, Date.now(), !!reserve)
+        const ms = hint || Math.min(30_000, 1000 * 2 ** Math.min(failures, 5))
+        if (!Number.isSafeInteger(ms) || (reserve && !reserve(ms))) throw error
         failures++
         waiting = true
         await options.onWait?.({ retryAt: Date.now() + ms, diagnostic })

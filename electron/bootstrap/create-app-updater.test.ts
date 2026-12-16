@@ -105,7 +105,10 @@ function setup(options: {
     return options.recoveryWork ?? Promise.resolve()
   })
   const loginRefresh = mock.fn(() => assert.fail('update recovery must not refresh authentication'))
+  const recoverCreations = mock.fn(async () => undefined)
+  const restoreScheduler = mock.fn(async (recover: () => Promise<void>) => { await recover() })
   const backend = {
+    scheduledTasks: { captureUpdateRecovery: () => restoreScheduler }, scheduledCreations: { recover: recoverCreations },
     tasks: { stats }, stopAll, stopForApp: stopAll, resumeClientMonitor,
     skillImport: { isActive: () => options.importActive ?? false },
     authSession: new Proxy({}, { get: () => loginRefresh }),
@@ -162,7 +165,7 @@ function setup(options: {
   return {
     create: () => factory.createAppUpdater(backend, bridge, { disabled: options.disabled }), driver, createRequire, nativeRequire,
     getSdkUpdater, records, stats, stopAll, states, version, resumeClientMonitor, loginRefresh,
-    notificationUpdated, withTimeout, recoveryOrder, openExternal,
+    notificationUpdated, withTimeout, recoveryOrder, openExternal, restoreScheduler, recoverCreations,
   }
 }
 
@@ -291,6 +294,33 @@ describe('createAppUpdater behavior', () => {
     assert.equal(updater.getState().status, 'downloaded')
   })
 
+  it('does not start the scheduler alongside timed-out cleanup and recovers once it finishes', async t => {
+    let release!: () => void
+    const cleanup = new Promise<void>(resolve => { release = resolve })
+    const harness = setup({ installFailure: 'install' })
+    harness.stopAll.mock.mockImplementation(() => cleanup)
+    harness.withTimeout.mock.mockImplementation((work, _ms, op) => op === 'update-install-cleanup' ? Promise.reject(new Error('timeout')) : work)
+    const updater = harness.create()
+    t.after(() => updater.dispose())
+    await updater.check(); await updater.download()
+    const rejected = assert.rejects(updater.install())
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(harness.restoreScheduler.mock.callCount(), 0)
+    assert.equal(harness.driver.quitAndInstall.mock.callCount(), 0)
+    release(); await rejected
+    assert.equal(harness.restoreScheduler.mock.callCount(), 1)
+  })
+
+  it('keeps background services stopped on successful installation', async t => {
+    const harness = setup({ installFailure: 'install' })
+    harness.driver.quitAndInstall.mock.mockImplementation(() => undefined)
+    const updater = harness.create()
+    t.after(() => updater.dispose())
+    await updater.check(); await updater.download(); await updater.install()
+    assert.equal(harness.restoreScheduler.mock.callCount(), 0)
+    assert.equal(harness.resumeClientMonitor.mock.callCount(), 0)
+  })
+
   for (const installFailure of ['cleanup', 'install'] as const) {
     it(`restores the client monitor and sends resync after ${installFailure} failure without refreshing login`, async t => {
       let finishRecovery!: () => void
@@ -317,7 +347,10 @@ describe('createAppUpdater behavior', () => {
       assert.deepEqual(harness.recoveryOrder, ['stopAll', 'resync', 'resumeClientMonitor'])
       assert.deepEqual(harness.withTimeout.mock.calls.map(call => call.arguments.slice(1)), [
         [5_000, 'update-install-cleanup'], [5_000, 'update-install-recovery'],
+        [5_000, 'update-scheduler-recovery'],
       ])
+      assert.equal(harness.restoreScheduler.mock.callCount(), installFailure === 'install' ? 1 : 0)
+      assert.equal(harness.recoverCreations.mock.callCount(), installFailure === 'install' ? 1 : 0)
       assert.equal(harness.withTimeout.mock.calls[0].arguments[0], harness.stopAll.mock.calls[0].result)
       assert.equal(harness.withTimeout.mock.calls[1].arguments[0], recoveryWork)
       assert.equal(harness.driver.quitAndInstall.mock.callCount(), installFailure === 'cleanup' ? 0 : 1)

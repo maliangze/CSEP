@@ -6,7 +6,7 @@ const relativeFile = z.string().min(1).max(300).refine(value =>
   !value.includes('\\') && !value.includes(':') && !value.includes('\0') &&
   value.split('/').every(part => part.length > 0 && part !== '.' && part !== '..'))
 export const connectorDependencySchema = z.object({
-  id: z.enum(['dingtalk', 'feishu', 'wecom', 'cad-toolbox']),
+  id: z.enum(['dingtalk', 'feishu', 'wecom', 'cad-toolbox', 'database']),
   version: z.string().regex(/^\d+\.\d+\.\d+$/),
   platform: z.enum(['win32', 'darwin', 'linux']),
   arch: z.enum(['x64', 'arm64']),
@@ -18,10 +18,10 @@ export const connectorDependencySchema = z.object({
     name: relativeFile, sha256: digest, bytes: z.number().int().nonnegative().max(256 * 1024 * 1024),
     archivePath: z.string().max(300).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/).optional(),
     executable: z.boolean().optional(),
-  })).min(2).max(20000),
+  })).min(1).max(20000),
 }).superRefine((item, ctx) => {
   const names = item.files.map(file => file.name)
-  if (new Set(names).size !== names.length || !names.includes(item.binary) || !names.includes('LICENSE') || item.id === 'dingtalk' && !names.includes('dws-skills.zip')) {
+  if (new Set(names).size !== names.length || !names.includes(item.binary) || item.id !== 'database' && !names.includes('LICENSE') || item.id === 'dingtalk' && !names.includes('dws-skills.zip')) {
     ctx.addIssue({ code: 'custom', message: 'Incomplete connector dependency' })
   }
   const cad = item.id === 'cad-toolbox'
@@ -34,7 +34,7 @@ export const connectorDependencySchema = z.object({
   }
   if (item.files.reduce((sum, file) => sum + file.bytes, 0) > (cad ? 2 * 1024 * 1024 * 1024 : 512 * 1024 * 1024)) ctx.addIssue({ code: 'custom', message: 'Connector dependency too large' })
 })
-export const connectorDependenciesSchema = z.object({ schemaVersion: z.literal(1), components: z.array(connectorDependencySchema).min(3).max(4) }).superRefine((manifest, ctx) => {
+export const connectorDependenciesSchema = z.object({ schemaVersion: z.literal(1), components: z.array(connectorDependencySchema).min(3).max(5) }).superRefine((manifest, ctx) => {
   const ids = new Set(manifest.components.map(item => item.id))
   const required = ['dingtalk', 'feishu', 'wecom'] as const
   if (ids.size !== manifest.components.length || !required.every(id => ids.has(id)) || new Set(manifest.components.map(item => `${item.platform}-${item.arch}`)).size !== 1) {

@@ -1,9 +1,10 @@
 import { buildArrangementPlannerInput, buildArrangementPlannerUserPrompt, type ArrangementPlanningStage } from './arrangement-planner-prompts'
 import { planningContractFailure, planningFailure, planningFieldFailure, type PlanningDiagnosticContext, type PlanningPhase } from '../errors/planning-diagnostics'
-import { arrangementMediaKindForFormat, arrangementNodeWorkContractSchema, validateArrangementDraft, type ArrangementCandidateMatch, type ArrangementDraft, type ArrangementIntentAnalysis, type ArrangementNode, type ArrangementUnresolvedStep } from './arrangement-plan'
+import { arrangementMediaKindForFormat, arrangementNodeWorkContractSchema, scheduledNodeWorkContractSchema, validateArrangementDraft, type ArrangementCandidateMatch, type ArrangementDraft, type ArrangementIntentAnalysis, type ArrangementNode, type ArrangementUnresolvedStep } from './arrangement-plan'
 import { normalizePlannerMediaContract } from './arrangement-planner-media'
 import type { ArrangementMediaTools } from './arrangement-media-availability'
 import type { ScheduledAssessmentItem } from '../../src/shared/scheduled-tasks'
+import { scheduledCompletionRequirementsSchema, type ScheduledCompletionRequirement } from '../../src/shared/scheduled-tasks'
 import { parseScheduledAssessment } from './scheduled-assessment'
 import { ModelOutputJsonError, parseModelOutputJson } from '../common/model-output-json'
 import { AppError } from '../errors/app-error'
@@ -72,6 +73,7 @@ export interface ArrangementPlanningResult {
   unresolvedSteps?: ArrangementUnresolvedStep[]
   candidateMatches?: ArrangementCandidateMatch[]
   assessmentItems?: ScheduledAssessmentItem[]
+  completionRequirements?: ScheduledCompletionRequirement[]
 }
 
 export type ArrangementPlannerDraft = ArrangementDraft & {
@@ -103,7 +105,7 @@ export interface ArrangementPlannerPort {
     diagnosticContext?: PlanningDiagnosticContext
     signal?: AbortSignal
     onProgress: (event: ArrangementPlanningProgress) => void
-    onCorrection?: (attempt: 1 | 2) => void
+    onCorrection?: import('../../src/shared/scheduled-creation').ReportCorrection
   }): Promise<ArrangementPlanningResult>
   findReplacement?(input: {
     planningId: string
@@ -164,7 +166,7 @@ export function parseArrangementPlannerOutput(
     const modelId = stringField(item.modelId)
     if (!subscriptionId || !modelId) throw planningFieldFailure('output-validation', 'missing-node-fields', ['nodes', index, !subscriptionId ? 'subscriptionId' : 'modelId'], '执行节点必须填写非空 subscriptionId 和 modelId，且逐字来自该员工目录。')
     const { knowledge: _modelKnowledge, ...plannerContract } = item
-    const contract = arrangementNodeWorkContractSchema.safeParse(plannerContract)
+    const contract = (scheduledDelivery ? scheduledNodeWorkContractSchema : arrangementNodeWorkContractSchema).safeParse(plannerContract)
     if (!contract.success) throw planningContractFailure(index, contract.error.issues)
     for (const [requirementIndex, requirement] of (contract.data.mediaRequirements ?? []).entries()) {
       if (requirement.required !== false && !requirement.inputFrom && (requirement.operation === 'edit' || requirement.operation === 'image-to-video')) {
@@ -244,8 +246,14 @@ export function parseArrangementPlannerOutput(
     updatedAt: Date.now(),
   }
   onPhase?.('dag-validation')
-  try { validateArrangementDraft(planned) } catch (error) { throw planningFailure('dag-validation', 'invalid-draft', error) }
+  try { validateArrangementDraft(planned, scheduledDelivery) } catch (error) { throw planningFailure('dag-validation', 'invalid-draft', error) }
   const assessmentItems = scheduledDelivery ? parseScheduledAssessment(record.assessmentItems, draft.goal, nodes) : undefined
+  let completionRequirements: ScheduledCompletionRequirement[] | undefined
+  if (scheduledDelivery && record.completionRequirements !== undefined) {
+    const parsed = scheduledCompletionRequirementsSchema.safeParse(record.completionRequirements)
+    if (!parsed.success) throw planningFieldFailure('output-validation', 'invalid-completion-requirements', ['completionRequirements'], '请按定时编排补充协议填写必要查询和操作，不能以文字声明替代证据。')
+    completionRequirements = parsed.data
+  }
   return {
     title: planned.title,
     nodes: structuredClone(nodes),
@@ -253,6 +261,7 @@ export function parseArrangementPlannerOutput(
     ...(unresolvedSteps.length ? { unresolvedSteps: structuredClone(unresolvedSteps) } : {}),
     ...(candidateMatches.length ? { candidateMatches: structuredClone(candidateMatches) } : {}),
     ...(assessmentItems ? { assessmentItems } : {}),
+    ...(completionRequirements ? { completionRequirements } : {}),
   }
 }
 

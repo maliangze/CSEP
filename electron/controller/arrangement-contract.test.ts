@@ -158,12 +158,16 @@ describe('arrangement work contract IPC', () => {
     assert.equal(route.schema.safeParse({ ...document, nodes: [{ ...node, mediaRequirements: [{ id: 'image', kind: 'image', operation: 'text-to-image' }] }] }).success, false)
   })
 
-  it('accepts legacy nodes and rejects malformed delivery metadata', () => {
+  it('accepts legacy and fileless nodes but rejects malformed or missing required delivery metadata', () => {
     const route = loadRoutes().find(entry => entry.channel === INVOKE_CHANNELS.ARRANGE_CREATE_DRAFT)!
     const { objective: _objective, deliverables: _deliverables, ...legacy } = node
     assert.equal(route.schema.safeParse({ ...document, nodes: [legacy] }).success, true)
+    const fileless = { ...node, objective: 'Answer in text', expectedOutput: 'Text answer', deliverables: [] }
+    const filelessInput = { ...document, nodes: [fileless] }
+    assert.deepEqual(route.schema.parse(filelessInput), filelessInput)
     for (const extra of [
-      { objective: 42 }, { deliverables: [] },
+      { objective: 42 },
+      { deliverables: [], mediaRequirements: [{ id: 'image', kind: 'image', operation: 'generate' }] },
       { deliverables: [{ ...node.deliverables[0], path: '../outside.docx' }] },
       { deliverables: [{ ...node.deliverables[0], contentOutline: [42] }] },
     ]) assert.equal(route.schema.safeParse({ ...document, nodes: [{ ...node, ...extra }] }).success, false)

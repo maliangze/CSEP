@@ -30,7 +30,8 @@ function harness(result = { canceled: false, filePaths: [join(process.cwd(), 'se
   const source = readFileSync(new URL('./routes/system.ts', import.meta.url), 'utf8')
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
   const imports: Record<string, unknown> = {
-    electron: { dialog: {
+    '../../common/logger': { logger: { child: () => ({ error() {} }) } },
+    electron: { app: { getVersion: () => 'test' }, dialog: {
       async showOpenDialog(_window: unknown, options: typeof calls[number]) { calls.push(options); return result },
       async showSaveDialog(_window: unknown, options: { defaultPath: string }) { saveCalls.push(options.defaultPath); return saveResult },
     } },
@@ -68,6 +69,16 @@ function harness(result = { canceled: false, filePaths: [join(process.cwd(), 'se
   }
   return { route, calls, paths, saved, defaultPath, ctx, routes: exports.systemRoutes ?? [], saveCalls, listeners: exports.systemListeners ?? [] }
 }
+
+it('accepts only fixed renderer failure categories from the trusted main frame', async () => {
+  const { routes, ctx } = harness()
+  const route = routes.find(entry => entry.channel === INVOKE_CHANNELS.WINDOW_RENDER_FAILURE)!
+  assert.equal(route.trustedMainFrame, true)
+  assert.equal(route.schema.safeParse('TypeError').success, true)
+  assert.equal(route.schema.safeParse('TypeError: private user input').success, false)
+  assert.equal(route.schema.safeParse({ message: 'secret' }).success, false)
+  assert.equal((await route.handle(ctx, 'Error')).success, true)
+})
 
 it('fixed-path Save As approval authorizes the pending path without opening another picker', async () => {
   const path = join(process.cwd(), 'requested.txt')

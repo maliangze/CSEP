@@ -127,7 +127,7 @@ export function scheduledAttachmentEvidence(events: readonly DeliveryEvent[], ta
     if ((checked.get(key) ?? 0) <= submitted.sequence) return []
     const [nodeRunId] = JSON.parse(key) as [string, string]
     return [...(recipients.get(nodeRunId) ?? [])].flatMap(([target, ids]) => ids.size === 1 && ids.has(submitted.recipient)
-      ? [{ tool, action: 'chat +messages-send', target, nodeRunId, path: normalizePath(submitted.file.path), size: submitted.file.sizeBytes,
+      ? [{ tool, action: 'chat +messages-send', target, recipientId: submitted.recipient, nodeRunId, path: normalizePath(submitted.file.path), size: submitted.file.sizeBytes,
         ...(submitted.sha256 ? { sha256: submitted.sha256 } : {}) }] : [])
   })
 }

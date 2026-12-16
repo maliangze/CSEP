@@ -12,7 +12,7 @@ const hash = (bytes: Uint8Array): string => createHash('sha256').update(bytes).d
 export class ConnectorAssetStore {
   readonly directory: string
   constructor(userDataDir: string, readonly component: Omit<ConnectorDependency, 'id'> & { id: ConnectorDependency['id'] | 'douyin' | 'cad-toolbox' },
-    private readonly selectOnly = false) {
+    private readonly selectOnly = false, private readonly rawBinary = false) {
     const names = component.files.map(file => file.name)
     if (new Set(names).size !== names.length || names.some(name => isAbsolute(name) || name.includes('\\') || name.includes(':') ||
         name.includes('\0') || name.split('/').some(part => !part || part === '.' || part === '..'))) throw new Error('Unsafe connector file path')
@@ -51,7 +51,7 @@ export class ConnectorAssetStore {
     const expected = new Map(this.component.files.map(file => [file.archivePath ?? file.name, file]))
     if (expected.size !== this.component.files.length) throw new Error('Duplicate connector archive path')
     const seen = new Set<string>()
-    const contents = unzipSync(archive, { filter: entry => {
+    const contents = this.rawBinary ? { [this.component.binary]: archive } : unzipSync(archive, { filter: entry => {
       const file = expected.get(entry.name)
       if (!file && this.selectOnly) return false
       if (!file || seen.has(entry.name) || entry.originalSize !== file.bytes) throw new Error('Unexpected connector archive entry')

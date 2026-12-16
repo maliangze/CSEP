@@ -57,7 +57,7 @@ test('bundle includes only verified installers, connectors and prepared manifest
   const connectors = []
   for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'x64'], ['darwin', 'arm64']]) {
     const components = []
-    for (const id of ['dingtalk', 'feishu', 'wecom', 'cad-toolbox']) {
+    for (const id of ['dingtalk', 'feishu', 'wecom', 'cad-toolbox', 'database']) {
       const bytes = Buffer.from(`${id}-${platform}-${arch}`), hash = createHash('sha256').update(bytes).digest('hex')
       const name = `${id}-1.0.0-${platform}-${arch}-${hash}.zip`
       await writeFile(join(source, 'connector-assets', name), bytes)
@@ -77,7 +77,7 @@ test('bundle includes only verified installers, connectors and prepared manifest
   const result = await preparePullBundle({ source, prepared, output, env })
   assert.equal(result.version, version)
   assert.equal(result.artifacts.length, 10)
-  assert.equal(result.connectorArtifacts.length, 12)
+  assert.equal(result.connectorArtifacts.length, 15)
   assert.equal(result.downloads.length, 5)
   assert.equal(result.commit, env.GITHUB_SHA)
   assert.equal(result.runAttempt, '2')
@@ -170,7 +170,7 @@ test('SSH preflight can import without npm installation or third party modules',
 test('download orchestration refreshes temporary URLs, waits for publication and never sends GitHub credentials', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sep-pull-orchestrate-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  await writeFile(join(directory, 'server-pull-plan.json'), JSON.stringify({ ...artifactIdentity(env), version: '1.2.3' }))
+  await writeFile(join(directory, 'server-pull-plan.json'), JSON.stringify({ ...artifactIdentity(env), version: '1.2.3', connectorArtifacts: Array(12).fill({}) }))
   let urls = 0, downloads = 0, publications = 0
   const metadata = { id: 77, name: artifactIdentity(env).artifactName, expired: false, size_in_bytes: 100, digest: `sha256:${'b'.repeat(64)}`, workflow_run: { id: 1234, head_sha: env.GITHUB_SHA } }
   const api = async path => path.endsWith('/zip')
@@ -193,5 +193,5 @@ test('download orchestration refreshes temporary URLs, waits for publication and
   publications = 0
   await assert.rejects(publishByServerPull('77', directory, env, { ...options, remote: async () => ({ status: 'retry' }) }), /did not complete/)
   assert.equal(publications, 0)
-  await assert.rejects(publishByServerPull('77', directory, env, { ...options, remote: async (_context, request) => request.mode === 'download' ? { status: 'ready' } : { status: 'published', version: '9.0.0' } }), /incomplete publication/)
+  await assert.rejects(publishByServerPull('77', directory, env, { ...options, remote: async (_context, request) => request.mode === 'download' ? { status: 'ready' } : { status: 'published', version: '1.2.3', verifiedInstallers: 5, verifiedComponents: 9 } }), /incomplete publication/)
 })

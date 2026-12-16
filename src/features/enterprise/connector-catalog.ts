@@ -22,6 +22,15 @@ export interface ConnectorDefinition {
 
 export const CONNECTOR_CATALOG: readonly ConnectorDefinition[] = [
   {
+    id: 'database', name: '数据库', category: '数据工具', description: '连接 PostgreSQL、MySQL、MariaDB、TimescaleDB、SQLite 或 Oracle',
+    authorizationAvailable: true,
+    capabilities: [
+      { name: '结构查询', description: '查看数据库、表及字段结构。' },
+      { name: '只读查询', description: '查询数据库中的记录。' },
+      { name: 'SQL 写入', description: '关闭只读模式后，写入语句需逐次确认。' },
+    ],
+  },
+  {
     id: 'wangdiantong', name: WANGDIANTONG_NAME, category: '电商 ERP',
     description: '旗舰版 OpenAPI，支持电商业务查询、报表与单据操作。', authorizationAvailable: true,
     logoUrl: wangdiantongLogo,

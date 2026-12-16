@@ -50,6 +50,7 @@ export function createAppUpdater(backend: Backend, bridge: RendererBridge, optio
     logger.child('app-updater').warn('updater initialization failed')
     driver = null
   }
+  let restoreAfterCleanup: (() => Promise<void>) | undefined
   return new AppUpdater({
     currentVersion: app.getVersion(), driver,
     ...(supported && !usesNativeInstallation() ? {
@@ -66,10 +67,25 @@ export function createAppUpdater(backend: Backend, bridge: RendererBridge, optio
       const stats = await backend.tasks.stats()
       return { ...stats, running: stats.running + (backend.skillImport?.isActive() ? 1 : 0) }
     },
-    prepareInstall: () => withTimeout(backend.stopForApp(), SHUTDOWN_BUDGET_MS, 'update-install-cleanup'),
+    prepareInstall: () => {
+      const restoreScheduler = backend.scheduledTasks.captureUpdateRecovery()
+      const cleanup = backend.stopForApp()
+      restoreAfterCleanup = async () => {
+        // A timeout does not cancel shutdown. Never start dispatch alongside unfinished cleanup.
+        await cleanup
+        await restoreScheduler(() => backend.scheduledCreations.recover())
+      }
+      return withTimeout(cleanup, SHUTDOWN_BUDGET_MS, 'update-install-cleanup')
+    },
     restoreAfterInstallFailure: async () => {
+      const restore = restoreAfterCleanup
+      restoreAfterCleanup = undefined
       bridge.notificationUpdated({ type: 'resync' })
-      await withTimeout(backend.resumeClientMonitor(), SHUTDOWN_BUDGET_MS, 'update-install-recovery')
+      const results = await Promise.allSettled([
+        withTimeout(backend.resumeClientMonitor(), SHUTDOWN_BUDGET_MS, 'update-install-recovery'),
+        withTimeout(restore?.() ?? Promise.resolve(), SHUTDOWN_BUDGET_MS, 'update-scheduler-recovery'),
+      ])
+      for (const result of results) if (result.status === 'rejected') throw result.reason
     },
     publish: state => bridge.updateStateChanged(state),
   })

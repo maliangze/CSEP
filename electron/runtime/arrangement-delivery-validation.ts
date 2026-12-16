@@ -1,5 +1,5 @@
 import { validateDeliveryFiles, type DeliveryFileOptions } from '../data/arrangement-delivery-files'
-import { buildDeliveryCorrection, DeliveryExecutionError, parseDeliverySubmission, usesActualDeliveryFilename,
+import { buildDeliveryCorrection, DeliveryExecutionError, externalOutcomeUncertainCode, parseDeliverySubmission, usesActualDeliveryFilename,
   type DeliveryIssue, type DeliverySubmission, type DeliverySubmissionResult, type NodeDeliveryProgress } from '../domain/arrangement-delivery'
 import { ArrangementMediaRecoveryError, ArrangementMediaSubmissionError, type ArrangementMediaSession } from '../domain/arrangement-media-runtime'
 import type { ArrangementNode } from '../domain/arrangement-plan'
@@ -71,12 +71,16 @@ export class ArrangementDeliveryValidation {
     try {
       await this.waitForMedia()
       const priorIssues = this.progress.issues
-      await this.save({ ...this.progress, validationAttempts: this.progress.validationAttempts + 1, finalFiles: [], summary: undefined })
+      await this.save({ ...this.progress, validationAttempts: this.progress.validationAttempts + 1, finalFiles: [], summary: undefined, acceptedRunId: undefined })
       this.stage = 'submission'
       let parsed = parseDeliverySubmission(this.options.node, response.text, response.stopReason, this.options.scheduled)
+      let blocked = await this.blockUnverifiedExternalWork(parsed)
+      if (blocked) return blocked
       if (!parsed.ok && this.options.mediaSession && (!response.stopReason || response.stopReason === 'stop')) {
         const automatic = await this.options.mediaSession.automaticSubmission()
         if (automatic) parsed = parseDeliverySubmission(this.options.node, JSON.stringify(automatic))
+        blocked = await this.blockUnverifiedExternalWork(parsed)
+        if (blocked) return blocked
       }
       await this.savePendingSubmission(parsed)
       const checked = await this.inspect(parsed)
@@ -101,9 +105,14 @@ export class ArrangementDeliveryValidation {
     try {
       await this.waitForMedia()
       this.stage = 'submission'
+      if (!this.options.scheduled && this.progress.executionBlocker?.code === externalOutcomeUncertainCode) {
+        return { status: 'failed', stage: 'submission', error: new DeliveryExecutionError(this.progress.executionBlocker.message) }
+      }
       const submission = this.progress.pendingSubmission ?? await this.options.mediaSession?.automaticSubmission()
       if (!submission) return { status: 'pending' }
       const parsed = parseDeliverySubmission(this.options.node, JSON.stringify(submission), undefined, this.options.scheduled)
+      const blocked = await this.blockUnverifiedExternalWork(parsed)
+      if (blocked) return blocked
       await this.savePendingSubmission(parsed)
       const checked = await this.inspect(parsed)
       if (!checked.result.ok || !parsed.ok) {
@@ -120,6 +129,16 @@ export class ArrangementDeliveryValidation {
 
   private get progress(): NodeDeliveryProgress { return this.options.getProgress() }
   private save(progress: NodeDeliveryProgress): Promise<void> { return this.options.saveProgress(progress) }
+
+  private async blockUnverifiedExternalWork(parsed: DeliverySubmissionResult): Promise<Failed | undefined> {
+    const saved = this.progress.executionBlocker
+    const blocker = !this.options.scheduled && saved?.code === externalOutcomeUncertainCode ? saved
+      : !parsed.ok && parsed.externalWorkBlocked ? parsed.issues[0] : undefined
+    if (!blocker) return
+    await this.save({ ...this.progress, executionBlocker: blocker, correctionStopped: true,
+      finalFiles: [], acceptedRunId: undefined, pendingSubmission: undefined })
+    return { status: 'failed', stage: 'submission', error: new DeliveryExecutionError(blocker.message) }
+  }
 
   private reject(issues: DeliveryIssue[]): Promise<void> {
     const firstIssue = this.progress.firstIssue ?? (this.options.scheduled ? issues[0] : issues.find(issue => issue.submissionStage === 'json'))
@@ -181,7 +200,7 @@ export class ArrangementDeliveryValidation {
       const order = new Map(this.options.node.deliverables?.map((file, index) => [file.id, index]))
       finalFiles.sort((left, right) => order.get(left.id)! - order.get(right.id)!)
     }
-    await this.save({ ...this.progress, issues: [], finalFiles, summary: submission.summary, pendingSubmission: undefined, executionBlocker: undefined,
+    await this.save({ ...this.progress, issues: [], finalFiles, summary: submission.summary, acceptedRunId: this.options.nodeRunId, pendingSubmission: undefined, executionBlocker: undefined,
       ...(this.options.mediaSession ? { mediaPhase: 'delivered' as const,
         materializeMs: checked.validationStartedAt - checked.materializeStartedAt, deliveryMs: Date.now() - checked.validationStartedAt } : {}) })
   }

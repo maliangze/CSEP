@@ -22,5 +22,13 @@ export class AppErrorBoundary extends Component<Props, State> {
 
   static getDerivedStateFromError(): State { return { failed: true }; }
 
+  componentDidCatch(error: unknown): void {
+    try {
+      const kind = error instanceof TypeError ? 'TypeError' : error instanceof RangeError ? 'RangeError'
+        : error instanceof ReferenceError ? 'ReferenceError' : 'Error';
+      void window.electronAPI?.reportRenderFailure?.(kind).catch(() => undefined);
+    } catch { /* A disconnected preload must not break the recovery screen. */ }
+  }
+
   render() { return this.state.failed ? <AppErrorFallback /> : this.props.children; }
 }

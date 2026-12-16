@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { MailAssistantCredentials } from './mail-assistant'
 
-export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github', 'cad-toolbox', 'yutong', 'wangdiantong'])
+export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github', 'cad-toolbox', 'database', 'yutong', 'wangdiantong'])
 export type ConnectorId = z.infer<typeof connectorIdSchema>
 export const connectorStateSchema = z.object({
   id: connectorIdSchema,
@@ -31,6 +31,22 @@ export const gitHubCredentialsSchema = z.object({
   readOnly: z.boolean(),
 }).strict()
 export type GitHubCredentials = z.infer<typeof gitHubCredentialsSchema>
+const databaseHost = z.string().trim().min(1).max(253)
+const databaseUser = z.string().trim().min(1).max(128)
+const databasePassword = z.string().max(2048)
+const databasePort = z.number().int().min(1).max(65535)
+const databaseName = z.string().trim().min(1).max(128)
+const databaseNetworkFields = { host: databaseHost, port: databasePort, user: databaseUser, password: databasePassword, readOnly: z.boolean() }
+export const databaseCredentialsSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.enum(['postgres', 'timescaledb']), ...databaseNetworkFields, database: databaseName }).strict(),
+  z.object({ type: z.enum(['mysql', 'mariadb']), ...databaseNetworkFields, database: databaseName }).strict(),
+  z.object({ type: z.literal('sqlite'), databasePath: z.string().trim().min(1).max(4096), readOnly: z.boolean() }).strict(),
+  z.object({ type: z.literal('oracle'), ...databaseNetworkFields, serviceName: databaseName }).strict(),
+])
+export type DatabaseCredentials = z.infer<typeof databaseCredentialsSchema>
+export const databaseTypeNames: Record<DatabaseCredentials['type'], string> = {
+  postgres: 'PostgreSQL', timescaledb: 'TimescaleDB', mysql: 'MySQL', mariadb: 'MariaDB', sqlite: 'SQLite', oracle: 'Oracle',
+}
 export const yutongCredentialsSchema = z.object({
   apiKey: z.string().trim().min(13).max(512).regex(/^ytos_[A-Za-z0-9_-]+$/),
 }).strict()
@@ -45,4 +61,4 @@ export const wangdiantongCredentialsSchema = z.object({
 export type WangdiantongCredentials = z.infer<typeof wangdiantongCredentialsSchema>
 export const WANGDIANTONG_NAME = '旺店通旗舰版 ERP'
 export const WANGDIANTONG_CREDENTIALS_INVALID = '请输入环境、卖家账号、AppKey 和 secret:salt 格式的 AppSecret。'
-export type ConnectorCredentials = MailAssistantCredentials | GitHubCredentials | YutongCredentials | WangdiantongCredentials
+export type ConnectorCredentials = MailAssistantCredentials | GitHubCredentials | DatabaseCredentials | YutongCredentials | WangdiantongCredentials

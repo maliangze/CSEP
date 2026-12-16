@@ -1,0 +1,18 @@
+{
+  "release": "20261211",
+  "version": "3.12.16",
+  "executable": "python/bin/python3.12",
+  "resource": "mac-native-python.tar.gz",
+  "targets": {
+    "arm64": {
+      "triple": "aarch64-apple-darwin",
+      "size": 22738866,
+      "sha256": "3bd0bed8be496ce15ab7cd4e6d0426a43d72c238c3e101a618f078b8204ce937"
+    },
+    "x64": {
+      "triple": "x86_64-apple-darwin",
+      "size": 22282734,
+      "sha256": "d09ad35535460dab4e0138ff7773c6d28694efa012898b5ae82d278e9d6f157d"
+    }
+  }
+}

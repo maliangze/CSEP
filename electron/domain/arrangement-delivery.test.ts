@@ -12,6 +12,17 @@ const submission = { nodeId: node.id, summary: 'Research complete', finalDeliver
 const submissionCorrection = '当前节点尚未通过最终交付校验。请承接已有上下文和工具结果，继续完成尚未完成的任务。\n\n保留并复用已经完成的工作、有效文件和已收集的信息，不要从头重做，不要重复创建已有有效文件或重复收集已有信息；允许按需补写、修改和修复未完成的文件。\n\n以实际工具执行结果和文件状态为准，不要把此前描述的计划当作已经执行。需要操作时实际调用工具，不要只说明接下来要做什么。\n\n如果工作已经完成，只需按要求提交最终 JSON；否则先完成剩余工作，再提交。'
 
 describe('node final delivery protocol', () => {
+  it('accepts a real result with an explicitly empty file list only for fileless nodes', () => {
+    const fileless = { ...node, deliverables: [] }
+    const text = JSON.stringify({ nodeId: node.id, summary: '库存为 150', finalDeliverables: [] })
+    assert.deepEqual(deliveryPlanIssues([fileless]), [])
+    assert.equal(parseDeliverySubmission(fileless, text).ok, true)
+    assert.equal(parseDeliverySubmission(fileless, JSON.stringify({ ...submission, finalDeliverables: [], summary: '   ' })).ok, false)
+    assert.equal(parseDeliverySubmission(fileless, JSON.stringify(submission)).ok, false)
+    const missing = parseDeliverySubmission(node, text)
+    assert.ok(!missing.ok)
+    assert.equal(missing.issues[0]?.code, 'MISSING_DELIVERY')
+  })
   it('accepts actual scheduled filenames without changing directory, format, or deliverable identity', () => {
     const contract: ArrangementNode = { ...node, deliverables: [{ ...node.deliverables![0]!, path: 'deliverables/report-dd-HH-mm.txt', scheduledFilenameTime: 'scheduled' }] }
     const path = 'deliverables/report-26-09-05.txt'

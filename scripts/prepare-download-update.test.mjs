@@ -95,7 +95,7 @@ test('upload preparation binds the complete connector set and rejects changed co
   let firstArchive
   for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'x64'], ['darwin', 'arm64']]) {
     const components = []
-    for (const id of ['dingtalk', 'feishu', 'wecom', 'cad-toolbox']) {
+    for (const id of ['dingtalk', 'feishu', 'wecom', 'cad-toolbox', 'database']) {
       const bytes = Buffer.from(`${id}-${platform}-${arch}`)
       const sha256 = createHash('sha256').update(bytes).digest('hex')
       const archive = `${id}-1.0.0-${platform}-${arch}-${sha256}.zip`
@@ -106,7 +106,7 @@ test('upload preparation binds the complete connector set and rejects changed co
     await writeFile(join(directory, `${platform}-${arch}.json`), JSON.stringify({ schemaVersion: 1, components }))
   }
   const prepared = await prepareDownloadUpdate({ source, output, channel: 'stable', releaseNotesDir })
-  assert.equal(prepared.plan.connectorArtifacts.length, 12)
+  assert.equal(prepared.plan.connectorArtifacts.length, 15)
   assert.ok(prepared.plan.connectorArtifacts.every(item => item.size > 0 && item.name.endsWith(`${item.sha256}.zip`)))
   await writeFile(join(directory, firstArchive), 'tampered')
   await assert.rejects(prepareDownloadUpdate({ source, output: output + '-tampered', channel: 'stable', releaseNotesDir }), /Connector archive/)

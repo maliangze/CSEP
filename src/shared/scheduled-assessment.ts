@@ -1,4 +1,4 @@
-import type { ScheduledAssessmentItem, ScheduledOccurrence } from './scheduled-tasks'
+import type { ScheduledAssessmentItem, ScheduledIssue, ScheduledOccurrence } from './scheduled-tasks'
 import { scheduledAssessmentItemsSchema, scheduledContentEvidenceSchema } from './scheduled-tasks'
 import type { ArrangementExecutionSnapshot, ArrangementFinalFileSnapshot, TaskExecutionEvent } from './types'
 import { terminalScheduledRuns } from './scheduled-task-state'
@@ -11,6 +11,7 @@ export interface ScheduledAttachmentEvidence {
   tool: string
   action: string
   target: string
+  recipientId?: string
   nodeRunId: string
   path: string
   size: number
@@ -18,7 +19,65 @@ export interface ScheduledAttachmentEvidence {
 }
 
 export const scheduledVerifiedWithWarnings = 'SCHEDULED_OUTCOMES_VERIFIED_WITH_WARNINGS'
+export const scheduledOperationSubmittedCode = 'SCHEDULED_OPERATION_SUBMITTED'
 export const scheduledFilePublicationTool = 'scheduled_file_publish'
+
+export function scheduledCompletionIssue(run: ScheduledOccurrence, execution?: EvidenceSnapshot,
+  evidence: readonly ScheduledAttachmentEvidence[] = []): ScheduledIssue | undefined {
+  const requirements = run.plan.completionRequirements ?? []
+  const noFiles = plannedDeliveryNodes(run.plan).every(node => !node.deliverables?.length)
+  const missing = (message: string): ScheduledIssue => ({ code: 'SCHEDULED_OUTCOME_MISSING', action: 'fail', message })
+  const successes = (run.operations ?? []).filter(item => item.status === 'succeeded' && item.impact !== 'auxiliary' && item.tool !== scheduledFilePublicationTool)
+  const used = new Set<string>()
+  const usedReceipts = new Set<ScheduledAttachmentEvidence>()
+  let submitted = false
+  for (const item of requirements) {
+    if (item.kind === 'query') {
+      if (!run.queryEvidence?.some(entry => entry.id === item.id)) return missing('未核实必要查询成功，请检查查询记录。')
+      continue
+    }
+    if (item.when) {
+      const evidence = run.queryEvidence?.find(entry => entry.id === item.when!.queryId)
+      const condition = evidence?.conditions.find(test => test.actionId === item.id)
+      if (!condition) return missing('查询结果不足以判断触发条件，不能认定无需执行。')
+      if (!condition.met) continue
+    }
+    const attachment = item.attachment
+    // A DingTalk ID can be resolved to a name only by the confirmed send timeline.
+    const timeline = attachment && item.tool === 'dingtalk_execute' && item.action === 'chat +messages-send'
+    const file = attachment && execution?.nodes.find(node => node.nodeId === (attachment.nodeId ?? 'employee-work'))?.finalFiles.find(entry => entry.id === attachment.deliverableId)
+    const receipt = timeline && file?.sha256 && evidence.find(entry => !usedReceipts.has(entry) && entry.tool === item.tool &&
+      entry.action === item.action && entry.target === item.target && entry.sha256 === file.sha256 && matchesAttachment(entry, file))
+    const candidates = successes.filter(operation => !used.has(operation.key) && operation.tool === item.tool &&
+      (operation.delivery?.action ?? operation.dingTalkAction) === item.action &&
+      (operation.target === undefined || operation.target === item.target ||
+        (timeline && !operation.delivery && (!execution || receipt && operation.target === receipt.recipientId))) &&
+      (operation.delivery === undefined || operation.delivery.target === item.target))
+    const direct = candidates.find(operation => (operation.delivery?.target ?? operation.target) === item.target &&
+      (!attachment || !execution || (file?.sha256 && operation.delivery?.attachmentSha256 === file.sha256)))
+    const match = direct ?? (timeline && (!execution || receipt) ? candidates.find(operation => !operation.delivery) : undefined)
+    if (!match) return missing('未核实所有必要操作、接收目标或附件，请检查执行记录。')
+    used.add(match.key)
+    if (receipt) usedReceipts.add(receipt)
+    submitted ||= !receipt && match.delivery?.confirmation === 'submitted'
+  }
+  if (noFiles && !requirements.length && !run.wechatIntent) {
+    const actions = run.plan.assessmentItems?.filter(item => item.kind === 'external') ?? []
+    const textOnly = run.plan.kind === 'arrangement' && !!run.plan.source && run.plan.nodes.length > 0 &&
+      run.plan.nodes.every(node => node.textResultOnly === true && node.deliverables?.length === 0 && !node.mediaRequirements?.length)
+    // The callers check the accepted node result separately. A text contract never satisfies an external requirement.
+    if (!successes.length && (!textOnly || actions.length)) return missing('未找到已成功执行的业务操作或查询。')
+    for (const item of actions) {
+      const match = successes.find(operation => !used.has(operation.key) && (!item.tool || operation.tool === item.tool) &&
+        (!item.action || (operation.delivery?.action ?? operation.dingTalkAction) === item.action) &&
+        (!item.target || (operation.delivery?.target ?? operation.target) === item.target))
+      if (!match) return missing('未核实所有必要操作和接收目标。')
+      used.add(match.key)
+    }
+  }
+  if (!requirements.length) submitted = successes.some(operation => operation.delivery?.confirmation === 'submitted')
+  if (submitted) return { code: scheduledOperationSubmittedCode, action: 'warn', message: '平台已受理请求，尚未确认最终结果，请核实后再决定是否重试。' }
+}
 
 interface AssessmentRow {
   title: string

@@ -12,7 +12,9 @@ Windows x64、macOS x64/arm64 构建的组件随平台产物合并，发布前�
 
 官网 Windows x64 构建仍运行 `npm run package:ci:stable:win`；命令经 `scripts/stable-native-script-build.mjs win` 下载并校验锁定版本的 Python 嵌入式发行包、编译 Windows 脚本 broker，在系统临时目录生成资源及 SHA-256 清单。清单随主进程构建写入 `app.asar`；`afterPack` 将匹配的资源复制到 `resources/native-chat-sandbox/` 并核验完整目录，`afterSign` 再核验一次。正式签名版 `npm run package:stable` 使用相同资源准备和检查逻辑，但仍先执行发布预检，并保留现有签名、签名验收、更新清单验签、校验和及版本说明步骤；本接入不触发发布或自动更新策略变化。
 
-正式资源不包含验收专用 Python 扩展包。该原生脚本后端只进入 Windows x64 正式构建；其他平台和未嵌入正式资源清单的构建继续使用原有运行路径。普通聊天、定时任务及文件审批由客户端权限策略决定，不在构建步骤中额外授权。
+macOS 的 Apple 芯片和 Intel 安装包都随包分发原生 Python 与 WASI，无需试验开关。符合准入规则的暂存型 Python 任务优先选原生沙箱；完全访问、显式路径规则及仍可用 Python 的定时自动执行保留原 WASI 路径。macOS 不新增 PowerShell；原生执行一旦选中，失败不会回退重跑。打包、签名后及运行前校验锁定归档。发布 CI 在产物上传前从实际包体分别测试 WASI 和原生沙箱，独立的 `mac-native-python-check.yml` 也可运行内核隔离测试。
+
+Windows x64 正式原生资源不包含验收专用 Python 扩展包；没有嵌入正式资源清单的 Windows 构建继续使用原有运行路径。普通聊天、定时任务及文件审批由客户端权限策略决定，不在构建步骤中额外授权。
 
 触发方式：
 
@@ -24,9 +26,13 @@ Windows x64、macOS x64/arm64 构建的组件随平台产物合并，发布前�
 
 ### Windows 微信分享组件
 
-默认构建不附带微信分享组件。Windows x64 打包时可显式选择两种方式之一：
+Windows x64 默认随包提供微信分享组件，无需配置 MSIX 路径。Windows x64 发布流水线使用 `npm run package:ci:stable:win` 构建；macOS 沿用原生分享扩展，不下载 Windows SDK。
 
-- 本机临时签名：设置 `SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX` 为来自受控构建的未签名 MSIX 绝对路径。随包只复制候选 MSIX、版本和 SHA-256 校验值，不能直接安装未签名候选。用户在「设置 → 微信分享」明确确认后才下载锁定的 Jsign 和 Azul Zulu JRE（合计约 46 MB，版本及 SHA-256 在客户端代码中），只签候选组件，不安装 Java，不上传私钥。临时的 14 天自签证书私钥和签名工具用完即清理；临时签名包和公钥等待手动确认证书，超时、取消或安装后清理。
+Windows x64 的 `afterPack` 从 NuGet 获取锁定版本的 Microsoft.Windows.SDK.BuildTools 和 Contracts，核对大小及 SHA-256 后，用系统 .NET Framework 编译器和 MakeAppx 从 `scripts/windows-share-target/` 生成未签名 MSIX。SDK 与中间文件不随包分发。构建或校验失败会终止打包。Windows CI 上传前执行 `node scripts/windows-share-assets.mjs --verify <resources 绝对路径>`，复核 `win-unpacked/resources/windows-share-target/` 中的包身份、签名状态、版本和未签名包摘要。
+
+默认采用本机临时签名。需要替换自动构建时，以下两个环境变量只能指定一个：
+
+- 未签名包覆盖：设置 `SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX` 为来自受控构建的未签名 MSIX 绝对路径。与默认构建一样，随包只复制候选 MSIX、版本和 SHA-256 校验值，不能直接安装未签名候选。用户在「设置 → 微信分享」明确确认后才下载锁定的 Jsign 和 Azul Zulu JRE（合计约 46 MB，版本及 SHA-256 在客户端代码中），只签候选组件，不安装 Java，不上传私钥。临时的 14 天自签证书私钥和签名工具用完即清理；临时签名包和公钥等待手动确认证书，超时、取消或安装后清理。
 - 预签名：设置 `SEP_WINDOWS_SHARE_TARGET_DIR` 为存放 `YuanjiAI.ShareTarget.msix` 和可选 `YuanjiAI.ShareTarget.cer` 的绝对目录。MSIX 须单独签名；客户端 EXE 签名不代替此步骤。自签包须随附匹配的 DER 公钥，不得随包提供私钥。当前身份与 `scripts/windows-share-target/AppxManifest.xml` 一致；正式签名若使用不同的 Publisher，须同步调整安装与卸载的身份校验并验证迁移。
 
 NSIS 安装时只复制资源；用户登录后从设置明确确认才安装或更新。自签证书须由用户通过 Windows 证书向导，经管理员确认加入「本地计算机 → 受信任的人」，不要加入根证书存储。客户端不自行添加或删除证书；用户已经手动加入的信任不会因取消启用或关闭入口而撤销，管理员可按指纹移除。「关闭入口」只移除分享组件；覆盖升级保留入口，常规当前用户卸载尝试清理指向本安装路径的分享协议及其包。不启用分享或下载、信任失败，不影响主客户端其他功能。首次分发前须在无旧组件的 Windows x64 机器验收安装、升级、卸载及真实微信点击分享。

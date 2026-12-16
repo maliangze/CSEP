@@ -7,7 +7,7 @@ import { PYTHON_FILE_LIMIT } from '../../src/shared/python-tool'
 import { applicationResourcesDirectory } from '../data/application-resources'
 import { redactText } from '../common/redact'
 import { withSuccessfulScriptOutput, type ScriptExecutionResult } from './script-execution'
-import { copyPythonBytes, pythonPathPart, pythonScratchOverBudget, pythonTreeBudget, scanPythonTree, PythonFileError } from '../data/python-file-tree'
+import { copyScriptInputDirectory, pythonPathPart, pythonScratchOverBudget, pythonTreeBudget, scanPythonTree, PythonFileError, type ScriptInputDirectory } from '../data/python-file-tree'
 
 export const PYTHON_CODE_LIMIT = 64 * 1024
 export const PYTHON_TIMEOUT_SECONDS = 60
@@ -83,7 +83,7 @@ export function pythonGuestFilename(name: string): boolean {
 export async function runPython(executable: string, code: string, signal?: AbortSignal,
   options: {
     inputs?: ReadonlyMap<string, Buffer>
-    inputDirectories?: ReadonlyMap<string, { path: string; authorize: (path: string) => boolean }>
+    inputDirectories?: ReadonlyMap<string, ScriptInputDirectory>
     outputs?: readonly string[]
     visitOutputs?: (root: string) => Promise<void>
     binaryOutput?: string
@@ -111,15 +111,7 @@ export async function runPython(executable: string, code: string, signal?: Abort
     await copyFile(join(dirname(executable), 'python315.zip'), join(lib, 'python315.zip'))
     for (const [name, bytes] of inputs) await writeFile(join(work, 'inputs', name), bytes, { flag: 'wx' })
     for (const [name, directory] of directories) {
-      const destination = join(work, 'inputs', name)
-      account(0n, 0)
-      await mkdir(destination)
-      const sources = await scanPythonTree(directory.path, { account, signal, authorize: directory.authorize,
-        onDirectory: async parts => { await mkdir(join(destination, ...parts)) } })
-      for (const source of sources) {
-        if (!directory.authorize(source.path)) throw new PythonFileError('PATH_DENIED', 'Python input directory access denied by task policy.')
-        await copyPythonBytes(source, join(destination, ...source.parts), signal)
-      }
+      await copyScriptInputDirectory(directory, join(work, 'inputs', name), account, signal)
     }
     signal?.throwIfAborted()
     const result = await executePython(executable, root, work, lib, code, signal, options.timeoutMs ?? PYTHON_TIMEOUT_SECONDS * 1_000)

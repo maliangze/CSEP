@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { ScheduledDefinition, ScheduledIssue, ScheduledOccurrence, ScheduledOperation, ScheduledOrigin } from '../../src/shared/scheduled-tasks'
+import type { ScheduledCompletionRequirement, ScheduledDefinition, ScheduledIssue, ScheduledOccurrence, ScheduledOperation, ScheduledOrigin } from '../../src/shared/scheduled-tasks'
 import { scheduledDeliveryReceiptSchema } from '../../src/shared/scheduled-tasks'
-import { scheduledFilePublicationTool } from '../../src/shared/scheduled-assessment'
+import { scheduledFilePublicationTool, scheduledCompletionIssue } from '../../src/shared/scheduled-assessment'
 import { scheduledWechatSubmittedCode } from '../../src/shared/scheduled-wechat-delivery'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
@@ -66,6 +66,33 @@ function reasonForResult(result: ConnectorCommandResult): ScheduledOperation['re
   return result.scheduledReason ?? (result.executionUncertain ? 'submission-uncertain' : result.notExecuted ? 'not-attempted' : result.isError ? 'platform-rejected' : undefined)
 }
 
+type Condition = NonNullable<Extract<ScheduledCompletionRequirement, { kind: 'action' }>['when']>
+
+function evaluateCondition(data: unknown, condition: Condition): boolean | undefined {
+  for (const part of condition.path) {
+    if (!data || typeof data !== 'object' || !Object.hasOwn(data, part)) return
+    data = (data as Record<string, unknown>)[part]
+  }
+  const { operator, value } = condition
+  if (typeof data !== typeof value || (typeof data === 'object' && data !== null)) return
+  if (operator === 'eq' || operator === 'ne') return operator === 'eq' ? data === value : data !== value
+  if (typeof data !== 'number' || !Number.isFinite(data) || typeof value !== 'number') return
+  return operator === 'lt' ? data < value : operator === 'lte' ? data <= value : operator === 'gt' ? data > value : data >= value
+}
+
+function conditionAllowsSubmission(run: ScheduledOccurrence, tool: string, action?: string, target?: string): boolean {
+  const actions = run.plan?.completionRequirements?.filter(item => item.kind === 'action') ?? []
+  if (!actions.some(item => item.when)) return true
+  // A different command or destination must not bypass a conditional action.
+  const candidates = actions.filter(item => item.tool === tool && item.action === action && item.target === target)
+  return candidates.length > 0 && candidates.every(item => {
+    if (!item.when) return true
+    const queryId = item.when.queryId
+    return run.queryEvidence?.some(query => query.id === queryId &&
+      query.conditions.some(condition => condition.actionId === item.id && condition.met)) === true
+  })
+}
+
 export function scheduledOperationIssue(run: ScheduledOccurrence, workCompleted = false): ScheduledIssue | undefined {
   if (run.operations?.some(item => item.status === 'unknown' || item.status === 'submitting')) {
     return { code: 'SCHEDULED_OPERATION_UNKNOWN', action: 'fail', outcomeUncertain: true, message: '外部操作结果无法确认，本次未自动重发。' }
@@ -82,6 +109,8 @@ export function scheduledOperationIssue(run: ScheduledOccurrence, workCompleted 
       return { code: 'SCHEDULED_WECHAT_NOT_DELIVERED', action: 'fail', message: `工作已完成，但未成功投递到绑定微信。${hint}已生成的文件仍保留在产出结果中。` }
     }
   }
+  const completion = workCompleted && !run.stopReason && run.plan ? scheduledCompletionIssue(run) : undefined
+  if (completion?.action === 'fail') return completion
   const unresolved = run.operations?.filter(item => item.tool !== WECHAT_SEND_TOOL || !sent.has(item.wechatItem)) ?? []
   if (unresolved.some(item => item.status === 'failed')) {
     return { code: 'SCHEDULED_OPERATION_FAILED', action: 'fail', message: '至少一项外部操作未成功，请查看执行记录。' }
@@ -95,6 +124,7 @@ export function scheduledOperationIssue(run: ScheduledOccurrence, workCompleted 
   if (workCompleted && !run.stopReason && intent) return {
     code: scheduledWechatSubmittedCode, action: 'warn', message: '微信接口已受理发送请求，但无法确认微信会话是否收到。请在微信中核对，不要连续重试。',
   }
+  if (completion) return completion
   if (unexecuted.some(item => item.reason === 'read-diagnostic-rejected')) return {
     code: 'SCHEDULED_READ_DIAGNOSTIC_REJECTED', action: 'warn', message: '工作成果已交付，但一项表格 SQL 排查未执行，请查看报告中的统计限制。',
   }
@@ -137,7 +167,37 @@ export class ScheduledOperations {
       if (item.kind === 'file' && intent.file && scheduledWechatFileTargets(run.plan, intent.file).some(target => target.nodeId === item.nodeId && target.fileId === item.fileId)) return run
       return undefined
     }
-    return { isActive: async signal => !!active(await this.repository.read(scope), signal),
+    const recordQuery: NonNullable<ScheduledToolExecution['recordQuery']> = async (tool, action, result, signal) => {
+      if (!currentOwner() || signal?.aborted) return
+      if (tool === 'dingtalk_execute' && !action?.startsWith('aitable record ') && action !== 'aitable psql') return
+      const snapshot = active(await this.repository.read(scope), signal)
+      const requirements = snapshot?.plan?.completionRequirements ?? []
+      const queries = requirements.filter(item => item.kind === 'query' && item.tool === tool && (!item.action || item.action === action))
+      if (!queries.length) return
+      if (result.isError || result.notExecuted || result.executionUncertain || result.connectorFailure || !result.text.trim()) {
+        await this.repository.update(scope, data => {
+          const run = active(data, signal)
+          if (run?.queryEvidence) run.queryEvidence = run.queryEvidence.filter(entry => !queries.some(query => query.id === entry.id))
+        })
+        return
+      }
+      let json: unknown
+      try { json = JSON.parse(result.text) } catch { /* Plain text cannot satisfy a structured condition. */ }
+      const key = createHash('sha256').update(JSON.stringify([tool, action, result.text])).digest('hex')
+      await this.repository.update(scope, data => {
+        const run = active(data, signal)
+        if (!run) return
+        const evidence = run.queryEvidence ??= []
+        const query = queries.find(item => !evidence.some(entry => entry.id === item.id)) ?? queries[0]
+        const conditions = requirements.flatMap(item => {
+          if (item.kind !== 'action' || item.when?.queryId !== query.id) return []
+          const met = evaluateCondition(json, item.when)
+          return met === undefined ? [] : [{ actionId: item.id, met }]
+        })
+        run.queryEvidence = [...evidence.filter(entry => entry.id !== query.id), { id: query.id, key, conditions }]
+      })
+    }
+    return { isActive: async signal => !!active(await this.repository.read(scope), signal), recordQuery,
       canSendWechat: async (signal, item) => !!authorizedWechat(await this.repository.read(scope), signal, item), recordBlocked, issue: async workCompleted => {
       if (!currentOwner()) throw new Error('Scheduled operation owner changed.')
       const run = occurrence(await this.repository.read(scope))
@@ -151,10 +211,12 @@ export class ScheduledOperations {
       const key = createHash('sha256').update(JSON.stringify([tool, operation.identity], operationIdentity)).digest('hex')
       const replayKey = operation.replayIdentity && createHash('sha256').update(JSON.stringify([tool, ...operation.replayIdentity])).digest('hex')
       const target = operation.target && /^[^\p{Cc}\p{Bidi_Control}]{1,256}$/u.test(operation.target) ? operation.target : undefined
+      const action = operation.dingTalkAction ?? operation.action
       const entry = { key, tool, ...(wechatItem ? { wechatItem } : {}), ...(target ? { target } : {}), ...(operation.dingTalkAction ? { dingTalkAction: operation.dingTalkAction } : {}) }
       const started = await this.repository.update(scope, data => {
         const run = authorized(data)
         if (!run) return 'inactive'
+        if (!conditionAllowsSubmission(run, tool, action, target)) return 'condition-not-met'
         const operations = run.operations ??= []
         const existing = operations.find(item => item.key === key)
         if (wechatItem && operations.some(item => item.wechatItem === wechatItem && item.status === 'succeeded' && item.key !== key)) return 'already-delivered'
@@ -180,6 +242,7 @@ export class ScheduledOperations {
       })
       if (started !== 'started') return started === 'succeeded'
         ? { text: '该操作在本次定时任务中已成功，不再重复提交。', isError: false }
+        : started === 'condition-not-met' ? { text: '未核实触发条件成立，未提交该操作。请检查必要查询结果，不要改用其他方式发送。', isError: true, notExecuted: true }
         : started === 'unknown' ? { text: '先前提交结果待核实，未再次提交。', isError: true, executionUncertain: true }
         : started === 'previous-submission-uncertain' ? { text: '此前相同操作的提交结果不明，本次未重复提交。', isError: true, notExecuted: true, scheduledReason: started }
         : started === 'read-diagnostic-rejected' ? { text: '只读排查未执行：客户端不允许调试参数。', isError: true, notExecuted: true, scheduledReason: 'read-diagnostic-rejected' }
@@ -193,8 +256,10 @@ export class ScheduledOperations {
       let rejectedDiagnostic = false
       if (currentOwner() && !signal?.aborted) {
         const latest = await this.repository.read(scope).catch(() => undefined)
+        const current = latest && authorized(latest)
         if (!latest) result = { text: '操作未执行：无法确认当前定时任务仍可执行。', isError: true, notExecuted: true }
-        else if (authorized(latest)?.operations?.some(item => item.key === key && item.status === 'submitting')) {
+        else if (current?.operations?.some(item => item.key === key && item.status === 'submitting') &&
+            conditionAllowsSubmission(current, tool, action, target)) {
           try { result = await invoke() }
           catch (error) {
             rejectedDiagnostic = error instanceof ConnectorInputError && operation.diagnostic === true

@@ -2,8 +2,8 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { logger } from '../common/logger'
 import {
-  copyPythonBytes, pythonDirectory, pythonPathKey, pythonPathPart, pythonSameFile, pythonTreeBudget,
-  scanPythonTree, PythonFileError,
+  copyScriptInputDirectory, pythonDirectory, pythonPathKey, pythonPathPart, pythonSameFile, pythonTreeBudget,
+  PythonFileError, type ScriptInputDirectory,
 } from '../data/python-file-tree'
 import { withSuccessfulScriptOutput, type ScriptExecutionResult } from './script-execution'
 import type { ScriptStageRecoveryTarget, ScriptStagingLease } from '../data/script-staging-store'
@@ -23,7 +23,7 @@ interface StagedScriptRequest<Output> {
   recovery?: ScriptStagingLease
   retainStage?: boolean
   inputs?: ReadonlyMap<string, Buffer>
-  inputDirectories?: ReadonlyMap<string, { path: string; authorize: (path: string) => boolean }>
+  inputDirectories?: ReadonlyMap<string, ScriptInputDirectory>
   signal?: AbortSignal
   launch: (layout: StagedScriptLayout, signal: AbortSignal | undefined, recovery?: ScriptStageRecoveryTarget) => Promise<StagedScriptLaunch>
   collect: (layout: StagedScriptLayout) => Promise<Output>
@@ -75,15 +75,7 @@ export async function runStagedScript<Output>(request: StagedScriptRequest<Outpu
     }
     for (const [name, directory] of directories) {
       signal?.throwIfAborted()
-      const destination = join(layout.inputs, name)
-      account(0n, 0)
-      await mkdir(destination)
-      const sources = await scanPythonTree(directory.path, { account, signal, authorize: directory.authorize,
-        onDirectory: async parts => { await mkdir(join(destination, ...parts)) } })
-      for (const source of sources) {
-        if (!directory.authorize(source.path)) throw denied()
-        await copyPythonBytes(source, join(destination, ...source.parts), signal)
-      }
+      await copyScriptInputDirectory(directory, join(layout.inputs, name), account, signal)
     }
     for (const [name, bytes] of files) {
       signal?.throwIfAborted()

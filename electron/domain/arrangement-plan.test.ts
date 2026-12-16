@@ -39,6 +39,30 @@ describe('arrangement plan domain', () => {
     ]))
   })
 
+  it('accepts fileless work without media outputs and rejects fileless downstream media inputs', () => {
+    const query = { ...node('query'), objective: 'Check stock', deliverables: [] }
+    assert.doesNotThrow(() => validateArrangementNodes([query]))
+    assert.throws(() => validateArrangementNodes([query, { ...node('consumer', ['query']),
+      inputRefs: [{ kind: 'deliverable', nodeId: 'query', deliverableId: 'missing', required: true }],
+    }]), AppError)
+    assert.throws(() => validateArrangementNodes([query, {
+      ...node('video', ['query']), deliverables: [{
+        id: 'video', name: 'Video', format: 'mp4', path: 'deliverables/video.mp4',
+        contentOutline: ['Video'], acceptanceCriteria: ['Playable'],
+      }], mediaRequirements: [{ id: 'input', kind: 'video', operation: 'image-to-video',
+        inputFrom: { nodeId: 'query' } }],
+    }]), AppError)
+    assert.throws(() => validateArrangementNodes([{ ...query, mediaRequirements: [{ id: 'image', kind: 'image', operation: 'generate' }] }]), AppError)
+  })
+
+  it('accepts only planned predecessor files as explicit file inputs', () => {
+    const source = { ...node('source'), deliverables: [{ id: 'report', name: 'Report', format: 'txt', path: 'report.txt',
+      contentOutline: ['Findings'], acceptanceCriteria: ['Saved'] }] }
+    const consumer = { ...node('consumer', ['source']), inputRefs: [{ kind: 'deliverable' as const, nodeId: 'source', deliverableId: 'report', required: true }] }
+    assert.doesNotThrow(() => validateArrangementNodes([source, consumer]))
+    assert.throws(() => validateArrangementNodes([source, { ...consumer, dependsOn: [] }]), AppError)
+  })
+
   it('rejects duplicate, missing and cyclic dependencies', () => {
     assert.throws(() => validateArrangementNodes([node('a'), node('a')]), AppError)
     assert.throws(() => validateArrangementNodes([node('a', ['missing'])]), AppError)

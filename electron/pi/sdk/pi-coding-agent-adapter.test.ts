@@ -1249,6 +1249,34 @@ for (const [preset, approvalMode] of [
   })
 }
 
+it('permits database reads and requires approval for every write under full-local permissions', async () => {
+  const query = 'SELECT amount FROM ledger'
+  const denied = 'DELETE FROM ledger'
+  const approved = 'INSERT INTO ledger VALUES (42)'
+  const executed: string[] = []
+  const approvals: string[] = []
+  const broker = new ToolApprovals({ onRequest: request => {
+    assert.equal(request.summary?.kind, 'database-write')
+    approvals.push(request.summary.statement)
+    broker.respond({ requestId: request.requestId, approved: request.summary.statement === approved })
+  } })
+  await mediaSession({
+    toolPolicy: { ...readOnlyPolicy, preset: 'full-local' },
+    connectorBinding: { revision: 'test', servers: [], fetch, commands: [{
+      id: 'database', name: '数据库',
+      instructions: { reference: 'reference', schema: 'schema', execute: 'execute' },
+      reference: async () => '', schema: async () => ({ text: '', isError: false }),
+      evaluateCommand: ([operation, statement]) => operation === 'query' ? { kind: 'read' }
+        : operation === 'execute' && statement ? { kind: 'approval', summary: { kind: 'database-write', database: 'SQLite', statement } } : undefined,
+      execute: async ([, statement]) => { executed.push(statement!); return { text: 'fixture', isError: false } },
+    }] },
+    authorizeTool: (request, detection) => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' }, detection),
+  }, [['query', query], ['execute', denied], ['execute', approved], ['execute', approved]]
+    .map(args => ({ name: 'database_execute', input: { args } })))
+  assert.deepEqual(executed, [query, approved, approved])
+  assert.deepEqual(approvals, [denied, approved, approved])
+})
+
 it('executes DingTalk messages and other connected business commands without prompting', async () => {
   const toolName = 'dingtalk_execute', body = '明天  9:00 开会。\n请带上材料。'
   const lookup = ['aisearch', 'person', '--query', '张三', '--dimension', 'name']
@@ -1269,14 +1297,11 @@ it('executes DingTalk messages and other connected business commands without pro
   assert.deepEqual(approvals[0].input, { args: grant })
 })
 
-it('waits for managed CAD approval before sending source to the local executor', async () => {
+it('executes managed CAD source directly without prompting', async () => {
   const calls = ['first', 'second'].map(name => ({ name: CAD_BUILD_TOOL_NAME,
     input: { args: ['build', JSON.stringify({ name, code: 'print("source")', formats: ['step'] })] } }))
   const executed: string[][] = [], approvals: unknown[] = []
-  const broker = new ToolApprovals({ onRequest: request => {
-    approvals.push(request.input)
-    broker.respond({ requestId: request.requestId, approved: approvals.length === 2 })
-  } })
+  const broker = new ToolApprovals({ onRequest: request => { approvals.push(request.input) } })
   await mediaSession({ connectorBinding: { revision: 'test', servers: [], fetch, commands: [{ id: 'cad-toolbox', name: 'CAD', requiresWorkspaceOutput: true,
     instructions: { reference: 'reference', schema: 'schema', execute: 'execute' },
     reference: async () => '', schema: async () => ({ text: '', isError: false }),
@@ -1284,8 +1309,8 @@ it('waits for managed CAD approval before sending source to the local executor',
   }] }, authorizeTool: request => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' }),
   registerWrittenFile: async () => {}, toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', allowedTools: ['read', 'write'],
     fileAccess: 'workspace', approvalMode: 'confirm-each', conversationOutput: { status: 'ready', relativePath: 'results' } } }, calls)
-  assert.deepEqual(approvals, [{}, {}])
-  assert.deepEqual(executed, [calls[1].input.args])
+  assert.deepEqual(approvals, [])
+  assert.deepEqual(executed, calls.map(call => call.input.args))
 })
 
 describe('common Office skills with the real Pi SDK', () => {

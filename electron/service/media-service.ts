@@ -78,6 +78,10 @@ function imageSubmissionUnconfirmed(job: LocalMediaJob): boolean {
   return job.submission !== 'NOT_SENT' && ['SUBMITTING', 'SUBMISSION_UNKNOWN'].includes(job.generationStatus) && !missingImageTargetFailure(job)
 }
 
+function hasPendingTracking(job: LocalMediaJob): boolean {
+  return job.trackingStatus === 'ACTIVE' || job.trackingStatus === 'INTERRUPTED'
+}
+
 function imageBriefWithMode(operation: MediaGenerationInput['operation'], brief: string): string {
   const prefix = IMAGE_BRIEF_PREFIX[operation]
   return brief.startsWith(`${prefix}\n\n`) ? brief : `${prefix}\n\n${brief}`
@@ -1046,7 +1050,13 @@ export class MediaService {
     const { scope, job } = await this.job(taskId, jobId)
     return this.viewJob(job, await this.options.store.listAssets(scope, taskId))
   }
-  async resume(taskId: string, jobId: string, repair = false, automatic = false): Promise<void> {
+  resume(taskId: string, jobId: string, repair = false, automatic = false): Promise<void> {
+    return this.resumeTracking(taskId, jobId, { repair, automatic })
+  }
+  private async resumeTracking(taskId: string, jobId: string, options: {
+    repair?: boolean; automatic?: boolean; fromRecoveryQueue?: boolean
+  }): Promise<void> {
+    const { repair = false, automatic = false, fromRecoveryQueue = false } = options
     mediaId.parse(taskId); mediaId.parse(jobId)
     const epoch = this.epoch, scope = this.scope(), key = this.key(scope, jobId)
     const taskKey = this.key(scope, taskId), stopVersion = this.taskStops.get(taskKey) ?? 0
@@ -1060,6 +1070,7 @@ export class MediaService {
     try {
       const job = await this.jobWrites.run(key, async () => {
         const { job } = await this.job(taskId, jobId)
+        if (fromRecoveryQueue && !hasPendingTracking(job)) return
         if (missingImageTargetFailure(job)) return
         if (mediaSubmissionRejected(job.submissionFailure) && !this.needsBillingQuery(job)) return
         if (controller.signal.aborted || stopVersion !== (this.taskStops.get(taskKey) ?? 0)) {
@@ -1316,7 +1327,7 @@ export class MediaService {
           const job = this.activities.get(this.key(scope, jobId))?.job ?? await this.options.store.getJob(scope, taskId, jobId)
           if (!job) return
           if (!options.preserveDeferredDownloads && job.downloadRateLimit) job.downloadAutoResumeStopped = true
-          if (queuedIds.has(jobId) && (job.trackingStatus === 'ACTIVE' || job.trackingStatus === 'INTERRUPTED')) job.trackingStatus = 'STOPPED'
+          if (queuedIds.has(jobId) && hasPendingTracking(job)) job.trackingStatus = 'STOPPED'
           job.updatedAt = Date.now()
           await this.options.store.saveJob(scope, job)
         })
@@ -1346,14 +1357,14 @@ export class MediaService {
         await this.jobWrites.run(key, async () => {
           const current = this.activities.get(key)?.job ?? await this.options.store.getJob(scope, job.taskId, job.jobId)
           this.assert(scope, epoch)
-          if (current && (current.trackingStatus === 'ACTIVE' || current.trackingStatus === 'INTERRUPTED')) {
+          if (current && hasPendingTracking(current)) {
             current.trackingStatus = 'STOPPED'; current.updatedAt = Date.now(); await this.options.store.saveJob(scope, current)
           }
         })
         continue
       }
       this.scheduleDownload(scope, job)
-      if ((job.trackingStatus === 'ACTIVE' || job.trackingStatus === 'INTERRUPTED') && !missingImageTargetFailure(job) && !this.activities.has(key)) this.recoveryQueue.set(key, { taskId: job.taskId, jobId: job.jobId })
+      if (hasPendingTracking(job) && !missingImageTargetFailure(job) && !this.activities.has(key)) this.recoveryQueue.set(key, { taskId: job.taskId, jobId: job.jobId })
     }
     await this.drainRecoveryQueue()
   }
@@ -1370,7 +1381,7 @@ export class MediaService {
       while (epoch === this.epoch && this.recoveryQueue.size && this.activities.size < 4) {
         const [key, job] = this.recoveryQueue.entries().next().value!
         this.recoveryQueue.delete(key)
-        try { await this.resume(job.taskId, job.jobId, false, true) } catch (error) {
+        try { await this.resumeTracking(job.taskId, job.jobId, { automatic: true, fromRecoveryQueue: true }) } catch (error) {
           if (epoch !== this.epoch) return
           if (error instanceof AppError && error.code === 'RATE_LIMITED') { this.recoveryQueue.set(key, job); break }
           log.warn('media recovery unavailable', { taskId: job.taskId, jobId: job.jobId, errorType: error instanceof Error ? error.name : 'unknown' })

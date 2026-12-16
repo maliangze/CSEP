@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const targets = ['win32-x64', 'darwin-x64', 'darwin-arm64']
-const ids = ['dingtalk', 'feishu', 'wecom', 'cad-toolbox']
+const ids = ['dingtalk', 'feishu', 'wecom', 'cad-toolbox', 'database']
 
 export async function connectorArtifactPlan(source, { required = false } = {}) {
   const root = join(source, 'connector-assets')

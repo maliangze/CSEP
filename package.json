@@ -6,6 +6,7 @@
   "main": "out/main/index.js",
   "scripts": {
     "dev": "node scripts/python-runtime-packaging.mjs --dev && node scripts/dingtalk-assets.mjs && node scripts/feishu-assets.mjs && node scripts/wecom-assets.mjs && node scripts/cadgen-assets.mjs && electron-vite dev --watch",
+    "dev:native:prepare": "node scripts/prepare-development-native-scripts.mjs",
     "dev:debug": "node scripts/python-runtime-packaging.mjs --dev && node scripts/dingtalk-assets.mjs && node scripts/feishu-assets.mjs && node scripts/wecom-assets.mjs && node scripts/cadgen-assets.mjs && electron-vite dev --watch --remoteDebuggingPort 9333 --inspect 9334",
     "mcp:electron-debug": "node scripts/electron-debug-mcp.mjs",
     "mcp:electron-debug:install": "node scripts/electron-debug-mcp.mjs --install",

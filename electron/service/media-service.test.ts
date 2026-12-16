@@ -2710,6 +2710,37 @@ describe('MediaService review lifecycle regressions', () => {
     assert.equal(f.gateway.calls.getReceipt.length, 0)
   })
 
+  it('rechecks persisted tracking state before resuming a stale recovery candidate', async context => {
+    const f = await fixture({ pollFloorMs: 60_000 }, new MockMediaGateway({ pollStatuses: ['RUNNING'] }))
+    const finished = await pendingJob(f)
+    const eligible = await pendingJob(f, 'task-b', 'still-pending')
+    const entered = deferred<void>(), release = deferred<void>()
+    const saveJob = f.store.saveJob.bind(f.store)
+    const staleWrites: LocalMediaJob['trackingStatus'][] = []
+    context.mock.method(f.store, 'saveJob', async (scope: TaskOwnerScope, job: LocalMediaJob) => {
+      if (job.jobId === finished.jobId) staleWrites.push(job.trackingStatus)
+      return saveJob(scope, job)
+    })
+    const listJobs = f.store.listJobs.bind(f.store)
+    context.mock.method(f.store, 'listJobs', async (scope: TaskOwnerScope, taskId?: string) => {
+      if (taskId) return listJobs(scope, taskId)
+      const snapshot = await listJobs(scope)
+      entered.resolve(); await release.promise
+      return snapshot
+    })
+    const recovering = f.service.resumePending()
+    await entered.promise
+    try {
+      // Another worker settles the job after the scan reads it.
+      await saveJob(owner, { ...finished, generationStatus: 'FAILED', trackingStatus: 'STOPPED', billingStatus: 'RELEASED' })
+    } finally { release.resolve(); await recovering }
+    assert.deepEqual(staleWrites, [])
+    assert.equal((await f.store.getJob(owner, finished.taskId, finished.jobId))?.trackingStatus, 'STOPPED')
+    assert.equal((await f.store.getJob(owner, eligible.taskId, eligible.jobId))?.trackingStatus, 'ACTIVE')
+    assert.equal(f.gateway.calls.submit.length, 2)
+    assert.ok(!f.gateway.calls.getReceipt.some(call => call.receiptId === finished.receiptId))
+  })
+
   it('preserves explicit stop when session shutdown races with activity settlement', async () => {
     const f = await fixture({ pollFloorMs: 60_000 }, new MockMediaGateway({ pollStatuses: ['RUNNING'] }))
     const view = await f.service.generateTaskMedia('task-a', input())

@@ -172,7 +172,7 @@ export class MockVideoHostService {
     const owner = requireScope(this.options.scope), epoch = this.epoch
     signal.throwIfAborted()
     const task = await abortableVideo(this.options.getTask(taskId), signal)
-    if (!task?.subscriptionId) throw new AppError('NOT_FOUND')
+    if (!task?.subscriptionId) throw new AppError('NOT_FOUND', { details: { stage: 'video-task-unbound' } })
     const scope = videoScopeSchema.parse({ ...owner, subscriptionId: task.subscriptionId })
     this.assert(scope, epoch, signal)
     return { scope, epoch }
@@ -864,6 +864,7 @@ export class MockVideoHostService {
         })
       } catch (error) {
         if (epoch !== this.epoch) return
+        if (error instanceof AppError && error.code === 'NOT_FOUND' && error.details?.stage === 'video-task-unbound') continue
         log.warn('mock video recovery unavailable', { taskId, errorType: error instanceof Error ? error.name : 'unknown' })
       }
     }

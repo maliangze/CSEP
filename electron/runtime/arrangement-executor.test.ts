@@ -8,6 +8,7 @@ import { TaskManager } from './task-manager'
 import { TaskRuntime } from './task-runtime'
 import { TaskRunStore } from '../data/task-run-store'
 import type { WorkPlan } from '../domain/arrangement-plan'
+import { createArrangementExecutionState } from '../domain/arrangement-execution'
 import type { ArrangementCheckpointStorePort } from '../data/arrangement-checkpoint-store'
 import type { EmployeeRuntimeConfig, TaskWorkerPort } from './run-types'
 import type { TaskOwnerScope } from '../data/scope-path'
@@ -1062,6 +1063,57 @@ describe('TaskRuntime arrangement controls', () => {
     assert.equal(prepared, 1)
     assert.equal(workers, 1)
   })
+
+  for (const scenario of ['ordinary-fresh', 'ordinary-restored', 'scheduled-restored', 'ordinary-lost-summary', 'ordinary-blocked', 'ordinary-uncertain', 'ordinary-uncertain-after-restart'] as const) {
+  it(`settles fileless nodes: ${scenario}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'arrangement-fileless-'))
+    directories.push(root)
+    const arrangement = twoNodePlan('task')
+    if (scenario === 'scheduled-restored') arrangement.scheduledOrigin = { definitionId: 'def', occurrenceId: 'run' }
+    arrangement.mode = 'auto'
+    arrangement.nodes = arrangement.nodes.map(node => ({ ...node, objective: node.title, deliverables: [] }))
+    const state = createArrangementExecutionState(arrangement.nodes)
+    if (scenario.endsWith('-restored') || scenario === 'ordinary-lost-summary' || scenario === 'ordinary-uncertain-after-restart') {
+      state.nodes[0].delivery = { validationAttempts: 1, issues: [], finalFiles: [],
+        summary: scenario === 'ordinary-lost-summary' ? undefined : '库存 150', acceptedRunId: 'prior-run',
+        ...(scenario === 'ordinary-uncertain-after-restart' ? { executionBlocker: { code: 'EXTERNAL_OUTCOME_UNCERTAIN', message: '请先核实操作' } } : {}) }
+    }
+    const workers: string[] = []
+    const events: TaskExecutionEvent[] = []
+    const executor = new ArrangementExecutor({
+      scope: null, taskManager: new TaskManager(root), taskRunStore: null, checkpointStore: null,
+      workspaceRoot: root, arrangementSubscriptionId: employee.subscriptionId,
+      getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, async onApprovalRequest() { return true },
+      async onEvent(event) { events.push(event) }, async authorizeEmployee() { return employee },
+      createWorker: options => ({ async run() {
+        const nodeId = options.context.arrangementNodeId!
+        workers.push(nodeId)
+        if (nodeId === 'node-b') assert.match(options.context.fixedSystemPrompt ?? '', /库存 150/)
+        if (scenario === 'ordinary-uncertain') await options.onEvent({ taskId: 'task', runId: 'uncertain-run', subscriptionId: employee.subscriptionId,
+          type: 'tool_execution_end', data: { toolName: 'send_message', success: false, failureReason: 'execution-uncertain' }, sequence: 0, occurredAt: Date.now() })
+        const text = JSON.stringify({ nodeId, summary: nodeId === 'node-a' ? '库存 150' : '无需通知', finalDeliverables: [],
+          ...(scenario === 'ordinary-blocked' ? { externalWorkBlocked: true } : {}) })
+        assert.equal(await options.onResponseSettled?.({ text, stopReason: 'stop' }), undefined)
+      }, async abort() {}, async dispose() {} }),
+    })
+    const result = await executor.execute(arrangement, 'task', 'run', state)
+    if (scenario === 'ordinary-blocked' || scenario.startsWith('ordinary-uncertain')) {
+      assert.notEqual(result.status, 'completed')
+      assert.deepEqual(workers, scenario === 'ordinary-uncertain-after-restart' ? [] : ['node-a'])
+      assert.equal(result.state.nodes[1].status, 'blocked')
+      assert.ok(result.state.nodes[0].delivery?.executionBlocker)
+      if (scenario !== 'ordinary-uncertain-after-restart') assert.equal(result.state.nodes[0].delivery?.acceptedRunId, undefined)
+      assert.ok(!events.some(event => event.type === 'arrangement_node_completed'))
+      return
+    }
+    assert.equal(result.status, 'completed', JSON.stringify(result.state.nodes))
+    assert.deepEqual(workers, scenario.endsWith('-restored') ? ['node-b'] : ['node-a', 'node-b'])
+    assert.ok(result.state.nodes[1].delivery?.acceptedRunId)
+    assert.equal(result.state.nodes[0].output, '库存 150')
+    assert.equal(events.some(event => event.type === 'arrangement_node_completed' &&
+      (event.data as { resultSummary?: string }).resultSummary === '库存 150'), scenario !== 'scheduled-restored')
+  })
+  }
 
   it('does not launch a queued node retry when explicit stop wins the race', async () => {
     const root = await mkdtemp(join(tmpdir(), 'sep-stop-node-retry-'))

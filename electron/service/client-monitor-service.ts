@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { logger } from '../common/logger'
 import { redactText } from '../common/redact'
 import { ClientMonitorApiError, type ClientMonitorApiPort, type ClientTaskStatusRequest } from '../common/platform/client-monitor-api'
-import { monitorParticipationSchema, monitorMetadataSchemas, contentManifestSchema, normalizeMonitorStatus, normalizeMonitorParticipation,
+import { clientTaskStatusSchema, isMonitorTerminal, monitorParticipationSchema, monitorMetadataSchemas, contentManifestSchema, normalizeMonitorStatus, normalizeMonitorParticipation,
   type MonitorParticipation, type MonitorState, type ContentManifest, type ContentRecovery, type ClientTaskEventRequest } from '../common/platform/client-monitor-contract'
 import { ClientMonitorStore, normalizeMonitorRecord, type ClientMonitorOperation, type ClientMonitorRecord, type ClientMonitorStorePort } from '../data/client-monitor-store'
 import type { TaskOwnerScope } from '../data/scope-path'
@@ -16,6 +17,36 @@ export type ClientMonitorTaskFinishedInput = MonitorTaskFinishedInput
 export type ClientMonitorTaskContentInput = MonitorTaskContentInput
 
 const log = logger.child('client-monitor')
+function terminalFingerprint(value: string | undefined, runId: string): ClientTaskStatusRequest['status'] | undefined {
+  if (!value) return
+  try {
+    const parsed = clientTaskStatusSchema.safeParse(JSON.parse(value))
+    if (parsed.success && (parsed.data.clientRunId === undefined || parsed.data.clientRunId === runId) && isMonitorTerminal(parsed.data.status)) {
+      return parsed.data.status
+    }
+  } catch { return }
+}
+
+function statusRun(operation: ClientMonitorOperation): string | undefined {
+  if (operation.kind !== 'status') return
+  const runId = operation.clientRunId ?? operation.payload.clientRunId
+  if (runId && (operation.payload.clientRunId === undefined || operation.payload.clientRunId === runId)) return runId
+}
+
+function regressesTerminal(record: ClientMonitorRecord, runId: string, payload: ClientTaskStatusRequest): boolean {
+  const confirmed = terminalFingerprint(record.confirmedStatusByRun?.[runId], runId)
+  if (confirmed) return confirmed !== payload.status
+  return record.pending.some(op => op.kind === 'status' && statusRun(op) === runId &&
+    isMonitorTerminal(op.payload.status) && op.payload.status !== payload.status)
+}
+
+// Never infer acceptance from a queued fingerprint or a 409. Preserve all event sequences.
+function obsoleteHead(record: ClientMonitorRecord): boolean {
+  const head = record.pending[0]
+  if (!record.mirrorId || head?.kind !== 'status' || isMonitorTerminal(head.payload.status)) return false
+  const runId = statusRun(head)
+  return !!runId && terminalFingerprint(record.confirmedStatusByRun?.[runId], runId) !== undefined
+}
 const scopeKey = (scope: TaskOwnerScope | null): string => scope ? `${scope.enterpriseId}\0${scope.memberId}` : ''
 const boundedText = (text: string, length: number): string => redactText(text, Infinity).slice(0, length)
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex')
@@ -69,6 +100,8 @@ export interface ClientMonitorServiceOptions {
 
 export interface ClientMonitorRecoveryPreview {
   tasks: number
+  obsoleteStatusHeads: number
+  unresolvedConflicts: number
   normalizedOperations: number
   bodyMessages: number
   bodyChunks: number
@@ -89,6 +122,7 @@ export class ClientMonitorService {
   private epoch = 0
   private stopped = false
   private blockedUntil = 0
+  private nextHistoryScan = 0
   private lastSentAt = 0
   private readonly now: () => number
   private readonly sleep: (milliseconds: number) => Promise<void>
@@ -150,7 +184,7 @@ export class ClientMonitorService {
     const tasks = await this.options.history?.read(scope) ?? []
     if (!current()) return null
     const ids = new Set([...await this.options.store.listPending(scope), ...tasks.map(task => task.taskId)])
-    const result: ClientMonitorRecoveryPreview = { tasks: ids.size, normalizedOperations: 0,
+    const result: ClientMonitorRecoveryPreview = { tasks: ids.size, normalizedOperations: 0, obsoleteStatusHeads: 0, unresolvedConflicts: 0,
       bodyMessages: 0, bodyChunks: 0, metadataEvents: 0, ambiguous: 0, sourceMissing: 0,
       cloudReconciliationRequired: false }
     for (const id of ids) {
@@ -158,6 +192,8 @@ export class ClientMonitorService {
       const original = await inspect.call(this.options.store, scope, id)
       if (!current()) return null
       const normalized = original ? normalizeMonitorRecord(structuredClone(original)) : null
+      if (normalized && obsoleteHead(normalized)) result.obsoleteStatusHeads++
+      else if (normalized?.retryStatusCode === 409 && normalized.pending.length) result.unresolvedConflicts++
       result.normalizedOperations += original?.pending.filter(operation => {
         const repaired = normalized?.pending.find(candidate => candidate.id === operation.id)
         return repaired && JSON.stringify(repaired.payload) !== JSON.stringify(operation.payload)
@@ -192,12 +228,17 @@ export class ClientMonitorService {
     if (!scope) return Promise.resolve()
     if (this.stopped) { this.stopped = false; this.controller = new AbortController() }
     if (!this.timer) {
-      this.timer = setInterval(() => { void this.resumePending() }, this.options.recoveryIntervalMs ?? 30_000)
+      this.timer = setInterval(() => { void this.startRecovery(scope, this.now() >= this.nextHistoryScan) }, this.options.recoveryIntervalMs ?? 30_000)
       this.timer.unref?.()
     }
+    return this.startRecovery(scope, true)
+  }
+
+  private startRecovery(scope: TaskOwnerScope, scanHistory: boolean): Promise<void> {
+    if (!this.valid(scope, this.epoch)) return Promise.resolve()
     if (this.recovery) return this.recovery
     const epoch = this.epoch
-    const recovery = this.recover(scope, epoch).catch(() => {
+    const recovery = this.recover(scope, epoch, scanHistory).catch(() => {
       log.warn('client monitor recovery failed')
     }).finally(() => { if (this.recovery === recovery) this.recovery = null })
     this.recovery = recovery
@@ -212,21 +253,24 @@ export class ClientMonitorService {
     this.timer = null
     this.recovery = null
     this.blockedUntil = 0
+    this.nextHistoryScan = 0
     this.lastSentAt = 0
     // Aborted old requests cannot hold the new login's wire queue.
     this.sendTail = Promise.resolve()
   }
 
-  private async recover(scope: TaskOwnerScope, epoch: number): Promise<void> {
+  private async recover(scope: TaskOwnerScope, epoch: number, scanHistory: boolean): Promise<void> {
     const ids = await this.options.store.listPending(scope)
+    const pending = new Set<string>()
     if (!this.valid(scope, epoch)) return
     // Restore a persisted 429 gate before attempting *any* task.
     for (const id of ids) {
       const record = await this.options.store.load(scope, id)
       if (!this.valid(scope, epoch)) return
       if (record?.retryStatusCode === 429) this.blockedUntil = Math.max(this.blockedUntil, record.retryAt ?? 0)
+      if (record?.pending.length) pending.add(id)
     }
-    if (this.options.history) {
+    if (scanHistory && this.options.history) {
       const tasks = await this.options.history.read(scope)
       for (const task of tasks) {
         if (!this.valid(scope, epoch)) return
@@ -245,19 +289,19 @@ export class ClientMonitorService {
           } catch { log.warn('client monitor history reconciliation unavailable', { taskId: task.taskId }) }
         }
         if (!this.valid(scope, epoch)) return
-        await this.mutate(scope, task.taskId, epoch, () => this.restoreHistory(scope, task, remote))
+        await this.mutate(scope, task.taskId, epoch, async () => {
+          const initial = await this.options.store.load(scope, task.taskId)
+          const record = this.restoreRecord(initial, task, remote)
+          if (record && !isDeepStrictEqual(initial, record)) await this.options.store.save(scope, task.taskId, record)
+          if (record?.pending.length) pending.add(task.taskId)
+        })
       }
+      if (this.valid(scope, epoch)) this.nextHistoryScan = this.now() + 5 * 60_000
     }
-    const allIds = await this.options.store.listPending(scope)
-    for (const id of allIds) {
+    for (const id of pending) {
       if (!this.valid(scope, epoch)) return
       await this.scheduleDrain(scope, id, epoch)
     }
-  }
-
-  private async restoreHistory(scope: TaskOwnerScope, task: MonitorHistoryTask, remote?: ClientTaskEventRequest[]): Promise<void> {
-    const record = this.restoreRecord(await this.options.store.load(scope, task.taskId), task, remote)
-    if (record) await this.options.store.save(scope, task.taskId, record)
   }
 
   private restoreRecord(initial: ClientMonitorRecord | null, task: MonitorHistoryTask, remote?: ClientTaskEventRequest[]): ClientMonitorRecord | null {
@@ -284,7 +328,7 @@ export class ClientMonitorService {
         const duplicate = run.messages.filter(other => other.type === message.type && other.content === message.content).length > 1
         record = this.addContent(record, { ...message, taskId: task.taskId, runId: run.runId }, message.type, message.occurredAt, true, duplicate)
       }
-      if (run.status && run.runId === record.clientRunId) {
+      if (run.status && run.runId === record.clientRunId && !regressesTerminal(record, run.runId, run.status)) {
         const fingerprint = this.fingerprint(run.status)
         if (record.queuedStatusByRun?.[run.runId] !== fingerprint && record.confirmedStatusByRun?.[run.runId] !== fingerprint) {
           record = this.addStatus(record, run.runId, run.status, run.localRun ? 'local-run' : 'snapshot', run.runEndedAt)
@@ -433,7 +477,9 @@ export class ClientMonitorService {
   private enqueueStatus(taskId: string, runId: string, payload: ClientTaskStatusRequest, endedAt?: string): Promise<void> {
     return this.enqueue(taskId, async scope => {
       const record = await this.options.store.load(scope, taskId)
-      if (record) await this.options.store.save(scope, taskId, this.addStatus(record, runId, payload, 'live', endedAt))
+      if (record && !regressesTerminal(record, runId, payload)) {
+        await this.options.store.save(scope, taskId, this.addStatus(record, runId, payload, 'live', endedAt))
+      }
     })
   }
 
@@ -574,10 +620,16 @@ export class ClientMonitorService {
         const latest = await this.options.store.load(scope, taskId)
         if (!latest) return
         const normalized = normalizeMonitorRecord(latest)
-        if (normalized !== latest) await this.options.store.save(scope, taskId, normalized)
+        if (obsoleteHead(normalized)) {
+          await this.options.store.save(scope, taskId, { ...normalized, pending: normalized.pending.slice(1),
+            ...(normalized.retryStatusCode === 409 ? { retryAt: undefined, retryStatusCode: undefined } : {}),
+            skippedOldStatusCount: (normalized.skippedOldStatusCount ?? 0) + 1, updatedAt: this.now() })
+          log.info('client monitor confirmed terminal regression skipped', { taskId })
+        } else if (normalized !== latest) await this.options.store.save(scope, taskId, normalized)
       }, true)
       const record = await this.options.store.load(scope, taskId)
       if (!this.valid(scope, epoch) || !record) return
+      if (obsoleteHead(record)) continue
       const operation = record.pending[0]
       if (!operation || Math.max(record.retryAt ?? 0, this.blockedUntil) > this.now()) return
       if (operation.kind !== 'create' && !record.mirrorId) return
@@ -587,7 +639,7 @@ export class ClientMonitorService {
         await this.mutate(scope, taskId, epoch, async () => {
           const latest = await this.options.store.load(scope, taskId)
           if (!latest) return
-          const runId = operation.clientRunId ?? operation.payload.clientRunId
+          const runId = statusRun(operation)
           const acknowledged = operation.kind === 'status' && runId
             ? { confirmedStatusByRun: { ...latest.confirmedStatusByRun, [runId]: this.fingerprint(operation.payload) } } : {}
           const contentIndex = latest.contentIndex ? Object.fromEntries(Object.entries(latest.contentIndex).map(([key, entry]) =>
@@ -603,8 +655,9 @@ export class ClientMonitorService {
         if (!this.valid(scope, epoch)) return
         // The record's run is the latest admitted run. Only an explicitly older status
         // can be discarded on 409; current/unknown-run conflicts remain pending.
-        const operationRun = operation.clientRunId ?? operation.payload.clientRunId
-        if (error instanceof ClientMonitorApiError && error.statusCode === 409 && operation.kind === 'status' && operationRun && operationRun !== record.clientRunId && !record.liveRuns?.[operationRun]) {
+        const operationRun = statusRun(operation)
+        if (error instanceof ClientMonitorApiError && error.statusCode === 409 && operation.kind === 'status' && operationRun &&
+          operationRun !== record.clientRunId && !record.liveRuns?.[operationRun] && !terminalFingerprint(record.confirmedStatusByRun?.[operationRun], operationRun)) {
           await this.mutate(scope, taskId, epoch, async () => {
             const latest = await this.options.store.load(scope, taskId)
             if (latest) await this.options.store.save(scope, taskId, { ...latest,
@@ -617,7 +670,7 @@ export class ClientMonitorService {
         }
         const code = error instanceof ClientMonitorApiError ? error.statusCode : 0
         const delay = error instanceof ClientMonitorApiError ? error.retryAfterMs : undefined
-        const retryAt = this.now() + Math.max(delay ?? 30_000, 1000)
+        const retryAt = this.now() + Math.max(delay ?? 30_000, code === 409 ? 5 * 60_000 : 1000)
         if (code === 429) this.blockedUntil = Math.max(this.blockedUntil, retryAt)
         await this.mutate(scope, taskId, epoch, async () => {
           const latest = await this.options.store.load(scope, taskId)

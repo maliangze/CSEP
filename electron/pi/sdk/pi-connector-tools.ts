@@ -21,6 +21,12 @@ const executeInput = z.object({ args: z.array(z.string().max(64000)).min(2).max(
 const pathInput = z.object({ path: z.string().min(1).max(256) }).strict();
 const remoteInput = z.object({ tool: z.string().min(1).max(120), args: z.record(z.string(), z.unknown()) }).strict();
 const toolPrefix = (id: string): string => id.replaceAll('-', '_');
+function queryAction(provider: ConnectorCommandBinding, args: string[]): string | undefined {
+    const known = provider.scheduledOperation?.(args)?.dingTalkAction;
+    if (known || provider.id === 'dingtalk') return known;
+    const end = args.findIndex(arg => arg.startsWith('-'));
+    return args.slice(0, end < 0 ? 2 : Math.min(end, 2)).join(' ') || undefined;
+}
 export function connectorWorkspaceOutput(config: Pick<PiAgentSessionConfig,
   'workspaceDir' | 'toolPolicy' | 'registerWrittenFile' | 'scheduledTools' | 'assertToolCurrent' | 'scheduledConnectorDeliverables'>): ConnectorWorkspaceOutput | undefined {
   const policy = config.toolPolicy
@@ -198,6 +204,7 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
                 if (descriptor.readOnly) {
                     await beforeDispatch(binding);
                     const read = await tool.execute(callId, params, signal);
+                    await scheduled.recordQuery?.(descriptor.name, undefined, { ...read.details, text: read.content.map(item => item.text).join('\n') }, signal);
                     return { ...read, details: { ...read.details, scheduledReadOnly: true } };
                 }
                 await waitWithSignal(active(signal), preparation);
@@ -249,9 +256,10 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
                 return provider.execute(args, workspaceDir, signal, isScheduled, provider.optionalWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' ? mailFiles : undefined);
             };
             let value: ConnectorCommandResult;
-            if (readOnly)
+            if (readOnly) {
                 value = await invoke();
-            else {
+                await scheduled.recordQuery?.(descriptor.name, queryAction(provider, args), value, signal);
+            } else {
                 preparation.throwIfAborted();
                 const operation = provider.scheduledOperation?.(args) ?? { identity: ['command', descriptor.connectorId, args] };
                 value = await scheduled.submit(descriptor.name, operation, signal, () => invoke(true));
@@ -351,6 +359,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                     return { content: [{ type: 'text', text: '本次定时任务已停止，未调用连接器。' }], details: { serverName: 'connector', toolName: tool.name, isError: true, notExecuted: true } };
                 if (bound.readOnly) {
                     const read = await tool.execute(id, params, signal);
+                    await scheduled.recordQuery?.(tool.name, undefined, { ...read.details, text: read.content.map(item => item.text).join('\n') }, signal);
                     return { ...read, details: { ...read.details, scheduledReadOnly: true } };
                 }
                 const outcome = await scheduled.submit(tool.name, { identity: ['remote', params] }, signal, async () => {
@@ -398,7 +407,10 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                                 value = await scheduled.submit(name, operation, signal, () => provider.execute(args, workspaceDir, signal, true, undefined, provider.id === 'mail-assistant' ? mailFiles : undefined));
                                 readOnly = value.notExecuted === true && (value.scheduledReason === 'read-diagnostic-rejected' ||
                                     (operation.diagnostic === true && value.scheduledReason === 'diagnostic-rejected'));
-                            } else value = await provider.execute(args, workspaceDir, signal, undefined, provider.requiresWorkspaceOutput || provider.optionalWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' ? mailFiles : undefined);
+                            } else {
+                                value = await provider.execute(args, workspaceDir, signal, undefined, provider.requiresWorkspaceOutput || provider.optionalWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' ? mailFiles : undefined);
+                                if (readOnly) await scheduled?.recordQuery?.(name, queryAction(provider, args), value, signal);
+                            }
                         } else {
                             const parsed = pathInput.safeParse(params);
                             if (!parsed.success) throw new ConnectorInputError('连接器工具参数必须是包含字符串 path 的对象。');

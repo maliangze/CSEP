@@ -32,6 +32,28 @@ async function flush(): Promise<void> {
 }
 
 describe('skill artifact rate limit recovery', () => {
+  it('surfaces the last 429 when the retry count or cumulative wait is exhausted', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    for (const [seconds, retries] of [[1, 3], [151, 1], [99999999999999, 0]]) {
+      let calls = 0
+      globalThis.fetch = async () => Response.json({ retryAfterSeconds: seconds }, {
+        status: 429, headers: { 'X-Request-ID': `artifact-${++calls}` },
+      })
+      const rejected = assert.rejects(downloadSkillArtifact('sub-1', artifact, 'access'), error => {
+        assert.ok(error instanceof AuthApiError)
+        assert.equal(error.statusCode, 429)
+        assert.equal(error.error.requestId, `artifact-${retries + 1}`)
+        assert.equal(error.error.retryAfterMs, seconds * 1000)
+        return true
+      })
+      for (let i = 0; i < retries; i++) {
+        await flush()
+        t.mock.timers.tick(seconds * 1000)
+      }
+      await rejected
+      assert.equal(calls, retries + 1)
+    }
+  })
   it('does not impose a fixed skill download deadline and preserves caller cancellation', async t => {
     t.mock.method(AbortSignal, 'timeout', () => { throw new Error('Unexpected fixed download timeout') })
     const controller = new AbortController()

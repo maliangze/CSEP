@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, realpath, rm, writeFile, lstat } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it } from 'node:test'
-import { bindConversationPythonBackend, bindConversationScriptBackend, internalConversationScriptBackends, internalScheduledScriptBackends } from './conversation-script-runtime'
+import { bindConversationPythonBackend, bindConversationScriptBackend, developmentScriptBackends, internalConversationScriptBackends, internalScheduledScriptBackends } from './conversation-script-runtime'
 import { runtimeFileToolPolicy } from './file-tool-policy'
 import type { TaskToolPolicy } from './run-types'
 import { decodeScriptBrokerTerminal, verifyScriptBrokerResources, windowsScriptBroker } from './windows-script-broker'
@@ -123,8 +123,9 @@ it('treats interpreter text as payload and never infers a stop from the interpre
     `${frame({})}\n${frame({})}`]) assert.throws(() => decodeScriptBrokerTerminal(bad, run, 'python'))
 })
 
-it('checks complete pinned package contents and rejects missing or changed resources before staging source', async () => {
+it('checks complete pinned contents and rejects missing or changed resources before staging source', async t => {
   const dir = await mkdtemp(join(await realpath(tmpdir()), 'csep-script-broker-test-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
   const root = join(dir, 'native-chat-sandbox'), broker = join(root, 'csep-script-broker.exe')
   const stage = join(dir, run)
   await mkdir(join(root, 'python'), { recursive: true })
@@ -132,10 +133,19 @@ it('checks complete pinned package contents and rejects missing or changed resou
   await writeFile(broker, 'broker')
   await writeFile(join(root, 'python', 'python.exe'), 'python')
   const pins = { version: 1, files: { 'csep-script-broker.exe': digest('broker'), 'python/python.exe': digest('python') } }
+  const options = { resourcesPath: dir, userDataDir: dir }
+  const manager = { async allocateActiveScriptStaging(): Promise<never> { assert.fail('Allocated while loading backends') } }
+  await assert.rejects(developmentScriptBackends('windows', options, manager), { code: 'ENOENT' })
+  await writeFile(join(dir, 'native-chat-sandbox.images.json'), JSON.stringify(pins))
+  const ready = await developmentScriptBackends('windows', options, manager)
+  assert.equal(typeof ready.conversation.python, 'function')
+  assert.equal(typeof ready.conversation.powershell, 'function')
+  assert.equal(typeof ready.scheduled?.python, 'function')
   assert.equal(await verifyScriptBrokerResources(root, pins), broker)
   await assert.rejects(verifyScriptBrokerResources(root, { ...pins, files: { ...pins.files, 'python/extraneous.dll': digest('extra') } }))
   await assert.rejects(verifyScriptBrokerResources(join(dir, 'missing'), pins))
   await writeFile(broker, 'changed')
+  await assert.rejects(developmentScriptBackends('windows', options, manager), /resources are unavailable/)
   await assert.rejects(verifyScriptBrokerResources(root, pins))
   const launch = windowsScriptBroker({ resourcesPath: dir, imagePins: pins, systemRoot: dir, userDataDir: dir })
   for (const [engine, entry] of [['python', 'program.py'], ['powershell', 'program.ps1']] as const) {
@@ -143,4 +153,29 @@ it('checks complete pinned package contents and rejects missing or changed resou
     assert.equal(result.state, 'not-started')
     await assert.rejects(lstat(join(stage, entry)), { code: 'ENOENT' })
   }
+})
+
+const devResources = process.env.SEP_WINDOWS_NATIVE_SCRIPT_TEST_RESOURCES
+it('unpackaged Windows backend runs real native Python and exports a staged result', {
+  skip: !devResources || process.platform !== 'win32' || process.arch !== 'x64',
+}, async t => {
+  const userDataDir = await mkdtemp(join(await realpath(tmpdir()), 'csep-native-dev-'))
+  t.after(() => rm(userDataDir, { recursive: true, force: true }))
+  const active = join(userDataDir, 'script-staging', 'v1', 'b'.repeat(64), 'active')
+  await mkdir(active, { recursive: true })
+  const root = join(active, run)
+  const { conversation } = await developmentScriptBackends('windows', { resourcesPath: devResources!, userDataDir, systemRoot: process.env.SystemRoot }, {
+    async allocateActiveScriptStaging() { return { root, assertActive() {} } },
+  })
+  const policy = runtimeFileToolPolicy(undefined, userDataDir, { desktopConversation: true })
+  const execute = conversation.python({ policy, assertCurrent() {}, signal: new AbortController().signal })!
+  const result = await execute('', `
+import sys
+from pathlib import Path
+assert sys.platform == 'win32'
+Path('scratch/probe').mkdir()
+Path('outputs/result.txt').write_text('native', encoding='utf-8')
+`, undefined, { binaryOutput: 'result.txt' })
+  assert.equal(result.exitCode, 0, result.stderr)
+  assert.equal(result.binaryFile?.toString(), 'native')
 })

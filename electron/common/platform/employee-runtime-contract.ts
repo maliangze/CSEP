@@ -68,6 +68,7 @@ export const preparedEmployeeSkillSchema = z.object({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   path: z.string().min(1),
   artifact: skillArtifactAvailableSchema.readonly().optional(),
+  packageManifestSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 })
 
 export type PreparedEmployeeSkill = z.infer<typeof preparedEmployeeSkillSchema>

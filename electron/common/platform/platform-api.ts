@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { fetchRateLimited } from '../rate-limit-retry'
-import { parseRetryAfter, readApiDiagnostic, transportApiDiagnostic } from './api-diagnostic'
+import { checkRateLimitAuth, responseRetryDelay, retryRateLimited } from '../rate-limit-retry'
+import { readApiDiagnostic, transportApiDiagnostic } from './api-diagnostic'
 import { UploadLimitError } from '../../errors/upload-limit-error'
 import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
 import { LoginFeedbackError, isTransportTimeout } from './login-error'
@@ -18,13 +18,6 @@ import {
   type AccountPasswordInput, type AccountPasswordResult, type AccountProfile,
 } from '../../../src/shared/account-settings-contracts'
 
-function platformFetch(input: string, init: RequestInit, secrets: readonly string[] = []): Promise<Response> {
-  const authorization = new Headers(init.headers).get('authorization')?.replace(/^Bearer\s+/i, '')
-  return fetchRateLimited(signal => fetch(input, { ...init, signal: init.method === undefined || init.method === 'GET'
-    ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : signal }), {
-    signal: init.signal ?? undefined, operation: 'platform', secrets: [...secrets, ...(authorization ? [authorization] : [])],
-  })
-}
 import { platformSourceHeaders } from './platform-source-headers'
 import { parseEmployeeRuntimeManifest, type EmployeeRuntimeManifest } from './employee-runtime-contract'
 import { sepMediaRuntimeSchema } from './sep-media-runtime-contract'
@@ -252,9 +245,9 @@ export class AuthApiError extends Error {
 
 async function parseError(response: Response, resource: AuthApiResource, secrets: readonly string[], signal?: AbortSignal): Promise<AuthApiError> {
   const diagnostic = await readApiDiagnostic(response, resource, { secrets, signal })
-  const retryAfterMs = parseRetryAfter(response.headers.get('Retry-After'))
+  const retryAfterMs = responseRetryDelay(response, diagnostic)
   const body = diagnostic.body && typeof diagnostic.body === 'object' && !Array.isArray(diagnostic.body) ? diagnostic.body : {}
-  return new AuthApiError({
+  const error = new AuthApiError({
     statusCode: response.status,
     message: resource === 'login' && typeof body.message === 'string' ? body.message : diagnostic.message ?? '未返回可读原因',
     requestId: diagnostic.sepRequestId, diagnostic,
@@ -262,11 +255,25 @@ async function parseError(response: Response, resource: AuthApiResource, secrets
     ...(typeof body.path === 'string' ? { path: body.path } : {}),
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
   }, resource)
+  if (response.status === 429) checkRateLimitAuth(diagnostic, error)
+  return error
+}
+
+// Notifications own their cooldown in the renderer. Only replay reads and keyed writes here.
+function platformFetch(input: string, init: RequestInit, resource: AuthApiResource, secret: string): Promise<Response> {
+  const read = !init.method || init.method === 'GET'
+  if (resource === 'notifications' || (!read && !new Headers(init.headers).has('Idempotency-Key'))) return fetch(input, init)
+  return retryRateLimited(async signal => {
+    const requestSignal = read ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : signal
+    const response = await fetch(input, { ...init, signal: requestSignal })
+    if (response.status === 429) throw await parseError(response, resource, [secret], requestSignal)
+    return response
+  }, { signal: init.signal ?? undefined, maxRetryWaitMs: 15_000 })
 }
 
 async function getJson<T>(path: string, accessToken: string, resource: AuthApiResource, signal?: AbortSignal): Promise<T> {
   const boundedRead = ['notifications', 'skills', 'subscriptions', 'model-catalog'].includes(resource)
-  const requestSignal = signal
+  const requestSignal = resource === 'notifications' ? signal ?? AbortSignal.timeout(15_000) : signal
   const failTransport = (error: unknown): never => {
     if (boundedRead && !signal?.aborted && (error instanceof TypeError || isTransportTimeout(error))) {
       const diagnostic = transportApiDiagnostic(error, resource, [accessToken])
@@ -280,7 +287,7 @@ async function getJson<T>(path: string, accessToken: string, resource: AuthApiRe
       ...(resource === 'notifications' ? { Origin: config.SEP_WEB_ORIGIN } : {}),
     },
     signal: requestSignal,
-  }).catch(failTransport)
+  }, resource, accessToken).catch(failTransport)
   if (resource === 'skills' && path.startsWith('/enterprise/skill-versions?')) {
     const fields = { method: 'GET', path: '/enterprise/skill-versions', statusCode: response.status, ok: response.ok }
     if (response.ok) log.trace('skill version query response received', fields)
@@ -304,7 +311,7 @@ async function postJson<T>(
       ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
     },
     body: JSON.stringify(body),
-  })
+  }, resource, accessToken)
   if (path === '/enterprise/skill-versions') {
     const fields = { method: 'POST', path, statusCode: response.status, ok: response.ok, idempotencyKey }
     if (response.ok) log.info('personal skill upload response received', fields)
@@ -325,7 +332,7 @@ async function postMultipart<T>(
 ): Promise<T> {
   const form = new FormData()
   form.append('file', new Blob([input.bytes], { type: input.contentType }), input.filename)
-  const response = await platformFetch(`${config.SEP_BASE_URL}${path}`, {
+  const response = await fetch(`${config.SEP_BASE_URL}${path}`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -374,11 +381,11 @@ const loginResponseSchema = z.object({
 export async function login(request: LoginRequest): Promise<LoginResponse> {
   let response: Response
   try {
-    response = await platformFetch(`${config.SEP_BASE_URL}/client/auth/login`, {
+    response = await fetch(`${config.SEP_BASE_URL}/client/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
-    }, [request.password])
+    })
   } catch (error) {
     throw new LoginFeedbackError(isTransportTimeout(error) ? 'timeout' : 'network', error)
   }
@@ -395,11 +402,11 @@ export async function login(request: LoginRequest): Promise<LoginResponse> {
 }
 
 export async function refreshAccessToken(refreshToken: string): Promise<RefreshResponse> {
-  const response = await platformFetch(`${config.SEP_BASE_URL}/client/auth/refresh`, {
+  const response = await fetch(`${config.SEP_BASE_URL}/client/auth/refresh`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ refreshToken }),
-  }, [refreshToken])
+  })
   if (!response.ok) throw await parseError(response, 'refresh', [refreshToken])
   return response.json() as Promise<RefreshResponse>
 }
@@ -439,12 +446,12 @@ export async function getEmploymentToken(
   request: EmploymentTokenRequest,
   signal?: AbortSignal,
 ): Promise<EmploymentTokenResponse> {
-  const response = await platformFetch(`${config.SEP_BASE_URL}/client/auth/token`, {
+  const response = await fetch(`${config.SEP_BASE_URL}/client/auth/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
     signal,
-  }, [request.refreshToken])
+  })
   if (!response.ok) throw await parseError(response, 'employment-token', [request.refreshToken], signal)
   return response.json() as Promise<EmploymentTokenResponse>
 }
@@ -493,7 +500,7 @@ export async function getUnreadNotificationCount(accessToken: string, params: No
 /** Notification writes return 204; do not try to decode a nonexistent JSON body. */
 async function notificationCommand(path: string, method: 'POST' | 'DELETE', accessToken: string): Promise<void> {
   const signal = AbortSignal.timeout(15_000)
-  const response = await platformFetch(`${config.SEP_BASE_URL}${path}`, {
+  const response = await fetch(`${config.SEP_BASE_URL}${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -525,7 +532,7 @@ export async function clearReadNotifications(accessToken: string, params: Notifi
 export async function uploadFile(input: UploadInput, accessToken: string): Promise<UploadFile> {
   const form = new FormData()
   form.append('file', new Blob([input.bytes], { type: input.contentType }), input.filename)
-  const response = await platformFetch(`${config.SEP_BASE_URL}/upload/file`, {
+  const response = await fetch(`${config.SEP_BASE_URL}/upload/file`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}` },
     body: form,
@@ -539,7 +546,7 @@ export async function uploadFiles(inputs: UploadInput[], accessToken: string): P
   for (const input of inputs) {
     form.append('files', new Blob([input.bytes], { type: input.contentType }), input.filename)
   }
-  const response = await platformFetch(`${config.SEP_BASE_URL}/upload/files`, {
+  const response = await fetch(`${config.SEP_BASE_URL}/upload/files`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}` },
     body: form,

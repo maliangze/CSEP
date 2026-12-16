@@ -3,8 +3,8 @@ import { Buffer } from 'node:buffer'
 import { config } from '../config'
 import { logger } from '../logger'
 import { AuthApiError } from './platform-api'
-import { parseRetryAfter, readApiDiagnostic, transportApiDiagnostic } from './api-diagnostic'
-import { rateLimitRetryDelay } from '../rate-limit-retry'
+import { readApiDiagnostic, transportApiDiagnostic } from './api-diagnostic'
+import { createRateLimitBudget, responseRetryDelay } from '../rate-limit-retry'
 import {
   skillArtifactAvailableSchema, skillArtifactParamsSchema,
   skillArtifactDownloadPath, type AvailableDescriptor,
@@ -13,16 +13,6 @@ import {
 export interface SkillArtifactDownloadOptions {
   signal?: AbortSignal
   assertCurrent?: () => void
-}
-
-function retryDelay(value: string | null, attempt: number): number {
-  if (value !== null && /^\d+(?:\.\d+)?$/.test(value.trim())) return Math.ceil(Number(value) * 1000)
-  // Date.parse also accepts some invalid numeric hints as calendar dates.
-  if (value && /[a-z]/i.test(value) && value.includes(',')) {
-    const date = Date.parse(value)
-    if (Number.isFinite(date)) return Math.max(0, date - Date.now())
-  }
-  return 2000 * 2 ** attempt
 }
 
 function waitForRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
@@ -39,11 +29,14 @@ async function artifactError(response: Response, accessToken: string, options: S
   const diagnostic = await readApiDiagnostic(response, 'skill-artifact', { maxBytes: 64 * 1024, signal: options.signal, secrets: [accessToken] })
   options.signal?.throwIfAborted()
   options.assertCurrent?.()
+  const retryAfterMs = responseRetryDelay(response, diagnostic)
   return new AuthApiError({ statusCode: response.status, message: '技能包下载失败，请联系平台管理员。',
-    requestId: diagnostic.sepRequestId, retryAfterMs: parseRetryAfter(response.headers.get('Retry-After')), diagnostic }, 'skills')
+    requestId: diagnostic.sepRequestId, retryAfterMs, diagnostic }, 'skills')
 }
 
 async function fetchArtifact(expected: AvailableDescriptor, accessToken: string, options: SkillArtifactDownloadOptions): Promise<Response> {
+  // A caller with cancellation can opt out during a longer server cooldown.
+  const reserve = createRateLimitBudget(options.signal ? 10 * 60_000 : 5 * 60_000)
   for (let attempt = 0; ; attempt++) {
     options.signal?.throwIfAborted()
     options.assertCurrent?.()
@@ -64,10 +57,8 @@ async function fetchArtifact(expected: AvailableDescriptor, accessToken: string,
     const error = await artifactError(response, accessToken, options)
     options.signal?.throwIfAborted()
     options.assertCurrent?.()
-    const delayMs = rateLimitRetryDelay(error.error.diagnostic ?? {}) ?? retryDelay(response.headers.get('Retry-After'), Math.min(attempt, 4))
-    if (!Number.isFinite(delayMs) || !Number.isSafeInteger(delayMs)) {
-      throw error
-    }
+    const delayMs = error.error.retryAfterMs || 2000 * 2 ** attempt
+    if (!reserve(delayMs)) throw error
     logger.child('skill-artifact').warn('skill artifact rate limited; waiting before retry', {
       capabilityId: expected.capabilityId, versionId: expected.versionId,
       statusCode: 429, retry: attempt + 1, delayMs, diagnostic: error.error.diagnostic,

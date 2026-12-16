@@ -1,0 +1,13 @@
+{
+  "version": "1.15.1",
+  "origin": "https://github.com/FreePeak/db-mcp-server/releases/download/v1.15.1/",
+  "licenseSha256": "bb09cee1be7b5ee9ee79849b947435c6facf7070ef58c9f92c11879ac6c454dc",
+  "targets": {
+    "win32-x64": ["db-mcp-server-windows-amd64.exe", 29127168, "52b7be883327ab292b4402e0038d45298b08473772d78b52c41cd4ea38c208eb"],
+    "win32-arm64": ["db-mcp-server-windows-arm64.exe", 27855360, "6f22dd4527cc00536878a3a847da8ce6884cb30558a44bc90cc8d7a03537ee7d"],
+    "darwin-x64": ["db-mcp-server-darwin-amd64", 29125264, "ff3b8b61bf386be43eb2d82168a5232be42e0d343af891d1b5f9dfbc72ae3a1f"],
+    "darwin-arm64": ["db-mcp-server-darwin-arm64", 28270258, "2505f14c60271521d00fcb7b5dd64abbef0a4b979331ee39c43a11c566ec8f73"],
+    "linux-x64": ["db-mcp-server-linux-amd64", 28778658, "364290c018f6269c16ade6f2327c7d1cbf276af284f47ceca4bbcec7f0fd8da4"],
+    "linux-arm64": ["db-mcp-server-linux-arm64", 27721890, "93a5761ee3cabce8602bc4858b1cb3dc747353a384b4016623ebfd44ebe68801"]
+  }
+}

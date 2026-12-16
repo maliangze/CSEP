@@ -1,10 +1,12 @@
 import type { z } from 'zod'
+import type { CorrectionReason, ReportCorrection } from '../../src/shared/scheduled-creation'
 
 export const MODEL_OUTPUT_CORRECTIONS = 2
 export const MODEL_OUTPUT_CORRECTION_MS = 30_000
+export const SCHEDULED_WORK_PLAN_CORRECTION_MS = 120_000
 
 export type ModelOutputStop = 'repeated-error' | 'attempt-limit' | 'correction-timeout'
-export type ReportCorrection = (attempt: 1 | 2) => void
+export type { ReportCorrection }
 
 export class ModelOutputCorrection {
   private readonly controller = new AbortController()
@@ -13,16 +15,16 @@ export class ModelOutputCorrection {
   attempts = 0
   readonly signal: AbortSignal = this.controller.signal
 
-  constructor(private readonly report?: ReportCorrection) {}
+  constructor(private readonly report?: ReportCorrection, private readonly timeoutMs = MODEL_OUTPUT_CORRECTION_MS) {}
 
-  next(key: string): ModelOutputStop | undefined {
+  next(key: string, reason: CorrectionReason = 'fields'): ModelOutputStop | undefined {
     if (this.signal.aborted) return 'correction-timeout'
     if (key === this.previous) return 'repeated-error'
     if (this.attempts >= MODEL_OUTPUT_CORRECTIONS) return 'attempt-limit'
     this.previous = key
     this.attempts++
-    this.timer ??= setTimeout(() => this.controller.abort(), MODEL_OUTPUT_CORRECTION_MS)
-    try { this.report?.(this.attempts === 1 ? 1 : 2) } catch { /* Progress is observational. */ }
+    this.timer ??= setTimeout(() => this.controller.abort(), this.timeoutMs)
+    try { this.report?.(this.attempts === 1 ? 1 : 2, reason) } catch { /* Progress is observational. */ }
     return undefined
   }
 

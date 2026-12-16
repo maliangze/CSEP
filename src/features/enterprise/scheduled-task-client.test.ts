@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { creationAccepted, ScheduledTaskClient, scheduledDefinitionSchema } from './scheduled-task-client'
-import type { ScheduledDefinition, ScheduledSnapshot } from '../../shared/scheduled-tasks'
+import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../shared/scheduled-tasks'
 import type { ScheduledCreation, ScheduledCreationRequest } from '../../shared/scheduled-creation'
 
 const request: ScheduledCreationRequest = { requestId: '11111111-1111-4111-8111-111111111111', message: 'Every day make a report', modelId: 'model', workDir: 'D:/reports', timezone: 'UTC', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
@@ -93,6 +93,79 @@ test('automatic arrangement snapshots retain their kind and node dependencies at
     plan: { status: 'ready', kind: 'arrangement', title: 'Research', intentAnalysis: null, nodes: [{ id: 'research', subscriptionId: 'sub', modelId: 'model', title: 'Research', instruction: 'Produce file', expectedOutput: 'File', dependsOn: [], skillIds: [], requiresUserConfirmation: false, deliverables: [{ id: 'file', name: 'File', format: 'md', path: 'file.md', contentOutline: ['Summary'], acceptanceCriteria: ['Sources'] }] }] } }
   assert.deepEqual(scheduledDefinitionSchema.parse(definition).plan, definition.plan)
   assert.equal(scheduledDefinitionSchema.parse({ ...definition, pausedAt: 12 }).pausedAt, 12)
+})
+test('renderer snapshot accepts no-file scheduled work and preserves completion evidence', async () => {
+  const query = { kind: 'query' as const, id: 'stock-query', tool: 'aitable_execute', action: 'aitable record query' }
+  const action = { kind: 'action' as const, id: 'notify', tool: 'dingtalk_execute', action: 'chat +messages-send', target: 'Operations' }
+  const noFileEmployee = { status: 'ready' as const, kind: 'employee' as const, objective: 'Check stock', instruction: 'Query stock and notify when needed', expectedOutput: 'Completed query and notification', deliverables: [], completionRequirements: [query, action] }
+  const arranged = { status: 'ready' as const, kind: 'arrangement' as const, title: 'Daily stock check', intentAnalysis: null,
+    completionRequirements: [query, action], nodes: [{ id: 'check', subscriptionId: 'sub', modelId: 'model', title: 'Check stock', instruction: 'Query stock', expectedOutput: 'Stock status', dependsOn: [], skillIds: [], requiresUserConfirmation: false, deliverables: [] }] }
+  const noFileDefinition = { ...definition, plan: noFileEmployee }
+  const noFileArrangement = { ...definition, id: 'arrangement', plan: arranged }
+  const occurrence = { id: 'run', definitionId: definition.id, revision: 1, scheduledAt: 2000, taskId: 'task', input: definition.input,
+    plan: noFileEmployee, status: 'completed' as const, firstEligibleAt: 2000, startDeadline: 3000, startedAt: 2000, finishedAt: 2100,
+    nextRetryAt: null, error: null, stopReason: null, attempts: [], queryEvidence: [{ id: query.id, key: 'a'.repeat(64), conditions: [{ actionId: action.id, met: false }] }] }
+  const data: ScheduledSnapshot = { ...snapshot, definitions: [noFileDefinition, noFileArrangement], occurrences: [occurrence, { ...occurrence, id: 'arranged-run', definitionId: noFileArrangement.id, plan: arranged }] }
+  const client = new ScheduledTaskClient(async () => ({ success: true, data }))
+
+  await client.refresh()
+
+  assert.equal(client.getSnapshot().error, null)
+  assert.deepEqual(client.getSnapshot().data, { ...data, creations: [] })
+})
+const rendererFile = { id: 'file', name: 'File', format: 'txt', path: 'file.txt', contentOutline: ['Summary'], acceptanceCriteria: ['Complete'] }
+const rendererEmployeePlan: EmployeeWorkPlan = { status: 'ready', objective: 'Query', instruction: 'Query stock', expectedOutput: 'Stock status', deliverables: [] }
+const rendererArrangementPlan: ArrangementWorkPlan = { status: 'ready', kind: 'arrangement', title: 'Stock', intentAnalysis: null,
+  nodes: [{ id: 'query', subscriptionId: 'sub', modelId: 'model', title: 'Query', instruction: 'Query stock', expectedOutput: 'Stock status',
+    dependsOn: [], skillIds: [], requiresUserConfirmation: false, deliverables: [] },
+  { id: 'report', subscriptionId: 'sub', modelId: 'model', title: 'Report', instruction: 'Write report', expectedOutput: 'File',
+    dependsOn: ['query'], skillIds: [], requiresUserConfirmation: false, deliverables: [rendererFile] }] }
+
+test('refresh accepts no-file definitions and history independently alongside file tasks', async t => {
+  for (const [kind, plan] of [['employee', rendererEmployeePlan], ['arrangement', rendererArrangementPlan]] as const) {
+    for (const source of ['definitions', 'occurrences'] as const) await t.test(`${kind} ${source}`, async () => {
+      const occurrence: ScheduledOccurrence = { id: 'history', definitionId: definition.id, taskId: 'task', revision: 1, input: definition.input,
+        plan, status: 'completed', scheduledAt: 2000, firstEligibleAt: 2000, startDeadline: 3000, startedAt: 2000, finishedAt: 2100,
+        nextRetryAt: null, stopReason: null, error: null, attempts: [] }
+      const data: ScheduledSnapshot = { ...snapshot, definitions: [{ ...definition, plan: { ...rendererEmployeePlan, deliverables: [rendererFile] } },
+        ...(source === 'definitions' ? [{ ...definition, id: 'no-files', plan }] : [])], occurrences: source === 'occurrences' ? [occurrence] : [] }
+      const client = new ScheduledTaskClient(async () => ({ success: true, data }))
+      await client.refresh()
+      assert.equal(client.getSnapshot().error, null)
+      assert.deepEqual(client.getSnapshot().data, { ...data, creations: [] })
+      const result = await client.command(async () => ({ success: true, data: scheduledDefinitionSchema.parse({ ...definition, plan }) }), { id: definition.id, action: 'plan' })
+      assert.equal(result?.success, true)
+      assert.deepEqual(result?.data?.plan, plan)
+      assert.equal(client.getSnapshot().error, null)
+      assert.equal(client.getSnapshot().taskCommands.size, 0)
+    })
+  }
+})
+
+test('renderer keeps delivery bounds and rejects invalid definitions and history', async t => {
+  const files = Array.from({ length: 32 }, (_, index) => ({ ...rendererFile, id: `f${index}`, path: `${index}.txt` }))
+  for (const kind of ['employee', 'arrangement'] as const) {
+    const withDeliverables = (deliverables: unknown) => kind === 'employee'
+      ? { ...rendererEmployeePlan, deliverables }
+      : { ...rendererArrangementPlan, nodes: [{ ...rendererArrangementPlan.nodes[0], deliverables }] }
+    assert.equal(scheduledDefinitionSchema.safeParse({ ...definition, plan: withDeliverables(files) }).success, true)
+    for (const [reason, deliverables] of [['missing', undefined], ['malformed', [{}]], ['too many', [...files, rendererFile]]] as const) {
+      await t.test(`${kind} ${reason}`, async () => {
+        const plan = withDeliverables(deliverables)
+        assert.equal(scheduledDefinitionSchema.safeParse({ ...definition, plan }).success, false)
+        const invalidHistory = { ...snapshot, definitions: [definition], occurrences: [{
+          id: 'history', definitionId: definition.id, taskId: 'task', revision: 1, input: definition.input, plan,
+          status: 'completed', scheduledAt: 2000, firstEligibleAt: 2000, startDeadline: 3000, startedAt: 2000, finishedAt: 2100,
+          nextRetryAt: null, stopReason: null, error: null, attempts: [],
+        }] } as unknown as ScheduledSnapshot
+        const client = new ScheduledTaskClient(async () => ({ success: true, data: invalidHistory }))
+        await client.refresh()
+        assert.equal(client.getSnapshot().data, null)
+        assert.equal(client.getSnapshot().error, '无法刷新定时任务，请重新加载。')
+      })
+    }
+  }
+  assert.equal(scheduledDefinitionSchema.safeParse({ ...definition, plan: { ...rendererArrangementPlan, nodes: [] } }).success, false)
 })
 test('command success survives a subsequent refresh failure and keeps the created ID', async () => {
   const client = new ScheduledTaskClient(async () => { throw new Error('private transport error') })

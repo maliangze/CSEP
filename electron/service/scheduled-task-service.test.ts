@@ -146,6 +146,34 @@ test('retires stored local schedules without discarding records or blocking ordi
   assert.equal(updated.enabled, false)
 })
 
+test('update recovery requires exactly one stop of a running scheduler and rechecks after creation recovery', async t => {
+  let memberId = 'member'
+  const { service } = harness({}, { scope: { currentScope: () => ({ memberId, enterpriseId: 'enterprise' }) } })
+  t.after(() => service.stop())
+  let recoveries = 0
+  const recover = async () => { recoveries++ }
+  const disabled = service.captureUpdateRecovery()
+  service.stop(); await disabled(recover)
+  assert.equal(recoveries, 0)
+  await service.resume()
+  const restore = service.captureUpdateRecovery()
+  service.stop(); await restore(recover); await restore(recover)
+  assert.equal(recoveries, 1)
+  assert.equal((await service.list()).schedulerState, 'running')
+  const stale = service.captureUpdateRecovery()
+  service.stop(); service.stop(); await stale(recover)
+  assert.equal(recoveries, 1)
+  await service.resume()
+  const interrupted = service.captureUpdateRecovery()
+  service.stop(); await interrupted(async () => service.stop())
+  assert.equal((await service.list()).schedulerState, 'stopped')
+  await service.resume()
+  const switched = service.captureUpdateRecovery()
+  service.stop(); memberId = 'other'; await switched(recover)
+  assert.equal(recoveries, 1)
+  assert.equal((await service.list()).schedulerState, 'stopped')
+})
+
 test('stopping during scheduler recovery cannot restart its timer', async () => {
   let release!: (data: ScheduledSnapshot) => void
   let recovering = true

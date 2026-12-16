@@ -76,3 +76,7 @@
   .connectors-search { width: 100%; }
   .connector-card { padding: 16px; }
 }
+.database-connect-dialog .database-network { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 8px; }
+.database-connect-dialog .database-file { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.database-connect-dialog .database-file button:focus-visible { outline: 2px solid currentColor !important; outline-offset: -2px; }
+:root[data-theme='dark'] .database-connect-dialog select, .dark .database-connect-dialog select, :root:has(.ent-shell.dark) .database-connect-dialog select { color-scheme: dark; }

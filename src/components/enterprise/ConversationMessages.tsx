@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import { CreationProgress } from './scheduled/CreationProgress'
 import { ArrowRight, CalendarClock, Clock, FileText, LoaderCircle, MessageCircle, Paperclip, RotateCcw, X } from 'lucide-react'
 import type { SiliconEmployee, WorkItem, WorkMessage } from '../../features/enterprise/types'
 import { useArrangementTranscript } from '../../features/enterprise/use-arrangement-transcript'
@@ -139,7 +140,7 @@ function ScheduleReceipt({ receipt, active, onOpen, onAction, disabled, isCurren
     <div className="ent-conversation-schedule-copy" role="status">
       {pending ? <LoaderCircle size={16} className="ent-spin" aria-hidden /> : <CalendarClock size={16} aria-hidden />}
       <span>{receipt.status === 'created' ? <><strong>已启用「{receipt.title}」</strong><small>下次执行：{formatScheduleReceiptTime(receipt.nextRunAt, receipt.timezone)}</small></>
-        : receipt.status === 'pending' ? pending ? pendingLabel : '创建结果未确认，请前往「定时任务」查看。' : receipt.message}</span>
+        : receipt.status === 'pending' ? pending ? <CreationProgress label={pendingLabel || ''} startedAt={receipt.phaseStartedAt} reason={receipt.correctionReason} /> : '创建结果未确认，请前往「定时任务」查看。' : receipt.message}</span>
     </div>
     {receipt.status === 'created' && onOpen ? <button type="button" className="ent-btn sm ghost" onClick={() => onOpen(receipt.id)}>查看任务<ArrowRight size={14} aria-hidden /></button> : null}
     {onAction && !active && (receipt.status === 'needs_confirmation' || receipt.status === 'needs_input') && receipt.draft && isCurrent(receipt.draft)

@@ -26,6 +26,49 @@ function response(value: unknown, status = 200): Response {
 }
 
 describe('platform HTTP error preservation', () => {
+  it('recovers a brief read throttle and stops on a persistent or excessive cooldown', async () => {
+    let calls = 0
+    globalThis.fetch = async () => ++calls === 1 ? response({ retryAfterSeconds: 0.001 }, 429) : response([])
+    assert.deepEqual(await api.getSubscriptions('access'), [])
+    assert.equal(calls, 2)
+    for (const [hint, expected] of [['0.001', 4], ['16', 1], ['99999999999999', 1]] as const) {
+      calls = 0
+      globalThis.fetch = async () => {
+        assert.ok(++calls <= expected)
+        return new Response(null, { status: 429, headers: { 'Retry-After': hint, 'X-Request-ID': `limit-${calls}` } })
+      }
+      await assert.rejects(api.getSubscriptions('access'), error => {
+        assert.ok(error instanceof api.AuthApiError)
+        assert.equal(error.resource, 'subscriptions')
+        assert.equal(error.statusCode, 429)
+        assert.equal(error.error.requestId, `limit-${expected}`)
+        assert.equal(error.error.retryAfterMs, Number(hint) * 1000)
+        return true
+      })
+      assert.equal(calls, expected)
+    }
+  })
+  it('returns throttles directly for notifications, authentication and unkeyed writes', async () => {
+    for (const call of [
+      () => api.getUnreadNotificationCount('access'), () => api.markAllNotificationsRead('access'),
+      () => api.clearReadNotifications('access'), () => api.refreshUploadUrl('file', 'access'),
+      () => api.uploadFile({ filename: 'a.txt', contentType: 'text/plain', bytes: new Uint8Array([65]) }, 'access'),
+      () => api.login({ email: 'person@example.test', password: 'password', fingerprint: 'fp', platform: 'windows' }),
+      () => api.refreshAccessToken('refresh'), () => api.getEmploymentToken({ refreshToken: 'refresh', subscriptionId: 'sub-1' }),
+    ]) {
+      let calls = 0
+      globalThis.fetch = async () => {
+        assert.equal(++calls, 1)
+        return response({ error: { rateLimit: { retryAfterSeconds: 0.25 } } }, 429)
+      }
+      await assert.rejects(call(), error => error instanceof api.AuthApiError && error.statusCode === 429 && error.error.retryAfterMs === 250)
+      assert.equal(calls, 1)
+    }
+  })
+  it('preserves the authentication-required signal on a throttled employment token', async () => {
+    globalThis.fetch = async () => response({ error: { code: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED' } }, 429)
+    await assert.rejects(api.getEmploymentToken({ refreshToken: 'refresh', subscriptionId: 'sub-1' }), { code: 'AUTH_REQUIRED' })
+  })
   it('waits after a code-less HTTP 429 and reuses the original write and idempotency key', async () => {
     const bodies: string[] = []
     const times: number[] = []

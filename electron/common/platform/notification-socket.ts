@@ -263,6 +263,7 @@ export class NotificationSocket {
       return
     }
     if (message.type === 'connected') {
+      if (connection.authenticated) return
       connection.authenticated = true
       this.refreshed = false
       this.reconnectMs = 1_000

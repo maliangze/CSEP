@@ -14,6 +14,7 @@ import { creationAccepted } from '../../../features/enterprise/scheduled-task-cl
 import { previewScheduledWechatIntent, describeScheduledWechatIntent, scheduledWechatRequestText } from '../../../shared/scheduled-wechat-delivery'
 import { ScheduledExecutionFields } from './ScheduledExecutionFields'
 import { ScheduledCreationList } from './ScheduledCreationList'
+import { CreationProgress } from './CreationProgress'
 import { ScheduledTaskDetail } from './ScheduledTaskDetail'
 import { ComposerResizeHandle } from '../ComposerResizeHandle'
 import { useModelPreference } from '../../workspace/model-preference-scope'
@@ -193,7 +194,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
   const pendingIds = new Set(pending.map(item => item.request.requestId))
   const progress = (data?.creations ?? []).filter(item => !item.deleted && !pendingIds.has(item.id) && (isScheduledCreationWorking(item.stage) || scheduledCreationProgressAction(item)))
     .sort((a, b) => b.updatedAt - a.updatedAt)
-    .map(item => ({ id: item.id, title: item.interpretation?.task.title ?? item.request.message, label: scheduledCreationLabels[item.stage], working: isScheduledCreationWorking(item.stage) }))
+    .map(item => ({ id: item.id, title: item.interpretation?.task.title ?? item.request.message, label: isScheduledCreationWorking(item.stage) ? <CreationProgress label={item.correction ? `正在修正（${item.correction.attempt}/2）` : scheduledCreationLabels[item.stage]} reason={item.correction?.reason} startedAt={item.correction?.startedAt ?? item.updatedAt} /> : scheduledCreationLabels[item.stage], working: isScheduledCreationWorking(item.stage) }))
   const progressRows = [...pending.map(item => ({ id: item.request.requestId, title: item.request.message, label: item.sending ? '正在提交任务' : '发送结果未确认', working: item.sending })), ...progress]
     .filter(item => item.title.toLocaleLowerCase().includes(searchTerm))
   const progressWorking = pending.some(item => item.sending) || progress.some(item => item.working)

@@ -13,7 +13,7 @@ import type { EmployeeRuntimeSkill } from '../../common/platform/employee-runtim
 import type { SkillArtifactAvailable } from '../../common/platform/skill-artifact-contract'
 import { zipFixture, zipDescriptor } from './skill-package-zip.fixture'
 import { employeeSkillLoaderOptions } from './employee-skill-loader'
-import { packageManifestName } from './skill-package-zip'
+import { packageManifestName, packageSha256 } from './skill-package-zip'
 import { reportError } from '../../errors/error-reporter'
 import { setLogSink, type LogRecord } from '../../common/logger'
 
@@ -837,6 +837,7 @@ describe('SkillStore', () => {
     assert.deepEqual(await readFile(join(path, 'SKILL.md')), Buffer.from(content))
     assert.equal(prepared.skills[0]?.content, content)
     assert.equal(prepared.skills[0]?.sha256, runtime.artifact.approvedContentSha256)
+    assert.equal(prepared.skills[0]?.packageManifestSha256, packageSha256(await readFile(join(path, packageManifestName))))
     assert.equal(await readFile(join(path, 'references/guide.md'), 'utf8'), 'Complete guide')
     assert.deepEqual(await readFile(join(path, 'assets/icon.bin')), Buffer.from([0, 255, 1]))
     assert.equal((await lstat(join(path, 'output/empty'))).isDirectory(), true)

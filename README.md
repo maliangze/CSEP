@@ -154,6 +154,26 @@ npm run build    # 构建生产版本
 npm run package  # stable 本地包，输出到 dist/local/stable
 ```
 
+#### 在开发版验证原生脚本沙箱
+
+不用打包。在 `CSEP` 目录运行以下命令。首次准备的目标须是仓库外尚不存在的绝对路径，之后直接复用。Windows 请使用普通用户的 PowerShell，不要以管理员身份运行；Electron 和 broker 都需要 Windows 中完整性级别。
+
+```powershell
+$env:SEP_NATIVE_SCRIPT_DEV_RESOURCES = Join-Path $env:LOCALAPPDATA 'CSEP-dev-native'
+npm run dev:native:prepare -- "$env:SEP_NATIVE_SCRIPT_DEV_RESOURCES"
+npm run dev
+```
+
+macOS arm64/x64：
+
+```sh
+export SEP_NATIVE_SCRIPT_DEV_RESOURCES="$HOME/Library/Caches/CSEP-dev-native"
+npm run dev:native:prepare -- "$SEP_NATIVE_SCRIPT_DEV_RESOURCES"
+npm run dev
+```
+
+彻底退出已运行的客户端后再启动。在无显式路径规则的工作区会话中，请员工用 `run_python` 执行 `print(__import__('sys').platform)`，并在启动终端确认 `script backend selected tool=run_python backend=native`。Windows 返回 `win32`，macOS 返回 `darwin`。未配置资源、资源校验失败或任务不符合原生权限规则时，支持的 Python 请求仍使用 WASI（日志 `backend=wasi`）；原生执行开始后不会改用 WASI 重跑。
+
 ---
 
 ## 📁 项目结构

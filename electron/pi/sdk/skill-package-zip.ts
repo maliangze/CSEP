@@ -238,9 +238,13 @@ export function packageCache(files: readonly SkillPackageFile[], entryPath: stri
   return { entryPath, files: files.filter(file => !file.directory).map(file => ({ path: file.path, sha256: packageSha256(file.bytes), byteLength: file.bytes.length })), directories: files.filter(file => file.directory).map(file => file.path) }
 }
 
+export function parsePackageCache(manifestBytes: Buffer) {
+  return cacheSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes)))
+}
+
 /** Verify every cached attachment and directory, not just SKILL.md, on reuse/reload. */
 export function verifyPackageCache(entryFile: string, manifestBytes: Buffer): void {
-  const cache = cacheSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes)))
+  const cache = parsePackageCache(manifestBytes)
   const depth = cache.entryPath.split('/').length - 1
   const root = resolve(dirname(entryFile), ...Array.from({ length: depth }, () => '..'))
   assertSkillPathParents(root)

@@ -22,14 +22,14 @@ test('connector bundles preserve licenses, publish all targets and detect corrup
   let first
   for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'x64'], ['darwin', 'arm64']]) {
     const components = []
-    for (const id of ['dingtalk', 'feishu', 'wecom', 'cad-toolbox']) {
+    for (const id of ['dingtalk', 'feishu', 'wecom', 'cad-toolbox', 'database']) {
       const component = await createConnectorBundle({ id, version: '1.0.0', binary: 'tool' }, input, output, platform, arch)
       components.push(component)
       first ??= component
     }
     await writeFile(join(output, `${platform}-${arch}.json`), JSON.stringify({ schemaVersion: 1, components }))
   }
-  assert.equal((await connectorArtifactPlan(root, { required: true })).length, 12)
+  assert.equal((await connectorArtifactPlan(root, { required: true })).length, 15)
   const zip = unzipSync(await readFile(join(output, first.archive)))
   assert.equal(Buffer.from(zip.LICENSE).toString(), 'fixture notice')
   await writeFile(join(output, first.archive), 'tampered')

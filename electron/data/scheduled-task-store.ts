@@ -8,6 +8,7 @@ import { scheduledOutputRequirementsSchema } from '../../src/shared/scheduled-ou
 import { resolvedScheduledDataRangeSchema } from '../../src/shared/scheduled-data-range'
 import { scheduledWechatIntentSchema } from '../../src/shared/scheduled-wechat-delivery'
 import { scheduledPlanSchema } from '../domain/scheduled-task'
+import { scheduledQueryEvidenceSchema } from '../../src/shared/scheduled-tasks'
 import { AppError } from '../errors/app-error'
 import { ResultFilePathError } from '../errors/result-file-path-error'
 import { ScopePath, type TaskOwnerScope } from './scope-path'
@@ -50,6 +51,7 @@ const occurrence = z.object({
   actionGrant: scheduledActionGrantSchema.optional(),
   actionResults: z.array(scheduledActionResultSchema).max(50).optional(),
   operations: z.array(scheduledOperationSchema).max(256).optional(),
+  queryEvidence: scheduledQueryEvidenceSchema.optional(),
   contentEvidence: scheduledContentEvidenceSchema,
   connectorRevision: z.string().max(4096).nullable().optional(),
   attempts: z.array(z.object({ id, number: z.number().int().positive(), startedAt: time, finishedAt: time.nullable(), status: z.enum(['preparing', 'admitted', 'failed', 'completed', 'interrupted']), error: issue.nullable() }).strict()),

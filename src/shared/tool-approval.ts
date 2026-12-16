@@ -53,6 +53,8 @@ export const toolApprovalSummarySchema = z.discriminatedUnion('kind', [
     cc: z.array(mailAddressSchema).max(20).optional(), subject: z.string().max(300).optional(),
     attachments: z.array(z.object({ filename: mailAttachmentNameSchema, size: z.number().int().min(0).max(MAIL_ATTACHMENT_MAX_BYTES) }).strict()).min(1).max(MAIL_ATTACHMENT_MAX_COUNT).optional(),
     body: z.string().min(1).max(64000) }).strict(),
+  z.object({ kind: z.literal('database-write'), database: z.string().max(32),
+    statement: z.string().min(1).max(64000) }).strict(),
 ])
 export type ToolApprovalSummary = z.infer<typeof toolApprovalSummarySchema>
 
@@ -95,6 +97,9 @@ export function toolApprovalSummaryMessage(request: Pick<ToolAuthorizationReques
         const attachments = summary.attachments?.length ? `\n附件（${summary.attachments.length} 个）：\n${summary.attachments.map(file => `「${file.filename}」（${file.size} 字节）`).join('\n')}` : ''
         return `${summary.subject === undefined ? '回复邮件？' : '发送邮件？'}\n发件人：${summary.from}\n收件人：${summary.to.join('、')}${cc}${subject}${attachments}\n\n正文：\n${summary.body}`
       }
+      break
+    case 'database-write':
+      if (toolName === 'database_execute') return `允许在 ${summary.database} 数据库执行以下 SQL？\n\n${summary.statement}`
       break
   }
 }

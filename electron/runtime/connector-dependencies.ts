@@ -14,7 +14,8 @@ interface Work {
 export class ConnectorDependencies implements ConnectorDependencyPort {
   private work?: Work
   constructor(private readonly store: ConnectorAssetStore, private readonly request: typeof fetch = fetch,
-    private readonly origin = CONNECTOR_ASSET_ORIGIN) {}
+    private readonly origin = CONNECTOR_ASSET_ORIGIN,
+    private readonly redirect: NonNullable<Parameters<typeof fetch>[1]>['redirect'] = 'error') {}
   async ensure(signal: AbortSignal, progress: (value: DependencyProgress) => void): Promise<void> {
     signal.throwIfAborted()
     if (!this.work || this.work.controller.signal.aborted) {
@@ -49,7 +50,7 @@ export class ConnectorDependencies implements ConnectorDependencyPort {
       for (const listener of work.listeners) listener(work.progress)
     }
     notify('downloading', 0)
-    const response = await this.request(new URL(component.archive, this.origin), { signal, redirect: 'error', credentials: 'omit' })
+    const response = await this.request(new URL(component.archive, this.origin), { signal, redirect: this.redirect, credentials: 'omit' })
     if (!response.ok || !response.body) throw new Error('Connector download unavailable')
     const reader = response.body.getReader()
     const chunks: Uint8Array[] = []

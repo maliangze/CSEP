@@ -1,19 +1,23 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { arrangementNodeWorkContractSchema, isSafeDeliveryPath, scheduledFilenamePattern, validateArrangementNodes, type ArrangementNode } from './arrangement-plan'
+import { scheduledNodeWorkContractSchema, isSafeDeliveryPath, scheduledFilenamePattern, validateArrangementNodes, type ArrangementNode } from './arrangement-plan'
 import { deliveryPathKey, usesActualDeliveryFilename } from './arrangement-delivery'
 import type { EmployeeWorkPlan, RecurrenceRule, ScheduleInput, ScheduledClientImages, ScheduledIssue, ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
 import { cronPreview, latestCronTime } from '../../src/shared/cron-schedule'
 import { hasScheduledFullFileAccess, scheduledAssessmentItemsSchema, scheduledGeneralUnavailable, scheduledWorkSourceSchema } from '../../src/shared/scheduled-tasks'
 import { scheduledAssessmentPlanningRule } from './scheduled-assessment'
 import { ScheduledConnectorError } from './connectors'
+import { scheduledCompletionRequirementsSchema } from '../../src/shared/scheduled-tasks'
+
+export const scheduledCompletionPlanningRule = `顶层 completionRequirements 列出用户要求的必要查询和外部操作，文件仍在 deliverables 中验收。纯文件任务省略此字段。无文件任务必须填写，不要制造文件。每项 id 唯一。查询项结构为 {kind:"query",id,tool,action?}，tool 填真实业务查询工具名，命令工具的 action 填准确子命令（例如 aitable record query）；技能说明、reference、schema、目录发现不能充当业务查询。操作项结构为 {kind:"action",id,tool,action,target,attachment?,when?}，每个接收目标单独一项，保留用户指定的对象。发送本次文件时 attachment={nodeId?,deliverableId} 必须引用已有交付物。必要动作不得遗漏，不能以生成报告代替。条件操作的 when={queryId,path,operator,value}，queryId 引用查询项，path 为实际查询 JSON 中字段的路径数组（数组下标用字符串），operator 只能为 eq/ne/lt/lte/gt/gte，value 为标量；例如库存低于 100 则发送，填写 path:["stock"],operator:"lt",value:100。宿主依据真实查询数据判断条件，缺失数据不能视为条件不满足。不能自行声称已查询或已发送。不要猜测未知工具和参数，执行时可先查询接口说明；不能精确描述条件或目标时保留失败说明，不将未知条件改成无条件操作。宿主在条件操作提交前核对工具、动作、目标及查询结果，并在执行后验收。此字段不授予工具或发送权限。`
 
 export const employeePlanSchema = z.object({
   status: z.literal('ready'), kind: z.literal('employee').optional(), objective: z.string().trim().min(1).max(4000),
   instruction: z.string().trim().min(1).max(16000), expectedOutput: z.string().trim().min(1).max(4000),
-  deliverables: arrangementNodeWorkContractSchema.shape.deliverables.unwrap(),
-  mediaRequirements: arrangementNodeWorkContractSchema.shape.mediaRequirements,
+  deliverables: scheduledNodeWorkContractSchema.shape.deliverables,
+  mediaRequirements: scheduledNodeWorkContractSchema.shape.mediaRequirements,
   assessmentItems: scheduledAssessmentItemsSchema,
+  completionRequirements: scheduledCompletionRequirementsSchema.optional(),
 }).strict().refine(plan => new Set(plan.deliverables.map(file => file.path.toLowerCase())).size === plan.deliverables.length
   && new Set(plan.deliverables.map(file => file.id)).size === plan.deliverables.length, 'Duplicate deliverables')
   .superRefine((plan, context) => {
@@ -90,12 +94,14 @@ const arrangementWorkPlanSchema = z.object({
   status: z.literal('ready'), kind: z.literal('arrangement'), title: z.string().trim().min(1).max(160),
   source: scheduledWorkSourceSchema.optional(),
   assessmentItems: scheduledAssessmentItemsSchema,
+  completionRequirements: scheduledCompletionRequirementsSchema.optional(),
   nodes: z.array(z.object({
     id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/), subscriptionId: z.string().min(1), modelId: z.string().min(1),
     title: z.string().trim().min(1).max(160), objective: z.string().trim().min(1).max(4000).optional(),
     instruction: z.string().trim().min(1).max(16000), expectedOutput: z.string().trim().min(1).max(4000),
-    deliverables: arrangementNodeWorkContractSchema.shape.deliverables.unwrap().min(1),
-    mediaRequirements: arrangementNodeWorkContractSchema.shape.mediaRequirements,
+    deliverables: scheduledNodeWorkContractSchema.shape.deliverables,
+    textResultOnly: scheduledNodeWorkContractSchema.shape.textResultOnly,
+    mediaRequirements: scheduledNodeWorkContractSchema.shape.mediaRequirements,
     dependsOn: z.array(z.string().min(1).max(128)).max(32), skillIds: z.array(z.string().max(128)).max(64),
     requiresUserConfirmation: z.boolean(), stepId: z.string().max(128).optional(),
   }).strict()).min(1).max(32),
@@ -104,7 +110,7 @@ const arrangementWorkPlanSchema = z.object({
     requiredCapabilityIds: z.array(z.string().max(128)).optional(), dependsOn: z.array(z.string().max(128)),
   }).strict()).max(64) }).strict().nullable(),
 }).strict().superRefine((value, context) => {
-  try { validateArrangementNodes(value.nodes) } catch { context.addIssue({ code: 'custom', message: 'Invalid arrangement DAG' }) }
+  try { validateArrangementNodes(value.nodes, true) } catch { context.addIssue({ code: 'custom', message: 'Invalid arrangement DAG' }) }
 })
 export const scheduledPlanSchema = z.union([employeePlanSchema, arrangementWorkPlanSchema])
 export const scheduledPlanResultSchema = z.union([scheduledPlanSchema, z.object({ status: z.literal('blocked'), reasons: z.array(z.string().trim().min(1).max(2000)).min(1).max(20) }).strict()])
@@ -169,6 +175,8 @@ function requestsWindowsSchedulePathAccess(text: string): boolean {
 }
 
 export const scheduledDeliveryPlanningRules = (fullFileAccess = false) => [
+  '钉钉多维表格 aitable record create、update、delete 的 target 使用已知的 base-id/table-id（两个 ID 用 / 连接）。不要猜测 ID。',
+  '每个节点都保留 deliverables 字段。无需产出文件的查询、发送、更新等任务返回 "deliverables": []。在 instruction 中明确必要操作、条件和核验方式，expectedOutput 写实际预期结果。不得编造占位文件；明确要求的文件、媒体和下游所需文件不能省略。',
   '把工作内容里的相对数据日期与调度时间分开。相对数据日期原样保留，不得用创建日、首次执行日或规划时钟换算成具体日期。客户端提供本轮已计算的数据范围时，工作指令和验收要求必须使用该范围；固定日期照原样保留。',
   '创建时只规划用户要求的工作，不判断未来的外部连接、账号授权、工具可用性或业务对象能否唯一匹配。把这些检查安排在实际执行时；届时条件不满足就报告未执行及原因，不猜选对象，不扩大权限，不把未执行当作完成。保留用户要求的读表、发送、更新等实际操作，不因尚未核验而省略或改成拟稿。',
   fullFileAccess ? scheduledFullFileAccessRule : scheduledCreateOnlyRule,
@@ -293,6 +301,7 @@ export function planInputKey(input: ScheduleInput): string {
   if (input.workspaceIdentity) values.push('workspaceIdentity', input.workDir, input.workspaceIdentity)
   if (input.clientImages) values.push('clientImages', String(input.clientImages.generate), String(input.clientImages.edit))
   if (input.dataRange) values.push('dataRange', JSON.stringify(input.dataRange))
+  if (input.requiredFiles?.length) values.push('requiredFiles', JSON.stringify(input.requiredFiles))
   return createHash('sha256').update(JSON.stringify(input.mode === 'empty-text' ? [...values, input.emptyText] : values)).digest('hex')
 }
 type ZonedParts = { year: number; month: number; day: number; hour: number; minute: number; second: number }
@@ -470,7 +479,8 @@ ${general ? '不指定员工，不加载员工技能，不拆多员工节点。'
 ${JSON.stringify(employeeMediaPlanExample())}
 每张图的需求 ID 与交付物 ID 一致，只生产一张。图片 requiredSpec 只填写允许的结构化规格：count=1、outputFormat="image/png"，以及用户明确要求的 width、height、aspectRatio、size 或 quality；示例不是默认值。风格、构图和参考图使用限制写入 instruction，不要在 requiredSpec 中添加 style、referencePolicy 或其他字段。用户要求获准参考图时，交付物和需求的 operation 都填 edit，仅使用运行时已绑定且获准的参考图；缺失或歧义时报告未执行，不能改成文生图或猜测资产。path 仅供客户端保存，模型不可用写文件工具代替。执行指令要求使用对应 requirementId 提交，提交状态未知不得重试。
 ${scheduledAssessmentPlanningRule}
-必须实际生成可用文件，不得仅提供聊天正文。交付路径必须相对于本次运行的独立工作目录，不得包含绝对路径或 ..。交付物 ID、路径不得重复。
+${scheduledCompletionPlanningRule}
+需要文件时必须实际生成可用文件，不得仅提供聊天正文。交付路径必须相对于本次运行的独立工作目录，不得包含绝对路径或 ..。交付物 ID、路径不得重复。
 ${scheduledDeliveryPlanningRules(hasScheduledFullFileAccess(input.permissions))}
 ${input.clientImages ? scheduledClientImagePlanningRule(input.clientImages) : ''}
 用户明确要求发送消息时，必须把在工作节点内实际调用已连接业务工具发送纳入 instruction；保留原收件人、渠道和正文，不要把发送改写为拟稿、文件交付或任务完成后的独立操作。

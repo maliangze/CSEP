@@ -30,11 +30,11 @@ export function validateScheduledSource(plan: WorkPlan, scope: TaskOwnerScope): 
   if (plan.scheduledOrigin?.execution) throw new AppError('INVALID_ARGUMENT', { message: '请在定时任务中修改原任务配置，此执行记录不能转成指定员工的定时任务。' })
   if (!sourcePlanSchema.safeParse(plan).success) throw new AppError('INVALID_ARGUMENT', { message: '此工作没有可复用的完整编排计划，或使用了不支持的只读权限。' })
   if (plan.owner.memberId !== scope.memberId || plan.owner.enterpriseId !== scope.enterpriseId) throw new AppError('PERMISSION_DENIED')
-  validateArrangementNodes(plan.nodes)
+  validateArrangementNodes(plan.nodes, true)
   if (plan.mode === 'auto' && deliveryPlanIssues(plan.nodes).length) throw new AppError('INVALID_ARGUMENT', { message: '原编排计划缺少有效的目标或交付约定，不能直接启用定时执行。' })
   const byId = new Map(plan.nodes.map(node => [node.id, node]))
   for (const node of plan.nodes) {
-    if (!Array.isArray(node.dependsOn) || !Array.isArray(node.skillIds) || !node.deliverables?.length) throw new AppError('INVALID_ARGUMENT', { message: '工作步骤缺少依赖配置或文件交付要求，不能直接设为定时任务。' })
+    if (!Array.isArray(node.dependsOn) || !Array.isArray(node.skillIds) || !Array.isArray(node.deliverables)) throw new AppError('INVALID_ARGUMENT', { message: '工作步骤缺少依赖配置或交付清单，不能直接设为定时任务。' })
     if (node.mediaRequirements?.some(item => item.inputFrom?.artifactId)) throw new AppError('INVALID_ARGUMENT', { message: '此工作引用了旧执行的媒体产物，暂不支持直接设为定时任务。请先将所需资料作为已确认附件。' })
     for (const ref of node.inputRefs ?? []) {
       const valid = ref.kind === 'attachment'

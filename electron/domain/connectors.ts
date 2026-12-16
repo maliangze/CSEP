@@ -82,6 +82,7 @@ export interface ConnectorWorkspaceOutput {
 }
 export interface ScheduledExternalOperation {
   identity: readonly unknown[]; target?: string
+  action?: string
   wechatItem?: import('./scheduled-wechat-delivery').ScheduledWechatItem
   // Set only by an adapter that has verified both the destination and the actual payload.
   replayIdentity?: readonly string[]
@@ -93,6 +94,7 @@ export interface ScheduledExternalOperation {
   diagnostic?: true
 }
 export interface ScheduledToolExecution {
+  recordQuery?(tool: string, action: string | undefined, result: ConnectorCommandResult, signal?: AbortSignal): Promise<void>
   isActive?(signal?: AbortSignal): Promise<boolean>
   canSendWechat?(signal?: AbortSignal, item?: import('./scheduled-wechat-delivery').ScheduledWechatItem): Promise<boolean>
   recordBlocked?(tool: string, reason: NonNullable<import('../../src/shared/scheduled-tasks').ScheduledOperation['reason']>): Promise<void>

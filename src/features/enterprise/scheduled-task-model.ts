@@ -1,7 +1,7 @@
 import type { ScheduledDefinition, ScheduledOccurrence, ScheduledRunStatus } from '../../shared/scheduled-tasks'
 import { scheduledManualRetryQueuedCode } from '../../shared/scheduled-tasks'
 export { scheduledFollowupFilePermission } from '../../shared/scheduled-tasks'
-import { scheduledVerifiedWithWarnings } from '../../shared/scheduled-assessment'
+import { scheduledOperationSubmittedCode, scheduledVerifiedWithWarnings } from '../../shared/scheduled-assessment'
 import { scheduledWechatSubmittedCode } from '../../shared/scheduled-wechat-delivery'
 import { WECHAT_SEND_TOOL } from '../../shared/wechat-connector'
 import { scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
@@ -72,6 +72,7 @@ export function scheduledRunPresentation(run: Pick<ScheduledOccurrence, 'status'
   if (run.manualRetry && run.status === 'waiting_retry' && run.error?.code === scheduledManualRetryQueuedCode) return { label: '等待执行', tone: 'pending' }
   if (run.status === 'completed' && (run.error?.code === scheduledWechatSubmittedCode || run.operations?.some(operation =>
     operation.tool === WECHAT_SEND_TOOL && operation.status === 'succeeded'))) return { label: '微信已提交，待核验', tone: 'partial' }
+  if (run.status === 'completed' && run.error?.code === scheduledOperationSubmittedCode) return { label: '已提交，待核验', tone: 'partial' }
   return run.status === 'completed' && run.error?.action === 'warn'
     ? { label: run.error.code === scheduledVerifiedWithWarnings ? '已完成（有警告）' : '部分完成', tone: 'partial' }
     : { label: RUN_LABELS[run.status], tone: run.status === 'review' ? 'failed' : run.status }

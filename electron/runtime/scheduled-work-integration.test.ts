@@ -123,7 +123,11 @@ test('a one-time scheduled occurrence supplies the exact host grant and is not d
     imagePins: JSON.parse(await readFile(join(fixture, 'native-chat-sandbox.images.json'), 'utf8')) as unknown } : undefined)
 })
 
-for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat'] as const) test(`${mode} work verifies local files and requested WeChat delivery separately`, async t => {
+for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat', 'text-only', 'unclassified'] as const) test(mode === 'text-only'
+  ? 'an imported text-only plan completes successive occurrences from accepted summaries'
+  : mode === 'unclassified' ? 'an imported fileless plan without a text contract still requires operation evidence'
+    : `${mode} work verifies local files and requested WeChat delivery separately`, async t => {
+  const fileless = mode === 'text-only' || mode === 'unclassified'
   const root = await mkdtemp(join(tmpdir(), 'sep-work-schedule-integration-'))
   const data = join(root, 'app-data'), workspace = join(root, 'workspace')
   await mkdir(workspace)
@@ -154,6 +158,10 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat'] as co
       assert.deepEqual(options.context.additionalSkillPaths, ['current-skill'])
       const reviewer = options.context.subscriptionId === 'reviewer'
       const nodeId = mode === 'scheduled-file' ? 'employee-work' : reviewer ? 'reviewer' : 'writer'
+      if (fileless) {
+        assert.equal(await options.onResponseSettled?.({ text: JSON.stringify({ nodeId, summary: 'The supplied note says the office opens at nine.', finalDeliverables: [] }), stopReason: 'stop' }), undefined)
+        return
+      }
       const fileId = reviewer ? 'review' : 'report', path = mode === 'scheduled-file' ? '测试.md' : `${fileId}.md`
       await writeFile(join(options.context.workspaceDir, path), mode === 'scheduled-file' ? '测试' : 'Findings from copied plan')
       const send = options.context.sendWechat
@@ -180,7 +188,8 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat'] as co
     }, runner })
   t.after(async () => { service.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) })
   await tasks.initialize(); await tasks.setCurrentUser(scope.memberId, scope.enterpriseId)
-  const task = await tasks.createTask('Source report', mode === 'multi' ? 'Produce report' : '每天生成日报，将摘要和文件发送到当前绑定微信。', workspace, 'sub')
+  const task = await tasks.createTask('Source report', fileless ? 'Summarize this note without a file: The office opens at nine.'
+    : mode === 'multi' ? 'Produce report' : '每天生成日报，将摘要和文件发送到当前绑定微信。', workspace, 'sub')
   const session = await attachments.begin(scope, { kind: 'draft', draftId: 'draft', expectedRevision: 1 })
   const bytes = Buffer.from('Confirmed source bytes')
   const attachment = await attachments.importBytes(scope, session.sessionId, bytes, 'requirements.txt', 'text/plain')
@@ -192,6 +201,8 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat'] as co
     knowledge: { mode: 'none', knowledgeBaseIds: [] }, confirmedInputs: ['Confirmed requirement'], inputSnapshot: snapshot, planHash: 'hash', createdAt: 1 }
   if (mode === 'multi') plan.nodes.push({ ...structuredClone(plan.nodes[0]!), id: 'reviewer', subscriptionId: 'reviewer', title: 'Review report',
     dependsOn: ['writer'], deliverables: [{ id: 'review', name: 'Review', format: 'md', path: 'review.md', contentOutline: ['Review'], acceptanceCriteria: ['Contains review'] }] })
+  if (fileless) plan.nodes[0] = { ...plan.nodes[0]!, objective: 'Summarize the supplied note', instruction: 'Summarize the note in text only', expectedOutput: 'Text summary',
+    deliverables: [], ...(mode === 'text-only' ? { textResultOnly: true } : {}) }
   await workPlans.save(scope, plan)
   await metadata.save(scope, { version: 1, taskId: task.id, kind: 'arrangement', participantSubscriptionIds: ['sub'], currentSubscriptionId: 'sub', createdAt: 1 })
   const requestId = '11111111-1111-4111-8111-111111111111'
@@ -206,7 +217,7 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat'] as co
     const context = await service.workSource(task.id)
     return service.createFromWork({ ...timing, requestId, taskId: task.id, expectedPlanHash: context.planHash })
   })()
-  assert.deepEqual(definition.wechatIntent, mode === 'multi' ? undefined : mode === 'scheduled-file' ? { file: { single: true } } : { text: 'summary', file: {} })
+  assert.deepEqual(definition.wechatIntent, mode === 'multi' || fileless ? undefined : mode === 'scheduled-file' ? { file: { single: true } } : { text: 'summary', file: {} })
   // Remove the original task's complete storage, including attachments, after capture.
   await rm(new ScopePath(data).taskDir(scope, task.id), { recursive: true, force: true })
   await rm(new ScopePath(data).attachmentTaskDir(scope, task.id), { recursive: true, force: true })
@@ -223,7 +234,8 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat'] as co
     }
     await service.scan(); await service.scan()
     const settled = (await service.list()).occurrences.at(-1)!
-    assert.equal(settled.status, mode === 'missing-wechat' ? 'failed' : 'completed')
+    assert.equal(settled.status, mode === 'missing-wechat' || mode === 'unclassified' ? 'failed' : 'completed', settled.error?.message)
+    if (mode === 'unclassified') assert.equal(settled.error?.code, 'SCHEDULED_OUTCOME_MISSING')
     if (mode === 'missing-wechat') {
       assert.equal(settled.error?.code, 'SCHEDULED_WECHAT_NOT_DELIVERED')
       assert.equal((await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0]?.delivery?.finalFiles.length, 1)
@@ -245,6 +257,14 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat'] as co
     }
     assert.equal(executions, (cycle + 1) * plan.nodes.length)
     const copied = (await workPlans.get(scope, occurrence.taskId))!
+    if (fileless) {
+      assert.deepEqual(copied.nodes[0]!.deliverables, [])
+      assert.equal(copied.nodes[0]!.textResultOnly, mode === 'text-only' ? true : undefined)
+      const progress = (await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0]?.delivery
+      assert.deepEqual(progress?.finalFiles, [])
+      assert.equal(progress?.summary, 'The supplied note says the office opens at nine.')
+      assert.ok(progress?.acceptedRunId)
+    }
     assert.deepEqual(copied.permissions, plan.permissions)
     assert.deepEqual(copied.confirmedInputs, plan.confirmedInputs)
     assert.deepEqual(copied.knowledge, plan.knowledge)

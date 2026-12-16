@@ -4,6 +4,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import { copyPythonBytes, scanPythonTree } from '../data/python-file-tree'
+import { readPythonFile } from './python-runtime'
 import type { ScriptExecutionResult } from './script-execution'
 import type { StagedScriptLaunch, StagedScriptLayout } from './staged-script-runtime'
 
@@ -41,6 +42,12 @@ export async function verifyScriptBrokerResources(root: string, pins: unknown, s
     if (!Object.hasOwn(manifest.data.files, key) || await copyPythonBytes(file, undefined, signal) !== manifest.data.files[key]) throw resourceUnavailable()
   }
   return join(root, brokerName)
+}
+
+export async function readDevelopmentWindowsScriptPins(resources: string): Promise<unknown> {
+  const pins: unknown = JSON.parse((await readPythonFile(join(resources, 'native-chat-sandbox.images.json'), 64 * 1024)).toString('utf8'))
+  await verifyScriptBrokerResources(join(resources, 'native-chat-sandbox'), pins)
+  return pins
 }
 
 export function decodeScriptBrokerTerminal(wire: string, run: string, engine: ScriptEngine, access: ScriptFileAccess = 'staged'): ScriptExecutionResult {

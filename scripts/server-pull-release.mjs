@@ -55,7 +55,7 @@ export async function preparePullBundle({ source, prepared, output, env = proces
   await readClientRelease(prepared, plan)
   await verifyUpdateDirectory(source, { requireAllPlatforms: true })
   assert.deepEqual(await connectorArtifactPlan(source, { required: true }), plan.connectorArtifacts)
-  assert.equal(plan.connectorArtifacts.length, 12)
+  assert.equal(plan.connectorArtifacts.length, 15)
   for (const item of plan.artifacts) {
     assert(item.name === basename(item.name) && /^[A-Za-z0-9.-]+$/.test(item.name), 'unsafe release file name')
     assert.equal(item.destination, `${directory}/${item.name}`)
@@ -159,7 +159,8 @@ export async function publishByServerPull(id, bundle, env = process.env, { api =
     }
     assert(ready, 'Server download did not complete; partial data is retained, no update manifests were published')
     const result = await remote(context, { ...request, mode: 'publish' })
-    assert(result.status === 'published' && result.version === plan.version && result.verifiedInstallers === 5 && result.verifiedComponents === 12, 'incomplete publication receipt')
+    assert(result.status === 'published' && result.version === plan.version && result.verifiedInstallers === 5 &&
+      result.verifiedComponents === plan.connectorArtifacts.length, 'incomplete publication receipt')
     return result
   })
 }
@@ -167,7 +168,7 @@ export async function publishByServerPull(id, bundle, env = process.env, { api =
 export async function main(args = process.argv.slice(2), env = process.env) {
   if (args[0] === '--prepare' && args.length === 4) {
     const result = await preparePullBundle({ source: args[1], prepared: args[2], output: args[3], env })
-    console.log(`Prepared server-pull bundle ${result.version}: 10 release files and ${result.connectorArtifacts.length} connector components`)
+    console.log(`Prepared server-pull bundle ${result.version}: ${result.artifacts.length} release files and ${result.connectorArtifacts.length} connector components`)
     return result
   }
   if (args[0] === '--preflight' && args.length === 2) {

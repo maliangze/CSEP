@@ -4,7 +4,8 @@
  * 原生目录弹框与主题同步由控制层持有窗口句柄；默认工作目录由任务服务准备。
  * 审批响应是执行层的控制信号。
  */
-import { dialog, shell } from 'electron'
+import { app, dialog, shell } from 'electron'
+import { logger } from '../../common/logger'
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { config } from '../../common/config'
@@ -34,6 +35,10 @@ const directorySelection = z.string().trim().max(32768).refine(path => !path || 
 const trusted = { trustedMainFrame: true } as const
 
 export const systemRoutes = [
+  route(INVOKE_CHANNELS.WINDOW_RENDER_FAILURE, z.enum(['TypeError', 'RangeError', 'ReferenceError', 'Error']), async (_ctx, kind) => {
+    logger.child('main-window').error('renderer component failed', { page: 'main', version: app.getVersion(), kind })
+    return { success: true }
+  }, { ...trusted, errorShape: 'ipc' }),
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_STATUS, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.status() }), trusted),
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_ENABLE, z.boolean().optional(), async (ctx, finishLocalSigning) => ({ success: true, data: await ctx.windowsWechatShare.enable(finishLocalSigning) }), trusted),
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_DISABLE, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.disable() }), trusted),

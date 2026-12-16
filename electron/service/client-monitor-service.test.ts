@@ -43,6 +43,88 @@ function service(store: MemoryStore, api: ClientMonitorApiPort, options: Partial
 }
 
 describe('ClientMonitorService', () => {
+  for (const [terminal, stale] of [['COMPLETED', 'RUNNING'], ['CANCELLED', 'WAITING_APPROVAL']] as const) {
+    it(`ignores a late ${stale} snapshot and live signal after ${terminal} without rewriting history`, async t => {
+      const store = new MemoryStore(); const api = new FakeApi()
+      let release!: () => void, captured!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      const sampled = new Promise<void>(resolve => { captured = resolve })
+      const input = { ...queued('old'), protocolVersion: 2 as const }
+      const monitor = service(store, api, { history: { read: async () => {
+        captured(); await gate
+        return [{ ...input, runs: [{ ...input, localRun: true, messages: [], status: { status: stale } }] }]
+      } } })
+      t.after(() => monitor.stop())
+      await monitor.taskQueued(input)
+      const recovery = monitor.resumePending(); await sampled
+      await monitor.taskFinished({ ...input, status: terminal, completedAt: 100 })
+      const before = [...api.calls]
+      release(); await recovery
+      const writes = t.mock.method(store, 'save')
+      await monitor.taskStarted({ ...input, startedAt: 10 })
+      await monitor.resumePending()
+      assert.equal(writes.mock.callCount(), 0)
+      assert.deepEqual(api.calls, before)
+      await monitor.taskQueued(queued('new'))
+      assert.deepEqual(api.creates.map(item => item.clientRunId), ['old', 'new'])
+    })
+  }
+
+  it('unblocks only proven stale statuses after restart, preserving events and ambiguous conflicts', async t => {
+    const store = new MemoryStore(); const api = new FakeApi()
+    const monitor = service(store, api, { now: () => 100 })
+    t.after(() => monitor.stop())
+    await monitor.taskQueued({ ...queued('old'), protocolVersion: 2 })
+    await monitor.taskFinished({ ...queued('old'), status: 'FAILED', completedAt: 40 })
+    await monitor.taskQueued({ ...queued('new'), protocolVersion: 2 })
+    const record = store.records.get('task-a')!
+    const stale = { id: 'stale', kind: 'status' as const, clientRunId: 'old', payload: { status: 'RUNNING' as const } }
+    const event = { kind: 'event' as const, id: 'body', sequence: 99, payload: { clientRunId: 'old', sequence: 99, type: 'model_output', message: 'body', occurredAt: new Date(50).toISOString() } }
+    const retained = [{ ...stale, id: 'unknown', clientRunId: undefined }, { ...stale, id: 'bad', clientRunId: 'bad' },
+      { ...stale, id: 'mismatch', payload: { ...stale.payload, clientRunId: 'new' } },
+      { ...stale, id: 'terminal', payload: { status: 'CANCELLED' as const } }]
+    store.records.set('task-a', { ...record, retryAt: 5000, retryStatusCode: 409, pending: [stale, event, ...retained],
+      confirmedStatusByRun: { ...record.confirmedStatusByRun, bad: '{' } })
+    const sent: Array<string | undefined> = []
+    api.updateStatus = async (_, request) => { sent.push(request.clientRunId) }
+    const before = structuredClone(store.records)
+    assert.equal((await monitor.previewRecovery())?.obsoleteStatusHeads, 1)
+    assert.deepEqual(store.records, before)
+    await monitor.resumePending()
+    assert.equal(api.events.at(-1)?.message, 'body')
+    assert.deepEqual(sent, [undefined, 'bad', 'old', 'old'])
+    assert.equal(store.records.get('task-a')?.skippedOldStatusCount, 1)
+  })
+
+  it('protects pending terminal status but allows a paused run to resume', async t => {
+    const store = new MemoryStore(); const api = new FakeApi()
+    const monitor = service(store, api, { now: () => 100, maxAttempts: 1 })
+    t.after(() => monitor.stop())
+    const input = queued('old')
+    await monitor.taskQueued(input)
+    await monitor.taskFinished({ ...input, status: 'PAUSED', completedAt: 10 })
+    await monitor.taskStarted({ ...input, startedAt: 20 })
+    assert.ok(api.calls.includes('status:RUNNING'))
+    api.updateStatus = async () => { throw new ClientMonitorApiError('offline', 503) }
+    await monitor.taskFinished({ ...input, status: 'COMPLETED', completedAt: 30 })
+    const before = structuredClone(store.records)
+    await monitor.taskStarted({ ...input, startedAt: 40 })
+    assert.deepEqual(store.records, before)
+  })
+
+  it('does not replace a confirmed terminal result with another terminal payload', async t => {
+    const store = new MemoryStore(); const api = new FakeApi()
+    const monitor = service(store, api)
+    t.after(() => monitor.stop())
+    const input = queued('same-run')
+    await monitor.taskQueued(input)
+    await monitor.taskFinished({ ...input, status: 'COMPLETED', completedAt: 100 })
+    const before = structuredClone(store.records)
+    await monitor.taskFinished({ ...input, status: 'FAILED', completedAt: 200, error: 'late failure' })
+    assert.deepEqual(store.records, before)
+    assert.equal(api.calls.filter(call => call.startsWith('status:')).join(','), 'status:COMPLETED')
+  })
+
   it('retains a conflicting operation and records its sanitized diagnostic', async () => {
     const store = new MemoryStore(); const api = new FakeApi()
     const records: LogRecord[] = []
@@ -73,7 +155,7 @@ describe('ClientMonitorService', () => {
       { runId: 'run-1', subscriptionId: 'sub-a', modelId: 'model', prompt: '', messages: [{ messageId: 'reply', type: 'model_output', content: 'x'.repeat(2100), occurredAt: 11, completeness: 'complete' }], recoveryReason: 'source-missing' },
     ] }] } })
     const preview = await monitor.previewRecovery()
-    assert.deepEqual(preview, { tasks: 1, normalizedOperations: 1, bodyMessages: 1, bodyChunks: 3,
+    assert.deepEqual(preview, { tasks: 1, normalizedOperations: 1, obsoleteStatusHeads: 0, unresolvedConflicts: 0, bodyMessages: 1, bodyChunks: 3,
       metadataEvents: 3, ambiguous: 0, sourceMissing: 1, cloudReconciliationRequired: true })
     assert.equal(writes, 0)
     assert.deepEqual(store.records, before)
@@ -419,6 +501,7 @@ describe('ClientMonitorService', () => {
       store.records.set('task-a', { ...record, pending: [{ id: 'status', kind: 'status', payload: { status: 'RUNNING', clientRunId: runId } }] })
       await monitor.resumePending(); await monitor.resumePending()
       assert.equal(api.calls.filter(c => c === 'conflict').length, 1)
+      assert.equal((await monitor.previewRecovery())?.unresolvedConflicts, 1)
       assert.equal(store.records.get('task-a')?.pending.length, 1)
       await monitor.stop()
     }
@@ -547,7 +630,9 @@ describe('ClientMonitorService', () => {
     let now = 1_700_000_000_000
     let offline = true
     api.beforeCreate = async () => { if (offline) throw new ClientMonitorApiError('offline', 503) }
-    const monitor = service(store, api, { recoveryIntervalMs: 10, maxAttempts: 1, now: () => now })
+    let historyReads = 0
+    const monitor = service(store, api, { recoveryIntervalMs: 10, maxAttempts: 1, now: () => now,
+      history: { read: async () => { historyReads++; return [] } } })
     await monitor.taskQueued(queued('run-1'))
     await Promise.all([monitor.resumePending(), monitor.resumePending(), monitor.resumePending()])
     offline = false; now += 30_000
@@ -556,6 +641,9 @@ describe('ClientMonitorService', () => {
       while (!predicate()) { if (Date.now() > deadline) throw new Error('timer did not recover'); await new Promise(resolve => setTimeout(resolve, 5)) }
     }
     await wait(() => store.records.get('task-a')?.pending.length === 0)
+    assert.equal(historyReads, 1)
+    now += 5 * 60_000
+    await wait(() => historyReads === 2)
     await monitor.stop()
     const stoppedLists = lists
     await new Promise(resolve => setTimeout(resolve, 30))

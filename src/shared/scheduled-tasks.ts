@@ -32,7 +32,7 @@ export const scheduledConnectorAuthorizationSchema = z.object({
 export const scheduledConnectorCatalogSchema = z.object({
   version: z.literal(1),
   connectors: z.array(z.object({ id: connectorIdSchema, revision: z.string().min(1).max(4096),
-    authorization: scheduledConnectorAuthorizationSchema.optional(), tools: z.array(scheduledConnectorToolSchema).max(512) }).strict()).max(9),
+    authorization: scheduledConnectorAuthorizationSchema.optional(), tools: z.array(scheduledConnectorToolSchema).max(512) }).strict()).max(connectorIdSchema.options.length),
 }).strict().superRefine((catalog, context) => {
   if (new Set(catalog.connectors.map(item => item.id)).size !== catalog.connectors.length) context.addIssue({ code: 'custom', path: ['connectors'], message: 'Duplicate connector' })
   const names = new Set<string>()
@@ -179,6 +179,7 @@ export function isWechatScheduledFileAccess(permissions: ScheduledPermissions): 
 const scheduleBaseSchema = z.object({
   name: z.string().trim().min(1).max(160),
   goal: z.string().trim().min(1).max(16000),
+  requiredFiles: z.array(z.string().trim().min(1).max(2000)).max(32).optional(),
   dataRange: scheduledDataRangeSchema.optional(),
   clientImages: scheduledClientImagesSchema.optional(),
   workDir: z.string().trim().min(1).max(1024).refine(value => /^(?:[A-Za-z]:[\\/]|\/|\\\\[^\\]+\\[^\\]+)/.test(value), '请选择绝对工作目录'),
@@ -249,12 +250,35 @@ export const scheduledAssessmentItemsSchema = z.array(z.discriminatedUnion('kind
     attachment: z.object({ nodeId: scheduleIdentity.optional(), deliverableId: scheduleIdentity }).strict().optional() }).strict(),
 ])).min(1).max(16).optional().catch(undefined)
 export type ScheduledAssessmentItem = NonNullable<z.infer<typeof scheduledAssessmentItemsSchema>>[number]
+const outcomeId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
+const outcomeTool = z.string().regex(/^[a-zA-Z0-9_]{1,120}$/u)
+export const scheduledCompletionRequirementsSchema = z.array(z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('query'), id: outcomeId, tool: outcomeTool, action: assessmentText.optional() }).strict(),
+  z.object({ kind: z.literal('action'), id: outcomeId, tool: outcomeTool, action: assessmentText, target: assessmentText,
+    attachment: z.object({ nodeId: outcomeId.optional(), deliverableId: outcomeId }).strict().optional(),
+    when: z.object({ queryId: outcomeId, path: z.array(z.string().min(1).max(128)).max(16),
+      operator: z.enum(['eq', 'ne', 'lt', 'lte', 'gt', 'gte']), value: z.union([z.string().max(256), z.number().finite(), z.boolean(), z.null()]),
+    }).strict().optional(),
+  }).strict(),
+])).min(1).max(32).superRefine((items, context) => {
+  if (new Set(items.map(item => item.id)).size !== items.length) context.addIssue({ code: 'custom', message: '成果 ID 不能重复。' })
+  for (const item of items) if (item.kind === 'action' && item.when && !items.some(query => query.kind === 'query' && query.id === item.when!.queryId)) {
+    context.addIssue({ code: 'custom', message: '条件操作必须引用本计划的查询。' })
+  }
+})
+export type ScheduledCompletionRequirement = z.infer<typeof scheduledCompletionRequirementsSchema>[number]
+export const scheduledQueryEvidenceSchema = z.array(z.object({
+  id: outcomeId, key: z.string().regex(/^[a-f0-9]{64}$/u),
+  conditions: z.array(z.object({ actionId: outcomeId, met: z.boolean() }).strict()).max(32),
+}).strict()).max(32)
+export type ScheduledQueryEvidence = z.infer<typeof scheduledQueryEvidenceSchema>[number]
 export const scheduledContentEvidenceSchema = z.array(z.object({
   kind: z.literal('json-record-count'), nodeId: scheduleIdentity, deliverableId: scheduleIdentity,
   nodeRunId: sourceId, sha256: sourceHash, count: z.number().int().nonnegative(),
 }).strict()).max(16).optional().catch(undefined)
 export type ScheduledContentEvidence = NonNullable<z.infer<typeof scheduledContentEvidenceSchema>>[number]
 export interface EmployeeWorkPlan {
+  completionRequirements?: ScheduledCompletionRequirement[]
   status: 'ready'
   kind?: 'employee'
   objective: string
@@ -265,6 +289,7 @@ export interface EmployeeWorkPlan {
   assessmentItems?: ScheduledAssessmentItem[]
 }
 export interface ArrangementWorkPlan {
+  completionRequirements?: ScheduledCompletionRequirement[]
   status: 'ready'
   kind: 'arrangement'
   title: string
@@ -273,6 +298,7 @@ export interface ArrangementWorkPlan {
   nodes: Array<{
     id: string; subscriptionId: string; modelId: string; title: string; objective?: string; instruction: string
     expectedOutput: string; deliverables: ArrangementDeliverable[]; dependsOn: string[]; skillIds: string[]
+    textResultOnly?: true
     requiresUserConfirmation: boolean; stepId?: string; mediaRequirements?: ArrangementMediaRequirement[]
   }>
   intentAnalysis: { summary: string; steps: Array<{ id: string; title: string; requiredCapabilities: string[]; requiredCapabilityIds?: string[]; dependsOn: string[] }> } | null
@@ -305,6 +331,7 @@ export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdenti
 export const scheduledRetryResultSchema = z.object({ runId: scheduleIdentity }).strict()
 export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {
+  queryEvidence?: ScheduledQueryEvidence[]
   outputRequirements?: ScheduledOutputRequirement[]
   nativeScriptPolicy?: 'windows-v1'
   wechatIntent?: ScheduledWechatIntent
