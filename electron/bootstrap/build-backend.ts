@@ -570,7 +570,7 @@ class BackendRuntime {
         readExecution: (id, planHash) => this.arrangements.getDiscussionExecution(id, planHash),
         readScheduledRun: async id => (await this.scheduledTasks.list()).occurrences.find(run => run.id === id),
         authorization: () => ({ revision: this.authSession.getSessionRevision(), signal: this.arrangementDiscussionLifetime.signal }),
-        interpret: async (input, signal, toolAccess, owner, assertCurrent) => {
+        interpret: async (input, signal, toolAccess, owner, assertCurrent, files) => {
           const { PiEmployeePlanner } = await import('../runtime/pi-employee-planner')
           signal.throwIfAborted()
           assertCurrent()
@@ -588,9 +588,7 @@ class BackendRuntime {
             },
             discussionTools: { assertCurrent, resolveConnectorBinding: () => this.connectors.binding(owner),
               applicationDataRoot: userDataDir,
-              attachmentInputs: input.attachmentSessionId && input.attachmentRefs ? {
-                store: this.attachments.discussionInputs(owner, input.taskId, input.attachmentSessionId, input.attachmentRefs, signal), scope: owner,
-              } : undefined,
+              attachmentInputs: files ? { store: files, scope: owner } : undefined,
               knowledgeSearch: Object.assign(
                 (request: import('../common/knowledge-context').KnowledgeSearchRequest, signal?: AbortSignal) => {
                   assertCurrent()

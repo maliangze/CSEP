@@ -3,7 +3,7 @@ import { attachmentImportLimits, attachmentRefSchema } from './attachment-contra
 import { knowledgeSelectionSchema } from './knowledge-selection'
 
 export const arrangementDiscussionSendSchema = z.strictObject({
-  taskId: z.string().min(1),
+  taskId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   message: z.string().trim().min(1).max(4000),
   // The stored reply and its rerun request append "-reply" to this ID.
   requestId: z.string().regex(/^[A-Za-z0-9_-]{1,122}$/),

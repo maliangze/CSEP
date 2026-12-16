@@ -1,6 +1,6 @@
 import { after, test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TaskManager } from '../runtime/task-manager'
@@ -118,6 +118,10 @@ test('re-execution copies frozen attachments even when the import session no lon
 test('discussion request IDs leave room for the stored reply suffix', () => {
   const request = { taskId: 'task', message: 'check', requestId: 'r'.repeat(122) }
   assert.ok(arrangementDiscussionSendSchema.safeParse(request).success)
+  for (const taskId of ['bad id', 'bad/id', 't'.repeat(129)]) {
+    assert.equal(arrangementDiscussionSendSchema.safeParse({ ...request, taskId }).success, false)
+  }
+  assert.ok(arrangementDiscussionSendSchema.safeParse({ ...request, taskId: 't'.repeat(128) }).success)
   assert.ok(arrangementDiscussionMessageSchema.safeParse({ id: request.requestId + '-reply', role: 'assistant', content: 'ok', createdAt: 1 }).success)
   assert.equal(arrangementDiscussionSendSchema.safeParse({ ...request, requestId: request.requestId + 'x' }).success, false)
 })
@@ -146,6 +150,88 @@ test('concurrent discussion requests share one execution per ID and append both 
   await assert.rejects(ask('unavailable'), { code: 'EMPLOYEE_UNAVAILABLE' })
 })
 
+async function blockedDiscussion() {
+  const h = await setup()
+  const taskId = h.original.id
+  const store = new ArrangementDiscussionStore(h.root)
+  let start!: (signal: AbortSignal) => void, release!: () => void
+  const started = new Promise<AbortSignal>(resolve => { start = resolve })
+  const pending = new Promise<void>(resolve => { release = resolve })
+  h.deps.taskRunStore = { list: async () => [] } as never
+  h.deps.arrangementDiscussion = { store, readExecution: async () => null, interpret: async (_input, signal) => {
+    start(signal)
+    await pending
+    return { kind: 'answer', response: 'late' }
+  } }
+  const ask = (requestId: string) => h.service.discussArrangement({ taskId, requestId, message: 'check' })
+  const first = ask('first')
+  return { ...h, taskId, ask, first, signal: await started, release, store }
+}
+
+test('discussion reserves the group, bounds pending turns and releases the group after completion', async () => {
+  const h = await blockedDiscussion()
+  const { service, taskId } = h
+  await assert.rejects(service.execute(taskId), { code: 'INVALID_STATE' })
+  await assert.rejects(service.retry(taskId), { code: 'INVALID_STATE' })
+  await assert.rejects(service.rerun(taskId, 'busy'), { code: 'INVALID_STATE' })
+  const turns = [h.ask('two'), h.ask('three')]
+  await assert.rejects(Promise.race(turns), { code: 'INVALID_STATE' })
+  h.release()
+  await h.first
+  assert.equal((await Promise.allSettled(turns)).filter(result => result.status === 'fulfilled').length, 1)
+  await rerunArrangement(service, taskId, 'after')
+})
+
+for (const remove of ['delete', 'deleteExecutionGroup'] as const) {
+  test(`${remove} aborts discussion before a late response can persist`, async () => {
+    const h = await blockedDiscussion()
+    await h.service[remove](h.taskId)
+    assert.ok(h.signal.aborted)
+    h.release()
+    await assert.rejects(h.first, { code: 'INVALID_STATE' })
+    assert.deepEqual((await h.store.get(scope, h.taskId)).messages, [])
+  })
+}
+
+test('discussion discards a late answer when the task becomes active', async () => {
+  const h = await blockedDiscussion()
+  await h.manager.updateTaskStatus(h.taskId, 'pending')
+  await h.manager.updateTaskStatus(h.taskId, 'running')
+  h.release()
+  await assert.rejects(h.first, { code: 'INVALID_STATE' })
+  assert.deepEqual((await h.store.get(scope, h.taskId)).messages, [])
+})
+
+test('discussion rechecks cancelled document operations and removes temporary copies on failure', async () => {
+  const h = await setup()
+  const task = h.original.id
+  const session = await h.attachments.begin(scope, { kind: 'compose', composerId: 'parse' })
+  const sheet = await h.attachments.importBytes(scope, session.sessionId, Buffer.from('sheet'), 'a.xlsx',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  const pdf = await h.attachments.importBytes(scope, session.sessionId, Buffer.from('document'), 'b.pdf', 'application/pdf')
+  const xlsxStop = new AbortController(), pdfStop = new AbortController()
+  const query = { operation: 'xlsx_inspect' } as const
+  const service = new AttachmentService(h.attachments, () => scope, async () => {
+    xlsxStop.abort()
+    return { ...query, visibleSheets: 0, omittedSheets: 0, sheets: [] }
+  }, async () => {
+    pdfStop.abort()
+    return { page: 1, pageCount: 1, width: 1, height: 1, text: '', textTruncated: false, bytes: new Uint8Array(4) }
+  })
+  const refs = [sheet, pdf].map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 }))
+  const paths: string[] = []
+  await assert.rejects(service.withDiscussionInputs(scope, task, session.sessionId, refs, new AbortController().signal,
+    true, async inputs => {
+      const resolved = await inputs.resolveTaskInputs(scope, task, refs)
+      paths.push(...resolved.attachments.map(item => item.readPath!))
+      await assert.rejects(inputs.queryTaskXlsx!(scope, task, refs[0], query, xlsxStop.signal), { name: 'AbortError' })
+      await assert.rejects(inputs.renderTaskPdfPage!(scope, task, refs[1], 1, pdfStop.signal), { name: 'AbortError' })
+      throw new Error('interpreter stopped')
+    }), /interpreter stopped/)
+  assert.equal(paths.length, 2)
+  for (const path of paths) await assert.rejects(readFile(path), { code: 'ENOENT' })
+})
+
 test('discussion authorizes the selected model and reads attachments without modifying the task snapshot', async () => {
   const h = await setup()
   const taskId = h.original.id
@@ -167,13 +253,25 @@ test('discussion authorizes the selected model and reads attachments without mod
     attachmentSessionId: session.sessionId, attachmentRefs: [{ attachmentId, sha256 }] }
   await assert.rejects(h.service.discussArrangement({ ...request, modelId: 'unavailable' }), { code: 'EMPLOYEE_UNAVAILABLE' })
   assert.equal(await h.attachments.readTaskSnapshot(scope, taskId), null)
-  const reader = h.deps.attachments.discussionInputs(scope, taskId, session.sessionId, request.attachmentRefs, new AbortController().signal)
-  const resolved = await reader.resolveTaskInputs(scope, taskId, request.attachmentRefs)
-  assert.equal(resolved.attachments[0]?.displayName, 'brief.txt')
-  await assert.rejects(reader.resolveTaskInputs(scope, 'another', request.attachmentRefs))
+  let path = ''
+  h.deps.arrangementDiscussion.interpret = async (input, _signal, _access, _owner, _check, reader) => {
+    messages.push(input)
+    if (reader) {
+      await h.attachments.cancel(scope, session.sessionId)
+      const resolved = await reader.resolveTaskInputs(scope, taskId, request.attachmentRefs)
+      assert.equal(resolved.attachments[0]?.displayName, 'brief.txt')
+      path = resolved.attachments[0]!.readPath!
+      assert.notEqual(path, h.attachments.sessionReadPath(scope, session.sessionId, attachmentId))
+      assert.deepEqual(await readFile(path), bytes)
+      await assert.rejects(reader.resolveTaskInputs(scope, 'another', request.attachmentRefs))
+    }
+    return { kind: 'answer', response: 'checked' }
+  }
+  await assert.rejects(h.service.discussArrangement({ ...request, attachmentRefs: [...request.attachmentRefs, ...request.attachmentRefs] }), { code: 'INVALID_ARGUMENT' })
   await h.service.discussArrangement(request)
-  await h.attachments.cancel(scope, session.sessionId)
-  await assert.rejects(reader.resolveTaskInputs(scope, taskId, request.attachmentRefs))
+  assert.ok(path)
+  await assert.rejects(readFile(path), { code: 'ENOENT' })
+  await assert.rejects(h.service.discussArrangement({ ...request, requestId: 'cancelled' }), { code: 'INVALID_STATE' })
   await h.service.discussArrangement(request)
   assert.equal(messages.length, 1)
   assert.equal(messages[0]?.subscriptionId, 'other')
@@ -333,9 +431,27 @@ test('discussion tools stay bound to the original authenticated turn, including 
   }
 })
 
+test('an active sibling prevents historical discussion without blocking node confirmation', async () => {
+  const h = await setup()
+  const next = await rerunArrangement(h.service, h.original.id, 'active-sibling')
+  const confirmed: string[] = []
+  const execution = await h.deps.execution()
+  execution.confirmArrangementNodes = async id => { confirmed.push(id) }
+  h.deps.arrangementDiscussion = { store: new ArrangementDiscussionStore(h.root), readExecution: async () => null,
+    interpret: async () => assert.fail('busy groups cannot reach the interpreter') }
+  for (const status of ['pending', 'running', 'waiting_approval'] as const) {
+    await h.manager.updateTaskStatus(next.id, status)
+    await assert.rejects(h.service.discussArrangement({ taskId: h.original.id, requestId: status, message: 'check' }), { code: 'INVALID_STATE' })
+  }
+  await h.service.confirmArrangementNodes(next.id, ['n1'])
+  assert.deepEqual(confirmed, [next.id])
+})
+
 test('discussion receives selected execution paths, independent node states and media evidence', async () => {
   const h = await setup()
   const next = await rerunArrangement(h.service, h.original.id, 'next-execution')
+  await h.manager.updateTaskStatus(next.id, 'running')
+  await h.manager.updateTaskStatus(next.id, 'completed')
   h.executed.length = 0
   const report = { id: 'report', name: '日报', format: 'md', path: 'output/report.md', contentOutline: ['摘要'], acceptanceCriteria: ['包含进度'] }
   const cover = { ...report, id: 'cover', name: '封面', path: 'output/cover.png', format: 'png' }
