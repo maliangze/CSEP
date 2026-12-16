@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { Module } from 'node:module'
+import { createRequire, Module } from 'node:module'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -30,6 +30,7 @@ import type { ModelTraceEntry } from '../../domain/model-trace'
 import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
 import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
 import { PDF_EXPORT_TOOL } from './pi-managed-file-tools'
+import { queryXlsx } from '../../runtime/xlsx-analyzer'
 
 const readOnlyPolicy = {
   allowedTools: ['read', 'grep', 'find', 'ls'],
@@ -746,6 +747,43 @@ describe('conversation attachments through the real Pi SDK', () => {
     assert.match(text, /^\{/, text)
     assert.equal(JSON.parse(text).includedRows, 8000)
     assert.equal(approvals, 0)
+  })
+
+  it('advertises scheduled XLSX analysis and sums authorized workbooks', async t => {
+    const directory = await mkdtemp(join(await realpath(tmpdir()), 'sep-pi-xlsx-'))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    const snapshot = join(directory, 'source')
+    const unapproved = join(directory, 'unapproved.xlsx')
+    const ExcelJS = createRequire(import.meta.url)('exceljs') as typeof import('exceljs')
+    const workbook = new ExcelJS.Workbook()
+    const sheet = workbook.addWorksheet('Sales')
+    sheet.addRows([['Platform', 'Amount'], ['Shop', 20], ['Shop', 22]])
+    const contents = Buffer.from(await workbook.xlsx.writeBuffer())
+    await writeFile(snapshot, contents)
+    await writeFile(unapproved, contents)
+
+    const toolPolicy = { ...readOnlyPolicy, fileAccess: 'workspace' as const, unattended: true,
+      deniedPaths: ['private.xlsx'], readableAttachmentPaths: [snapshot],
+      attachmentNamesByPath: new Map([[snapshot, 'attachment.xlsx']]) }
+    const query = { operation: 'xlsx_analyze', sheet: 'Sales', range: 'A2:B3', kind: 'group_sum',
+      columns: ['A'], valueColumn: 'B' }
+    const calls = ['daily.xlsx', snapshot, unapproved, 'private.xlsx'].map(path => ({
+      name: 'xlsx_file', input: { path, ...query },
+    }))
+    const { bodies, approvals } = await mediaSession({ toolPolicy, mediaTools: undefined,
+      workspaceXlsx: async (bytes, input) => queryXlsx(bytes, input),
+    }, calls, undefined, async root => {
+      await writeFile(join(root, 'daily.xlsx'), contents)
+      await writeFile(join(root, 'private.xlsx'), contents)
+    })
+    assert.ok(bodies[0].tools?.some(tool => tool.function.name === 'xlsx_file'))
+    assert.equal(approvals, 0)
+    const results = bodies.slice(1).map(body => messageText(body.messages.filter(message => message.role === 'tool').at(-1)!.content))
+    for (const result of results.slice(0, 2)) {
+      assert.deepEqual(JSON.parse(result).groups, [{ key: ['Shop'], count: 2, sum: 42 }])
+    }
+    for (const result of results.slice(2)) assert.match(result, /File access denied/)
+    assert.equal(results.length, calls.length)
   })
 
   it('forwards a selected attachment image as image content, not an encoded text result', async () => {

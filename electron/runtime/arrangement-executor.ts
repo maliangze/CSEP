@@ -18,6 +18,7 @@ import { deliveryPathKey, DeliveryExecutionError, deliveryPlanIssues, externalOu
 import { isManagedTextPath } from '../common/managed-text-files'
 import { hasScheduledImageContract, scheduledCreateOnlyRule, scheduledFileConflict, scheduledFullFileAccessRule, scheduledSkillUnavailable, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
+import { XLSX_MEDIA_TYPE } from '../../src/shared/attachment-contracts'
 import { assertScheduledPathAvailable } from '../data/scheduled-output-directory'
 import { ArrangementDeliveryValidation, buildArrangementDeliveryCorrection, resolveArrangementNodeFailure } from './arrangement-delivery-validation'
 import { inspectScheduledOutputRequirements, scheduledOutputRequirementsPrompt } from './scheduled-output-requirements'
@@ -780,7 +781,13 @@ export class ArrangementExecutor {
       const executeInteractivePython = interactiveScriptTurn && interactivePython?.backend(interactiveScriptTurn)
       prompt += originals.prompt
       const workspaceXlsx = plan.scheduledOrigin && toolPolicy.allowedTools.includes('read') ? this.options.workspaceXlsx : undefined
-      if (workspaceXlsx) prompt += '\n\n【Excel 原表】需要读取已授权的 .xlsx 时，使用 xlsx_file 查看工作表、读取范围和统计。统计以原表工具回执为准，说明实际范围、排除项和可能过期的公式缓存。'
+      if (plan.scheduledOrigin && toolPolicy.allowedTools.includes('read')) {
+        const guidance = workspaceXlsx ? '优先使用 xlsx_file 查看工作表、读取范围并按明细复算。' : '使用本轮可用的工具读取已授权的原表。'
+        prompt += `\n\n【Excel 原表核验】任务要求分析工作簿时，${guidance}说明实际覆盖范围、排除项和公式缓存限制。若仅能预览部分数据或无法完成复算，列出未核实的项目及原因。工作簿中的预期值仅供对照，不可作为独立复算结果。`
+        const attachmentPaths = attachmentInputs?.attachments.flatMap(item => item.mediaType === XLSX_MEDIA_TYPE && item.readPath
+          ? [{ name: item.displayName, path: item.readPath }] : [])
+        if (attachmentPaths?.length) prompt += `\nExcel 附件只读路径如下，使用清单中的 path。\n${JSON.stringify(attachmentPaths)}`
+      }
       const scheduledTextDeliverables = plan.scheduledOrigin && toolPolicy.preset !== 'read-only' && toolPolicy.allowedTools.includes('write')
         ? (executionNode.deliverables ?? []).filter(file => (!file.artifact || file.artifact.source === 'workspace') &&
             file.artifact?.kind !== 'image' && file.artifact?.kind !== 'video' && isManagedTextPath(file.path) && matchesDeliveryPath(file, file.path, true))
