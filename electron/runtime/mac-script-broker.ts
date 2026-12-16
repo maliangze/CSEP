@@ -68,7 +68,9 @@ export function macScriptBroker(resourcesPath: string, timeoutMs = PYTHON_TIMEOU
     const program = join(layout.root, 'program.ps1')
     const isPowerShell = engine === 'powershell'
     const env = { PATH: '', LC_ALL: isPowerShell ? 'en_US.UTF-8' : 'C', HOME: layout.scratch, TMPDIR: layout.scratch,
-      ...(isPowerShell ? { DOTNET_EnableDiagnostics: '0', POWERSHELL_TELEMETRY_OPTOUT: '1', POWERSHELL_UPDATECHECK: 'Off',
+      // PowerShell starts its own IPC listener independently of the .NET diagnostic port.
+      ...(isPowerShell ? { DOTNET_EnableDiagnostics: '0', POWERSHELL_DIAGNOSTICS_OPTOUT: '1',
+        POWERSHELL_TELEMETRY_OPTOUT: '1', POWERSHELL_UPDATECHECK: 'Off',
         PSModulePath: join(runtime, 'Modules'), TERM: 'dumb' } : {}) }
     try {
       assertActive()

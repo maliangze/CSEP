@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
@@ -13,7 +13,7 @@ import { normalizeOptions } from 'electron-builder/out/builder.js'
 import { computeArchToTargetNamesMap } from 'app-builder-lib/out/targets/targetFactory.js'
 import { createBuilderConfig } from './generate-builder-config.mjs'
 import { afterMacNativePythonPack, verifyMacNativePythonPack, verifyMacScriptArchives } from './mac-native-python-assets.mjs'
-import { checkMacNativeResults, macFailureAnnotations } from './check-mac-native-results.mjs'
+import { checkMacNativeResults, macCrashSummaries, macFailureAnnotations } from './check-mac-native-results.mjs'
 import signAdhoc from './mac-adhoc-sign.cjs'
 import macPythonLock from '../electron/runtime/mac-native-python.lock.json' with { type: 'json' }
 import macPowerShellLock from '../electron/runtime/mac-native-powershell.lock.json' with { type: 'json' }
@@ -282,15 +282,37 @@ test('macOS native evidence requires one complete passing run for both engines',
     'native macOS powershell reaps an explicitly cancelled script without delivering output',
   ]
   const passed = names.map((name, i) => `ok ${i + 1} - ${name}`).join('\r\n') + '\r\n# fail 0\r\n# cancelled 0\r\n# skipped 0\r\n# todo 0'
-  const failed = `not ok 1 - ${names[0]}\n  ---\n  error: 'exit=null, signal=SIGABRT; /private/user'\n  ...\n` +
+  const failed = `not ok 1 - ${names[0]}\n  ---\n  error: 'exit=null, signal=SIGABRT, checkpoint=entered; /private/user'\n  ...\n` +
     `not ok 2 - ${names[1]}\n  error: 'exit=1, signal=none; secret'\n# exit=42\nnot ok 3 - arbitrary text\n`
-  assert.deepEqual(macFailureAnnotations(failed), [`${names[0]}; exit=null; SIGABRT`, `${names[1]}; exit=1; none`])
+  assert.deepEqual(macFailureAnnotations(failed), [`${names[0]}; exit=null; SIGABRT; checkpoint=entered`, `${names[1]}; exit=1; none`])
+  assert.equal(macFailureAnnotations(failed.replace('entered', 'private'))[0], `${names[0]}; exit=null; SIGABRT`)
   assert.deepEqual(macFailureAnnotations(passed), [])
   checkMacNativeResults(passed)
   assert.throws(() => checkMacNativeResults(`${passed}\n# fail 1`), /fail/)
   assert.throws(() => checkMacNativeResults(`${passed}\nok 8 - ${names[0]}`), /one passing test/)
   assert.throws(() => checkMacNativeResults(passed.replace(names[1], 'another test')), /one passing test/)
   assert.throws(() => checkMacNativeResults(passed.replace('ok 1', 'not ok 1')), /Failed/)
+})
+
+test('macOS crash summaries only classify recent reports from the real broker test worker', async t => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'csep-mac-reports-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const tap = '# CSEP macOS broker parent=42\r\n'
+  const report = { procName: 'python3.12', parentPid: 42, termination: { namespace: 'SIGNAL' },
+    threads: [{ triggered: true, frames: [{ imageIndex: 0 }, { imageIndex: 1 }, { imageIndex: 2 }] }],
+    usedImages: [{ name: 'libignition.dylib' }, { name: 'dyld' }, { name: '/private/secret' }] }
+  const write = (name, overrides) => writeFileSync(resolve(dir, name), `{"private":"data"}\n${JSON.stringify({ ...report, ...overrides })}`)
+  write('python3.12-current.ips', {})
+  write('python3.12-duplicate.ips', {})
+  write('pwsh-unrelated.ips', { procName: 'pwsh', parentPid: 41 })
+  write('pwsh-old.ips', { procName: 'pwsh' })
+  utimesSync(resolve(dir, 'pwsh-old.ips'), 1, 1)
+  write('pwsh-mismatch.ips', { procName: 'private' })
+  write('pwsh-current.ips', { procName: 'pwsh', termination: { namespace: 'private' }, threads: [] })
+  writeFileSync(resolve(dir, 'pwsh-incomplete.ips'), '{')
+  assert.deepEqual(await macCrashSummaries(dir, '', 2000), [])
+  assert.deepEqual(await macCrashSummaries(dir, tap, 2000).then(rows => rows.sort()),
+    ['pwsh; termination=other; frames=other', 'python3.12; termination=SIGNAL; frames=libignition.dylib,dyld'])
 })
 
 test('a valid macOS Python archive does not mask a same-size PowerShell digest mismatch', async t => {

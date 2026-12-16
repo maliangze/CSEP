@@ -15,8 +15,9 @@ const resources = process.env.SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES
 const skip = process.platform !== 'darwin' || !resources
 const layout: StagedScriptLayout = { root: '', work: '', inputs: '', scratch: '', outputs: '' }
 
-function describeExit({ status, exitCode, terminationSignal, stderr }: ScriptExecutionResult): string {
-  return `${status}, exit=${exitCode}, signal=${terminationSignal ?? 'none'}; ${stderr}`
+function describeExit({ status, exitCode, terminationSignal, stdout, stderr }: ScriptExecutionResult): string {
+  const checkpoint = stdout.split(/\r?\n/).filter(line => /^CSEP:(entered|ready|partial|isolated|written)$/.test(line)).at(-1)
+  return `${status}, exit=${exitCode}, signal=${terminationSignal ?? 'none'}, checkpoint=${checkpoint?.slice(5) ?? 'none'}; ${stderr}`
 }
 
 test('the macOS backend selects native only for eligible staged turns', () => {
@@ -84,6 +85,8 @@ test('macOS broker refuses full access and relative resources before launching',
 })
 
 test('native macOS Python can deliver a staged result but cannot access host data, network or child processes', { skip }, async t => {
+  // All real brokers in this test file are direct children of this test worker.
+  t.diagnostic(`CSEP macOS broker parent=${process.pid}`)
   const parent = await mkdtemp(join(await realpath(tmpdir()), 'csep-mac-python-'))
   t.after(() => rm(parent, { recursive: true, force: true }))
   const sentinel = join(parent, 'outside.txt')
@@ -94,9 +97,11 @@ test('native macOS Python can deliver a staged result but cannot access host dat
   const execute = conversation.python({ policy: { workspaceDir: parent, allowedPaths: [], deniedPaths: [], allowedTools: ['read', 'write'],
     fileAccess: 'workspace', approvalMode: 'confirm-each', commandPolicy: 'disabled' }, assertCurrent() {}, signal: new AbortController().signal })!
   const code = `
+print('CSEP:entered', flush=True)
 import ctypes, os, socket, subprocess, sys, zlib
 from pathlib import Path
 assert sys.platform == 'darwin'
+print('CSEP:ready', flush=True)
 def denied(action):
     try:
         action()
@@ -110,9 +115,11 @@ denied(lambda: outside.write_bytes(b'bad'))
 denied(lambda: Path('inputs/input.txt').write_bytes(b'bad'))
 denied(lambda: socket.socket().bind(('127.0.0.1', 0)))
 denied(lambda: subprocess.run(['/usr/bin/true'], check=True))
+print('CSEP:isolated', flush=True)
 source = Path('inputs/input.txt').read_bytes()
 Path('scratch/cache.txt').write_bytes(source)
 Path('outputs/result.txt').write_bytes(zlib.decompress(zlib.compress(source)).upper())
+print('CSEP:written', flush=True)
 `
   const execution = await execute('', code, undefined, {
     inputs: new Map([['input.txt', Buffer.from('hello')]]), binaryOutput: 'result.txt',
@@ -123,8 +130,16 @@ Path('outputs/result.txt').write_bytes(zlib.decompress(zlib.compress(source)).up
 })
 
 for (const [engine, code] of [
-  ['python', 'from pathlib import Path\nPath("outputs/partial.txt").write_text("partial")\nwhile True: pass'],
-  ['powershell', "$ErrorActionPreference = 'Stop'\n[IO.File]::WriteAllText('outputs/partial.txt', 'partial')\nwhile ($true) { Start-Sleep -Seconds 1 }"],
+  ['python', `print('CSEP:entered', flush=True)
+from pathlib import Path
+Path('outputs/partial.txt').write_text('partial')
+print('CSEP:partial', flush=True)
+while True: pass`],
+  ['powershell', `$ErrorActionPreference = 'Stop'
+[Console]::WriteLine('CSEP:entered')
+[IO.File]::WriteAllText('outputs/partial.txt', 'partial')
+[Console]::WriteLine('CSEP:partial')
+while ($true) { Start-Sleep -Seconds 1 }`],
 ] as const) {
   test(`native macOS ${engine} is stopped on timeout and never publishes partial output`, { skip }, async t => {
     const parent = await mkdtemp(join(await realpath(tmpdir()), 'csep-mac-script-timeout-'))
@@ -136,6 +151,7 @@ for (const [engine, code] of [
       collect: () => assert.fail('Timed-out scripts must not collect outputs.'),
     })
     assert.equal(execution.status, 'timed-out', `${engine} timeout: ${describeExit(execution)}`)
+    assert.match(execution.stdout, /^CSEP:partial\r?$/m, `${engine} timeout before partial write: ${describeExit(execution)}`)
     assert.equal(output, undefined)
     await assert.rejects(lstat(root), { code: 'ENOENT' })
   })
@@ -156,7 +172,7 @@ for (const [engine, code] of [
       for (let i = 0; i < 450 && !started; i++) {
         const early = await Promise.race([finished, delay(100)])
         if (early) assert.fail(`${engine} returned before explicit cancellation: ${describeExit(early.execution)}`)
-        started = (await lstat(marker).catch(() => undefined))?.isFile() === true
+        started = (await readFile(marker, 'utf8').catch(() => undefined)) === 'partial'
       }
       assert.equal(started, true, 'Interpreter did not reach the cancellation checkpoint')
     } finally { controller.abort(); await finished }
@@ -180,13 +196,16 @@ test('bundled macOS PowerShell delivers staged output without access to host dat
   assert.ok(execute, 'The macOS test host must have verified PowerShell resources and a supported OS.')
   const code = `
 $ErrorActionPreference = 'Stop'
+[Console]::WriteLine('CSEP:entered')
 if (-not $IsMacOS -or $PSVersionTable.PSVersion.Major -ne 7) { throw 'Unexpected runtime' }
+if ($env:POWERSHELL_DIAGNOSTICS_OPTOUT -ne '1' -or $env:DOTNET_EnableDiagnostics -ne '0') { throw 'Diagnostics not disabled' }
 function Assert-Denied([scriptblock] $Action) {
   try { & $Action } catch { return }
   throw 'Unexpected sandbox permission'
 }
 $outside = '${outside.replaceAll("'", "''")}'
 $source = [IO.File]::ReadAllText('inputs/input.txt')
+[Console]::WriteLine('CSEP:ready')
 Assert-Denied { [IO.Directory]::GetFileSystemEntries([IO.Path]::GetDirectoryName($outside)) }
 Assert-Denied { [IO.File]::ReadAllText($outside) }
 Assert-Denied { [IO.File]::WriteAllText($outside, 'bad') }
@@ -194,8 +213,10 @@ Assert-Denied { [IO.File]::WriteAllText('inputs/input.txt', 'bad') }
 Assert-Denied { ([Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)).Start() }
 Assert-Denied { Start-Process -FilePath /usr/bin/true -Wait -ErrorAction Stop }
 Assert-Denied { [Diagnostics.Process]::Start((Join-Path $PSHOME 'pwsh'), '-NoProfile -NonInteractive -Command "exit"') }
+[Console]::WriteLine('CSEP:isolated')
 [IO.File]::WriteAllText('scratch/cache.txt', $source)
 [IO.File]::WriteAllText('outputs/result.txt', $source.ToUpperInvariant())
+[Console]::WriteLine('CSEP:written')
 `
   let output: string | undefined
   const result = await execute('', code, undefined, { inputs: new Map([['input.txt', Buffer.from('hello')]]),
