@@ -90,6 +90,11 @@ test('scheduled delivery preview and save intents use the verified actual filena
   const [registered] = await store.scheduledDeliveries(owner, run)
   assert.ok(registered)
   const { signal } = new AbortController()
+  const original = await realpath(join(root, actual))
+  const paths = (allow = true) => store.scheduledFollowupPaths(owner, run, path => allow && path === original, signal)
+  assert.deepEqual(await paths(), [original])
+  assert.deepEqual(await paths(false), [])
+  await assert.rejects(store.scheduledFollowupPaths(owner, run, () => true, AbortSignal.abort()), { name: 'AbortError' })
   assert.equal((await store.readScheduledDelivery(owner, run.taskId, registered, signal, 32)).bytes.toString(), 'hello')
   await assert.rejects(store.readScheduledDelivery(owner, run.taskId, registered, signal, 4), /FILE_TOO_LARGE/)
   for (const foreign of [{ ...owner, memberId: 'other' }, { ...owner, enterpriseId: 'other' }]) {
@@ -102,9 +107,11 @@ test('scheduled delivery preview and save intents use the verified actual filena
   assert.deepEqual(await store.scheduledDeliveries(owner, run), [])
   await checkpoints.save(owner, checkpoint)
   await writeFile(join(root, actual), 'other')
+  assert.deepEqual(await paths(), [])
   await assert.rejects(store.readScheduledDelivery(owner, run.taskId, registered, signal, 32), /PREVIEW_FILE_CHANGED/)
   await rename(join(root, 'reports'), join(root, 'original-reports'))
   await symlink(join(root, 'original-reports'), join(root, 'reports'), process.platform === 'win32' ? 'junction' : 'dir')
+  assert.deepEqual(await store.scheduledFollowupPaths(owner, run, () => true, signal), [])
   await assert.rejects(store.readScheduledDelivery(owner, run.taskId, registered, signal, 32), { reason: 'link' })
   const image = { id: 'image', path: 'chart.png', format: 'png', size: 5, sha256, nodeRunId: 'node-run', validatedAt: 1,
     sourceArtifact: { kind: 'image' as const, artifactId: 'asset-1', sha256 }, snapshot: { sha256, size: 5, source: 'confirmed' as const } }
@@ -119,6 +126,7 @@ test('scheduled delivery preview and save intents use the verified actual filena
     { ...node, delivery: { ...node.delivery!, finalFiles: [file, image] } },
   ] } })
   const media = await store.scheduledDeliveries(owner, run)
+  assert.deepEqual(await store.scheduledFollowupPaths(owner, run, () => true, signal), [])
   assert.deepEqual(media.map(item => item.file.id), ['image'])
   assert.equal((await store.readScheduledDelivery(owner, run.taskId, media[0]!, signal, 32)).source, 'snapshot')
   await assert.rejects(store.read(owner, 'task', image, root), /INVALID_DELIVERY_RECORD/)

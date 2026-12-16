@@ -73,6 +73,28 @@ export class DocumentPreviewStore {
     return readRegisteredDeliveryFile(delivery.workspace, delivery.file, this.paths.taskDir(scope, taskId), signal, limit)
   }
 
+  async scheduledFollowupPaths(scope: TaskOwnerScope, run: ScheduledOccurrence, canRead: (path: string) => boolean,
+    signal: AbortSignal): Promise<string[]> {
+    signal.throwIfAborted()
+    const paths = new Set<string>()
+    for (const { workspace, file } of await this.scheduledDeliveries(scope, run)) {
+      signal.throwIfAborted()
+      try {
+        const { path, stat } = await resolveWorkspaceResult(workspace, file.path)
+        const expected = file.snapshot ?? file
+        if (stat.size !== expected.size || stat.nlink !== 1 || !canRead(path)) continue
+        // Only expose a matching workspace original, never an internal snapshot path.
+        const bytes = await readWorkspaceFile(workspace, file.path, signal, file.contentPolicy === 'empty', expected.size)
+        if (bytes.length === expected.size && createHash('sha256').update(bytes).digest('hex') === expected.sha256) paths.add(path)
+      } catch {
+        signal.throwIfAborted()
+        // Missing or inaccessible outputs do not invalidate other deliveries.
+      }
+    }
+    signal.throwIfAborted()
+    return [...paths]
+  }
+
   async getDeliveryPath(scope: TaskOwnerScope, taskId: string, nodeId: string, deliverableId: string) {
     const delivery = await this.getDelivery(scope, taskId, nodeId, deliverableId)
     if (!delivery || delivery.status !== 'completed') return null
