@@ -9,6 +9,16 @@ import { afterMacIconPack } from './mac-icon.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const iconName = 'mac-icon'
+const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex')
+
+function assertRgbaPng(png, size) {
+  assert.deepEqual(png.subarray(0, 8), pngSignature)
+  assert.equal(png.toString('ascii', 12, 16), 'IHDR')
+  assert.equal(png.readUInt32BE(16), size)
+  assert.equal(png.readUInt32BE(20), size)
+  assert.equal(png[24], 8)
+  assert.equal(png[25], 6, 'PNG must include an alpha channel')
+}
 
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'sep-mac-icon-'))
@@ -45,22 +55,51 @@ test('Mac icon source separates a white background from transparent brand artwor
   assert.equal(group.layers.length, 1)
   assert.equal(group.layers[0].glass, false)
   assert.equal(group.translucency.enabled, false)
-  const svg = await readFile(join(source, 'Assets', group.layers[0]['image-name']), 'utf8')
-  assert.match(svg, /width="1024" height="1024"/)
-  assert.match(svg, /viewBox="0 0 128 128"/)
-  assert.doesNotMatch(svg, /<image|<filter|<rect[^>]+width="(?:128|1024)"/)
+  const artwork = group.layers[0]['image-name']
+  assert.equal(artwork, 'mark.png')
+  assertRgbaPng(await readFile(join(source, 'Assets', artwork)), 1024)
 })
 
-test('Mac icon arcs use closed fills instead of strokes that can be clipped', async () => {
-  const svg = await readFile(join(root, 'build', `${iconName}.icon`, 'Assets', 'mark.svg'), 'utf8')
-  const original = await readFile(join(root, 'assets/logo-source/yuanji-A-icon.svg'), 'utf8')
-  assert.doesNotMatch(svg, /\bstroke(?:-[\w-]+)?\s*=/)
-  const arcs = svg.match(/<path\b[^>]*\/>/g) ?? []
-  assert.equal(arcs.length, 2)
-  for (const arc of arcs) assert.match(arc, /\bd="M[^"]* Z"/)
-  assert.deepEqual(arcs.map(arc => arc.match(/\bfill="(#[0-9A-F]{6})"/)?.[1]),
-    Array.from(original.matchAll(/<path\b[^>]*\bstroke="(#[0-9A-F]{6})"/g), match => match[1]))
-  assert.deepEqual(svg.match(/<(?:rect|circle)\b[^>]*\/>/g), original.match(/<(?:rect|circle)\b[^>]*\/>/g))
+test('legacy Mac ICNS retains standard and Retina sizes', async () => {
+  const icns = await readFile(join(root, 'build', 'desktop-icon.icns'))
+  assert.equal(icns.toString('ascii', 0, 4), 'icns')
+  assert.equal(icns.readUInt32BE(4), icns.length)
+  const sizes = new Map(Object.entries({ ic07: 128, ic08: 256, ic09: 512, ic10: 1024,
+    ic11: 32, ic12: 64, ic13: 256, ic14: 512 }))
+  for (let offset = 8; offset < icns.length;) {
+    const type = icns.toString('ascii', offset, offset + 4)
+    const length = icns.readUInt32BE(offset + 4)
+    assert.ok(length > 8 && offset + length <= icns.length, `Invalid ICNS chunk: ${type}`)
+    if (sizes.has(type)) {
+      assertRgbaPng(icns.subarray(offset + 8, offset + length), sizes.get(type))
+      sizes.delete(type)
+    }
+    offset += length
+  }
+  assert.equal(sizes.size, 0, `Missing ICNS sizes: ${[...sizes.keys()]}`)
+})
+
+test('desktop icon resources cover Windows shortcut sizes and match the app window PNG', async () => {
+  const build = join(root, 'build')
+  const desktop = await readFile(join(build, 'desktop-icon.png'))
+  assertRgbaPng(desktop, 512)
+  assert.deepEqual(await readFile(join(build, 'icon.png')), desktop)
+
+  const ico = await readFile(join(build, 'desktop-icon.ico'))
+  assert.equal(ico.readUInt32LE(0), 0x00010000)
+  const count = ico.readUInt16LE(4)
+  const sizes = new Set()
+  for (let i = 0; i < count; i++) {
+    const entry = 6 + i * 16
+    const size = ico[entry] || 256
+    assert.equal(ico[entry + 1] || 256, size)
+    assert.equal(ico.readUInt16LE(entry + 6), 32)
+    const length = ico.readUInt32LE(entry + 8)
+    const offset = ico.readUInt32LE(entry + 12)
+    assert.ok(length > 0 && offset >= 6 + count * 16 && offset + length <= ico.length)
+    sizes.add(size)
+  }
+  assert.deepEqual(sizes, new Set([16, 32, 48, 64, 128, 256]))
 })
 
 test('other platforms do not invoke Apple tools or inspect a Mac bundle', async () => {

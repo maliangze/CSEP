@@ -13,14 +13,14 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.ApplicationModel.DataTransfer.ShareTarget;
 using Windows.Storage;
 
-[assembly: System.Reflection.AssemblyTitle("元机AI")]
+[assembly: System.Reflection.AssemblyTitle("宇彤枢云")]
 
 internal static class ShareTarget
 {
     private const int MaxArchive = 90 * 1024 * 1024;
     private const string PipePrefix = "YuanjiAI.WechatShare.v1.";
     private const string InvalidArchive = "未收到有效的微信聊天记录。请从微信重新分享。";
-    private const string DeliveryFailed = "元机AI未接收本次分享。请检查客户端是否已安装，或登录后重新分享。";
+    private const string DeliveryFailed = "宇彤枢云未接收本次分享。请检查客户端是否已安装，或登录后重新分享。";
 
     [STAThread]
     private static void Main()

@@ -13,7 +13,7 @@ for (const [platform, arch, target] of [['win32', 1, 'win-x64'], ['darwin', 1, '
     const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-ffmpeg-package-')))
     t.after(() => rm(root, { recursive: true, force: true }))
     const isMac = platform === 'darwin'
-    const context = { electronPlatformName: platform, arch, appOutDir: join(root, 'out'), packager: { projectDir: root, appInfo: { productFilename: '元机AI' } } }
+    const context = { electronPlatformName: platform, arch, appOutDir: join(root, 'out'), packager: { projectDir: root, appInfo: { productFilename: '宇彤枢云' } } }
     const dir = join(root, 'resources', 'local-media', target)
     await mkdir(dir, { recursive: true })
     const manifest = JSON.stringify({ version: 'test', sha256: hash('source'), lame: { version: 'test', sha256: hash('lame') } })
@@ -30,7 +30,7 @@ for (const [platform, arch, target] of [['win32', 1, 'win-x64'], ['darwin', 1, '
     await writeFile(join(dir, 'SHA256SUMS'), `${hash(target)} *${ffmpeg}\r\n${hash('probe')} *${ffprobe}\r\n`)
     await beforeLocalMediaPack(context)
     await afterLocalMediaPack(context)
-    const resources = isMac ? join(context.appOutDir, '元机AI.app', 'Contents', 'Resources') : join(context.appOutDir, 'resources')
+    const resources = isMac ? join(context.appOutDir, '宇彤枢云.app', 'Contents', 'Resources') : join(context.appOutDir, 'resources')
     const out = join(resources, 'local-media')
     assert.deepEqual((await readdir(out)).sort(), Object.keys(files).filter(name => !isMac || name !== 'SHA256SUMS').sort())
     assert.equal(await readFile(join(out, ffmpeg), 'utf8'), target)

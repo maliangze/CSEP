@@ -17,7 +17,7 @@ export function ResultFileOpenMenu({ file, name, preview, children }: {
   const platform = typeof window !== 'undefined' ? window.electronAPI?.platform : undefined
   const options: Option[] = [{ action: 'open', label: '用系统默认应用打开', icon: ExternalLink, description: '跟随电脑的文件关联', badge: '默认' }]
   if (platform === 'win32' || platform === 'darwin') options.push({ action: 'open-with', label: '选择其他应用…', icon: AppWindow, description: '仅本次打开' })
-  if (preview) options.push({ action: 'preview', label: '在元机AI内预览', icon: Eye, separator: true })
+  if (preview) options.push({ action: 'preview', label: '在宇彤枢云内预览', icon: Eye, separator: true })
 
   const select = async ({ action }: Option) => {
     if (action === 'preview') { preview?.(); return }

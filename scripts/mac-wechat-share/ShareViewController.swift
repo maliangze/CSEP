@@ -122,7 +122,7 @@ private enum ShareError: LocalizedError {
         case .zipMissing: return "微信没有提供聊天归档 ZIP。请使用“合并转发”后重试。"
         case .invalidZip: return "收到的文件不是有效或可处理的 ZIP。"
         case .tooLarge: return "微信聊天归档超过 90 MiB，请减少消息数量后重试。"
-        case .activationFailed: return "无法打开元机AI。"
+        case .activationFailed: return "无法打开宇彤枢云。"
         case .unavailable: return "无法在本机暂存微信聊天归档。"
         }
     }

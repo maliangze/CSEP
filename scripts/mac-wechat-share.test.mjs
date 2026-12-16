@@ -12,7 +12,7 @@ test('Mac Share Extension packaging is opt-in to macOS and exposes the WeChat sh
 
   const root = await mkdtemp(join(tmpdir(), 'csep-mac-share-pack-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const app = join(root, '元机AI.app')
+  const app = join(root, '宇彤枢云.app')
   const extension = join(app, 'Contents', 'PlugIns', 'YuanjiAIWechatShare.appex')
   await mkdir(join(extension, 'Contents', 'MacOS'), { recursive: true })
   await writeFile(join(extension, 'Contents', 'MacOS', 'YuanjiAIWechatShare'), 'binary')

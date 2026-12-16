@@ -314,11 +314,23 @@ test('local and signed installers preserve both local import protocols', () => {
   const build = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).build
   assert.deepEqual(build.protocols, [
     { name: 'SEP Skills Import', schemes: ['sep-import'] },
-    { name: 'YuanjiAI WeChat Share', schemes: ['yuanji-wechat-share'] },
+    { name: '宇彤枢云微信分享', schemes: ['yuanji-wechat-share'] },
   ])
   assert.deepEqual(createBuilderConfig(build, 'stable').protocols, build.protocols)
   const signed = createBuilderConfig(build, 'stable', { signed: true, platform: 'darwin', env: { SEP_MAC_TEAM_ID: 'ABCDE12345', APPLE_KEYCHAIN_PROFILE: 'test-profile' } })
   assert.deepEqual(signed.protocols, build.protocols)
+})
+
+test('packaging uses the app display name in both share menus without changing the app identity', () => {
+  const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+  const name = pkg.build.productName
+  assert.equal(name, '宇彤枢云')
+  assert.equal(pkg.name, 'longsilicon')
+  assert.equal(pkg.build.appId, 'cn.longdao.longsilicon')
+  const macShare = readFileSync(resolve(root, 'scripts/mac-wechat-share/Info.plist'), 'utf8')
+  assert.ok(macShare.includes(`<key>CFBundleDisplayName</key><string>${name}</string>`))
+  const windowsShare = readFileSync(resolve(root, 'scripts/windows-share-target/AppxManifest.xml'), 'utf8')
+  assert.ok(windowsShare.includes(`<uap:ShareTarget Description="${name}">`))
 })
 
 test('local packages require ad hoc signing even with certificate discovery disabled', () => {

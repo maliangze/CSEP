@@ -126,7 +126,7 @@ test('DWS authorization failures retain the failing step through the managed con
     { reason: 'status-invalid', notice: /登录状态格式无效/, status: { isError: false, text: hidden } },
     { reason: 'status-logged-out', notice: /返回「未登录」/, status: { isError: false, text: '{"authenticated":false}' } },
     { reason: 'status-key-mismatch', notice: /与本机密钥不匹配/, status: { isError: false, text: '{"authenticated":false,"reason":"ciphertext_key_mismatch"}' } },
-    { reason: 'save', notice: /元机 AI 无法保存连接记录/, saveFails: true },
+    { reason: 'save', notice: /宇彤枢云 无法保存连接记录/, saveFails: true },
   ]
   for (const scenario of cases) await t.test(scenario.reason, async t => {
     const { root } = await fixture()

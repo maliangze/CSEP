@@ -46,8 +46,8 @@ export function WindowsWechatShareSettings() {
         key: 'enable-windows-wechat-share',
         title: state?.status === 'update' ? '更新微信分享' : '启用微信分享',
         message: preparing
-          ? '将下载约 46 MB 的签名工具，为此设备生成有效期 14 天的临时签名。安装前需要管理员确认 Windows 对证书的信任。取消不影响元机AI的其他功能。'
-          : '继续后，Windows 将尝试安装分享组件并注册分享入口。未能安装不影响元机AI的其他功能。',
+          ? '将下载约 46 MB 的签名工具，为此设备生成有效期 14 天的临时签名。安装前需要管理员确认 Windows 对证书的信任。取消不影响宇彤枢云的其他功能。'
+          : '继续后，Windows 将尝试安装分享组件并注册分享入口。未能安装不影响宇彤枢云的其他功能。',
         actionLabel: preparing ? '生成临时签名' : '安装分享组件',
         signal: pending.signal,
       })
@@ -109,7 +109,7 @@ export function WindowsWechatShareSettings() {
         <li>在向导第一页选<strong>「本地计算机」</strong>，不要选「当前用户」。如有管理员提示，请确认。</li>
         <li>选<strong>「将所有的证书都放入下列存储」</strong>，点「浏览」，选择<strong>「受信任的人」</strong>，然后完成导入。</li>
       </ol>
-      <p>导入成功后，回到这里点<strong>「已信任，安装组件」</strong>。取消启用不影响元机AI，也不会移除已导入的证书。</p>
+      <p>导入成功后，回到这里点<strong>「已信任，安装组件」</strong>。取消启用不影响宇彤枢云，也不会移除已导入的证书。</p>
     </div>}
     <div className="windows-wechat-share-actions">
       {state?.status === 'untrusted' && state.certificateAvailable && <button type="button" className={awaitingTrust ? 'ent-btn primary' : 'ent-btn'} disabled={busy} onClick={() => { void openCertificate() }}><FileKey size={15} aria-hidden />打开签名证书</button>}

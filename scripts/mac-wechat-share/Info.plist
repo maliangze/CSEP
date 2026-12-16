@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
-  <key>CFBundleDisplayName</key><string>元机AI</string>
+  <key>CFBundleDisplayName</key><string>宇彤枢云</string>
   <key>CFBundleExecutable</key><string>YuanjiAIWechatShare</string>
   <key>CFBundleIdentifier</key><string>cn.longdao.longsilicon.WechatShare</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

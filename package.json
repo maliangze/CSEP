@@ -1,7 +1,7 @@
 {
   "name": "longsilicon",
   "version": "0.5.14",
-  "description": "元机AI客户端",
+  "description": "宇彤枢云客户端",
   "type": "module",
   "main": "out/main/index.js",
   "scripts": {
@@ -174,13 +174,13 @@
         ]
       },
       {
-        "name": "YuanjiAI WeChat Share",
+        "name": "宇彤枢云微信分享",
         "schemes": [
           "yuanji-wechat-share"
         ]
       }
     ],
-    "productName": "元机AI",
+    "productName": "宇彤枢云",
     "copyright": "Copyright © 2026 龙道集团",
     "directories": {
       "output": "dist"

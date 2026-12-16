@@ -192,7 +192,7 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
       } catch (error) {
         if (local) {
           await discard(installingShare).catch(() => {})
-          return { ...localStatus(result('error', installed, version), true), ...(error instanceof ShareSigningDownloadError ? { message: '下载或校验签名工具失败，请检查网络后重试。元机AI的其他功能不受影响。' } : {}) }
+          return { ...localStatus(result('error', installed, version), true), ...(error instanceof ShareSigningDownloadError ? { message: '下载或校验签名工具失败，请检查网络后重试。宇彤枢云的其他功能不受影响。' } : {}) }
         }
         const failure = error as { stderr?: unknown; stdout?: unknown } | null
         const untrusted = [failure?.stderr, failure?.stdout].some(text => typeof text === 'string' && /\b0x800b010[9a]\b/i.test(text))

@@ -2,17 +2,18 @@
 
 The macOS application has two icon representations:
 
-- `build/desktop-icon.icns`: unchanged fallback for older macOS releases.
+- `build/desktop-icon.icns`: multi-resolution fallback for older macOS releases,
+  with the mark already composited on a rounded white plate.
 - `build/mac-icon.icon`: layered Icon Composer source for current macOS. Its
-  background is white; `Assets/mark.svg` contains only the transparent brand mark.
+  background is white; `Assets/mark.png` contains only the brand mark on a
+  transparent 1024-pixel canvas.
 
-The mark uses the geometry from `assets/logo-source/yuanji-A-icon.svg`, on a
-1024-pixel canvas. The Mac asset uses closed, filled arc outlines in place of
-the original SVG strokes to avoid clipping at the stroke centerline. A
-regression test checks the outlined form, arc colors, and unchanged center mark.
-Do not add a pre-rendered rounded tile or shadow to the foreground artwork.
-Keep the original source, the layered SVG, and the legacy icons consistent when
-changing the brand in the future.
+The Yutong Shuyun artwork is raster, so the layered source uses the transparent
+PNG directly. The old artwork had SVG strokes that could be clipped at their
+centerline during compilation (`1b871646` fixed them with filled paths).
+Keep the foreground transparent and padded; do not add a pre-rendered tile or
+shadow to it. Rebuild the legacy ICNS and Windows/Linux desktop assets from the
+same mark when changing it.
 
 ## Building From Windows
 
