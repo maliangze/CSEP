@@ -3,7 +3,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { macPythonBroker } from './mac-python-broker'
+import { macPythonBroker, macPythonProfile } from './mac-python-broker'
 import { developmentScriptBackends, macPythonBackend } from './conversation-script-runtime'
 import type { TaskToolPolicy } from './run-types'
 import { runStagedScript, type StagedScriptLayout } from './staged-script-runtime'
@@ -22,6 +22,15 @@ test('the macOS backend selects native only for eligible staged Python turns', (
     assert.equal(backend({ ...turn, policy: { ...policy, ...override } }), undefined)
   }
   assert.equal(backend({ ...turn, assertCurrent: undefined }), undefined)
+})
+
+test('macOS Python startup permits only root itself and the five named uname queries', () => {
+  const rules = macPythonProfile.replace(/;[^\n]*/g, '').replace(/\s+/g, ' ')
+  assert.match(rules, /\(allow file-read-data \(literal "\/"\)\)/)
+  assert.doesNotMatch(rules, /\(subpath "\/"\)|sysctl-name-prefix|sysctl-write|\(allow sysctl-read\s*\)/)
+  const names = [...rules.matchAll(/\(sysctl-name "([^"]+)"\)/g)].map(match => match[1])
+  assert.deepEqual(names.sort(), ['hw.machine', 'kern.hostname', 'kern.osrelease', 'kern.ostype', 'kern.version'])
+  assert.match(rules, /\(deny process-fork\)/)
 })
 
 test('macOS Python broker refuses PowerShell, full access and relative resources before launching', async () => {
@@ -45,9 +54,15 @@ test('native macOS Python can deliver a staged result but cannot access host dat
   const execute = conversation.python({ policy: { workspaceDir: parent, allowedPaths: [], deniedPaths: [], allowedTools: ['read', 'write'],
     fileAccess: 'workspace', approvalMode: 'confirm-each', commandPolicy: 'disabled' }, assertCurrent() {}, signal: new AbortController().signal })!
   const code = `
-import ctypes, os, socket, subprocess, sys, zlib
+print('CSEP:entered', flush=True)
+import os, sys
+assert sys.platform == 'darwin' and os.uname().sysname == 'Darwin'
+print('CSEP:uname', flush=True)
+import ctypes
+assert ctypes.sizeof(ctypes.c_void_p) == 8
+print('CSEP:ctypes', flush=True)
+import socket, subprocess, zlib
 from pathlib import Path
-assert sys.platform == 'darwin'
 def denied(action):
     try:
         action()
@@ -55,6 +70,7 @@ def denied(action):
         return
     raise AssertionError('operation was not denied')
 outside = Path(${JSON.stringify(sentinel)})
+denied(lambda: os.listdir(outside.parent))
 denied(outside.read_bytes)
 denied(lambda: outside.write_bytes(b'bad'))
 denied(lambda: Path('inputs/input.txt').write_bytes(b'bad'))
@@ -67,7 +83,7 @@ Path('outputs/result.txt').write_bytes(zlib.decompress(zlib.compress(source)).up
   const execution = await execute('', code, undefined, {
     inputs: new Map([['input.txt', Buffer.from('hello')]]), binaryOutput: 'result.txt',
   })
-  assert.equal(execution.exitCode, 0, execution.stderr)
+  assert.equal(execution.exitCode, 0, `Python delivery: ${execution.status}, exit=${execution.exitCode}; ${execution.stdout} ${execution.stderr}`)
   assert.equal(execution.binaryFile?.toString('utf8'), 'HELLO')
   assert.equal(await readFile(sentinel, 'utf8'), 'host data')
 })
@@ -77,12 +93,19 @@ test('native macOS Python is stopped on timeout and never publishes partial outp
   t.after(() => rm(parent, { recursive: true, force: true }))
   const root = join(parent, 'run')
   const launch = macPythonBroker(resources!, 2_000)
-  const code = 'from pathlib import Path\nPath("outputs/partial.txt").write_text("partial")\nwhile True: pass'
+  const code = `
+print('CSEP:entered', flush=True)
+from pathlib import Path
+Path('outputs/partial.txt').write_text('partial')
+print('CSEP:partial', flush=True)
+while True: pass
+`
   const { execution, output } = await runStagedScript({ root,
     launch: (stage, signal) => launch('python', code, stage, () => {}, signal),
     collect: () => assert.fail('Timed-out scripts must not collect outputs.'),
   })
-  assert.equal(execution.status, 'timed-out', execution.stderr)
+  assert.equal(execution.status, 'timed-out', `Python timeout: exit=${execution.exitCode}; ${execution.stdout} ${execution.stderr}`)
+  assert.match(execution.stdout, /CSEP:partial/)
   assert.equal(output, undefined)
   await assert.rejects(readFile(join(root, 'outputs', 'partial.txt')), { code: 'ENOENT' })
 })
