@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { finished } from 'node:stream/promises'
@@ -8,6 +9,29 @@ import { createPackageWithOptions } from '@electron/asar'
 import { verifyAfterPack, verifyPackagedRuntime } from './verify-packaged-runtime.mjs'
 
 const provider = '@earendil-works/pi-ai'
+const require = createRequire(import.meta.url)
+const workbookBundle = 'exceljs/dist/exceljs.min.js'
+const wangdiantongWorkspace = `
+import { createRequire } from 'node:module'
+const require = createRequire(import.meta.url)
+export class WangdiantongWorkspace {
+  constructor(options) { this.options = options }
+  async state(owner) { return { status: await this.options.store.read(owner) ? 'connected' : 'disconnected' } }
+  async connect(owner) {
+    await this.options.request('http://example.invalid/?method=setting.Warehouse.queryWarehouse', { method: 'POST' })
+    await this.options.store.write(owner, {})
+  }
+  async binding() {
+    return { commands: [{ execute: async (args, _workspace, _signal, _scheduled, output) => {
+      if (output) {
+        const workbook = new (require('${workbookBundle}').Workbook)()
+        workbook.addWorksheet('业务明细').getCell('A1').value = 'packaged-inventory-probe'
+        await output.publish(JSON.parse(args[1]).filename + '.xlsx', new Uint8Array(await workbook.xlsx.writeBuffer()))
+      }
+      return { text: JSON.stringify({ summary: { alerts: 1 } }), isError: false }
+    } }] }
+  }
+}`
 const preview = `{ kind: 'html', sections: [{ title: 'Probe', html: '<td>packaged-xlsx-probe</td>' }, { title: 'Empty', html: '<p>空工作表</p>' }] }`
 const documentWorker = `
 process.parentPort.on('message', ({ data }) => {
@@ -22,7 +46,8 @@ process.parentPort.on('message', ({ data }) => {
 })`
 
 async function fixture(t, { nested = false, version = '0.83.0', source = 'export function streamSimple() {}', dependency = 'production',
-  documentSource = documentWorker, browser = 'ready', pdfSource = 'export function renderMarkdownPdf() {}', nestedPdfMessage = false } = {}) {
+  documentSource = documentWorker, browser = 'ready', pdfSource = 'export function renderMarkdownPdf() {}', nestedPdfMessage = false,
+  wangdiantongSource = wangdiantongWorkspace, reportWorkbook = true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'sep-packaged-runtime-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const app = join(directory, 'app')
@@ -35,6 +60,11 @@ async function fixture(t, { nested = false, version = '0.83.0', source = 'export
   }))
   await writeFile(join(app, 'out/main/chunks/pi-task-worker-fixture.js'), 'export {}')
   if (pdfSource !== null) await writeFile(join(app, 'out/main/chunks/pdf-export-fixture.js'), pdfSource)
+  if (wangdiantongSource !== null) await writeFile(join(app, 'out/main/chunks/wangdiantong-workspace-fixture.js'), wangdiantongSource)
+  if (reportWorkbook) {
+    await mkdir(join(app, 'node_modules/exceljs/dist'), { recursive: true })
+    await copyFile(require.resolve(workbookBundle), join(app, 'node_modules', workbookBundle))
+  }
   if (nestedPdfMessage) {
     for (const name of ['hast-util-to-jsx-runtime', 'vfile/node_modules/vfile-message']) {
       const root = join(app, 'node_modules', name)
@@ -74,6 +104,7 @@ test('imports a packaged provider with Electron, including Chinese and spaced ar
   const result = await verifyPackagedRuntime(moved)
   assert.equal(result.version, '0.2.0')
   assert.equal(result.module, `${provider}/api/openai-completions`)
+  assert.equal(result.wangdiantong, 'ready')
   assert.equal(result.browser, 'ready')
   assert.equal(result.xlsx, 'ready')
   assert.equal(result.xlsxAnalysis, 'ready')
@@ -107,6 +138,15 @@ test('rejects missing PDF chunks, exports and transitive dependencies', async t 
   const transitive = await fixture(t, { nestedPdfMessage: true,
     pdfSource: "import 'hast-util-to-jsx-runtime'; export function renderMarkdownPdf() {}" })
   await assert.rejects(verifyPackagedRuntime(transitive.archive), /Packaged runtime import failed[\s\S]*vfile-message/)
+})
+
+test('rejects missing Wangdiantong modules, eager ExcelJS loads and broken report exports', async t => {
+  const missing = await fixture(t, { wangdiantongSource: null })
+  await assert.rejects(verifyPackagedRuntime(missing.archive), /Missing packaged Wangdiantong module/)
+  const eager = await fixture(t, { wangdiantongSource: `${wangdiantongWorkspace}\nrequire('${workbookBundle}')` })
+  await assert.rejects(verifyPackagedRuntime(eager.archive), /Packaged Wangdiantong loaded ExcelJS before export/)
+  const broken = await fixture(t, { reportWorkbook: false })
+  await assert.rejects(verifyPackagedRuntime(broken.archive), /Cannot find module 'exceljs\/dist\/exceljs.min.js'/)
 })
 
 test('rejects a worker that reports XLSX extraction failure', async t => {

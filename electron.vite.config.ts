@@ -20,6 +20,12 @@ const internalScriptImages: unknown = process.env.SEP_INTERNAL_NATIVE_CHAT_BUILD
   : null;
 const standardScriptImages: unknown = standardStage === undefined ? null
   : JSON.parse(readFileSync(resolve(standardStage, 'native-chat-sandbox.images.json'), 'utf8'));
+const connectorPrimitives = [
+  '/electron/data/write-chain.ts',
+  '/electron/domain/connectors.ts',
+  '/electron/errors/connector-storage-error.ts',
+  '/src/shared/connectors.ts',
+];
 
 export default defineConfig({
   main: {
@@ -38,6 +44,11 @@ export default defineConfig({
           ...(scheduledSmoke ? { 'native-scheduled-smoke': resolve(__dirname, 'electron/bootstrap/native-scheduled-smoke.ts') } : {}),
           'speech-worker': resolve(__dirname, 'electron/runtime/speech-worker.ts'),
           'document-preview-worker': resolve(__dirname, 'electron/runtime/document-preview-worker.ts'),
+        },
+        output: {
+          // Keep the lazy connector and its ASAR probe from importing the application entry for these pure modules.
+          manualChunks: id => connectorPrimitives.some(path => id.replaceAll('\\', '/').endsWith(path))
+            ? 'connector-primitives' : undefined,
         },
         // ws 的 bufferutil/utf-8-validate 是可选 peer 依赖，交给 Node 运行时加载，
         // 避免 Vite 将 ws 内部的可选 require 转成启动即抛错的 bundle。
