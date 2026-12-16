@@ -428,6 +428,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
         return [tool('reference'), tool('schema'), tool('execute')];
     });
     return { ...runtime, tools: [...remoteTools, ...tools], permissions, scheduledConnectorExecutors,
+        isConnectorTool: name => remote.has(name) || tools.some(tool => tool.name === name) || runtime.isConnectorTool?.(name) === true,
         readOnlyConnectorTool: (name, input) => remote.get(name)?.readOnly === true || (binding.commands ?? []).some(provider =>
             name === `${toolPrefix(provider.id)}_reference` || name === `${toolPrefix(provider.id)}_schema`) ||
             runtime.readOnlyConnectorTool?.(name, input) === true,

@@ -1039,6 +1039,8 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       }
       const registeredMcp = mcp.permissions.has(toolName)
       const mailAssistantCommand = registeredMcp && toolName === 'mail_assistant_execute'
+      const discussionConnector = config.requireConnectorApproval && registeredMcp && mcp.isConnectorTool?.(toolName)
+      const checkConnector = discussionConnector || mailAssistantCommand
       if ((registeredMcp || toolName === OFFICE_TOOL_NAME && mcp.builtinOffice) && !pi.getActiveTools().includes(toolName)) {
         await config.reportPolicyEvent?.('unknown_tool_blocked', { toolName, reason: 'Tool is not active for this run.' })
         return { block: true, reason: `Unknown tool: ${toolName} - default deny` }
@@ -1077,7 +1079,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         const approved = await authorize(toolName, event.input, { toolName, input: {}, registeredTool: true, summary: { kind: 'browser-save-assets' } })
         return approved ? { block: false } : { block: true, reason: 'Browser asset saving was not approved.' }
       }
-      if (toolPolicy && isUnrestrictedToolPolicy(toolPolicy) && !mailAssistantCommand) {
+      if (toolPolicy && isUnrestrictedToolPolicy(toolPolicy) && !checkConnector) {
         // In the explicit highest-permission mode, the policy is no longer a
         // path/command/approval gate. Pi still remains the source of truth for
         // what can execute: an unknown provider name is not an executor.
@@ -1105,10 +1107,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
           })
           return { block: true, reason: `Tool denied by task policy: ${toolName} (${decision.reason ?? 'policy-denied'})` }
         }
-        if (!decision.requiresApproval && !mailAssistantCommand) return { block: false }
+        if (!decision.requiresApproval && !checkConnector) return { block: false }
       }
       if (READ_ONLY_TOOLS.has(toolName)) return { block: false }
-      if (mcp.permissions.get(toolName) === 'auto-approve') return { block: false }
+      if (mcp.permissions.get(toolName) === 'auto-approve' && !checkConnector) return { block: false }
       if ((!requiresToolApproval(toolName) && !registeredMcp) || !pi.getActiveTools().includes(toolName)) {
         await config.reportPolicyEvent?.('unknown_tool_blocked', {
           toolName,
@@ -1124,12 +1126,13 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         if (toolName === 'mcp__playwright__browser_click' && await mcp.browserRoutineAccess?.claimLink(event.toolCallId, event.input)) return { block: false }
       }
       const connectorDecision = mcp.evaluateConnectorCommand?.(toolName, event.input)
-      if (connectorDecision?.kind === 'read' && toolName !== 'qqmail_execute') return { block: false }
+      if (discussionConnector && mcp.readOnlyConnectorTool?.(toolName, event.input)) return { block: false }
+      if (connectorDecision?.kind === 'read' && (discussionConnector || toolName !== 'qqmail_execute')) return { block: false }
       if (mailAssistantCommand) {
-        // Keep write validation without requesting a separate mail send approval.
-        return connectorDecision?.kind === 'approval'
-          ? { block: false }
-          : { block: true, reason: '邮件助手参数未通过校验，未执行。请查询 mail_assistant_schema。' }
+        if (connectorDecision?.kind !== 'approval') {
+          return { block: true, reason: '邮件助手参数未通过校验，未执行。请查询 mail_assistant_schema。' }
+        }
+        if (!config.requireConnectorApproval) return { block: false }
       }
       const summary = connectorDecision?.kind === 'approval' ? connectorDecision.summary
         : registeredMcp ? browserApprovalSummary(toolName, event.input) : undefined

@@ -1131,6 +1131,67 @@ it('exposes multiple connected tools and their descriptions alongside a fixed di
   assert.deepEqual(approvals, ['feishu_execute'])
 })
 
+it('discussion routes QQ mail and external writes through the approval broker even in auto mode', async () => {
+  const calls: string[] = [], approvals: string[] = []
+  const broker = new ToolApprovals({ onRequest: request => {
+    approvals.push(request.toolName)
+    broker.respond({ requestId: request.requestId, approved: approvals.length === 3 })
+  } })
+  await mediaSession({ requireConnectorApproval: true,
+    toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', approvalMode: 'auto-approve' },
+    connectorBinding: { revision: 'test', servers: [], fetch, commands: (['qqmail', 'feishu'] as const).map(id => ({
+      id, name: id, instructions: { reference: 'reference', schema: 'schema', execute: 'execute' },
+      reference: async () => '', schema: async () => ({ text: '', isError: false }),
+      evaluateCommand: args => args[1] === 'list' ? { kind: 'read' as const } : undefined,
+      execute: async args => { calls.push(id + ':' + args[1]); return { text: 'fixture', isError: false } },
+    })) },
+    authorizeTool: request => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' },
+      undefined, false, undefined, undefined, 'discussion'),
+  }, [
+    { name: 'qqmail_execute', input: { args: ['message', 'list'] } },
+    { name: 'qqmail_execute', input: { args: ['message', 'send'] } },
+    { name: 'feishu_execute', input: { args: ['message', 'send'] } },
+    { name: 'qqmail_execute', input: { args: ['message', 'reply'] } },
+  ])
+  assert.deepEqual(approvals, ['qqmail_execute', 'feishu_execute', 'qqmail_execute'])
+  assert.deepEqual(calls, ['qqmail:list', 'qqmail:reply'])
+})
+
+it('discussion mail reads stay available and every delivery needs explicit approval even in auto mode', async t => {
+  const owner = { enterpriseId: 'test', memberId: 'member' }
+  const executed: string[] = []
+  const approvals: string[] = []
+  let record: unknown
+  const runtime = new MailAssistantWorkspaceRuntime({ currentScope: () => owner,
+    store: { read: async () => record, write: async (_scope, value) => { record = value } },
+    api: { verify: async () => {}, execute: async (_account, request) => {
+      executed.push(request.method)
+      return { status: 'submitted', message_id: '<sent@example.com>', accepted: ['recipient@example.com'], rejected: [] }
+    } },
+  })
+  t.after(() => runtime.cancel())
+  await runtime.connect(owner, { email: 'me@163.com', authorizationCode: 'fixture-code' })
+  const to = ['recipient@example.com']
+  const original = { uid: 1, uid_validity: '7', to }
+  const commands: [string, unknown][] = [
+    ['list', {}], ['send', { to, subject: 'Report', text: 'test' }],
+    ['reply', { ...original, text: 'reply' }], ['forward', { ...original, text: 'forward' }],
+    ['send', { to, subject: 'Confirmed', text: 'approved' }],
+  ]
+  await mediaSession({ requireConnectorApproval: true, connectorBinding: await runtime.binding(owner),
+    toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', approvalMode: 'auto-approve', fileAccess: 'workspace' },
+    authorizeTool: async request => {
+      approvals.push(request.summary?.kind ?? 'missing')
+      return approvals.length === 4
+    },
+  }, step => {
+    const command = commands[step - 1]
+    return command ? { name: 'mail_assistant_execute', input: { args: ['message', command[0], '--json', JSON.stringify(command[1])] } } : undefined
+  })
+  assert.deepEqual(approvals, Array(4).fill('mail-send'))
+  assert.deepEqual(executed, ['message.list', 'message.send'])
+})
+
 for (const [preset, approvalMode] of [
   ['workspace-edit', 'confirm-each'], ['workspace-edit', 'auto-approve'],
   ['full-local', 'confirm-each'], ['full-local', 'auto-approve'],

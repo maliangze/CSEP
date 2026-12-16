@@ -962,7 +962,7 @@ export class TaskRuntime {
 
   requestTaskToolApproval(request: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, detection?: BrowserHandoffDetection,
     signal?: AbortSignal): Promise<boolean> {
-    return this.approvals.requestTaskTool(request, detection, false, undefined, signal)
+    return this.approvals.requestTaskTool(request, detection, false, undefined, signal, 'discussion')
   }
 
   pendingApproval(requestId: string): ToolAuthorizationRequest | undefined {
