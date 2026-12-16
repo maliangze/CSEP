@@ -21,7 +21,7 @@ import type { VideoHostTools, VideoRunPort } from '../domain/video-tools'
 import { ImageDownloadDeferredError } from '../domain/arrangement-media-runtime'
 import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 import type { ToolAuthorizationRequest } from '../../src/shared/types'
-import type { ScheduledDefinition, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
+import { scheduledFollowupFilePermission, type ScheduledDefinition, type ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import { SCHEDULE_QUERY_TOOL } from '../../src/shared/scheduled-management'
 
 const temporaryDirectories: string[] = []
@@ -444,14 +444,43 @@ describe('conversation task lifecycle', () => {
         scheduledAt: 1000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' },
       },
     }
+    assert.equal(definition.input.mode, 'general')
     const sourceRun: ScheduledOccurrence = {
-      id: 'linked-run', taskId: 'source-work', definitionId: definition.id, revision: 1, input: definition.input,
+      id: 'linked-run', taskId: 'source-work', definitionId: definition.id, revision: 1,
+      input: { ...definition.input, permissions: { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true as const } },
       plan: { status: 'ready', objective: '日报', instruction: '汇总数据', expectedOutput: '日报', deliverables: [] },
       status: 'completed', scheduledAt: 1000, firstEligibleAt: 1000, startDeadline: 1500, startedAt: 1001, finishedAt: 1002,
       nextRetryAt: null, error: null, attempts: [], stopReason: null,
     }
+    const source = task.scheduledFollowup!
+    for (const change of [{ id: 'other' }, { taskId: 'other' }, { definitionId: 'other' }, { status: 'failed' as const }]) {
+      assert.equal(scheduledFollowupFilePermission(source, [{ ...sourceRun, ...change }]), 'workspace-edit')
+    }
+    assert.equal(scheduledFollowupFilePermission(source, [{ ...sourceRun, input: definition.input }]), 'workspace-edit')
+    assert.equal(scheduledFollowupFilePermission(source, [{ ...sourceRun, input: { ...definition.input,
+      permissions: { preset: 'full-local', approvalMode: 'auto-approve' } } }]), 'workspace-edit')
+    const plan: WorkPlan = {
+      schemaVersion: 1, id: task.id, owner, sourceDraftId: 'draft', sourceDraftRevision: 1, planHash: 'hash', createdAt: Date.now(),
+      mode: 'conversation', title: task.title, goal: task.prompt, confirmedInputs: [],
+      conversation: { participants: [{ subscriptionId: 'employee-a', modelId: 'model-a' }], activeSubscriptionId: 'employee-a' },
+      nodes: [], workspace: { mode: 'shared', path: userData },
+      permissions: effectivePermissionPolicy({ preset: 'workspace-edit' }),
+    }
+    const access: unknown[] = []
+    const report = join(userData, 'scheduled', '订单退款结算分析总结.md')
+    await mkdir(join(userData, 'scheduled'))
+    await writeFile(report, 'report contents')
+    const resolved: string[] = []
     const unexpected = async (): Promise<never> => assert.fail('query must not change a schedule')
     const runtime = new TaskRuntime({
+      scheduledFollowupPaths: async (scope, run, canRead) => {
+        assert.deepEqual(scope, owner)
+        assert.equal(run.id, sourceRun.id)
+        assert.ok(canRead(report))
+        return [report]
+      },
+      workPlanStore: { get: async () => plan, save: async () => {} },
+      authorizeEmployee: async (subscriptionId, modelId) => ({ subscriptionId, modelId: modelId ?? 'model-a', gatewayUrl: 'http://gateway' }),
       taskManager: manager, taskRunStore: runStore, getRefreshToken: () => 'fixture',
       onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest: () => assert.fail('query should not require approval'),
       resolveEmployee: subscriptionId => ({ subscriptionId, modelId: 'model-a', gatewayUrl: 'http://gateway' }),
@@ -464,8 +493,16 @@ describe('conversation task lifecycle', () => {
         interpretTime: unexpected, workSource: unexpected, create: unexpected, edit: unexpected, createFromWork: unexpected,
         editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected, rerunFromConversation: unexpected,
       },
-      createWorker: ({ context }) => ({
+      createWorker: ({ context, onSessionCreated }) => ({
         async run(prompt) {
+          access.push(context.toolPolicy?.fileAccess)
+          assert.ok(prompt.includes(JSON.stringify([report])))
+          assert.ok(!prompt.includes('report contents'))
+          resolved.push(report)
+          await mkdir(context.sessionDir, { recursive: true })
+          const sessionFile = join(context.sessionDir, 'session.jsonl')
+          await writeFile(sessionFile, '{}\n', 'utf8')
+          await onSessionCreated?.({ sessionId: 'session', sessionFile })
           const manage = context.conversationScheduleManagement!
           const detail = await manage({ tool: SCHEDULE_QUERY_TOOL, input: { view: 'task', target: { fromConversation: true }, includeGoal: true } })
           assert.equal(detail.status, 'ok')
@@ -485,6 +522,12 @@ describe('conversation task lifecycle', () => {
     await runtime.executeTask(task.id, { conversation: true })
     await waitFor(() => !runtime.hasConversationRun(task.id), 6000)
     assert.equal((await manager.getTask(task.id))?.status, TaskStatus.COMPLETED)
+    await runtime.continueConversation(task.id, '再看一次')
+    await waitFor(() => !runtime.hasConversationRun(task.id), 6000)
+    assert.equal((await manager.getTask(task.id))?.status, TaskStatus.COMPLETED)
+    assert.deepEqual(access, ['local', 'local'])
+    assert.deepEqual(resolved, [report, report])
+    assert.equal(plan.permissions.preset, 'workspace-edit')
   })
 
   for (const control of ['pause', 'cancel', 'shutdown'] as const) {

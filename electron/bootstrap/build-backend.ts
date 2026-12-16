@@ -1043,6 +1043,7 @@ class BackendRuntime {
       wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),
       wechatOutbound: (scope, signal) => this.wechat.outbound(scope, signal),
       wechatScheduledResults: this.previewFiles,
+      scheduledFollowupPaths: this.previewFiles.scheduledFollowupPaths.bind(this.previewFiles),
       localMedia,
       connectorBinding: owner => this.connectors.binding(owner),
       scheduledConnectorBinding: (owner, entry, signal) => this.connectors.scheduledBinding(owner, entry, signal),

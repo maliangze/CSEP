@@ -93,6 +93,7 @@ export interface TaskRuntimeOptions {
   wechatFiles?: ConversationExecutorOptions['wechatFiles']
   wechatOutbound?: ConversationExecutorOptions['wechatOutbound']
   wechatScheduledResults?: ConversationExecutorOptions['wechatScheduledResults']
+  scheduledFollowupPaths?: ConversationExecutorOptions['scheduledFollowupPaths']
   scheduledOperations?: { bind: import('../domain/connectors').BindScheduledTools }
   beforeArtifact?: ConversationExecutorOptions['beforeArtifact']
   onArtifact?: ConversationExecutorOptions['onArtifact']
@@ -324,6 +325,7 @@ export class TaskRuntime {
       wechatFiles: options.wechatFiles,
       wechatOutbound: options.wechatOutbound,
       wechatScheduledResults: options.wechatScheduledResults,
+      scheduledFollowupPaths: options.scheduledFollowupPaths,
     })
     this.startLifecycleAudit()
   }

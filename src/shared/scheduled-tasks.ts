@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { ArrangementDeliverable, ArrangementMediaRequirement } from './types'
 import type { ImageRequestedSpec } from './media-spec-contract'
 import type { ScheduledCreation } from './scheduled-creation'
-import type { ScheduledOutputRequirement } from './scheduled-output-requirements'
+import type { ScheduledFollowup, ScheduledOutputRequirement } from './scheduled-output-requirements'
 import { scheduledWechatIntentSchema, type ScheduledWechatIntent } from './scheduled-wechat-delivery'
 import { isValidCron, latestCronTime } from './cron-schedule'
 import { scheduledDataRangeSchema, type ResolvedScheduledDataRange } from './scheduled-data-range'
@@ -163,6 +163,13 @@ export const defaultScheduledPermissions = { preset: 'full-local', approvalMode:
 
 export function hasScheduledFullFileAccess(permissions: ScheduledPermissions): boolean {
   return permissions.preset === 'full-local' && permissions.approvalMode === 'auto-approve' && permissions.unattendedFileAccess === true
+}
+
+// A follow-up belongs to one completed occurrence, even if the definition was edited later.
+export function scheduledFollowupFilePermission(source: ScheduledFollowup, occurrences: readonly ScheduledOccurrence[]): ScheduledPermissions['preset'] {
+  const run = occurrences.find(item => item.id === source.occurrenceId && item.definitionId === source.definitionId &&
+    item.taskId === source.taskId && item.status === 'completed')
+  return run?.input?.permissions && hasScheduledFullFileAccess(run.input.permissions) ? 'full-local' : 'workspace-edit'
 }
 
 export function isWechatScheduledFileAccess(permissions: ScheduledPermissions): boolean {
