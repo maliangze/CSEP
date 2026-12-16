@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { macPowerShellSupported, macScriptBroker } from './mac-script-broker'
+import { macPowerShellSupported, macScriptBroker, macScriptProfile } from './mac-script-broker'
 import { developmentScriptBackends, macScriptBackends, verifiedMacScriptBackends } from './conversation-script-runtime'
 import type { TaskToolPolicy } from './run-types'
 import type { ScriptExecutionResult } from './script-execution'
@@ -16,7 +16,7 @@ const skip = process.platform !== 'darwin' || !resources
 const layout: StagedScriptLayout = { root: '', work: '', inputs: '', scratch: '', outputs: '' }
 
 function describeExit({ status, exitCode, terminationSignal, stdout, stderr }: ScriptExecutionResult): string {
-  const checkpoint = stdout.split(/\r?\n/).filter(line => /^CSEP:(entered|ready|partial|isolated|written)$/.test(line)).at(-1)
+  const checkpoint = stdout.split(/\r?\n/).filter(line => /^CSEP:(entered|uname|ctypes|icu|ready|partial|isolated|written)$/.test(line)).at(-1)
   return `${status}, exit=${exitCode}, signal=${terminationSignal ?? 'none'}, checkpoint=${checkpoint?.slice(5) ?? 'none'}; ${stderr}`
 }
 
@@ -73,6 +73,24 @@ test('the PowerShell host gate rejects old and malformed Darwin releases', () =>
   for (const release of ['24.0.0', '25.1.0']) assert.equal(macPowerShellSupported(release), true)
 })
 
+test('macOS native profiles grant only the named Darwin uname queries to Python', () => {
+  for (const engine of ['python', 'powershell'] as const) {
+    const rules = macScriptProfile(engine)
+    const named = [...rules.matchAll(/\(sysctl-name "([^"]+)"\)/g)].map(match => match[1])
+    assert.deepEqual(named.sort(), ['hw.machine', 'kern.hostname', 'kern.osrelease', 'kern.ostype', 'kern.version'])
+    assert.doesNotMatch(rules, /\(allow sysctl-read\s*\)|sysctl-write/)
+    if (engine === 'python') assert.doesNotMatch(rules, /sysctl-name-prefix/)
+  }
+})
+
+test('only PowerShell gets read-only ICU data, not the surrounding share directory', () => {
+  assert.doesNotMatch(macScriptProfile('python'), /\/usr\/share/)
+  const rules = macScriptProfile('powershell')
+  assert.deepEqual(rules.split('\n').filter(line => line.includes('/usr/share')),
+    ['(allow file-read-data (subpath "/usr/share/icu"))'])
+  assert.doesNotMatch(rules, /\(subpath "\/(?:usr)?"\)/)
+})
+
 test('macOS broker refuses full access and relative resources before launching', async () => {
   const launch = macScriptBroker('relative')
   const unexpected = () => assert.fail('The broker must deny this request at admission.')
@@ -98,9 +116,14 @@ test('native macOS Python can deliver a staged result but cannot access host dat
     fileAccess: 'workspace', approvalMode: 'confirm-each', commandPolicy: 'disabled' }, assertCurrent() {}, signal: new AbortController().signal })!
   const code = `
 print('CSEP:entered', flush=True)
-import ctypes, os, socket, subprocess, sys, zlib
+import os, sys
+assert sys.platform == 'darwin' and os.uname().sysname == 'Darwin'
+print('CSEP:uname', flush=True)
+import ctypes
+assert ctypes.sizeof(ctypes.c_void_p) == 8
+print('CSEP:ctypes', flush=True)
+import socket, subprocess, zlib
 from pathlib import Path
-assert sys.platform == 'darwin'
 print('CSEP:ready', flush=True)
 def denied(action):
     try:
@@ -110,6 +133,7 @@ def denied(action):
     raise AssertionError('operation was not denied')
 outside = Path(${JSON.stringify(sentinel)})
 denied(lambda: os.listdir(outside.parent))
+denied(lambda: os.listdir('/usr/share/icu'))
 denied(outside.read_bytes)
 denied(lambda: outside.write_bytes(b'bad'))
 denied(lambda: Path('inputs/input.txt').write_bytes(b'bad'))
@@ -199,6 +223,9 @@ $ErrorActionPreference = 'Stop'
 [Console]::WriteLine('CSEP:entered')
 if (-not $IsMacOS -or $PSVersionTable.PSVersion.Major -ne 7) { throw 'Unexpected runtime' }
 if ($env:POWERSHELL_DIAGNOSTICS_OPTOUT -ne '1' -or $env:DOTNET_EnableDiagnostics -ne '0') { throw 'Diagnostics not disabled' }
+$turkish = [Globalization.CultureInfo]::GetCultureInfo('tr-TR')
+if ([int]($turkish.TextInfo.ToUpper('i')[0]) -ne 0x0130) { throw 'Culture-specific casing unavailable' }
+[Console]::WriteLine('CSEP:icu')
 function Assert-Denied([scriptblock] $Action) {
   try { & $Action } catch { return }
   throw 'Unexpected sandbox permission'
@@ -207,6 +234,7 @@ $outside = '${outside.replaceAll("'", "''")}'
 $source = [IO.File]::ReadAllText('inputs/input.txt')
 [Console]::WriteLine('CSEP:ready')
 Assert-Denied { [IO.Directory]::GetFileSystemEntries([IO.Path]::GetDirectoryName($outside)) }
+Assert-Denied { [IO.Directory]::GetFileSystemEntries('/usr/share') }
 Assert-Denied { [IO.File]::ReadAllText($outside) }
 Assert-Denied { [IO.File]::WriteAllText($outside, 'bad') }
 Assert-Denied { [IO.File]::WriteAllText('inputs/input.txt', 'bad') }

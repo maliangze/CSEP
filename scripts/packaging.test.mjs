@@ -286,6 +286,9 @@ test('macOS native evidence requires one complete passing run for both engines',
     `not ok 2 - ${names[1]}\n  error: 'exit=1, signal=none; secret'\n# exit=42\nnot ok 3 - arbitrary text\n`
   assert.deepEqual(macFailureAnnotations(failed), [`${names[0]}; exit=null; SIGABRT; checkpoint=entered`, `${names[1]}; exit=1; none`])
   assert.equal(macFailureAnnotations(failed.replace('entered', 'private'))[0], `${names[0]}; exit=null; SIGABRT`)
+  for (const checkpoint of ['uname', 'ctypes', 'icu']) {
+    assert.equal(macFailureAnnotations(failed.replace('entered', checkpoint))[0], `${names[0]}; exit=null; SIGABRT; checkpoint=${checkpoint}`)
+  }
   assert.deepEqual(macFailureAnnotations(passed), [])
   checkMacNativeResults(passed)
   assert.throws(() => checkMacNativeResults(`${passed}\n# fail 1`), /fail/)

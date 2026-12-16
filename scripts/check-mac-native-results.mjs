@@ -34,7 +34,7 @@ export function macFailureAnnotations(tap) {
     const name = block.split(/\r?\n/, 1)[0]
     if (!required.includes(name)) continue
     const details = block.slice(name.length).split(/^\S/m, 1)[0]
-    const [, exit, signal, checkpoint] = /\bexit=(null|-?\d+), signal=(SIG[A-Z0-9]+|none)\b(?:, checkpoint=(none|entered|ready|partial|isolated|written)\b)?/.exec(details) ?? []
+    const [, exit, signal, checkpoint] = /\bexit=(null|-?\d+), signal=(SIG[A-Z0-9]+|none)\b(?:, checkpoint=(none|entered|uname|ctypes|icu|ready|partial|isolated|written)\b)?/.exec(details) ?? []
     failures.push([name, exit && `exit=${exit}`, signal, checkpoint && `checkpoint=${checkpoint}`].filter(Boolean).join('; '))
   }
   return failures

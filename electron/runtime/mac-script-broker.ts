@@ -19,6 +19,9 @@ const profile = `
 (allow file-read-metadata)
 ; dyld/libignition opens the root directory during startup. Never grant its descendants.
 (allow file-read-data (literal "/"))
+; Darwin uname(3) fails if any of these queries is denied. CPython ctypes calls it at import.
+(allow sysctl-read (sysctl-name "kern.ostype") (sysctl-name "kern.hostname")
+  (sysctl-name "kern.osrelease") (sysctl-name "kern.version") (sysctl-name "hw.machine"))
 (allow file-read* file-map-executable
   (subpath (param "RUNTIME"))
   (subpath "/usr/lib")
@@ -29,6 +32,17 @@ const profile = `
   (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-write* (subpath (param "OUTPUTS")) (subpath (param "SCRATCH")))
 `
+
+const powerShellRules = `
+(allow file-read* (literal (param "PROGRAM")) (literal "/private/etc/localtime"))
+; CoreCLR checks CLDR before entering the script. Apple installs versioned ICU data here.
+(allow file-read-data (subpath "/usr/share/icu"))
+(allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name-prefix "kern.os"))
+`
+
+export function macScriptProfile(engine: ScriptEngine): string {
+  return engine === 'powershell' ? profile + powerShellRules : profile
+}
 
 const launcher = '/usr/bin/sandbox-exec'
 const locks = { python: pythonLock, powershell: powershellLock }
@@ -89,8 +103,7 @@ export function macScriptBroker(resourcesPath: string, timeoutMs = PYTHON_TIMEOU
     } catch (error) { return { state: 'not-started', error } }
     try {
       // Only the bundled image can exec, and fork is denied. Do not publish until the launcher exits.
-      const powerShellRules = isPowerShell ? '\n(allow file-read* (literal (param "PROGRAM")) (literal "/private/etc/localtime"))\n(allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name-prefix "kern.os"))' : ''
-      const execution = await runPythonProcess(launcher, ['-p', profile + powerShellRules,
+      const execution = await runPythonProcess(launcher, ['-p', macScriptProfile(engine),
         '-D', `IMAGE=${image}`, '-D', `RUNTIME=${runtime}`, '-D', `WORK=${layout.work}`,
         '-D', `INPUTS=${layout.inputs}`, '-D', `OUTPUTS=${layout.outputs}`, '-D', `SCRATCH=${layout.scratch}`,
         ...(isPowerShell ? ['-D', `PROGRAM=${program}`, image, '-NoLogo', '-NoProfile', '-NonInteractive', '-File', program]
