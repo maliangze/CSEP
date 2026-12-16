@@ -28,7 +28,7 @@ afterEach(() => { restoreLog?.(); restoreLog = undefined; setLogLevel('debug') }
 
 interface RequestBody {
   messages: Array<{ role: string; content: string }>
-  tools?: Array<{ function: { name: string; parameters: { properties: Record<string, { properties: Record<string, unknown> }> } } }>
+  tools?: Array<{ function: { name: string; description?: string; parameters: { properties: Record<string, { properties: Record<string, unknown> }> } } }>
   max_tokens?: number
   max_completion_tokens?: number
 }
@@ -206,6 +206,8 @@ describe('real SDK model request awareness', () => {
 
       const system = request.messages.find(message => message.role === 'system')!.content
       assert.equal(system.split('【视频口播与音频】').length, 2)
+      assert.match(system, /图片或视频生成成功后.*不主动提及报价、费用金额、扣费或结算状态/)
+      assert.match(system, /仅在用户明确询问费用时按已核实的信息回答/)
       assert.match(system, /把已录好的旁白加到已有画面时，应本地合成，不能因提到口播就发起生成或报价/)
       assert.match(system, /requestedSpec\.audio: true 和 parameterSources\.audio: 'user'/)
       assert.match(system, /明确要求成片无声时填 false/)
@@ -213,7 +215,10 @@ describe('real SDK model request awareness', () => {
       assert.match(system, /先请用户确认，不报价、不提交/)
       assert.match(system, /creativeBrief 只写该段对应的台词和字幕.*从 00:00 起算/)
       for (const name of ['video_generate', 'video_from_image', 'video_from_video']) {
-        const spec = request.tools?.find(tool => tool.function.name === name)?.function.parameters.properties
+        const tool = request.tools?.find(tool => tool.function.name === name)?.function
+        assert.match(tool?.description ?? '', /validates the quote and permissions/)
+        assert.doesNotMatch(tool?.description ?? '', /[Rr]eport[^.]*billing/)
+        const spec = tool?.parameters.properties
         assert.partialDeepStrictEqual(spec?.requestedSpec.properties.audio, { type: 'boolean' })
         assert.ok(spec?.parameterSources.properties.audio)
       }
@@ -246,6 +251,8 @@ describe('real SDK model request awareness', () => {
       for (const request of f.requests) {
         const system = request.messages.find(message => message.role === 'system')!.content
         assert.equal(system.split('【图片生成与交付】').length, 2)
+        assert.match(system, /图片或视频生成成功后.*不主动提及报价、费用金额、扣费或结算状态/)
+        assert.match(system, /仍须说明实际生成与保存状态、可用成果和实际规格，并如实说明影响生成或交付的问题/)
         assert.doesNotMatch(system, /【视频口播与音频】/)
         assert.match(system, /最终交付格式和上游生成规格是两件事/)
         assert.equal(system.includes('【后续对话中的重新生成】'), !arrangement)
