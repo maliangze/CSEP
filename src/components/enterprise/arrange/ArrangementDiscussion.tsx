@@ -161,12 +161,9 @@ export function ArrangementDiscussion({ work, workspace, execution }: Props) {
             const execution = message.action?.kind === 'rerun' && receipts.get(message.id)
             return <div className="ent-say ent-conversation-reply" key={message.id}>
               <span className="ent-say-who">编排助手</span>
-              <p style={{ whiteSpace: 'pre-wrap' }}>{message.content}</p>
+              {!execution && <p style={{ whiteSpace: 'pre-wrap' }}>{message.content}</p>}
               {execution ? <div className="ent-arr-rerun-receipt">
                 <span>{execution.executionHealth === 'start-failed' ? '重新执行启动失败' : rerunStatus[execution.status]}</span>
-                <button type="button" className="ent-btn sm ghost" onClick={() => workspace.navigate({
-                  name: 'work', workId: rootTaskId, executionTaskId: execution.id,
-                })}><ListChecks size={14} aria-hidden />查看执行记录</button>
               </div> : renderAction(message)}
             </div>
           })}

@@ -144,19 +144,20 @@ test('restores the exact draft on failure and reuses the request ID when retryin
   assert.equal(await next, false)
 })
 
-test('only the latest confirmation submits, retries use the same ID and a receipt links to the new execution', async () => {
+test('only the latest confirmation submits, retries use the same ID and the receipt shows status without a link', async () => {
   const calls: unknown[] = []
-  const routes: unknown[] = []
   let finish!: () => void
   const works: Parameters<Component>[0]['work'][] = []
-  const page = await mount({ workspace: { works, navigate: route => { routes.push(route) },
+  const page = await mount({ workspace: { works,
     rerunWork: (...args) => { calls.push(args); return new Promise<void>(resolve => { finish = resolve }) } } })
   const sent = page.send('重跑')
   page.requests[0]!.resolve({ success: true, discussion: { taskId: 'task', messages: ['old-reply', 'new-reply'].map(id => ({
-    role: 'assistant', id, createdAt: 1, content: id, action: { kind: 'rerun', input: 'snapshot', response: id },
+    role: 'assistant', id, createdAt: 1, content: id === 'new-reply' ? '将沿用原始输入重新执行，尚未启动。' : id,
+    action: { kind: 'rerun', input: 'snapshot', response: id },
   })) } })
   await sent
   assert.equal(page.render().html.match(/确认重新执行/g)?.length, 1)
+  assert.match(page.render().html, /尚未启动/)
   const click = page.render().button('确认重新执行').onClick!
   click({} as React.MouseEvent<HTMLButtonElement>)
   click({} as React.MouseEvent<HTMLButtonElement>)
@@ -169,12 +170,13 @@ test('only the latest confirmation submits, retries use the same ID and a receip
   works.push({ id: 'run2', status: 'arranging', createdAt: 2, executionGroup: { rootTaskId: 'task', number: 2, discussionMessageId: 'new-reply' } } as typeof works[number])
   finish()
   await settle()
-  assert.doesNotMatch(page.render().html, /确认重新执行|将沿用原输入/)
-  assert.match(page.render().html, /new-reply.*已提交重新执行/)
-  works[0] = { ...works[0]!, status: 'completed' }
-  assert.match(page.render().html, /new-reply.*重新执行已完成/)
-  page.render().button('查看执行记录').onClick?.({} as React.MouseEvent<HTMLButtonElement>)
-  assert.deepEqual(routes, [{ name: 'work', workId: 'task', executionTaskId: 'run2' }])
+  for (const [status, label] of [['arranging', '已提交重新执行'], ['running', '正在重新执行'], ['completed', '重新执行已完成']] as const) {
+    works[0] = { ...works[0]!, status }
+    const { html } = page.render()
+    assert.doesNotMatch(html, /确认重新执行|将沿用原输入|尚未启动|查看执行记录/)
+    assert.match(html, /old-reply/)
+    assert.ok(html.includes(label))
+  }
   page.dispose()
 })
 
