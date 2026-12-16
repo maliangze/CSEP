@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { test } from 'node:test'
 import { createPackageWithOptions } from '@electron/asar'
+import { resolveConfig } from 'electron-vite'
+import { build } from 'vite'
 import { verifyAfterPack, verifyPackagedRuntime } from './verify-packaged-runtime.mjs'
 
 const provider = '@earendil-works/pi-ai'
@@ -21,7 +23,7 @@ process.parentPort.on('message', ({ data }) => {
   process.parentPort.postMessage(valid ? { status: 'ready', text: 'A1: packaged-xlsx-probe' } : { error: 'INVALID_INPUT' })
 })`
 
-async function fixture(t, { nested = false, version = '0.83.0', source = 'export function streamSimple() {}', dependency = 'production',
+async function fixture(t, { nested = false, version = '0.83.0', source = 'export function streamSimple() {}', dependency = 'production', taskWorker = true,
   documentSource = documentWorker, browser = 'ready', pdfSource = 'export function renderMarkdownPdf() {}', nestedPdfMessage = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'sep-packaged-runtime-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -33,7 +35,7 @@ async function fixture(t, { nested = false, version = '0.83.0', source = 'export
     name: 'runtime-fixture', version: '0.2.0', type: 'module',
     [dependency === 'production' ? 'dependencies' : 'devDependencies']: { [provider]: '0.83.0' },
   }))
-  await writeFile(join(app, 'out/main/chunks/pi-task-worker-fixture.js'), 'export {}')
+  if (taskWorker) await writeFile(join(app, 'out/main/chunks/pi-task-worker-fixture.js'), 'export {}')
   if (pdfSource !== null) await writeFile(join(app, 'out/main/chunks/pdf-export-fixture.js'), pdfSource)
   if (nestedPdfMessage) {
     for (const name of ['hast-util-to-jsx-runtime', 'vfile/node_modules/vfile-message']) {
@@ -63,6 +65,20 @@ async function fixture(t, { nested = false, version = '0.83.0', source = 'export
   await finished(output)
   return { archive, directory, resources }
 }
+
+test('the production main build names the actual Pi worker chunk for the ASAR probe', async () => {
+  const { config } = await resolveConfig({}, 'build', 'production')
+  const result = await build({ ...config.main, logLevel: 'error', build: { ...config.main.build, write: false } })
+  const chunks = [result].flat().flatMap(bundle => bundle.output).filter(file => file.type === 'chunk')
+  const workers = chunks.filter(chunk => chunk.moduleIds.some(id => id.replaceAll('\\', '/').endsWith('/electron/pi/sdk/pi-task-worker.ts')))
+  assert.equal(workers.length, 1)
+  assert.match(workers[0].fileName, /^chunks\/pi-task-worker-[^/]+\.js$/)
+})
+
+test('rejects an archive without the Pi worker chunk', async t => {
+  const { archive } = await fixture(t, { taskWorker: false })
+  await assert.rejects(verifyPackagedRuntime(archive), /Missing packaged Pi task worker/)
+})
 
 test('imports a packaged provider with Electron, including Chinese and spaced archive paths', async t => {
   const { archive, directory } = await fixture(t)
