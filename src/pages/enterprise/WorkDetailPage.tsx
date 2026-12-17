@@ -27,10 +27,9 @@ import { FileMentionEditor } from '../../components/enterprise/attachments/FileM
 import { useTextReferenceComposer } from '../../components/enterprise/attachments/use-text-reference-composer';
 import { useOperationFeedback } from '../../components/feedback/use-operation-feedback';
 import { useScheduledTasks } from '../../features/enterprise/use-scheduled-tasks';
-import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
 import { ScheduledFollowupComposer } from '../../components/enterprise/scheduled/ScheduledFollowupComposer';
 import { ScheduledFollowupSource } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
-import { scheduledFollowupConversation, scheduledHistoryRoute, scheduledResultFiles, scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
+import { scheduledFollowupConversation, scheduledHistoryRoute, scheduledNotice, scheduledResultFiles, scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
 import type { EnterpriseWorkspace } from '../../features/enterprise/useEnterpriseWorkspace';
 import type { SiliconEmployee, WorkActivity, WorkItem } from '../../features/enterprise/types';
 import { currentWorkOperation, processActivityLabel } from '../../features/enterprise/work-process';
@@ -82,7 +81,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const canDiscussResult = Boolean(linkedConversation || followupFiles.length);
   const conversationWork = isConversation ? work : followup;
   const scheduledStatus = !origin ? undefined : scheduledRun?.status === 'running' && !work.isActive && work.status === 'completed'
-    ? '正在核对执行结果' : scheduledPresentation ? scheduledPresentation.label
+    ? '正在结束任务' : scheduledPresentation ? scheduledPresentation.label
     : schedule.error || !schedule.loading ? '暂时无法读取本次定时执行记录' : '正在读取本次定时执行记录';
   const finished = origin ? scheduledRun?.status === 'completed' : work.status === 'completed';
   const headingStatus = scheduledPresentation?.tone === 'failed' || scheduledRun?.status === 'timed_out' ? 'failed'
@@ -91,8 +90,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
     : origin && finished ? 'completed'
     : origin && work.status === 'completed' ? scheduledRun?.status === 'running' ? 'running' : 'waiting-user'
     : work.status;
-  const scheduledIssue = scheduledRun?.error?.message || (origin && work.status === 'failed' ? work.stopReason || work.nextUserAction || '执行失败' : undefined);
-  const scheduledWarning = finished && scheduledRun?.error?.action === 'warn';
+  const scheduledIssue = (scheduledRun && scheduledNotice(scheduledRun)) || (!finished && origin && work.status === 'failed' ? work.stopReason || work.nextUserAction || '执行失败' : undefined);
+  const scheduledWarning = finished && !!scheduledIssue;
   const openScheduledHistory = origin ? () => {
     workspace.navigate(scheduledHistoryRoute(origin));
   } : undefined;
@@ -177,13 +176,12 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
       </span>
     ),
   };
-  const assessment = scheduledRun && <ScheduledAssessment run={scheduledRun} execution={work.arrangementExecution} scopeKey={workspace.attachmentScopeKey} inline />;
   const transcript = !isConversation && <ArrangementTranscript work={displayWork} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey}
     scheduledStatus={scheduledStatus} onScheduledHistory={scheduledIssue || canDiscussResult ? undefined : openScheduledHistory}
     scheduledActions={canDiscussResult && origin && <ScheduledFollowupSource source={{ ...origin, taskId: work.id }}
       workspace={workspace} schedule={schedule} showIdentity={false} />}
     embedded={canDiscussResult} busy={workspace.busy} onStop={workspace.stopWork} onResults={() => openInspector('results')} />;
-  const runRecord = <div className="ent-scheduled-run-record">{assessment}{transcript}</div>;
+  const runRecord = <div className="ent-scheduled-run-record">{transcript}</div>;
 
   return (
     <div className="ent-page ent-wk">
@@ -258,7 +256,6 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
             </div>
           </section>}
 
-          {!canDiscussResult && assessment}
           {isConversation && work.scheduledFollowup && <div className="ent-scheduled-followup">
             <ScheduledFollowupSource source={work.scheduledFollowup} workspace={workspace} schedule={schedule}
               fallbackTitle={workspace.works.find(item => item.id === work.scheduledFollowup?.taskId)?.title} />

@@ -8,7 +8,6 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError, type ConnectorBinding } from '../domain/connectors'
-import { ScheduledFailureEvidence } from '../domain/scheduled-failure-evidence'
 import type { ScheduledConnectorCatalog, ScheduledConnectorEntry } from '../../src/shared/scheduled-tasks'
 import { TaskStatus, type TaskExecutionEvent, type ToolAuthorizationRequest } from '../../src/shared/types'
 import type { InputSnapshotRef } from '../../src/shared/attachment-contracts'
@@ -1145,8 +1144,6 @@ export class TaskRuntime {
     const completion = createRunCompletion()
     let parentCreated = false
     let arrangement: ArrangementExecutor | null = null
-    let scheduledOperationDenied = false
-    const failureEvidence = new ScheduledFailureEvidence()
     try {
       const grant = queued.scheduledNativeAdmission
       const backends = this.scheduledScriptBackends
@@ -1226,14 +1223,9 @@ export class TaskRuntime {
         onAuthenticationRequired: this.onAuthenticationRequired,
         onApprovalRequest: (request, detection) => {
           if (!plan.scheduledOrigin) return this.approvals.requestTaskTool(request, detection)
-          scheduledOperationDenied = true
           return Promise.resolve(false)
         },
-        onEvent: event => {
-          if (origin && (event.type === 'scheduled_operation_failed' || event.type === 'unknown_tool_blocked')) scheduledOperationDenied = true
-          if (origin) failureEvidence.observe(event)
-          return this.enqueueEvent(event)
-        },
+        onEvent: event => this.enqueueEvent(event),
         beforeNodeCompletion: this.beforeNodeCompletion,
         authorizeEmployee: (subscriptionId, modelId) => plan.scheduledOrigin?.execution === 'general'
           ? this.authorizeScheduledModel(modelId ?? '', subscriptionId)
@@ -1271,15 +1263,11 @@ export class TaskRuntime {
       await this.taskManager.updateTaskStatus(taskId, TaskStatus.RUNNING)
       this.reportMonitorStarted({ taskId, runId, startedAt: Date.now() })
       let result = await arrangement.execute(plan, taskId, runId)
-      if (origin) {
-        const issue = await scheduledTools?.issue(result.status === 'completed')
-        if (issue?.outcomeUncertain && (result.status === 'completed' || result.status === 'failed')) {
+      // Tool outcomes belong to the execution log. Only diagnose an already failed run.
+      if (origin && result.status === 'failed') {
+        const issue = await scheduledTools?.issue()
+        if (issue?.outcomeUncertain) {
           result = { ...result, status: 'interrupted', error: issue.message }
-        } else if (result.status === 'completed') {
-          const connectorError = failureEvidence.connectorError
-          if (issue && issue.action !== 'warn') result = { ...result, status: 'failed', error: failureEvidence.explain(issue, result.state).message }
-          else if (connectorError) result = { ...result, status: 'failed', error: connectorError.message }
-          else if (scheduledOperationDenied) result = { ...result, status: 'failed', error: '至少一项定时业务操作未成功，请查看执行记录。' }
         }
       }
       await this.events.drain(taskId)

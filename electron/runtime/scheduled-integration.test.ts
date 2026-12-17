@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
-import { assessScheduledRun } from '../../src/shared/scheduled-assessment'
+import { RUNTIME_FAILURE_EVENT } from '../../src/shared/runtime-feedback'
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { inspectScheduledOutputDirectory } from '../data/scheduled-output-directory'
 import { captureWechatWorkspace } from '../data/wechat-workspace'
@@ -233,7 +233,7 @@ test('rejected SQL diagnostics never relax validation or classify writes as read
   assert.equal(describeScheduledDingTalkOperation(['aitable', 'psql', '-d', 'base', '-c', 'UPDATE records SET x=1', '--verbose']).readDiagnostic, undefined)
   assert.equal(describeScheduledDingTalkOperation(['chat', '+messages-send', '--file', 'report.txt']).dingTalkAction, 'chat +messages-send')
 })
-for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'verified-remote', 'wrong-reference', 'optional-evidence-unavailable', 'verified-json-records', 'wrong-json-count', 'unsupported-json-shape', 'submitted-remote', 'broken-receipt', 'qqmail-submitted', 'qqmail-with-auxiliary-rejection', 'qqmail-rejected', 'changed-account', 'unknown', 'table-search', 'diagnostic-warning', 'diagnostic-and-send-failure', 'redirect-log-only', 'redirect-and-required-operation', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only', 'fileless', 'self-report', 'blocked-action', 'missed-recipient'] as const) {
+for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'verified-remote', 'wrong-reference', 'optional-evidence-unavailable', 'verified-json-records', 'wrong-json-count', 'unsupported-json-shape', 'submitted-remote', 'broken-receipt', 'qqmail-submitted', 'qqmail-with-auxiliary-rejection', 'qqmail-rejected', 'changed-account', 'unknown', 'uncertain-interruption', 'python-report', 'python-summary', 'table-search', 'diagnostic-warning', 'diagnostic-and-send-failure', 'redirect-log-only', 'redirect-and-required-operation', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only', 'fileless', 'self-report', 'blocked-action', 'missed-recipient'] as const) {
   test(`scheduled messages run within the task without approval: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-message-'))
     const runs = new TaskRunStore(root), tasks = new TaskManager(root, null, undefined, runs)
@@ -245,12 +245,14 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     let now = 1000, approvals = 0, connectionRevision = 'connected-1'
     let stopInjected = false
     const diagnostic = mode === 'diagnostic-warning' || mode === 'diagnostic-and-send-failure'
-    const fileless = mode === 'fileless' || mode === 'self-report' || mode === 'missed-recipient' || mode === 'blocked-action'
+    const python = mode === 'python-report' || mode === 'python-summary'
+    const unknown = mode === 'unknown' || mode === 'uncertain-interruption'
+    const fileless = mode === 'python-summary' || mode === 'fileless' || mode === 'self-report' || mode === 'missed-recipient' || mode === 'blocked-action'
     const sendFailed = mode === 'partial' || mode === 'diagnostic-and-send-failure'
     const redirect = mode === 'redirect-log-only' || mode === 'redirect-and-required-operation'
     const externalWorkBlocked = mode === 'report-only' || mode === 'redirect-and-required-operation' || mode === 'blocked-action'
     const blockedSummary = '无法发送消息，当前连接器不支持该操作。'
-    const noSend = mode === 'file-only' || externalWorkBlocked || mode === 'self-report' || redirect
+    const noSend = python || mode === 'file-only' || externalWorkBlocked || mode === 'self-report' || redirect
     const jsonRecords = mode === 'verified-json-records' || mode === 'wrong-json-count' || mode === 'unsupported-json-shape'
     const assessRemote = jsonRecords || mode === 'verified-remote' || mode === 'wrong-reference' || mode === 'optional-evidence-unavailable' || mode === 'submitted-remote' || mode === 'broken-receipt'
     const usesRemote = mode === 'remote-connector' || assessRemote
@@ -336,14 +338,16 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
           const firstTarget = args[3] === '胡锐'
           const rejected = sendFailed && targets.length === 2
           const text = rejected ? '{"error":{"category":"auth","message":"private connector diagnostic"}}' : 'send result'
-          const uncertain = mode === 'unknown' && firstTarget && targets.length === 1
+          const uncertain = unknown && firstTarget && targets.length === 1
           return { text, isError: uncertain || rejected,
             ...(rejected ? { scheduledReason: dingTalkFailureReason(text) } : {}),
             ...(uncertain ? { executionUncertain: true } : {}) }
         },
       }] }
+    const notices: string[] = []
     const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs, workPlanStore: workPlans, arrangementCheckpointStore: checkpoints,
-      getRefreshToken: () => 'test', resolveEmployee: () => employee, onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() { approvals++ },
+      getRefreshToken: () => 'test', resolveEmployee: () => employee, onAuthenticationRequired() {},
+      onEvent(event) { if (event.type === RUNTIME_FAILURE_EVENT) notices.push(event.taskId) }, onApprovalRequest() { approvals++ },
       scheduledOperations: operations,
       scheduledConnectorBinding: async (_owner, entry) => {
         resolutions++
@@ -414,18 +418,23 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
           await options.onEvent({ taskId: options.context.taskId, runId: options.context.runId, subscriptionId: employee.subscriptionId,
             type: 'tool_call_blocked', data: { toolName, reason }, occurredAt: now, sequence: 1 })
         }
+        if (python) await options.onEvent({ taskId: options.context.taskId, runId: options.context.runId, subscriptionId: employee.subscriptionId,
+          type: 'tool_execution_end', data: { toolName: 'run_python', toolId: 'python', success: true }, occurredAt: now, sequence: 1 })
         if (!fileless) await writeFile(join(options.context.workspaceDir, reportPath), reportBody)
         const reply = JSON.stringify({ nodeId: 'employee-work', summary: externalWorkBlocked ? blockedSummary : 'Report ready', finalDeliverables: fileless ? [] : [{ id: 'report', path: reportPath }],
           ...(mode === 'changed-account' || externalWorkBlocked ? { externalWorkBlocked: true } : {}) })
         if (noSend) assert.equal(resolutions, before, 'an unused connector is not resolved')
         await connector.dispose()
+        if (mode === 'uncertain-interruption' && targets.length === 2) throw new Error('Worker disconnected during execution')
         assert.equal(await options.onResponseSettled?.({ text: reply, stopReason: 'stop' }), undefined)
       }, async abort() {}, async dispose() {} }),
     })
     const runner = new ScheduledTaskRunner({ scope: scopePort, tasks, workPlans, metadata, checkpoints, runs, storage,
       authorize: async () => employee, now: () => now, execution: async () => runtime })
     const service = new ScheduledTaskService({ scope: scopePort, repository: storage, employee: async () => employee,
-      planner: async () => fileless ? { ...plan, deliverables: [], completionRequirements: ['胡锐', '赵宇杭'].map((target, index) => ({
+      planner: async () => python ? { ...plan, deliverables: fileless ? [] : plan.deliverables, completionRequirements: [
+        { kind: 'action', id: 'run', tool: 'run_python', action: '执行', target: 'check.py' },
+      ] } : fileless ? { ...plan, deliverables: [], completionRequirements: ['胡锐', '赵宇杭'].map((target, index) => ({
         kind: 'action' as const, id: 'send-' + index, tool: 'dingtalk_execute', action: 'chat +dm', target,
       })) } : assessRemote || usesQQMail ? { ...plan,
         ...(jsonRecords ? { deliverables: [{ ...plan.deliverables[0], path: reportPath, format: 'json' }] } : {}), assessmentItems: [
@@ -444,12 +453,12 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       return captureWechatWorkspace(workDir, appDir)
     })() : undefined
     const input: ScheduleInput = { name: 'Report', goal: assessRemote || usesQQMail ? deliveryGoal : mode === 'redirect-log-only' ? 'Verify public sources and produce a report, without publishing it.'
-      : mode === 'file-only' ? 'Produce a report' : mode === 'generic-connector'
+      : python ? 'Run check.py locally' : mode === 'file-only' ? 'Produce a report' : mode === 'generic-connector'
       ? '用已连接的邮箱在原邮件线程里回复收到。' : mode === 'remote-connector' ? 'Publish the status update.'
         : mode === 'table-search' ? '查找钉钉 AI 表格销售1，生成报告。' : mode === '12:43' || mode === '13:24' ? naturalGoals[mode] : dingtalkGoal,
       subscriptionId: 'sub', modelId: 'model', workDir: boundWorkspace?.path ?? root, scheduledAt, timezone: 'Asia/Shanghai',
       ...(boundWorkspace ? { workspaceIdentity: boundWorkspace.identity } : {}),
-      ...(mode === 'unknown' || assessRemote ? { recurrence: { frequency: 'daily', interval: 1 } as const } : {}),
+      ...(unknown || assessRemote ? { recurrence: { frequency: 'daily', interval: 1 } as const } : {}),
       permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
     const created = await service.create('message-test', input)
     const planned = await service.plan(created.id, created.revision)
@@ -465,41 +474,27 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       await service.scan()
       occurrence = (await service.list()).occurrences[0]!
     }
-    const unknown = mode === 'unknown'
-    const warningCode = mode === 'diagnostic-warning' ? 'SCHEDULED_READ_DIAGNOSTIC_REJECTED'
-      : mode === 'qqmail-submitted' ? 'SCHEDULED_OPERATION_SUBMITTED'
-      : mode === 'verified-remote' || mode === 'verified-json-records' ? 'SCHEDULED_OUTCOMES_VERIFIED_WITH_WARNINGS' : undefined
-    const completed = ['fileless', 'sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'qqmail-submitted', 'table-search', 'file-only', 'redirect-log-only', 'optional-evidence-unavailable', 'unsupported-json-shape'].includes(mode) || !!warningCode
-    assert.equal(occurrence.status, completed ? 'completed' : mode === 'stopped-before-submit' ? 'cancelled' : 'failed')
-    assert.equal(occurrence.error?.outcomeUncertain === true, unknown)
+    const interrupted = mode === 'uncertain-interruption'
+    assert.equal(occurrence.status, interrupted ? 'failed' : mode === 'stopped-before-submit' ? 'cancelled' : 'completed', occurrence.error?.message)
+    assert.equal(occurrence.error?.outcomeUncertain === true, interrupted)
     if (boundWorkspace) {
       assert.equal(occurrence.input.workspaceIdentity, boundWorkspace.identity)
       assert.equal((await workPlans.get(scope, occurrence.taskId))?.scheduledOrigin?.localOnly, undefined)
     }
-    assert.equal((await tasks.getTask(occurrence.taskId))?.status, completed && (!assessRemote || !requiresAuxiliaryProbe) ? 'completed' : unknown ? 'interrupted' : 'failed')
-    assert.equal(occurrence.error?.code, completed ? warningCode : fileless ? 'SCHEDULED_OUTCOME_MISSING' : unknown ? 'SCHEDULED_OPERATION_UNKNOWN'
-      : sendFailed || mode === 'qqmail-rejected' ? 'SCHEDULED_OPERATION_FAILED' : 'SCHEDULED_OPERATION_NOT_EXECUTED')
-    if (externalWorkBlocked) {
-      assert.equal((await tasks.getTask(occurrence.taskId))?.error, blockedSummary)
-      assert.equal(occurrence.error?.message, blockedSummary)
-      assert.equal(occurrence.error?.action, 'fail')
-      assert.deepEqual(occurrence.attempts[0].error, occurrence.error)
-    }
-    if (mode === 'self-report') assert.equal(occurrence.error?.message, '未核实所有必要操作、接收目标或附件，请检查执行记录。')
-    if (warningCode) assert.equal(occurrence.error?.action, 'warn')
-    if (jsonRecords) {
-      const stored = (await storage.read(scope)).occurrences[0]
-      assert.equal(stored.contentEvidence?.[0]?.count, mode === 'unsupported-json-shape' ? undefined : 2)
-      const checkpoint = await checkpoints.get(scope, occurrence.taskId)
-      const rows = assessScheduledRun(stored, { nodes: checkpoint!.state.nodes.map(node => ({ nodeId: node.nodeId,
-        status: node.status, finalFiles: node.delivery?.finalFiles ?? [] })) })
-      assert.equal(rows[0].label, mode === 'verified-json-records' ? '已核验' : '文件已验收')
-      assert.match(rows[0].detail, mode === 'wrong-json-count' ? /2 条记录，任务要求 3 条/ : mode === 'verified-json-records' ? /2 条记录，符合任务要求/ : /未独立复核/)
-    }
-    if (warningCode || mode === 'redirect-log-only') {
+    if (interrupted) {
+      assert.equal(occurrence.error?.code, 'SCHEDULED_OPERATION_UNKNOWN')
+    } else if (mode !== 'stopped-before-submit') {
+      assert.equal((await tasks.getTask(occurrence.taskId))?.status, 'completed')
+      assert.equal(occurrence.error, null)
+      assert.equal(occurrence.contentEvidence, undefined)
       assert.equal(occurrence.attempts[0].status, 'completed')
-      assert.deepEqual(occurrence.attempts[0].error, occurrence.error)
+      assert.equal(occurrence.attempts[0].error, null)
       assert.equal(occurrence.nextRetryAt, null)
+      assert.deepEqual(notices, [])
+      if (python) {
+        assert.equal(occurrence.plan.completionRequirements?.[0].tool, 'run_python')
+        assert.equal((await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0].delivery?.finalFiles.length, fileless ? 0 : 1)
+      }
     }
     const expectedTargets = mode === 'missed-recipient' ? ['胡锐'] : mode === 'changed-account' || noSend || mode === 'stopped-before-submit' ? []
       : usesQQMail ? [recipient] : mode === 'generic-connector' ? ['mail-reply'] : usesRemote ? ['remote-publish'] : mode === 'table-search' ? ['table-search', 'table-search'] : mode === 'ambiguous' ? ['赵宇杭'] : ['胡锐', '赵宇杭']
@@ -534,7 +529,7 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     }
     if (mode === 'ambiguous') assert.equal(occurrence.operations?.[0]?.reason, 'target-unverified')
     assert.ok(occurrence.operations?.every(item => item.receipt === undefined) ?? true)
-    if (unknown) {
+    if (interrupted) {
       now = (await service.list()).definitions[0]!.nextRunAt!
       await service.scan()
       let next = (await service.list()).occurrences.at(-1)!
@@ -565,7 +560,7 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     }
     await service.recover()
     await service.scan()
-    assert.deepEqual(targets, unknown ? [...expectedTargets, ...expectedTargets, ...expectedTargets] : expectedTargets)
+    assert.deepEqual(targets, interrupted ? [...expectedTargets, ...expectedTargets, ...expectedTargets] : expectedTargets)
   })
 }
 

@@ -445,6 +445,54 @@ test('schedule query paginates safe data and read-only sessions cannot write', a
   assert.equal((await manage({ tool: DELETE_SCHEDULED_TASK_TOOL, input: { target: { id: task.id } } })).status, 'failed')
 })
 
+test('schedule queries separate execution from recorded operations without exposing private data or changing history', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const task = await h.service.create('original', input)
+  const planned = await h.service.plan(task.id, task.revision)
+  await h.service.confirm(planned.id, planned.revision)
+  h.advance(input.scheduledAt)
+  await h.service.scan()
+  const run = h.data.occurrences[0]!
+  run.status = 'completed'
+  run.error = null
+  const manage = bindConversationScheduleManagement({ service: h.service, signal: new AbortController().signal, readOnly: true,
+    isCurrent: () => true, conversationIds: async () => new Set(), approve: async () => assert.fail('no approvals') })
+  const query = async () => {
+    const result = await manage({ tool: 'query_scheduled_tasks', input: { view: 'run', runId: run.id } })
+    assert.equal(result.status, 'ok')
+    return result.data as { status: string; issue: unknown; operationMeaning: string; operationCounts: object; sendProblems: string[]; operations: object[] }
+  }
+  assert.deepEqual((await query()).operationCounts, {})
+  const target = 'private@example.org'
+  run.operations = [
+    { key: 'a'.repeat(64), tool: 'qqmail_execute', status: 'failed', target, reason: 'platform-rejected', replayKey: 'b'.repeat(64) },
+    { key: 'c'.repeat(64), tool: 'wechat_send', status: 'succeeded', delivery: { action: 'sensitive', target, confirmation: 'submitted' } },
+    { key: 'd'.repeat(64), tool: 'dingtalk_execute', dingTalkAction: 'chat +dm', status: 'unknown', reason: 'submission-uncertain' },
+    { key: 'e'.repeat(64), tool: 'mail_assistant_execute', status: 'failed', reason: 'receipt-unverified' },
+    { key: 'f'.repeat(64), tool: 'sensitive', status: 'succeeded', receipt: 'private receipt', delivery: { action: 'write', target, confirmation: 'confirmed' } },
+    { key: '0'.repeat(64), tool: 'wechat_send', status: 'submitting' },
+    { key: '1'.repeat(64), tool: 'dingtalk_execute', status: 'failed', impact: 'auxiliary' },
+  ]
+  const before = structuredClone(run)
+  const detail = await query()
+  assert.equal(detail.status, 'completed')
+  assert.equal(detail.issue, null)
+  assert.match(detail.operationMeaning, /不代表收件人已收到/)
+  assert.deepEqual(detail.operationCounts, { failed: 1, submitted: 1, unknown: 3, confirmed: 1 })
+  assert.deepEqual(detail.sendProblems, ['QQ 邮件发送失败'])
+  assert.deepEqual(detail.operations[0], { position: 1, name: 'QQ 邮件', outcome: 'failed', reason: 'platform-rejected' })
+  assert.deepEqual(detail.operations[2], { position: 3, name: '钉钉 · 发送单聊消息', outcome: 'unknown', reason: 'submission-uncertain' })
+  assert.doesNotMatch(JSON.stringify(detail), /private|sensitive|example\.org|a{64}|b{64}|replayKey/)
+  const history = await manage({ tool: 'query_scheduled_tasks', input: { view: 'runs', target: { id: task.id } } })
+  assert.equal(history.status, 'ok')
+  const summary = (history.data as { items: typeof detail[] }).items[0]!
+  assert.deepEqual(summary.operationCounts, detail.operationCounts)
+  assert.deepEqual(summary.sendProblems, detail.sendProblems)
+  assert.equal(summary.operations, undefined)
+  assert.deepEqual(run, before)
+})
+
 test('schedule query uses sidebar groups across rescheduling, retry and deletion', async t => {
   const h = harness()
   t.after(() => h.service.stop())

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { cronPreview } from '../../src/shared/cron-schedule'
 import { scheduledInstant } from '../../src/shared/zoned-time'
+import { scheduledOperationName, scheduledOperationRows, scheduledSendProblems } from '../../src/shared/scheduled-operation-outcome'
 import { groupScheduledTasks, indexScheduledRuns, scheduledRunRecordedAt, scheduledTaskState, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, RUN_SCHEDULED_TASK_NOW_TOOL, SCHEDULE_QUERY_TOOL, SCHEDULE_READ_TOOLS, SCHEDULE_SOURCE_TOOL, SCHEDULE_TIME_TOOL, scheduleManagementSchemas, type ConversationScheduleManagement, type ScheduleActionApproval, type ScheduleManagementApproval, type ScheduleManagementReceipt, type ScheduleManagementRequest } from '../../src/shared/scheduled-management'
 import { formatScheduleReceiptTime } from '../../src/shared/scheduled-creation'
@@ -150,10 +151,25 @@ const taskView = (item: ScheduledDefinition) => ({ id: item.id, revision: item.r
 const planView = (plan: ScheduledWorkPlan | null) => plan?.kind === 'arrangement'
   ? { title: safeText(plan.title), nodes: plan.nodes.slice(0, 10).map(node => ({ title: safeText(node.title), objective: safeText(node.objective ?? node.expectedOutput, 300) })), nodeCount: plan.nodes.length }
   : plan ? { objective: safeText(plan.objective, 500), expectedOutput: safeText(plan.expectedOutput, 500), deliverables: plan.deliverables.slice(0, 10).map(file => safeText(file.name)) } : null
-const runView = (run: ScheduledOccurrence, detail = false) => ({ id: run.id, definitionId: run.definitionId, revision: run.revision,
-  title: safeText(run.input.name), status: run.status, scheduledAt: run.scheduledAt, timezone: run.input.timezone, nextRetryAt: run.nextRetryAt,
-  ...(detail ? { startedAt: run.startedAt, finishedAt: run.finishedAt, attemptCount: run.attempts.length,
-    issue: run.error ? { action: run.error.action, code: safeText(run.error.code, 100) } : null } : {}) })
+const operationMeaning = 'completed 仅表示任务运行完成。succeeded 仅表示操作执行成功，submitted 表示已提交，confirmed 表示平台已确认，不代表收件人已收到。unknown 或没有记录不等于失败或成功。'
+function runView(run: ScheduledOccurrence, detail = false) {
+  const rows = scheduledOperationRows(run)
+  // Only expose fixed labels and enumerated facts, never recipients, raw receipts or replay identities.
+  const operations = rows.map(({ operation, outcome, position, superseded }) => ({ position, name: scheduledOperationName(operation), outcome,
+    ...(operation.reason ? { reason: operation.reason } : {}), ...(operation.impact ? { impact: operation.impact } : {}),
+    ...(superseded ? { superseded } : {}) }))
+  for (const action of run.actionResults ?? []) operations.push({ name: '旧版钉钉消息', position: action.index + 1,
+    outcome: action.status === 'submitting' && terminalScheduledRuns.has(run.status) ? 'unknown' : action.status })
+  const counts: Record<string, number> = {}
+  for (const row of operations) {
+    if (!row.superseded && !row.impact) counts[row.outcome] = (counts[row.outcome] ?? 0) + 1
+  }
+  return { id: run.id, definitionId: run.definitionId, revision: run.revision,
+    title: safeText(run.input.name), status: run.status, scheduledAt: run.scheduledAt, timezone: run.input.timezone, nextRetryAt: run.nextRetryAt,
+    operationCounts: counts, sendProblems: scheduledSendProblems(rows),
+    ...(detail ? { startedAt: run.startedAt, finishedAt: run.finishedAt, attemptCount: run.attempts.length, operationMeaning, operations,
+      issue: run.error ? { action: run.error.action, code: safeText(run.error.code, 100) } : null } : {}) }
+}
 type Creation = NonNullable<ScheduledSnapshot['creations']>[number]
 const creationView = (item: Creation) => ({ id: item.id, revision: item.revision, title: item.definitionInput && safeText(item.definitionInput.name),
   stage: item.stage, deleted: !!item.deleted, definitionId: item.definitionId, createdAt: item.createdAt, updatedAt: item.updatedAt })
@@ -236,8 +252,8 @@ async function executeAction(options: Options, request: ScheduleManagementReques
     }
     const item = await lookup(input.target, snapshot, true)
     if ('status' in item) return item
-    if (input.view === 'runs') return ok(pageOf(snapshot.occurrences.filter(run => run.definitionId === item.id)
-      .sort((a, b) => b.scheduledAt - a.scheduledAt || a.id.localeCompare(b.id)), input, run => runView(run)))
+    if (input.view === 'runs') return ok({ operationMeaning, ...pageOf(snapshot.occurrences.filter(run => run.definitionId === item.id)
+      .sort((a, b) => b.scheduledAt - a.scheduledAt || a.id.localeCompare(b.id)), input, run => runView(run)) })
     return ok({ ...taskView(item), ...scheduledTaskState(item, snapshot.occurrences.filter(run => run.definitionId === item.id)),
       mode: item.input.mode ?? 'employee', modelId: safeText(item.input.modelId ?? ''), subscriptionId: item.input.subscriptionId,
       copiedFromWork: item.plan?.kind === 'arrangement' && !!item.plan.source,

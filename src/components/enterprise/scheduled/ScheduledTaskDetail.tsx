@@ -8,12 +8,11 @@ import { isManualRetryStatus, manualRetryRestriction, scheduledRunRecordedAt, sc
 import { ownsScheduledDefinition } from '../../../shared/scheduled-creation'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
-import { canResumeSchedule, definitionLabel, recurrenceLabel, runActions, scheduledRunPresentation, scheduledTaskRestrictions, scheduleTime } from '../../../features/enterprise/scheduled-task-model'
+import { canResumeSchedule, definitionLabel, recurrenceLabel, runActions, scheduledNotice, scheduledRunPresentation, scheduledTaskRestrictions, scheduleTime } from '../../../features/enterprise/scheduled-task-model'
 import { scheduledCreationLabels } from '../../../features/enterprise/scheduled-task-home'
 import { hasScheduledFullFileAccess } from '../../../shared/scheduled-tasks'
 import { EmployeeFace } from '../EmployeeFace'
 import { ScheduledOperationResults } from './ScheduledOperationResults'
-import { ScheduledAssessment } from './ScheduledAssessment'
 import { useOperationFeedback } from '../../feedback/use-operation-feedback'
 
 function Plan({ plan }: { plan: ScheduledWorkPlan }) {
@@ -63,6 +62,7 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   const operation = command?.pending ? command.action : undefined
   const { active, busyReason, editReason } = scheduledTaskRestrictions(runs, operation)
   const selected = runs.find(run => run.id === route.runId) ?? runs[0]
+  const notice = selected && scheduledNotice(selected)
   const topRetryId = selected?.manualRetry && selected.id === runs[0]?.id ? selected.id : null
   useEffect(() => { if (topRetryId && runListRef.current) runListRef.current.scrollTop = 0 }, [tab, topRetryId])
   const seenTime = runs.some(run => !run.manualRetry && run.scheduledAt === definition.input.scheduledAt)
@@ -143,9 +143,8 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
             {selected.manualRetry?.referenceAt !== undefined && <div><dt>相对日期基准</dt><dd>{scheduleTime(selected.manualRetry.referenceAt, selected.input.timezone)}</dd></div>}
             {selected.resolvedDataRange && <div><dt>本次数据范围</dt><dd>{scheduleTime(selected.resolvedDataRange.from, selected.input.timezone)} 至 {scheduleTime(selected.resolvedDataRange.until, selected.input.timezone)}（不含结束） · {selected.input.timezone}</dd></div>}
             <div><dt>开始时间</dt><dd>{scheduleTime(selected.startedAt, selected.input.timezone)}</dd></div><div><dt>结束时间</dt><dd>{scheduleTime(selected.finishedAt, selected.input.timezone)}</dd></div><div><dt>下次重试</dt><dd>{scheduleTime(selected.nextRetryAt, selected.input.timezone)}</dd></div><div><dt>原配置版本</dt><dd>第 {selected.revision} 版</dd></div></dl>
-            {selected.error ? <div className={`ent-sch-notice ${scheduledRunPresentation(selected).tone === 'failed' ? 'error' : ''}`}><strong>{selected.error.message}</strong></div> : null}
+            {notice ? <div className={`ent-sch-notice ${scheduledRunPresentation(selected).tone === 'failed' ? 'error' : ''}`}><strong>{notice}</strong></div> : null}
             {selected.status === 'waiting_auth' ? <p className="ent-sch-help">请恢复登录与授权后重新检查。尚未启动的任务仍受启动期限限制。</p> : selected.status === 'waiting_approval' ? <p className="ent-sch-help">旧版执行进入了等待审批状态，调度器会停止本次等待，不会自动放行。</p> : null}
-            <ScheduledAssessment run={selected} execution={workspace.works.find(work => work.id === selected.taskId)?.arrangementExecution} scopeKey={workspace.attachmentScopeKey} />
             <div className="ent-sch-actions">
               {workspace.works.some(work => work.id === selected.taskId) ? <button type="button" className="ent-btn primary" onClick={() => openWork(selected)}>查看工作详情与成果</button> : <span className="ent-sch-help">尚无可查看的工作详情</span>}
               {retryableRun && (retried
@@ -155,7 +154,10 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
               {actions.includes('cancel') ? <button type="button" className="ent-btn danger ghost" disabled={Boolean(busyReason)} onClick={() => setConfirmedRun(selected.id)}>停止本次执行</button> : null}
             </div>
             <ScheduledOperationResults key={selected.id} run={selected} />
-            <h4>启动尝试</h4>{!selected.attempts.length ? <p className="ent-sch-help">尚未开始启动检查。</p> : <ol className="ent-sch-attempts">{selected.attempts.map(attempt => <li key={attempt.id}><strong>第 {attempt.number} 次 · {({ preparing: '准备中', admitted: '已进入运行时', failed: selected.startedAt !== null && attempt.id === selected.attempts.at(-1)?.id ? '执行失败' : '启动失败', completed: scheduledRunPresentation({ status: 'completed', error: attempt.error }).label, interrupted: '已中断' })[attempt.status]}</strong><small>{scheduleTime(attempt.startedAt, selected.input.timezone)} → {scheduleTime(attempt.finishedAt, selected.input.timezone)}</small>{attempt.error ? <p>{attempt.error.message}</p> : null}</li>)}</ol>}
+            <h4>启动尝试</h4>{!selected.attempts.length ? <p className="ent-sch-help">尚未开始启动检查。</p> : <ol className="ent-sch-attempts">{selected.attempts.map(attempt => {
+              const message = attempt.status === 'completed' ? scheduledNotice({ status: 'completed', error: attempt.error }) : attempt.error?.message
+              return <li key={attempt.id}><strong>第 {attempt.number} 次 · {({ preparing: '准备中', admitted: '已进入运行时', failed: selected.startedAt !== null && attempt.id === selected.attempts.at(-1)?.id ? '执行失败' : '启动失败', completed: scheduledRunPresentation({ status: 'completed', error: attempt.error }).label, interrupted: '已中断' })[attempt.status]}</strong><small>{scheduleTime(attempt.startedAt, selected.input.timezone)} → {scheduleTime(attempt.finishedAt, selected.input.timezone)}</small>{message ? <p>{message}</p> : null}</li>
+            })}</ol>}
             <details><summary>本次执行的配置快照</summary><p className="ent-sch-instruction">{selected.input.goal}</p><p className="ent-sch-path">{selected.input.workDir}</p><p className="ent-sch-help">{selected.input.mode === 'empty-text' ? '本地动作' : selected.input.mode === 'general' ? `通用助手 · ${selected.input.modelId}` : selected.input.modelId} · {selected.input.timezone}</p><Plan plan={selected.plan} /></details>
           </section> : null}
         </div>}

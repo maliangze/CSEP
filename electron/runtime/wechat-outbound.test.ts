@@ -228,7 +228,7 @@ test('later cycles suppress the same uncertain payload for the same recipient, b
   assert.equal(fileFirst.run.operations?.[0]?.status, 'unknown')
 })
 
-test('a scheduled delivery only succeeds after receiving evidence for every confirmed item', async () => {
+test('scheduled WeChat sends still require authorization and deduplicate independently of task completion', async () => {
   const owner = { enterpriseId: 'enterprise', memberId: 'member' }
   const input = { goal: '发送“日报已生成”和成果文件到绑定微信。' } as ScheduledOccurrence['input']
   const wechatIntent = { text: { literal: '日报已生成' }, file: {} }
@@ -249,14 +249,14 @@ test('a scheduled delivery only succeeds after receiving evidence for every conf
   await assert.rejects(text({ text: '替代文字' }), /没有匹配的微信投递授权/)
   await text({ text: '日报已生成' })
   await text({ text: '日报已生成' })
-  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_WECHAT_NOT_DELIVERED')
+  assert.equal(scheduledOperationIssue(run, true), undefined)
   await assert.rejects(file('other'), /未获微信投递授权/)
   await assert.rejects(file('report'), /先在手机微信/)
-  assert.match(scheduledOperationIssue(run, true)?.message ?? '', /先在手机微信/)
+  assert.equal(run.operations?.at(-1)?.reason, 'wechat-no-context')
   contextReady = true
   await file('report', 'new report bytes')
-  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_WECHAT_NOT_DELIVERED')
+  assert.equal(scheduledOperationIssue(run, true), undefined)
   await file('appendix')
-  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_WECHAT_SUBMITTED')
+  assert.equal(scheduledOperationIssue(run, true), undefined)
   assert.deepEqual(sent, ['日报已生成', 'report.txt', 'appendix.txt'])
 })

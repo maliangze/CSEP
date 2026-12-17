@@ -20,7 +20,6 @@ import { ScheduledTaskService } from '../service/scheduled-task-service'
 import { ScheduledOperations } from '../service/scheduled-operations'
 import { effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
 import { AppError } from '../errors/app-error'
-import { assessScheduledRun } from '../../src/shared/scheduled-assessment'
 import { WECHAT_SEND_TOOL } from '../../src/shared/wechat-connector'
 import { bindScheduledScriptBackends } from './conversation-script-runtime'
 import { runScheduledNativeFixture } from './scheduled-native-fixture'
@@ -139,8 +138,8 @@ test('a one-time scheduled occurrence supplies the exact host grant and is not d
 
 for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat', 'text-only', 'unclassified'] as const) test(mode === 'text-only'
   ? 'an imported text-only plan completes successive occurrences from accepted summaries'
-  : mode === 'unclassified' ? 'an imported fileless plan without a text contract still requires operation evidence'
-    : `${mode} work verifies local files and requested WeChat delivery separately`, async t => {
+  : mode === 'unclassified' ? 'a finished fileless plan needs no external operation evidence'
+    : `${mode} work completes independently of WeChat receipts`, async t => {
   const fileless = mode === 'text-only' || mode === 'unclassified'
   const root = await mkdtemp(join(tmpdir(), 'sep-work-schedule-integration-'))
   const data = join(root, 'app-data'), workspace = join(root, 'workspace')
@@ -248,12 +247,12 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat', 'text
     }
     await service.scan(); await service.scan()
     const settled = (await service.list()).occurrences.at(-1)!
-    assert.equal(settled.status, mode === 'missing-wechat' || mode === 'unclassified' ? 'failed' : 'completed', settled.error?.message)
-    if (mode === 'unclassified') assert.equal(settled.error?.code, 'SCHEDULED_OUTCOME_MISSING')
+    assert.equal(settled.status, 'completed', settled.error?.message)
+    assert.equal(settled.error, null)
+    assert.equal((await tasks.getTask(occurrence.taskId))?.status, 'completed')
     if (mode === 'missing-wechat') {
-      assert.equal(settled.error?.code, 'SCHEDULED_WECHAT_NOT_DELIVERED')
       assert.equal((await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0]?.delivery?.finalFiles.length, 1)
-      assert.match((await tasks.getTask(occurrence.taskId))?.error ?? '', /未成功投递到绑定微信/)
+      assert.ok(!settled.operations?.some(operation => operation.tool === WECHAT_SEND_TOOL))
     }
     assert.deepEqual(deliveries, Array.from({ length: cycle + 1 }, () => mode === 'single' ? ['summary', 'report.md'] : mode === 'scheduled-file' ? ['测试.md'] : []).flat())
     if (mode === 'scheduled-file') {
@@ -262,10 +261,7 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat', 'text
         { action: 'send', target: 'bound-wechat', confirmation: 'submitted', attachmentSha256: expectedHash },
       ])
       const checkpoint = (await checkpoints.get(scope, occurrence.taskId))!
-      const rows = assessScheduledRun(settled, { nodes: checkpoint.state.nodes.map(node => ({ nodeId: node.nodeId, status: node.status, finalFiles: node.delivery?.finalFiles ?? [] })) })
-      assert.equal(settled.error?.code, 'SCHEDULED_WECHAT_SUBMITTED')
-      assert.ok(rows.some(row => row.title === '测试.md' && row.label === '文件已验收'))
-      assert.ok(rows.every(row => row.label !== '平台已确认发送'))
+      assert.equal(checkpoint.state.nodes[0]?.delivery?.finalFiles[0]?.sha256, expectedHash)
       directories.push((await workPlans.get(scope, occurrence.taskId))!.workspace.path!)
       continue
     }

@@ -6,11 +6,10 @@ import { deliveryPathKey, usesActualDeliveryFilename } from './arrangement-deliv
 import type { EmployeeWorkPlan, RecurrenceRule, ScheduleInput, ScheduledClientImages, ScheduledIssue, ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
 import { cronPreview, latestCronTime } from '../../src/shared/cron-schedule'
 import { hasScheduledFullFileAccess, scheduledAssessmentItemsSchema, scheduledGeneralUnavailable, scheduledWorkSourceSchema } from '../../src/shared/scheduled-tasks'
-import { scheduledAssessmentPlanningRule } from './scheduled-assessment'
 import { ScheduledConnectorError } from './connectors'
 import { scheduledCompletionRequirementsSchema } from '../../src/shared/scheduled-tasks'
 
-export const scheduledCompletionPlanningRule = `顶层 completionRequirements 列出用户要求的必要查询和外部操作，文件仍在 deliverables 中验收。纯文件任务省略此字段。无文件任务必须填写，不要制造文件。每项 id 唯一。查询项结构为 {kind:"query",id,tool,action?}，tool 填真实业务查询工具名，命令工具的 action 填准确子命令（例如 aitable record query）；技能说明、reference、schema、目录发现不能充当业务查询。操作项结构为 {kind:"action",id,tool,action,target,attachment?,when?}，每个接收目标单独一项，保留用户指定的对象。发送本次文件时 attachment={nodeId?,deliverableId} 必须引用已有交付物。必要动作不得遗漏，不能以生成报告代替。条件操作的 when={queryId,path,operator,value}，queryId 引用查询项，path 为实际查询 JSON 中字段的路径数组（数组下标用字符串），operator 只能为 eq/ne/lt/lte/gt/gte，value 为标量；例如库存低于 100 则发送，填写 path:["stock"],operator:"lt",value:100。宿主依据真实查询数据判断条件，缺失数据不能视为条件不满足。不能自行声称已查询或已发送。不要猜测未知工具和参数，执行时可先查询接口说明；不能精确描述条件或目标时保留失败说明，不将未知条件改成无条件操作。宿主在条件操作提交前核对工具、动作、目标及查询结果，并在执行后验收。此字段不授予工具或发送权限。`
+export const scheduledCompletionPlanningRule = `顶层 completionRequirements 用于声明业务查询和外部操作的执行条件。纯本地任务（含脚本运行、文字和文件处理）省略此字段，不要制造文件或虚构外部操作。每项 id 唯一。查询项结构为 {kind:"query",id,tool,action?}，tool 填真实业务查询工具名，命令工具的 action 填准确子命令（例如 aitable record query）。操作项结构为 {kind:"action",id,tool,action,target,attachment?,when?}，每个接收目标单独一项，保留用户指定的对象。发送本次文件时 attachment={nodeId?,deliverableId} 必须引用已有交付物。条件操作必须填写 when={queryId,path,operator,value}，queryId 引用查询项，path 为实际查询 JSON 中字段的路径数组（数组下标用字符串），operator 只能为 eq/ne/lt/lte/gt/gte，value 为标量；例如库存低于 100 则发送，填写 path:["stock"],operator:"lt",value:100。宿主在提交前依据真实查询数据核对条件、工具、动作和目标。不能精确描述条件或目标时保留失败说明，不将未知条件改成无条件操作。此字段不授予工具或发送权限。按实际执行情况汇报，不能虚构查询或发送结果。`
 
 export const employeePlanSchema = z.object({
   status: z.literal('ready'), kind: z.literal('employee').optional(), objective: z.string().trim().min(1).max(4000),
@@ -565,7 +564,6 @@ ${general ? '不指定员工，不加载员工技能，不拆多员工节点。'
 混合交付的完整 JSON 示例（文稿、参考图封面和三张内文图。只参考结构，不照搬数量、内容、尺寸或风格）：
 ${JSON.stringify(employeeMediaPlanExample())}
 每张图的需求 ID 与交付物 ID 一致，只生产一张。图片 requiredSpec 只填写允许的结构化规格：count=1、outputFormat="image/png"，以及用户明确要求的 width、height、aspectRatio、size 或 quality；示例不是默认值。风格、构图和参考图使用限制写入 instruction，不要在 requiredSpec 中添加 style、referencePolicy 或其他字段。用户要求获准参考图时，交付物和需求的 operation 都填 edit，仅使用运行时已绑定且获准的参考图；缺失或歧义时报告未执行，不能改成文生图或猜测资产。path 仅供客户端保存，模型不可用写文件工具代替。执行指令要求使用对应 requirementId 提交，提交状态未知不得重试。
-${scheduledAssessmentPlanningRule}
 ${scheduledCompletionPlanningRule}
 需要文件时必须实际生成可用文件，不得仅提供聊天正文。交付路径必须相对于本次运行的独立工作目录，不得包含绝对路径或 ..。交付物 ID、路径不得重复。
 ${scheduledDeliveryPlanningRules(hasScheduledFullFileAccess(input.permissions))}

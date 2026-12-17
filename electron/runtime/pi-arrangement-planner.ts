@@ -4,7 +4,6 @@ import { logger, type LogFields } from '../common/logger'
 import { planningCorrectionIssues, planningErrorFields, type PlanningPhase } from '../errors/planning-diagnostics'
 import { AppError } from '../errors/app-error'
 import { scheduledDeliveryPlanningRules, scheduledCompletionPlanningRule } from '../domain/scheduled-task'
-import { scheduledAssessmentPlanningRule } from '../domain/scheduled-assessment'
 import type { TaskExecutionEvent } from '../../src/shared/types'
 import {
   parseArrangementPlannerOutput,
@@ -385,7 +384,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
       disableTools: true,
       jsonObjectResponse: !systemRules, // Replacement can also legitimately return null.
       transformSystemPrompt: systemRules ? () => systemRules : scheduledDelivery
-        ? prompt => `${transformArrangementPlannerSystemPrompt(prompt)}\n\n【定时编排补充协议】\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledAssessmentPlanningRule}\n${scheduledCompletionPlanningRule}`
+        ? prompt => `${transformArrangementPlannerSystemPrompt(prompt)}\n\n【定时编排补充协议】\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledCompletionPlanningRule}`
         : transformArrangementPlannerSystemPrompt,
       toolPolicy: {
         ...PLANNER_POLICY,
