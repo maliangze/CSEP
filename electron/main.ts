@@ -12,7 +12,7 @@ import { isIsolatedNativeCandidate } from './bootstrap/native-candidate-startup'
 import { app, BrowserWindow, dialog, powerMonitor, safeStorage } from 'electron';
 import { createBackend } from './bootstrap/build-backend';
 import { createAppUpdater } from './bootstrap/create-app-updater';
-import { createMainWindow } from './bootstrap/main-window';
+import { createMainWindow, mainRendererDocument } from './bootstrap/main-window';
 import { createSkillImport } from './bootstrap/create-skill-import';
 import { installSkillImportDeepLinks } from './bootstrap/skill-import-deep-link';
 import { resolveSkillImportInstances } from './common/runtime-config';
@@ -81,6 +81,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
   // 组装必须先成功再开窗。失败就弹中文错误框并退出——留一个"能打开但坏掉"的窗口
   // 比直接退出更糟：用户会以为应用还能用（第 4.3 节、C3）。
   try {
+    const rendererDocument = mainRendererDocument(app.isPackaged);
     if (app.isPackaged && !isIsolatedNativeCandidate) app.setAsDefaultProtocolClient('sep-import');
     let importVisible = false;
     const skillImport = await createSkillImport({ userDataDir: app.getPath('userData'), clientVersion: app.getVersion(),
@@ -112,17 +113,17 @@ if (deepLinks.primary) app.whenReady().then(async () => {
       isUpdateInstallPrepared: () => updater.isInstallPrepared(),
     });
     function openMainWindow(speech: SpeechPermissionGate, skillImport: SkillImportService, showOnReady = true): void {
-      const window = createMainWindow({ speech, showOnReady, onClosed: () => {
+      const window = createMainWindow({ speech, showOnReady, rendererDocument, onClosed: () => {
         bridge.attach(null);
         backend.attachments.wechatShares.clear();
         void skillImport.cancelActive();
       } });
-      bridge.attach(window);
+      bridge.attach(window, rendererDocument);
       windowClose.attach(window);
     }
     const uninstallResultFiles = installResultFileProtocol(backend.resultFiles);
     app.once('will-quit', uninstallResultFiles);
-    registerRoutes({ ...createRequestContext(backend, () => bridge.currentWindow(), updater), windowClose }, { routes, listeners });
+    registerRoutes({ ...createRequestContext(backend, () => bridge.currentWindow(), updater), rendererDocument, windowClose }, { routes, listeners });
     const onSystemResume = () => {
       backend.wakeScheduledTasks();
     };

@@ -94,7 +94,13 @@ export function listener<TSchema extends z.ZodType>(
 
 function trustedMainFrame(ctx: RequestContext, event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean {
   const window = ctx.window()
-  return !!window && !window.isDestroyed() && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame
+  if (!window || window.isDestroyed() || event.sender !== window.webContents) return false
+  try {
+    const frame = event.senderFrame
+    return !!frame && frame === window.webContents.mainFrame && (!ctx.rendererDocument || ctx.rendererDocument.allows(frame.url))
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -135,7 +141,7 @@ export function registerRoutes(
     ipcMain.handle(entry.channel, async (event, raw: unknown) => {
       let validated: unknown
       try {
-        if (entry.trustedMainFrame && !trustedMainFrame(ctx, event)) {
+        if ((ctx.rendererDocument || entry.trustedMainFrame) && !trustedMainFrame(ctx, event)) {
           throw appError('INVALID_ARGUMENT', { message: '无法从此页面执行此操作。' })
         }
         const parsed = entry.schema.safeParse(raw)
@@ -164,7 +170,7 @@ export function registerRoutes(
 
   for (const entry of tables.listeners) {
     ipcMain.on(entry.channel, (event, raw: unknown) => {
-      if (entry.trustedMainFrame && !trustedMainFrame(ctx, event)) return
+      if ((ctx.rendererDocument || entry.trustedMainFrame) && !trustedMainFrame(ctx, event)) return
       const parsed = entry.schema.safeParse(raw)
       if (!parsed.success) {
         // 单向通道没有回程，校验失败只能记日志——静默丢弃过的正是 C5 那类问题。

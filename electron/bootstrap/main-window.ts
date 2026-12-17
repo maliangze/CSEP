@@ -10,19 +10,26 @@ import { pathToFileURL } from 'node:url'
 import { installSpeechPermissions, type SpeechPermissionGate } from './speech-permissions'
 import { logger } from '../common/logger'
 import { externalWebLink } from '../common/external-web-link'
+import { createRendererDocument, type RendererDocument } from '../common/renderer-document'
 import { getWindowChromeConfig } from '../common/window-layout'
 import appIcon from '../../build/icon.png?asset'
 
 const log = logger.child('main-window')
 
 export interface MainWindowOptions {
+  rendererDocument?: RendererDocument
   speech?: SpeechPermissionGate
   showOnReady?: boolean
   /** 窗口关闭时通知调用方断开推送。 */
   onClosed: () => void
 }
 
-export function createMainWindow({ onClosed, speech, showOnReady = true }: MainWindowOptions): BrowserWindow {
+export function mainRendererDocument(packaged: boolean): RendererDocument {
+  return createRendererDocument(pathToFileURL(join(__dirname, '../renderer/index.html')).href,
+    packaged ? undefined : process.env['ELECTRON_RENDERER_URL'])
+}
+
+export function createMainWindow({ onClosed, speech, showOnReady = true, rendererDocument = mainRendererDocument(true) }: MainWindowOptions): BrowserWindow {
   Menu.setApplicationMenu(null)
 
   const windowChrome = getWindowChromeConfig(process.platform)
@@ -44,13 +51,15 @@ export function createMainWindow({ onClosed, speech, showOnReady = true }: MainW
       preload: join(__dirname, '../preload/index.mjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false, // Pi runs in main, renderer is isolated via contextBridge
+      nodeIntegrationInSubFrames: false,
+      webviewTag: false,
+      sandbox: false, // The shell uses the bundled ESM preload; remote browser tabs have no preload.
     },
   })
 
   // 回答中的网页链接交给系统浏览器，禁止创建继承 preload 的子窗口。
   window.webContents.setWindowOpenHandler(({ url }) => {
-    const link = externalWebLink(url)
+    const link = rendererDocument.allows(window.webContents.getURL()) ? externalWebLink(url) : null
     if (link) {
       void shell.openExternal(link).catch(error => {
         log.warn('could not open external webpage', { error })
@@ -58,10 +67,9 @@ export function createMainWindow({ onClosed, speech, showOnReady = true }: MainW
     }
     return { action: 'deny' }
   })
+  window.webContents.on('will-attach-webview', event => event.preventDefault())
 
-  const rendererUrl = process.env['ELECTRON_RENDERER_URL']
-    ? new URL(process.env['ELECTRON_RENDERER_URL']).href
-    : pathToFileURL(join(__dirname, '../renderer/index.html')).href
+  const rendererUrl = rendererDocument.url
   installSpeechPermissions(window, rendererUrl, speech)
 
   let generation = 0
@@ -100,8 +108,7 @@ export function createMainWindow({ onClosed, speech, showOnReady = true }: MainW
   const load = async (): Promise<void> => {
     const attempt = ++generation
     try {
-      if (process.env['ELECTRON_RENDERER_URL']) await window.loadURL(rendererUrl)
-      else await window.loadFile(join(__dirname, '../renderer/index.html'))
+      await window.loadURL(rendererUrl)
     } catch (error) {
       if (attempt !== generation || (error && typeof error === 'object' && 'code' in error && error.code === 'ERR_ABORTED')) return
       failure('load-rejected')

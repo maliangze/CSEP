@@ -6,6 +6,7 @@ import { compileFunction } from 'node:vm'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as ts from 'typescript'
+import { createRendererDocument } from '../common/renderer-document'
 
 describe('main window application icon', () => {
   it('uses a bundled asset for the window icon in development and packaged builds', () => {
@@ -45,6 +46,7 @@ describe('main window background import startup', () => {
     'node:path': { join }, 'node:url': { pathToFileURL },
     '../common/logger': { logger: { child: () => ({ info() {}, debug() {}, error() {} }) } },
     '../common/external-web-link': { externalWebLink() {} },
+    '../common/renderer-document': { createRendererDocument },
     './speech-permissions': { installSpeechPermissions() {} },
     '../common/window-layout': { getWindowChromeConfig: () => ({ titleBarStyle: 'hidden' }) },
     '../../build/icon.png?asset': { default: 'test-icon.png' },
