@@ -1,6 +1,7 @@
 import type { App } from 'electron'
 import { parseSkillImportLink } from '../common/skill-import-link'
 import { logger } from '../common/logger'
+import { recordWechatShare } from '../common/wechat-share-log'
 import { parseMacWechatShareUrl } from '../runtime/mac-wechat-share'
 import { parseWindowsWechatShareArg } from '../runtime/windows-wechat-share'
 
@@ -18,11 +19,18 @@ export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'remov
   let earlyShare: { id: string; cold: boolean; at: number } | undefined
   let onMacShare: ((id: string, cold: boolean) => void) | undefined
   let earlyMacShare: { id: string; cold: boolean; at: number } | undefined
+  const dispatchWindowsShare = (id: string, cold: boolean) => {
+    recordWechatShare(cold ? 'activation_cold' : 'activation_running')
+    onShare?.(id, cold)
+  }
   const shareFrom = (argv: readonly string[], cold: boolean) => {
     if (!options.windowsShare || disposed) return false
     const ids = argv.map(parseWindowsWechatShareArg).filter((id): id is string => id !== undefined)
-    if (ids.length !== 1) return false
-    if (onShare) onShare(ids[0], cold)
+    if (ids.length !== 1) {
+      if (ids.length > 1) recordWechatShare('activation_ambiguous')
+      return false
+    }
+    if (onShare) dispatchWindowsShare(ids[0], cold)
     else earlyShare ??= { id: ids[0], cold, at: Date.now() }
     return true
   }
@@ -78,7 +86,10 @@ export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'remov
       onShare = handler
       const item = earlyShare
       earlyShare = undefined
-      if (!disposed && item && Date.now() - item.at < 25_000) handler(item.id, item.cold)
+      if (!disposed && item) {
+        if (Date.now() - item.at < 25_000) dispatchWindowsShare(item.id, item.cold)
+        else recordWechatShare('activation_expired')
+      }
     },
     attachMacShare(handler: (id: string, cold: boolean) => void): void {
       onMacShare = handler

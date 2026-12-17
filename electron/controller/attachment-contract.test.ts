@@ -11,6 +11,8 @@ import { INVOKE_CHANNELS } from './channels'
 import { AppError } from '../errors/app-error'
 import type { Route } from './router'
 import { getWindowChromeConfig } from '../common/window-layout'
+import { recordWechatShare, wechatShareLogScope } from '../common/wechat-share-log'
+import { addLogSink } from '../common/logger'
 
 function routes(): Route[] {
   const compiled = ts.transpileModule(readFileSync(new URL('./routes/attachments.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
@@ -20,6 +22,7 @@ function routes(): Route[] {
     electron: { dialog: { showOpenDialog: async () => ({ canceled: true }) } },
     zod: { z }, '../../../src/shared/attachment-contracts': contracts,
     '../../errors/app-error': { AppError }, '../channels': { INVOKE_CHANNELS },
+    '../../common/wechat-share-log': { recordWechatShare },
     '../router': { route: (channel: string, schema: z.ZodType, handle: Route['handle'], options: unknown) => ({ channel, schema, handle, options }) },
   }
   compileFunction(compiled, ['require', 'exports', 'module'])((id: string) => {
@@ -28,6 +31,24 @@ function routes(): Route[] {
   }, module.exports, module)
   return module.exports.attachmentRoutes
 }
+
+test('WeChat preview records request and outcome without preview data or errors', async t => {
+  const open = routes().find(spec => spec.channel === INVOKE_CHANNELS.WECHAT_SHARE_OPEN)!
+  const stages: string[] = []
+  t.after(addLogSink(record => {
+    if (record.scope !== wechatShareLogScope) return
+    assert.deepEqual(record.fields, {})
+    stages.push(record.message)
+  }))
+  const preview = { text: 'private body', files: [{ displayName: 'private filename' }] }
+  const input = { memberId: 'private-member', enterpriseId: 'private-company', shareId: 'private-share', sessionId: 'private-session', composerId: 'home-private' }
+  const ctx = { attachments: { openWechatShare: async () => preview } }
+  assert.deepEqual(await open.handle(ctx as never, input as never), { success: true, data: preview })
+  const error = new Error('private exception')
+  ctx.attachments.openWechatShare = async () => { throw error }
+  await assert.rejects(open.handle(ctx as never, input as never) as Promise<unknown>, { message: error.message })
+  assert.deepEqual(stages, ['preview_requested', 'preview_prepared', 'preview_requested', 'preview_failed'])
+})
 
 test('all attachment routes require trusted main-frame calls and bounded strict inputs', () => {
   const list = routes()
