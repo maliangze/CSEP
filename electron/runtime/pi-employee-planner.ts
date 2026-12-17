@@ -18,7 +18,7 @@ import type { ArrangementDiscussionToolAccess } from '../domain/arrangement-disc
 import type { ToolAuthorizationRequest } from '../../src/shared/types'
 import { runtimeFileToolPolicy } from './file-tool-policy'
 import { ModelOutputJsonError, parseModelOutputJson } from '../common/model-output-json'
-import { correctionStopMessage, fieldIssueKey, ModelOutputCorrection, SCHEDULED_WORK_PLAN_CORRECTION_MS, type ModelOutputStop, type ReportCorrection } from './model-output-correction'
+import { correctionStopMessage, fieldIssueKey, ModelOutputCorrection, type ModelOutputStop, type ReportCorrection } from './model-output-correction'
 import { bindDesktopWechatTools, type WechatOutboundPort } from './wechat-outbound'
 
 export interface EmployeePlannerOptions {
@@ -87,7 +87,7 @@ selectedExecution.scheduled 存在时，本次状态以定时执行记录为准�
     const id = randomUUID()
     let result: T | undefined
     let validationError: AppError | undefined
-    const correction = new ModelOutputCorrection(report, workPlan ? SCHEDULED_WORK_PLAN_CORRECTION_MS : undefined)
+    const correction = new ModelOutputCorrection(report)
     const lifetime = AbortSignal.any([signal, correction.signal])
     const tools = discussion ? this.options.discussionTools : undefined
     const assertCurrent = (toolSignal?: AbortSignal) => {

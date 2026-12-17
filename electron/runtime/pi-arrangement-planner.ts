@@ -29,7 +29,7 @@ import type { ModelTraceFactory, ModelTraceRecorder } from '../domain/model-trac
 import { runtimePhaseLabel } from '../common/runtime-log-format'
 import { requiredArrangementMediaTools } from '../domain/arrangement-media-availability'
 import { ModelOutputJsonError, parseModelOutputJson } from '../common/model-output-json'
-import { correctionStopMessage, ModelOutputCorrection, SCHEDULED_WORK_PLAN_CORRECTION_MS, type ModelOutputStop } from './model-output-correction'
+import { correctionStopMessage, ModelOutputCorrection, type ModelOutputStop } from './model-output-correction'
 
 function stoppedCorrection(stop: ModelOutputStop): AppError {
   return new AppError('PLANNING_FAILED', { message: correctionStopMessage(stop), details: { correctionStop: stop } })
@@ -183,7 +183,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
     log.info('planning phase started', { ...context, phase })
     const controller = new AbortController()
     const externalAbortHandler = (): void => controller.abort()
-    const correction = new ModelOutputCorrection(input.onCorrection, input.scheduledDelivery ? SCHEDULED_WORK_PLAN_CORRECTION_MS : undefined)
+    const correction = new ModelOutputCorrection(input.onCorrection)
     this.planningControllers.set(planningId, controller)
     if (signal) {
       if (signal.aborted) controller.abort()
