@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError, type ConnectorBinding } from '../domain/connectors'
+import { ScheduledFailureEvidence } from '../domain/scheduled-failure-evidence'
 import type { ScheduledConnectorCatalog, ScheduledConnectorEntry } from '../../src/shared/scheduled-tasks'
 import { TaskStatus, type TaskExecutionEvent, type ToolAuthorizationRequest } from '../../src/shared/types'
 import type { InputSnapshotRef } from '../../src/shared/attachment-contracts'
@@ -1145,7 +1146,7 @@ export class TaskRuntime {
     let parentCreated = false
     let arrangement: ArrangementExecutor | null = null
     let scheduledOperationDenied = false
-    const connectorFailures = new Map<string, string>()
+    const failureEvidence = new ScheduledFailureEvidence()
     try {
       const grant = queued.scheduledNativeAdmission
       const backends = this.scheduledScriptBackends
@@ -1230,11 +1231,7 @@ export class TaskRuntime {
         },
         onEvent: event => {
           if (origin && (event.type === 'scheduled_operation_failed' || event.type === 'unknown_tool_blocked')) scheduledOperationDenied = true
-          if (origin && event.type === 'scheduled_connector_outcome' && event.data && typeof event.data === 'object') {
-            const data = event.data as { operation?: string; outcome?: string }
-            if (data.operation && data.outcome === 'succeeded') connectorFailures.delete(data.operation)
-            else if (data.operation && (data.outcome === 'unavailable' || data.outcome === 'authorization-changed')) connectorFailures.set(data.operation, data.outcome)
-          }
+          if (origin) failureEvidence.observe(event)
           return this.enqueueEvent(event)
         },
         beforeNodeCompletion: this.beforeNodeCompletion,
@@ -1279,10 +1276,9 @@ export class TaskRuntime {
         if (issue?.outcomeUncertain && (result.status === 'completed' || result.status === 'failed')) {
           result = { ...result, status: 'interrupted', error: issue.message }
         } else if (result.status === 'completed') {
-          if (issue && issue.action !== 'warn') result = { ...result, status: 'failed', error: issue.message }
-          else if (connectorFailures.size) result = { ...result, status: 'failed', error: [...connectorFailures.values()].includes('authorization-changed')
-            ? new ScheduledConnectorError('authorization-changed').message : [...connectorFailures.values()].includes('unavailable')
-              ? new ScheduledConnectorError('unavailable').message : '至少一项连接器操作未成功，请查看执行记录。' }
+          const connectorError = failureEvidence.connectorError
+          if (issue && issue.action !== 'warn') result = { ...result, status: 'failed', error: failureEvidence.explain(issue, result.state).message }
+          else if (connectorError) result = { ...result, status: 'failed', error: connectorError.message }
           else if (scheduledOperationDenied) result = { ...result, status: 'failed', error: '至少一项定时业务操作未成功，请查看执行记录。' }
         }
       }

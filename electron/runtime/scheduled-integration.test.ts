@@ -233,7 +233,7 @@ test('rejected SQL diagnostics never relax validation or classify writes as read
   assert.equal(describeScheduledDingTalkOperation(['aitable', 'psql', '-d', 'base', '-c', 'UPDATE records SET x=1', '--verbose']).readDiagnostic, undefined)
   assert.equal(describeScheduledDingTalkOperation(['chat', '+messages-send', '--file', 'report.txt']).dingTalkAction, 'chat +messages-send')
 })
-for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'verified-remote', 'wrong-reference', 'optional-evidence-unavailable', 'verified-json-records', 'wrong-json-count', 'unsupported-json-shape', 'submitted-remote', 'broken-receipt', 'qqmail-submitted', 'qqmail-with-auxiliary-rejection', 'qqmail-rejected', 'changed-account', 'unknown', 'table-search', 'diagnostic-warning', 'diagnostic-and-send-failure', 'redirect-log-only', 'redirect-and-required-operation', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only', 'fileless', 'self-report', 'missed-recipient'] as const) {
+for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'verified-remote', 'wrong-reference', 'optional-evidence-unavailable', 'verified-json-records', 'wrong-json-count', 'unsupported-json-shape', 'submitted-remote', 'broken-receipt', 'qqmail-submitted', 'qqmail-with-auxiliary-rejection', 'qqmail-rejected', 'changed-account', 'unknown', 'table-search', 'diagnostic-warning', 'diagnostic-and-send-failure', 'redirect-log-only', 'redirect-and-required-operation', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only', 'fileless', 'self-report', 'blocked-action', 'missed-recipient'] as const) {
   test(`scheduled messages run within the task without approval: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-message-'))
     const runs = new TaskRunStore(root), tasks = new TaskManager(root, null, undefined, runs)
@@ -245,11 +245,12 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     let now = 1000, approvals = 0, connectionRevision = 'connected-1'
     let stopInjected = false
     const diagnostic = mode === 'diagnostic-warning' || mode === 'diagnostic-and-send-failure'
-    const fileless = mode === 'fileless' || mode === 'self-report' || mode === 'missed-recipient'
+    const fileless = mode === 'fileless' || mode === 'self-report' || mode === 'missed-recipient' || mode === 'blocked-action'
     const sendFailed = mode === 'partial' || mode === 'diagnostic-and-send-failure'
     const redirect = mode === 'redirect-log-only' || mode === 'redirect-and-required-operation'
-    const externalWorkBlocked = mode === 'report-only' || mode === 'redirect-and-required-operation'
-    const noSend = mode === 'file-only' || mode === 'report-only' || mode === 'self-report' || redirect
+    const externalWorkBlocked = mode === 'report-only' || mode === 'redirect-and-required-operation' || mode === 'blocked-action'
+    const blockedSummary = '无法发送消息，当前连接器不支持该操作。'
+    const noSend = mode === 'file-only' || externalWorkBlocked || mode === 'self-report' || redirect
     const jsonRecords = mode === 'verified-json-records' || mode === 'wrong-json-count' || mode === 'unsupported-json-shape'
     const assessRemote = jsonRecords || mode === 'verified-remote' || mode === 'wrong-reference' || mode === 'optional-evidence-unavailable' || mode === 'submitted-remote' || mode === 'broken-receipt'
     const usesRemote = mode === 'remote-connector' || assessRemote
@@ -414,7 +415,7 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
             type: 'tool_call_blocked', data: { toolName, reason }, occurredAt: now, sequence: 1 })
         }
         if (!fileless) await writeFile(join(options.context.workspaceDir, reportPath), reportBody)
-        const reply = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: fileless ? [] : [{ id: 'report', path: reportPath }],
+        const reply = JSON.stringify({ nodeId: 'employee-work', summary: externalWorkBlocked ? blockedSummary : 'Report ready', finalDeliverables: fileless ? [] : [{ id: 'report', path: reportPath }],
           ...(mode === 'changed-account' || externalWorkBlocked ? { externalWorkBlocked: true } : {}) })
         if (noSend) assert.equal(resolutions, before, 'an unused connector is not resolved')
         await connector.dispose()
@@ -478,6 +479,13 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     assert.equal((await tasks.getTask(occurrence.taskId))?.status, completed && (!assessRemote || !requiresAuxiliaryProbe) ? 'completed' : unknown ? 'interrupted' : 'failed')
     assert.equal(occurrence.error?.code, completed ? warningCode : fileless ? 'SCHEDULED_OUTCOME_MISSING' : unknown ? 'SCHEDULED_OPERATION_UNKNOWN'
       : sendFailed || mode === 'qqmail-rejected' ? 'SCHEDULED_OPERATION_FAILED' : 'SCHEDULED_OPERATION_NOT_EXECUTED')
+    if (externalWorkBlocked) {
+      assert.equal((await tasks.getTask(occurrence.taskId))?.error, blockedSummary)
+      assert.equal(occurrence.error?.message, blockedSummary)
+      assert.equal(occurrence.error?.action, 'fail')
+      assert.deepEqual(occurrence.attempts[0].error, occurrence.error)
+    }
+    if (mode === 'self-report') assert.equal(occurrence.error?.message, '未核实所有必要操作、接收目标或附件，请检查执行记录。')
     if (warningCode) assert.equal(occurrence.error?.action, 'warn')
     if (jsonRecords) {
       const stored = (await storage.read(scope)).occurrences[0]
@@ -508,7 +516,7 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       : usesRemote ? [[remoteTool, 'succeeded'], ...(requiresAuxiliaryProbe ? [['test_diagnostic', 'not-executed']] : [])]
         : usesQQMail ? (requiresAuxiliaryProbe ? [['test_diagnostic', 'not-executed']] : [])
         : redirect ? [['mcp__playwright__browser_navigate', 'not-executed'], ...(externalWorkBlocked ? [['scheduled_external_work', 'not-executed']] : [])]
-        : mode === 'changed-account' || mode === 'report-only' ? [['scheduled_external_work', 'not-executed']]
+        : mode === 'changed-account' || externalWorkBlocked ? [['scheduled_external_work', 'not-executed']]
           : diagnostic ? [['dingtalk_execute', 'not-executed']] : [])
     if (diagnostic) assert.equal(blocked[0]?.reason, 'read-diagnostic-rejected')
     if (assessRemote) {

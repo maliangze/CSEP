@@ -5,6 +5,7 @@ import { hasScheduledFullFileAccess, retiredScheduledExecutionMessage } from '..
 import { scheduledCompletionIssue, scheduledOutcomeHasBlocker, scheduledOutcomesVerified, scheduledVerifiedWithWarnings } from '../../src/shared/scheduled-assessment'
 import { missingScheduledConnectors } from '../domain/scheduled-connector-intent'
 import { ScheduledConnectorError } from '../domain/connectors'
+import { ScheduledFailureEvidence } from '../domain/scheduled-failure-evidence'
 import { scheduledWechatSubmittedCode } from '../../src/shared/scheduled-wechat-delivery'
 import { scheduledAttachmentEvidence, selectScheduledDeliveryEvent } from '../../src/shared/scheduled-delivery-evidence'
 import type { TaskManager } from '../runtime/task-manager'
@@ -268,13 +269,12 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'completed')
     const actionIssue = scheduledOperationIssue(snapshot, workCompleted)
     const showActionIssue = actionIssue?.outcomeUncertain || ['completed', 'failed', 'interrupted'].includes(task.status)
-    const actionFailure = actionIssue && actionIssue.action !== 'warn' && showActionIssue ? { state: actionIssue.outcomeUncertain ? 'interrupted' as const : 'failed' as const, error: actionIssue } : undefined
     const records = await this.options.runs.list(scope, task.id)
     const needsTimeline = workCompleted && snapshot.plan.completionRequirements?.some(item =>
       item.kind === 'action' && item.attachment && item.tool === 'dingtalk_execute' && item.action === 'chat +messages-send')
     const deliveryEvents: NonNullable<ReturnType<typeof selectScheduledDeliveryEvent>>[] = []
     let outcomeBlocked = false
-    const connectorFailures = new Map<string, string>()
+    const failureEvidence = new ScheduledFailureEvidence()
     for (const record of records) {
       const events = await this.options.runs.events.getTimeline(scope, task.id, record.id)
       for (const event of events) {
@@ -282,10 +282,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
           const delivery = selectScheduledDeliveryEvent(event)
           if (delivery) deliveryEvents.push(delivery)
         }
-        if (event.type !== 'scheduled_connector_outcome' || !event.data || typeof event.data !== 'object') continue
-        const { operation, outcome } = event.data as { operation?: string; outcome?: string }
-        if (operation && outcome === 'succeeded') connectorFailures.delete(operation)
-        else if (operation && (outcome === 'unavailable' || outcome === 'authorization-changed')) connectorFailures.set(operation, outcome)
+        failureEvidence.observe(event)
       }
       if (events.some(event => event.type === 'SIDE_EFFECT_UNKNOWN')) return { state: 'interrupted', ...(actionIssue?.outcomeUncertain ? { error: actionIssue } : {}) }
       if (outcomeBlocked) continue
@@ -294,11 +291,15 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       } catch { outcomeBlocked = true /* Optional evidence unavailable; keep ordinary settlement. */ }
     }
     this.guard(scope)
-    const connectorOutcome = [...connectorFailures.values()]
-    const connectorFailure = connectorOutcome.includes('authorization-changed') ? 'authorization-changed' : connectorOutcome.includes('unavailable') ? 'unavailable' : undefined
+    const connectorFailure = failureEvidence.connectorError
     if (['failed', 'completed'].includes(task.status) && !actionIssue?.outcomeUncertain && connectorFailure) {
-      return { state: 'failed', error: classifyScheduledError(new ScheduledConnectorError(connectorFailure)) }
+      return { state: 'failed', error: classifyScheduledError(connectorFailure) }
     }
+    const evidenceState = workCompleted && !snapshot.stopReason && checkpoint?.planHash === `${run.id}:${run.revision}` ? checkpoint.state : undefined
+    const actionFailure = actionIssue && actionIssue.action !== 'warn' && showActionIssue ? {
+      state: actionIssue.outcomeUncertain ? 'interrupted' as const : 'failed' as const,
+      error: failureEvidence.explain(actionIssue, evidenceState),
+    } : undefined
     if (!actionFailure && task.status === 'paused' && !task.activeRunId && checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'waiting-user') {
       const recovery = checkpoint.state.nodes.find(node => node.status === 'failed' && !node.delivery?.correctionStopped &&
         node.delivery?.executionBlocker)?.delivery?.executionBlocker
@@ -387,7 +388,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
         } catch { /* Optional outcome verification must never change the original result on error. */ }
       }
       if (actionFailure) return { ...actionFailure, contentEvidence }
-      if (requiredIssue?.action === 'fail') return { state: 'failed', error: requiredIssue, contentEvidence }
+      if (requiredIssue?.action === 'fail') return { state: 'failed', error: failureEvidence.explain(requiredIssue, evidenceState), contentEvidence }
       const warning = actionIssue?.action === 'warn' ? actionIssue : requiredIssue
       return { state: 'completed', contentEvidence, ...(warning ? { error: warning } : {}) }
     }
