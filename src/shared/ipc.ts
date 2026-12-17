@@ -472,7 +472,7 @@ export interface ElectronAPI {
   mediaQuotePreference: (input: MediaQuotePreferenceAction) => Promise<IpcCommandResult & { data?: { enabled: boolean } }>
   getEmployeeStatus: () => Promise<EmployeeStatusResult>
   getEnterpriseOrganization: () => Promise<OrganizationResult>
-  getEnabledModels: () => Promise<ModelCatalogResult>
+  getEnabledModels: (scope?: 'general') => Promise<ModelCatalogResult>
   getClientProfile: () => Promise<ClientProfileResult>
   getAccountProfile: () => Promise<AccountSettingsResult<AccountProfile>>
   updateAccountName: (input: AccountNameInput) => Promise<AccountSettingsResult<AccountProfile>>
