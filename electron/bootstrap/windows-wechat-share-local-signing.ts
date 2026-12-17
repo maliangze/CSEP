@@ -4,6 +4,7 @@ import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import type { ReportWindowsWechatShareProgress } from '../service/windows-wechat-share-service'
 
 const javaDistribution = 'zulu17.70.201-ca-jre17.0.21.1-win_x64'
 const java = { url: `https://cdn.azul.com/zulu/bin/${javaDistribution}.zip`, size: 43879601, digest: '7ac4b62ed405c724dfd5731442f77a655d0bfc8dd3e92921702292280aa75f55' }
@@ -16,19 +17,22 @@ export const sharePackageName = 'YuanjiAI.ShareTarget.Dev'
 
 export class ShareSigningDownloadError extends Error {}
 
-async function downloadTool(tool: typeof java, signal: AbortSignal): Promise<Buffer> {
+type ReportDownload = (bytes: number, retrying?: boolean) => void
+
+async function downloadTool(tool: typeof java, signal: AbortSignal, report: ReportDownload): Promise<Buffer> {
   try {
     for (let attempt = 0; ; attempt++) {
-      try { return await fetchTool(tool, signal) }
+      try { return await fetchTool(tool, signal, report) }
       catch (error) {
         if (attempt > 0 || signal.aborted || error instanceof ShareSigningDownloadError) throw error
+        report(0, true)
         await delay(600, undefined, { signal })
       }
     }
   } catch { throw new ShareSigningDownloadError() }
 }
 
-async function fetchTool({ url, size: expectedSize, digest }: typeof java, signal: AbortSignal): Promise<Buffer> {
+async function fetchTool({ url, size: expectedSize, digest }: typeof java, signal: AbortSignal, report: ReportDownload): Promise<Buffer> {
   const options: RequestInit = {
     redirect: 'error', credentials: 'omit', signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
   }
@@ -50,6 +54,7 @@ async function fetchTool({ url, size: expectedSize, digest }: typeof java, signa
       size += value.length
       if (size > expectedSize) throw new ShareSigningDownloadError()
       chunks.push(value)
+      report(size)
     }
   } finally { await reader.cancel().catch(() => {}) }
   const bytes = Buffer.concat(chunks, size)
@@ -129,10 +134,23 @@ export interface PreparedShare {
   dispose(): Promise<void>
 }
 
-export async function prepareLocallySignedShare(bytes: Buffer, version: string, run: SharePowerShell, download = downloadTool): Promise<PreparedShare> {
+export async function prepareLocallySignedShare(bytes: Buffer, version: string, run: SharePowerShell, report?: ReportWindowsWechatShareProgress, download = downloadTool): Promise<PreparedShare> {
   const downloads = new AbortController()
-  const [javaBytes, jarBytes] = await Promise.all([download(java, downloads.signal), download(jsign, downloads.signal)])
+  const totalBytes = java.size + jsign.size
+  let javaReceived = 0
+  let jsignReceived = 0
+  let javaRetrying = false
+  let jsignRetrying = false
+  const reportDownload = () => {
+    if (!downloads.signal.aborted) report?.({ phase: 'downloading', receivedBytes: javaReceived + jsignReceived, totalBytes, ...(javaRetrying || jsignRetrying ? { retrying: true } : {}) })
+  }
+  reportDownload()
+  const [javaBytes, jarBytes] = await Promise.all([
+    download(java, downloads.signal, (received, retry) => { javaReceived = received; javaRetrying = retry === true; reportDownload() }),
+    download(jsign, downloads.signal, (received, retry) => { jsignReceived = received; jsignRetrying = retry === true; reportDownload() }),
+  ])
     .finally(() => downloads.abort())
+  report?.({ phase: 'signing' })
   const prefix = join(resolve(tmpdir()), 'csep-share-sign-')
   const dir = await mkdtemp(prefix)
   const disposeOnExit = () => { try { rmSync(dir, { recursive: true, force: true }) } catch { /* OS cleanup fallback */ } }

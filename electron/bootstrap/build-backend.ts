@@ -17,6 +17,7 @@ import { localMediaTarget } from '../domain/local-media-platform'
 import { finalDeliveryFileSchema } from '../domain/arrangement-delivery'
 import { WindowsWechatShareService } from '../service/windows-wechat-share-service'
 import { createWindowsWechatShareInstaller } from './create-windows-wechat-share-installer'
+import { createWindowsShareProtocolClient } from './windows-share-protocol-client'
 /**
  * 后端组合根。
  *
@@ -229,12 +230,11 @@ class BackendRuntime {
     const devShareEnabled = process.defaultApp === true && isAbsolute(devShareResources)
     const shareResourcesRoot = devShareEnabled ? devShareResources : process.resourcesPath
     const shareMode = process.platform !== 'win32' || process.arch !== 'x64' ? 'unsupported'
-      : app.isPackaged || devShareEnabled ? 'manage' : process.defaultApp === true ? 'inspect' : 'unsupported'
-    const shareProtocolClient = devShareEnabled ? {
-      isDefaultProtocolClient: (protocol: string) => app.isDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
-      setAsDefaultProtocolClient: (protocol: string) => app.setAsDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
-      removeAsDefaultProtocolClient: (protocol: string) => app.removeAsDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
-    } : app
+      : app.isPackaged ? 'manage' : devShareEnabled ? 'develop' : process.defaultApp === true ? 'inspect' : 'unsupported'
+    const profileArgument = app.isPackaged ? process.argv.find(argument => argument.startsWith('--user-data-dir=')) : undefined
+    const shareProtocolClient = devShareEnabled || profileArgument
+      ? createWindowsShareProtocolClient(app, process.execPath, devShareEnabled ? [app.getAppPath()] : profileArgument ? [profileArgument] : [])
+      : app
     this.windowsWechatShare = new WindowsWechatShareService(this, createWindowsWechatShareInstaller(shareProtocolClient, shareResourcesRoot, shareMode, path => shell.openPath(path)))
     this.modelTraces = new ModelTraceStore(join(userDataDir, 'model-logs'))
     this.renderer = renderer
