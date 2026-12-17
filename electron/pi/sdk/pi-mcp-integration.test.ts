@@ -1,6 +1,7 @@
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../../scripts/responses-test-fixture'
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { createServer, type ServerResponse } from 'node:http'
+import { createServer } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -9,15 +10,16 @@ import { PiTaskWorker } from './pi-task-worker'
 import type { PiAgentEvent, PiAgentSession, PiAgentSessionConfig } from './pi-agent-runtime'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 
-function chunk(response: ServerResponse, delta: unknown, finishReason: string | null = null): void {
-  response.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test', choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`)
-}
+const chunk = writeResponseDelta
 
 describe('MCP extension with real Pi session', () => {
   for (const scenario of ['success', 'business-error', 'denied', 'auto-approve', 'global-auto-approve', 'disabled', 'planner', 'host-config', 'uncertain-write', 'repeated-denial'] as const) {
     it(`${scenario}: advertisements, approval and subsequent model context`, { timeout: 15_000 }, async () => {
       const root = await mkdtemp(join(tmpdir(), 'sep-pi-mcp-'))
       const requests: Array<{ tools?: Array<{ function: { name: string } }>; messages: Array<Record<string, unknown>> }> = []
+      let advertisedTools: Array<{ type: string; name: string; strict?: boolean; parameters: {
+        properties: Record<string, { type: string }>; required?: string[]
+      } }> = []
       let calls = 0
       let initialized = 0
       let terminated = 0
@@ -40,7 +42,7 @@ describe('MCP extension with real Pi session', () => {
             result = { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
           } else if (parsed.method === 'tools/list') {
             result = { tools: [{ name: 'search', description: 'Search docs', inputSchema: {
-              type: 'object', properties: { query: { type: 'string' } }, required: ['query'],
+              type: 'object', properties: { query: { type: 'string' }, limit: { type: 'integer' } }, required: ['query'],
             }, annotations: { readOnlyHint: true } }] }
           } else {
             calls++
@@ -59,7 +61,8 @@ describe('MCP extension with real Pi session', () => {
           response.end(JSON.stringify({ jsonrpc: '2.0', id: parsed.id, result }))
           return
         }
-        requests.push(parsed)
+        if (!requests.length) advertisedTools = parsed.tools ?? []
+        requests.push(fixtureTranscript(parsed) as typeof requests[number])
         response.writeHead(200, { 'content-type': 'text/event-stream' })
         if (requests.length <= (repeated ? 2 : 1) && scenario !== 'disabled' && scenario !== 'planner') {
           chunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: requests.length === 1 ? 'call-mcp' : 'call-mcp-2', type: 'function', function: { name, arguments: '{"query":"report"}' } }] })
@@ -68,7 +71,7 @@ describe('MCP extension with real Pi session', () => {
           chunk(response, { role: 'assistant', content: 'Finished based on the tool result.' })
           chunk(response, {}, 'stop')
         }
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       const address = server.address()
@@ -130,6 +133,13 @@ describe('MCP extension with real Pi session', () => {
           assert.deepEqual(names, scenario === 'global-auto-approve'
             ? ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', 'get_current_time', name]
             : ['ls', 'get_current_time', name])
+          for (const tool of advertisedTools) {
+            assert.equal(tool.type, 'function')
+            assert.equal(tool.strict, false, tool.name)
+          }
+          const search = advertisedTools.find(tool => tool.name === name)
+          assert.deepEqual(search?.parameters.required, ['query'])
+          assert.equal(search?.parameters.properties.limit?.type, 'integer')
           assert.equal(approvals, scenario === 'auto-approve' || scenario === 'global-auto-approve' ? 0 : 1)
           assert.equal(calls, denied ? 0 : 1)
           assert.equal(requests.length, 2)

@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { fetchWithModelDiagnostics, type ModelTransportFailure } from './model-transport-diagnostics'
 
-const url = 'http://gateway.invalid/v1/chat/completions'
+const url = 'http://gateway.invalid/v1/responses'
 const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 
 it('forwards bytes and response metadata without reading ahead or logging successful responses', async () => {
@@ -91,7 +91,7 @@ for (const code of ['UND_ERR_SOCKET', 'UND_ERR_BODY_TIMEOUT']) {
       transportPhase: 'response-body', errorName: 'TypeError', errorMessage: 'terminated',
       causes: [{ name: 'Error', code, message: 'stream failure' }],
       providerStatus: 200, platformRequestId: 'platform-a',
-      diagnostic: { operation: 'gateway.chat', httpStatus: 200, sepRequestId: 'platform-a',
+      diagnostic: { operation: 'gateway.responses', httpStatus: 200, sepRequestId: 'platform-a',
         headers: { 'content-type': 'text/event-stream', 'x-request-id': 'platform-a' } },
       elapsedMs: 80, bytesReceived: 3, firstByteMs: 20, lastDataAgeMs: 60, signalAborted: false,
     })
