@@ -1,0 +1,115 @@
+name: Repack 0.5.22 only
+on:
+  push:
+    branches: [codex/repack-0.5.22]
+permissions:
+  contents: read
+jobs:
+  repack:
+    if: github.repository == 'maliangze/CSEP' && github.actor == 'maliangze'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-26, target: mac-arm64, arch: arm64, source: RP0522_8F1_ARM, hash: ab91777d9bf5656aabcf582008f8870328f389c33eb4f23b64cfbb41d62acd18 }
+          - { os: macos-15-intel, target: mac-x64, arch: x64, source: RP0522_8F1_INTEL, hash: 52aa8c1d47576181ba38bad3a41a1b306d929b73ea628db6e1f6e398ad164cec }
+          - { os: windows-2022, target: win, arch: x64, source: RP0522_8F1_WIN, hash: 2f2ac3ec38f9224ea50991aec308af4b820fb8fb827c7c3372622069d9974e3a }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARCH: ${{ matrix.arch }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch verified input
+        env:
+          SOURCE: ${{ secrets[matrix.source] }}
+        run: |
+          test -n "$SOURCE"
+          curl --proto '=https' -fs --retry 2 -o input.zip "$SOURCE"
+          node -e "const h=require('crypto').createHash('sha256');require('fs').createReadStream('input.zip').on('data',x=>h.update(x)).on('end',()=>require('assert').equal(h.digest('hex'),'${{ matrix.hash }}'))"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node node_modules/electron/install.js
+          npm run release:builder:stable
+          test "$(node -p 'process.arch')" = "$ARCH"
+      - if: runner.os == 'macOS'
+        run: |
+          unzip -q input.zip 'SEP-Client-*.zip' -d source
+          ditto -x -k source/*.zip unpacked
+          app="$PWD/unpacked/元机AI.app"
+          codesign --verify --deep --strict "$app"
+          node scripts/repack-0522.cjs
+          codesign --verify --deep --strict "$app"
+          codesign --verify --strict "$app/Contents/PlugIns/YuanjiAIWechatShare.appex"
+          res="$app/Contents/Resources"
+          codesign --verify --strict "$res/python-runtime/wasmtime"
+          node scripts/python-runtime-packaging.mjs --smoke "$res"
+          for bin in "$app/Contents/MacOS/元机AI" "$res/local-media/ffmpeg" "$res/local-media/ffprobe"; do
+            test "$(lipo -archs "$bin")" = "${ARCH/x64/x86_64}"
+            codesign --verify --strict "$bin"
+          done
+          "$res/local-media/ffmpeg" -version > /dev/null
+          npx --no-install electron-builder --config .release/electron-builder.stable.json --prepackaged "$app" --mac dmg zip --"$ARCH" --publish never
+          cd dist/local/stable
+          hdiutil verify *.dmg
+          ditto -x -k *.zip "$RUNNER_TEMP/check"
+          codesign --verify --deep --strict "$RUNNER_TEMP/check/元机AI.app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/check/元机AI.app/Contents/Info.plist")" = 0.5.22
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $seven = (node -p "require('7zip-bin').path7za")
+          & $seven x input.zip '-osource' '*.exe'
+          if ($LASTEXITCODE) { throw 'input extraction failed' }
+          & $seven x (Get-Item source/*.exe).FullName '-ounpacked'
+          if ($LASTEXITCODE) { throw 'payload extraction failed' }
+          node scripts/repack-0522.cjs
+          if ($LASTEXITCODE) { throw 'payload verification failed' }
+          node scripts/windows-share-assets.mjs --verify "$PWD/unpacked/resources"
+          if ($LASTEXITCODE) { throw 'share verification failed' }
+          npx --no-install electron-builder --config .release/electron-builder.stable.json --prepackaged "$PWD/unpacked" --win nsis --x64 --publish never
+          if ($LASTEXITCODE) { throw 'NSIS failed' }
+          $installer = Get-Item dist/local/stable/*.exe
+          & $seven x $installer.FullName '-ocheck' '元机AI.exe' 'resources/app.asar'
+          if ($LASTEXITCODE) { throw 'installer verification failed' }
+          foreach ($exe in @($installer,(Get-Item check/元机AI.exe))) {
+            if ($exe.VersionInfo.ProductVersion -notmatch '^0\.5\.22(\.|$)') { throw 'incorrect Windows version' }
+          }
+          if ((Get-FileHash check/resources/app.asar).Hash -ne (Get-FileHash unpacked/resources/app.asar).Hash) { throw 'ASAR mismatch' }
+      - run: node scripts/verify-update-manifest.mjs dist/local/stable
+      - name: Encrypt verified packages for return
+        env:
+          RETURN_KEY: ${{ secrets.RP0522_8F1_RETURN }}
+        run: |
+          node - <<'NODE'
+          const fs = require('fs'), crypto = require('crypto')
+          fs.mkdirSync('sealed')
+          for (const name of fs.readdirSync('dist/local/stable')) {
+            if (!/^(SEP-Client-0\.5\.22-.+\.(?:exe|dmg|zip)(?:\.blockmap)?|latest(?:-mac)?\.yml)$/.test(name)) continue
+            const iv = crypto.randomBytes(12)
+            const c = crypto.createCipheriv('aes-256-gcm', Buffer.from(process.env.RETURN_KEY, 'base64'), iv)
+            c.setAAD(Buffer.from(name))
+            const file = 'sealed/' + name + '.enc'
+            fs.writeFileSync(file, iv)
+            fs.appendFileSync(file, c.update(fs.readFileSync('dist/local/stable/' + name)))
+            fs.appendFileSync(file, c.final())
+            fs.appendFileSync(file, c.getAuthTag())
+          }
+          require('assert').equal(fs.readdirSync('sealed').length, process.platform === 'win32' ? 3 : 5)
+          NODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sealed-${{ matrix.target }}
+          path: sealed/*.enc
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
