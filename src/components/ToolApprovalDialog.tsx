@@ -115,6 +115,7 @@ const messages: Readonly<Record<string, string>> = {
   mcp__playwright__browser_handle_dialog: '允许确认或取消网页对话框？',
   mcp__playwright__browser_close: '允许关闭浏览器页面？未保存的网页内容可能丢失。',
   mcp__playwright__browser_set_mode: '允许切换浏览器显示模式？',
+  mcp__playwright__browser_take_screenshot: '允许截取当前网页并保存到本次工作成果？',
   mcp__playwright__browser_scroll: '允许滚动当前网页？',
   mcp__playwright__browser_extract: '允许提取当前网页的可见内容？',
   mcp__playwright__browser_save_assets: '允许将当前网页已加载的素材保存到本对话的成果目录？',
@@ -246,6 +247,8 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     if (Array.isArray(officeCommand) && officeCommand[0] === 'import-doc') message = '允许用本机 Microsoft Word 打开这个旧版 Word 文件并创建编辑副本？仅在信任文件来源时允许。原文件不会被覆盖。'
     if (Array.isArray(officeCommand) && officeCommand[0] === 'export-doc') message = '允许用本机 Microsoft Word 生成一个新的 Word 97–2003 文件？原文件不会被覆盖。'
     const summaryMessage = toolApprovalSummaryMessage(request)
+    const workspaceBrowser = request.summary?.kind === 'browser-workspace'
+    if (workspaceBrowser && !summaryMessage) { settle(false); return }
     message = summaryMessage ?? message
     if (browserHandoff) message = '浏览器窗口已打开，请完成登录、扫码或验证，再点击“已完成，继续”。员工将在原页面继续操作。请在 3 分钟内完成；取消或超时会关闭此浏览器会话。'
     if (detectedHandoff) message = '请在浏览器中完成登录或验证。检测到完成后会自动继续；若未自动继续，可点击“已完成，继续”。本轮读取接管后同一标签页、同一站点的网页快照无需再确认，不包括保存文件或提交操作。请在 3 分钟内完成。'
@@ -255,7 +258,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       else if (target && typeof target === 'object') message += ` 命令：${JSON.stringify(target)}`
     }
     const timer = window.setTimeout(() => {
-      if (detectedHandoff || mediaQuote) settled = true // The host owns expiry for these requests.
+      if (detectedHandoff || workspaceBrowser || mediaQuote) settled = true // The host owns expiry for these requests.
       approval.abort()
       settle(false)
     }, remaining)
@@ -278,7 +281,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       active = false
       window.clearTimeout(timer)
       approval.abort()
-      if (detectedHandoff || externalWrite || fileWrite || mediaPrompt) return // A resolved host request is removed by the app, not denied again.
+      if (detectedHandoff || workspaceBrowser || externalWrite || fileWrite || mediaPrompt) return // A resolved host request is removed by the app, not denied again.
       // StrictMode replays the same request's effect; only a real departure denies it.
       queueMicrotask(() => {
         if (!settled && (lifetime.current?.token === token || lifetime.current?.request !== request)) {

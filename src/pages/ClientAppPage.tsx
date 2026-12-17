@@ -9,12 +9,13 @@
  * 路由用受控状态而不是 URL，因为桌面端不需要地址栏，返回行为由 hook 维护的历史栈决定。
  */
 
-import { Command, LayoutGrid, LoaderCircle, Moon, Network, RotateCw, ShieldCheck, Sun } from 'lucide-react';
+import { Command, Globe2, LayoutGrid, LoaderCircle, Moon, Network, RotateCw, ShieldCheck, Sun } from 'lucide-react';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MediaPreferenceScopeContext } from '../components/workspace/media-preference-scope';
 import { ModelPreferenceProvider, useModelPreference } from '../components/workspace/model-preference-scope';
 import { AppSideNav } from '../components/enterprise/AppSideNav';
 import { InlineFileApprovals } from '../components/enterprise/InlineFileApproval';
+import { BrowserHandoffs } from '../components/enterprise/BrowserWorkspace';
 import { ConversationSessionsContext, createConversationSessions } from '../features/enterprise/conversation-sessions';
 import { AppTopBar } from '../components/enterprise/AppTopBar';
 import { IconHint } from '../components/enterprise/IconHint';
@@ -103,6 +104,7 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
   const profileWorkspace = useClientProfile();
   const { route, overview } = workspace;
   const pendingFileApproval = useContext(InlineFileApprovals)?.requests[0];
+  const pendingBrowserHandoff = useContext(BrowserHandoffs)?.requests[0];
   const contentRoute = workspace.employeeBackgroundRoute;
   const contentWorkspace = route.name === 'employee' ? { ...workspace, route: contentRoute } : workspace;
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -188,6 +190,11 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
       actions={(
         <div className="ent-top-actions-group">
           {pendingFileApproval && <IconHint label="查看待审批的文件操作" side="bottom"><button type="button" className="ent-btn ghost sm" aria-label="查看待审批的文件操作" onClick={() => openWorkspacePage({ name: 'work', workId: pendingFileApproval.taskId })}><ShieldCheck size={16} aria-hidden />待审批</button></IconHint>}
+          {pendingBrowserHandoff && <IconHint label="打开等待人工接管的浏览器" side="bottom">
+            <button type="button" className="ent-btn ghost sm" onClick={() => openWorkspacePage({ name: 'work', workId: pendingBrowserHandoff.taskId })}>
+              <Globe2 size={16} aria-hidden />浏览器待接管
+            </button>
+          </IconHint>}
           <div className="ent-view-switch" role="group" aria-label="页面切换">
             <IconHint label="切换到个人工作台" side="bottom"><button type="button" className={contentRoute.name === 'organization' ? undefined : 'active'} onClick={() => openWorkspacePage({ name: 'home' })} aria-pressed={contentRoute.name !== 'organization'}><LayoutGrid size={14} aria-hidden />个人</button></IconHint>
             <IconHint label="切换到企业组织" side="bottom"><button type="button" className={contentRoute.name === 'organization' ? 'active' : undefined} onClick={() => openWorkspacePage({ name: 'organization' })} aria-pressed={contentRoute.name === 'organization'}><Network size={14} aria-hidden />企业</button></IconHint>

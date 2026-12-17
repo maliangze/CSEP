@@ -2,7 +2,7 @@
 
 import {
   AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Cloud, Copy, ExternalLink, FileOutput, History, Inbox, Info, LoaderCircle, MessageCircle,
-  RotateCcw, Sparkles, StopCircle, Trash2, X, XCircle,
+  PanelRight, RotateCcw, Sparkles, StopCircle, Trash2, X, XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Empty, StepStateChip } from '../../components/enterprise/atoms';
@@ -12,6 +12,7 @@ import { WorkConversation } from '../../components/enterprise/WorkTalkDrawer';
 import { ArrangementDiscussion } from '../../components/enterprise/arrange/ArrangementDiscussion'
 import { WechatConversationAttachments } from '../../components/enterprise/WechatConversationAttachments';
 import { InlineFileApproval } from '../../components/enterprise/InlineFileApproval';
+import { BrowserWorkspacePanel, useBrowserWorkspace } from '../../components/enterprise/BrowserWorkspace';
 import { IconHint } from '../../components/enterprise/IconHint';
 import { WorkStatusIcon, WorkTypeTag } from '../../components/enterprise/WorkIndicators';
 import { WorkSkills } from '../../components/enterprise/WorkSkills';
@@ -113,6 +114,10 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const mediaPhase = work.kind === 'flow' && !scheduledExecutionClosed ? work.arrangementExecution?.media?.find(item => !['ready', 'blocked'].includes(item.phase))?.phase ?? null : null;
   const mediaPhaseLabel = mediaPhase === 'preparing' ? '正在准备媒体请求' : mediaPhase === 'awaiting-approval' ? '等待确认媒体请求' : mediaPhase === 'submitted' ? '媒体已提交，等待供应商' : mediaPhase === 'tracking' ? '供应商正在生成媒体' : mediaPhase === 'saving' ? '正在下载并保存媒体' : mediaPhase === 'materializing' ? '正在整理媒体交付结果' : null;
   const [panel, setPanel] = useState<Panel>(null);
+  const browserTaskId = conversationWork && !conversationWork.scheduledOrigin && !conversationWork.fromWechat ? conversationWork.id : undefined;
+  const browser = useBrowserWorkspace(browserTaskId);
+  const browserOpen = browser.available && browser.open;
+  const browserToggle = useRef<HTMLButtonElement | null>(null);
   const inspector = useRef<HTMLDialogElement | null>(null);
   const addToConversation = useRef<AddFileToConversation>(null);
   const addFromResults: AddFileToConversation = useCallback(async file => {
@@ -202,6 +207,10 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
         <h1>{work.title}</h1>
         <div className="ent-wk-head-actions">
           {isConversation && !origin && !work.fromWechat ? <WechatConversationAttachments taskId={work.id} /> : null}
+          {browser.available && <IconHint label={browserOpen ? '收起浏览器' : '打开浏览器工作区'} side="bottom">
+            <button ref={browserToggle} type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="浏览器工作区"
+              aria-expanded={browserOpen} disabled={browser.waiting} onClick={browser.toggle}><PanelRight size={16} aria-hidden /></button>
+          </IconHint>}
           <IconHint label="产出结果" side="bottom"><button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="查看产出结果" aria-haspopup="dialog" aria-controls={`work-inspector-${work.id}`} aria-expanded={panel === 'results'} onClick={() => openInspector('results')}><FileOutput size={16} aria-hidden /></button></IconHint>
           {isConversation ? <IconHint label="工作过程" side="bottom"><button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="查看工作过程" aria-haspopup="dialog" aria-controls={`work-inspector-${work.id}`} aria-expanded={panel === 'process'} onClick={() => openInspector('process')}><LoaderCircle size={16} aria-hidden /></button></IconHint> : null}
           <IconHint label="工作信息" side="bottom"><button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="查看工作信息" aria-haspopup="dialog" aria-controls={`work-inspector-${work.id}`} aria-expanded={panel === 'info'} onClick={() => openInspector('info')}><Info size={16} aria-hidden /></button></IconHint>
@@ -243,7 +252,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
 
       <div className="ent-wk-detail">
         {/* 主轴：两种工作类型都以内容为主体，内部滚动 */}
-        <div className="ent-wk-detail-main">
+        <div className="ent-wk-detail-main" hidden={browserOpen && browser.expanded}>
           {!origin && !work.fromWechat && <NeedsYou work={work} workspace={workspace} mediaRetryState={isConversation ? mediaSummary.retryState : 'clear'} conversationSkipped={conversationSkipped} onViewResults={() => openInspector('results')} />}
           {!origin && work.kind === 'flow' ? <FailedNodeActions work={work} busy={workspace.busy} onRetry={workspace.retryWork} /> : null}
           {scheduledIssue && <section className={`ent-flow-act${scheduledWarning ? '' : ' danger'} ent-failure-notice`} aria-label={scheduledWarning ? '定时执行警告' : '定时执行异常'}>
@@ -284,6 +293,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           {!isConversation && !origin && <ArrangementDiscussion key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} />}
           {!origin && <InlineFileApproval taskId={work.id} />}
         </div>
+        {browserTaskId && browserOpen && <BrowserWorkspacePanel taskId={browserTaskId} browser={browser}
+          obscured={panel !== null} onClosed={() => browserToggle.current?.focus()} />}
 
         {/* 原生模态面板悬浮在工作空间上方，查询组件在关闭时仍保持挂载。 */}
         <dialog
