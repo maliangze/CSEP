@@ -34,6 +34,7 @@ import { MockVideoHostService, type MockVideoHostOptions } from './mock-video-ho
 import { VideoService } from './video-service'
 import { videoRequestSchema } from '../../src/shared/video-media'
 import { AppError } from '../errors/app-error'
+import { AuthApiError } from '../common/platform/platform-api'
 
 const GATEWAY = 'http://gateway.test'
 
@@ -57,7 +58,68 @@ const session = {
   getMeta() { return { enterpriseId: 'enterprise-1' } },
 }
 
+function catalogModel(modelId: string) {
+  return { modelId, displayName: `Name: ${modelId}`, billingMultiplier: null, discountLabel: null, isFree: null, vision: true }
+}
+
 describe('general assistant model authorization', () => {
+  it('lists only enabled models usable by the account and refreshes revoked subscriptions', async () => {
+    const catalog = ['enabled-only', 'paused', 'second', 'revoked-at-runtime', 'first'].map(catalogModel)
+    let active: Subscription = { ...subscription('sub-a'), allowedModels: ['first', 'second', 'revoked-at-runtime', 'grant-only'] }
+    let alternate = subscription('sub-c', 'revoked-at-runtime')
+    const skills = fakeSkills()
+    const requested: string[] = []
+    const manifest = runtimeManifest()
+    const authorizer = new EmployeeAuthorizer(session, new EmployeeDirectory(async () => [
+      active, { ...subscription('sub-b', 'paused'), status: 'PAUSED' }, alternate,
+    ]), skills, GATEWAY, { async getRuntime(id) {
+      requested.push(id)
+      const allowedModels = id === 'sub-a' ? ['first', 'second', 'grant-only'] : ['revoked-at-runtime']
+      return { ...manifest, subscriptionId: id, runtime: { ...manifest.runtime, allowedModels } }
+    } }, { async list(token) { assert.equal(token, 'access-token'); return catalog } })
+
+    assert.deepEqual(await authorizer.listAvailableGeneralModels(), [catalog[2], catalog[4]])
+    assert.deepEqual(requested, ['sub-a'])
+    assert.ok(await authorizer.authorizeModel('second'))
+    assert.equal(await authorizer.authorizeModel('revoked-at-runtime'), null)
+
+    active = { ...active, allowedModels: [] }
+    alternate = { ...alternate, status: 'PAUSED' }
+    requested.length = 0
+    assert.deepEqual(await authorizer.listAvailableGeneralModels(), [])
+    assert.deepEqual(requested, [])
+    assert.equal(skills.prepared(), 0)
+  })
+
+  it('skips a forbidden subscription without treating runtime failures as missing grants', async () => {
+    const catalog = ['first', 'second'].map(catalogModel)
+    let statusCode = 403
+    const authorizer = new EmployeeAuthorizer(session, new EmployeeDirectory(async () => [
+      subscription('sub-a', 'first'), subscription('sub-b', 'second'),
+    ]), fakeSkills(), GATEWAY, { async getRuntime(id) {
+      if (id === 'sub-b') throw new AuthApiError({ statusCode, message: 'fixture failure' }, 'subscriptions')
+      return runtimeManifest()
+    } }, { list: async () => catalog })
+
+    assert.deepEqual(await authorizer.listAvailableGeneralModels(), [catalog[0]])
+    for (const status of [401, 503]) {
+      statusCode = status
+      await assert.rejects(authorizer.listAvailableGeneralModels(), { statusCode: status })
+    }
+  })
+
+  it('rejects available models from a previous account even after the runtime has started loading', async () => {
+    const started = deferred<void>(), runtime = deferred<unknown>()
+    const authorizer = new EmployeeAuthorizer(session, new EmployeeDirectory(async () => [subscription('sub-a', 'first')]), fakeSkills(), GATEWAY, {
+      getRuntime: () => { started.resolve(); return runtime.promise },
+    }, { list: async () => [catalogModel('first')] })
+    const pending = assert.rejects(authorizer.listAvailableGeneralModels(), { code: 'AUTH_REQUIRED' })
+    await started.promise
+    authorizer.clear()
+    runtime.resolve(runtimeManifest())
+    await pending
+  })
+
   it('carries catalog vision capability for both general and employee runs', async () => {
     let vision: boolean | null = false
     const authorizer = new EmployeeAuthorizer(session, new EmployeeDirectory(async () => [subscription('sub-a', 'model')]), fakeSkills(), GATEWAY, undefined, {
