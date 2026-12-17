@@ -26,6 +26,7 @@ import { useClientProfile } from '../features/enterprise/use-client-profile';
 import { useRuntimeFeedback } from '../components/feedback/use-runtime-feedback';
 import { displayedEnterpriseLogo, displayedUserAvatar } from '../features/enterprise/profile-display';
 import { useEnterpriseWorkspace } from '../features/enterprise/useEnterpriseWorkspace';
+import { useScriptJobNotices } from '../features/enterprise/use-script-job-notices';
 import { ModelCatalogProvider } from '../components/enterprise/ModelCatalogContext';
 import { useHomeDraftOwner } from '../features/enterprise/home-draft';
 import { ConversationPermissionProvider, useConversationPermissionPreference } from '../features/enterprise/conversation-permission-scope';
@@ -164,6 +165,9 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
   };
 
   const navigate = workspace.navigate;
+  const localWorkNotices = useScriptJobNotices(workspace.attachmentScopeKey, workspace.works,
+    !settingsOpen && route.name === 'work' ? route.workId : undefined,
+    workId => openWorkspacePage({ name: 'work', workId }));
   useEffect(() => {
     const api = window.electronAPI;
     if (!api?.onWechatShareAvailable || !api.getWechatShareState) return;
@@ -194,7 +198,7 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
           </div>
           <IconHint label="打开命令入口（⌘K / Ctrl+K）" side="bottom"><button type="button" className="ent-top-command" onClick={() => setCommandOpen(true)} aria-label="打开命令入口"><Command size={14} aria-hidden /><span>⌘K</span></button></IconHint>
           <IconHint label={darkMode ? '切换到浅色主题' : '切换到深色主题'} side="bottom"><button type="button" className="ent-top-icon" onClick={() => setDarkMode(value => !value)} aria-label={darkMode ? '切换到浅色主题' : '切换到深色主题'}>{darkMode ? <Sun size={16} aria-hidden /> : <Moon size={16} aria-hidden />}</button></IconHint>
-          <NotificationCenter onOpenAction={async notification => {
+          <NotificationCenter localWorkNotices={localWorkNotices} onOpenAction={async notification => {
             if (notification.category === 'USAGE_ALERT' || notification.type === 'CONTRIBUTION_REWARD_CREDITED') workspace.navigate({ name: 'compute-center' });
             else if (notification.type === 'SKILL_VERSION_UPDATED') workspace.navigate({ name: 'skills' });
             else if (notification.actionUrl) { const result = await window.electronAPI.openNotificationAction(notification.actionUrl); if (!result.success) throw new Error(result.error?.message || '无法打开通知关联页面'); }

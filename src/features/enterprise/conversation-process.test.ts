@@ -29,6 +29,8 @@ import * as attachmentMediaFormats from '../../shared/attachment-media-formats'
 import * as documentPreview from '../../shared/document-preview'
 import * as resultFiles from '../../shared/result-files'
 import { selectTranscriptEvent } from './arrangement-transcript'
+import * as scriptJobs from '../../shared/script-jobs'
+import { ScriptJobUpdate } from '../../components/enterprise/WorkScriptJobs'
 
 const filename = fileURLToPath(new URL('../../components/enterprise/ConversationMessages.tsx', import.meta.url))
 const dependencies: Record<string, unknown> = {
@@ -55,6 +57,8 @@ const dependencies: Record<string, unknown> = {
   '../../shared/scheduled-creation': scheduledCreation,
   '../../shared/runtime-feedback': runtimeFeedback,
   '../../shared/wechat-connector': wechatConnector,
+  '../../shared/script-jobs': scriptJobs,
+  './WorkScriptJobs': { ScriptJobUpdate },
 }
 const componentModule = { exports: {} }
 compileFunction(ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: {
@@ -64,6 +68,21 @@ compileFunction(ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOpt
   return dependencies[id]
 }, componentModule.exports, componentModule)
 const { ConversationMessagesView } = componentModule.exports as typeof import('../../components/enterprise/ConversationMessages')
+
+test('places a background handoff before the next question and its result after it', () => {
+  const work = { id: 'task', currentEmployeeName: '员工', messages: [
+    { id: 'first', role: 'user', content: '生成原工作报告', createdAt: 1 },
+    { id: 'next', role: 'user', content: '继续提问', createdAt: 4 },
+  ], scriptJobs: [{ jobId: 'job', taskId: 'task', runId: 'first', purpose: '整理报表', state: 'finished', engine: 'python',
+    background: true, createdAt: 2, handedOffAt: 3, endedAt: 5, version: 4, delivery: 'saved' }] } as Partial<WorkItem> as WorkItem
+  const html = renderWithFeedback(React.createElement(ConversationMessagesView, {
+    work, employees: [], preparing: false, loading: false, error: null, onReload() {}, openScriptPanel() {}, runs: [],
+  }))
+  const handoff = html.indexOf('已转到后台'), next = html.indexOf('继续提问'), result = html.indexOf('文件已登记')
+  assert.ok(handoff >= 0 && handoff < next && next < result)
+  assert.equal(html.match(/后台任务更新/g)?.length, 2)
+  assert.match(html, /查看结果/)
+})
 
 test('renders a persisted schedule receipt in the correct reply without requiring assistant text', () => {
   const work = { id: 'task', currentEmployeeName: '员工', messages: [

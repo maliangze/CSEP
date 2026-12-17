@@ -45,7 +45,7 @@ export interface ScheduledRunnerOptions {
   authorizeModel?(modelId: string): Promise<{ subscriptionId: string }>
   now?(): number
   resourcesConflict?(left: string, right: string): Promise<boolean>
-  execution(): Promise<{ executeTask(taskId: string, options?: { beforeAdmission?: () => void; scheduledNativeAdmission?: ScheduledNativeAdmission }): Promise<void>; cancelTask(taskId: string, reason?: string): Promise<void> }>
+  execution(): Promise<{ executeTask(taskId: string, options?: { beforeAdmission?: () => void; scheduledNativeAdmission?: ScheduledNativeAdmission; remainingScheduledTime?: () => number }): Promise<void>; cancelTask(taskId: string, reason?: string): Promise<void> }>
 }
 export class ScheduledTaskRunner implements ScheduledRunnerPort {
   constructor(private readonly options: ScheduledRunnerOptions) {}
@@ -211,7 +211,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       nodeCount: workNodes.length, workPlanSaved: true, taskMetadataSaved: true,
     })
   }
-  async launch(run: ScheduledOccurrence, valid: () => void = () => undefined): Promise<void> {
+  async launch(run: ScheduledOccurrence, valid: () => void = () => undefined, remainingScheduledTime?: () => number): Promise<void> {
     if (run.input.mode === 'empty-text') throw new BeforeScheduledAdmissionError(new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage }))
     const scope = this.scope()
     const identity = run.input.workspaceIdentity ?? run.input.localWorkspaceIdentity
@@ -228,7 +228,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       const nativePermissionEligible = run.input.permissions.preset === 'workspace-edit' || hasScheduledFullFileAccess(run.input.permissions)
       const scheduledNativeAdmission = run.nativeScriptPolicy === 'windows-v1' && nativePermissionEligible && !run.input.localWorkspaceIdentity
         ? { owner: scope, taskId: run.taskId, planHash: `${run.id}:${run.revision}` } : undefined
-      await runtime.executeTask(run.taskId, { beforeAdmission: guard, scheduledNativeAdmission })
+      await runtime.executeTask(run.taskId, { beforeAdmission: guard, scheduledNativeAdmission, remainingScheduledTime })
       log.info('========== [SCHEDULED TASK] EXISTING RUNTIME ACCEPTED ==========', {
         ...runLogFields(run),
       })

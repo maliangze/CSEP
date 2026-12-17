@@ -23,6 +23,8 @@ import '../workspace/result-file-card.css'
 import { formatScheduleReceiptTime, type ConversationScheduleDraft, type ConversationScheduleDraftAction, type ConversationScheduleReceipt } from '../../shared/scheduled-creation'
 import { RUNTIME_FAILURE_MESSAGES } from '../../shared/runtime-feedback'
 import { WECHAT_CONNECTOR_NAME } from '../../shared/wechat-connector'
+import { scriptJobTimeline } from '../../shared/script-jobs'
+import { ScriptJobUpdate } from './WorkScriptJobs'
 
 interface Props {
   work: WorkItem
@@ -33,22 +35,23 @@ interface Props {
   onOpenSchedule?: (id: string) => void
   onScheduleAction?: (action: ConversationScheduleDraftAction) => Promise<boolean>
   scheduleActionDisabled?: boolean
+  openScriptPanel?: (panel: 'process' | 'results') => void
 }
 
 export const ConversationMessages = React.memo(function ConversationMessages(props: Props) {
   return <ConversationMessagesContent key={`${props.scopeKey}:${props.work.id}`} {...props} />
 })
 
-function ConversationMessagesContent({ work, employees, scopeKey, preparing, mediaState: media, onOpenSchedule, onScheduleAction, scheduleActionDisabled }: Props) {
+function ConversationMessagesContent({ work, employees, scopeKey, preparing, mediaState: media, onOpenSchedule, onScheduleAction, scheduleActionDisabled, openScriptPanel }: Props) {
   const transcript = useArrangementTranscript(work.id, scopeKey)
   const runs = useMemo(() => buildConversationTranscript(transcript.events), [transcript.events])
   return <><ConversationMessagesView work={work} employees={employees} preparing={preparing} runs={runs} media={media.results} onOpenSchedule={onOpenSchedule}
-    onScheduleAction={onScheduleAction} scheduleActionDisabled={scheduleActionDisabled}
+    onScheduleAction={onScheduleAction} scheduleActionDisabled={scheduleActionDisabled} openScriptPanel={openScriptPanel}
     loading={transcript.loading} error={transcript.error} onReload={transcript.reload} onExportDiagnostic={window.electronAPI?.exportWorkDiagnostic} />
     {media.error ? <div className="ent-conversation-results-error" role="alert"><span>{media.error}</span><button type="button" className="ent-btn sm ghost" onClick={media.retry}><RotateCcw size={14} />重新读取</button></div> : null}</>
 }
 
-export function ConversationMessagesView({ work, employees, preparing, runs, loading, error, onReload, onExportDiagnostic, onOpenSchedule, onScheduleAction, scheduleActionDisabled, media = [] }: Omit<Props, 'scopeKey' | 'mediaState'> & {
+export function ConversationMessagesView({ work, employees, preparing, runs, loading, error, onReload, onExportDiagnostic, onOpenSchedule, onScheduleAction, scheduleActionDisabled, openScriptPanel, media = [] }: Omit<Props, 'scopeKey' | 'mediaState'> & {
   media?: ConversationResult[]
   runs: readonly ConversationRunTranscript[]
   loading: boolean
@@ -68,7 +71,17 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
     if (receipt && 'draft' in receipt && receipt.draft) latestDrafts.set(receipt.draft.id, index)
   }
   const lastReply = [...items].reverse().find(item => item.kind === 'reply')
-  return <>{items.map((item, index) => {
+  const updates = openScriptPanel ? scriptJobTimeline(work.scriptJobs ?? []) : []
+  let cursor = 0
+  const renderUpdates = (until: number) => {
+    const rows = []
+    while (openScriptPanel && cursor < updates.length && updates[cursor].at < until) {
+      const update = updates[cursor++]
+      rows.push(<ScriptJobUpdate key={update.id} update={update} openPanel={openScriptPanel} />)
+    }
+    return rows
+  }
+  const renderItem = (item: typeof items[number], index: number) => {
     if (item.kind === 'message') {
       const message = item.message
       if (message.role === 'system') return <p className="ent-talk-sys" key={item.id}>{message.content}</p>
@@ -121,7 +134,8 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}
       <MessageTime createdAt={first?.createdAt ?? item.createdAt} today={today} />
     </div>
-  })}{results.get('unassigned')?.length && work.conversationFileDeliveries?.some(row => row.callId !== undefined)
+  }
+  return <>{items.flatMap((item, index) => [...renderUpdates(item.kind === 'message' ? item.message.createdAt : item.createdAt), renderItem(item, index)])}{renderUpdates(Infinity)}{results.get('unassigned')?.length && work.conversationFileDeliveries?.some(row => row.callId !== undefined)
     ? <p className="ent-conversation-status">其他任务文件</p> : null}
     <ConversationResultCards taskId={work.id} results={results.get('unassigned')} />
     {menu}

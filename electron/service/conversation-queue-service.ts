@@ -222,6 +222,17 @@ export class ConversationQueueService {
     return this.access(taskId, (record, task, assert, signal) => this.advance(record, task, assert, signal))
   }
 
+  admitScriptSummary(taskId: string, start: () => Promise<void>): Promise<'busy' | 'blocked' | 'started'> {
+    return this.access(taskId, async (record, task, assert) => {
+      if (record.paused || task.scheduledOrigin || this.options.wechatBindingId) return 'blocked'
+      if (task.activeRunId || this.initialStarts.has(taskId) || this.options.isBusy?.(taskId) ||
+          record.entries.some(entry => entry.status === 'waiting' || entry.status === 'active')) return 'busy'
+      assert()
+      await start()
+      return 'started'
+    })
+  }
+
   settled(taskId: string, runId: string, owner?: TaskOwnerScope): Promise<void> {
     const current = this.options.scope.currentScope()
     if (this.controller.signal.aborted || !current || owner && (owner.memberId !== current.memberId || owner.enterpriseId !== current.enterpriseId)) return Promise.resolve()

@@ -96,7 +96,7 @@ export async function prepareWindowsScriptResources(output, pythonArchive, wheel
   if (wheel) {
     for (const name of wheelFiles) await stage(`python/vendor/${name}`, wheel[name])
   }
-  const pins = { version: 1, files }
+  const pins = { version: 3, files }
   const verified = await verifyCandidateResources(resources, pins)
   const manifest = join(output, 'native-chat-sandbox.images.json')
   await writeFile(manifest, `${JSON.stringify(pins, null, 2)}\n`, { flag: 'wx' })

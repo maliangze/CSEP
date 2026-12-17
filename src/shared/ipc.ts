@@ -504,6 +504,9 @@ export interface ElectronAPI {
   sendArrangementDiscussion: (input: { taskId: string; message: string; requestId: string }) => Promise<IpcCommandResult & { discussion?: ArrangementDiscussionView }>
   getTask: (taskId: string) => Promise<TaskResult>
   getAllTasks: () => Promise<TaskListResult>
+  listScriptJobs?: () => Promise<{ success: boolean; jobs?: import('./script-jobs').ScriptJobView[] }>
+  controlScriptJob?: (input: { taskId: string; jobId: string; action: 'promote' | 'stop' }) => Promise<{ success: boolean; accepted?: boolean }>
+  onScriptJobsChanged?: (callback: () => void) => () => void
   listTaskRuns: (taskId: string) => Promise<TaskRunListResult>
   getTaskContextUsage: (taskId: string) => Promise<IpcCommandResult & { usage?: import('./context-usage').ContextUsage | null }>
   getTaskRun: (taskId: string, runId: string) => Promise<TaskRunResult>

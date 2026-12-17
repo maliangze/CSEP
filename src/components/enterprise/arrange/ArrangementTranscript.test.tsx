@@ -73,6 +73,18 @@ describe('arrangement process interface', () => {
     assert.doesNotMatch(html, /复制回答/)
   })
 
+  it('shows the elapsed time only for a long script call, without exposing its result', () => {
+    const events = [
+      { eventType: 'tool_execution_start', toolId: 'script', toolName: 'run_python' },
+      { eventType: 'tool_execution_end', toolId: 'script', success: true, result: 'PRIVATE OUTPUT' },
+    ].map((data, sequence) => ({ taskId: 'task', runId: 'parent', subscriptionId: 'owner', sequence, occurredAt: 1 + sequence * 125_000,
+      type: 'arrangement_node_progress', data: { ...data, nodeId: 'a', nodeRunId: 'run-a' } }))
+    const html = render(events)
+    assert.match(html, /Python 脚本/)
+    assert.match(html, /调用用时 00:02:05/)
+    assert.doesNotMatch(html, /PRIVATE OUTPUT/)
+  })
+
   it('submits arrangement termination directly without an inline confirmation step', () => {
     const html = render()
     assert.match(html, /终止<\/button>/)

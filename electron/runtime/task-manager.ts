@@ -854,20 +854,28 @@ export class TaskManager {
   }
 
   async addTaskFile(taskId: string, filePath: string, beforeSave?: (task: Readonly<Task>, path: string, index: number) => Promise<import('../../src/shared/result-files').ResultSaveIntent | undefined>,
-    managed?: { runId: string; signal: AbortSignal; callId?: string; external?: import('../../src/shared/result-files').ExternalResultReceipt }): Promise<void> {
+    managed?: { runId: string; signal: AbortSignal; callId?: string; external?: import('../../src/shared/result-files').ExternalResultReceipt;
+      scriptJob?: { assertCurrent: () => void; workDir: string | null; subscriptionId?: string | null } }): Promise<void> {
     let changed = false
     const generation = managed ? this.generation : undefined
     await this.commit(async nextTasks => {
       const nextTask = nextTasks.get(taskId)
+      if (managed?.scriptJob) {
+        managed.scriptJob.assertCurrent()
+        if (!nextTask || nextTask.scheduledOrigin || nextTask.wechatOrigin || nextTask.workDir !== managed.scriptJob.workDir ||
+          nextTask.subscriptionId !== managed.scriptJob.subscriptionId ||
+          managed.callId !== undefined || managed.external) throw new Error('The script publication owner or destination changed.')
+      }
       // C9：去重判断必须与写入同处一个闭包，否则并发两次同名文件都会被追加。
       if (!nextTask) return
-      if (managed && nextTask.activeRunId !== managed.runId) {
+      if (managed && !managed.scriptJob && nextTask.activeRunId !== managed.runId) {
         if (managed.callId) throw new Error('Inactive native delivery.')
         return
       }
       const index = await findTaskFileIndex(nextTask.workDir, nextTask.files, filePath)
       const path = index < 0 ? filePath : nextTask.files[index]!
       managed?.signal.throwIfAborted()
+      managed?.scriptJob?.assertCurrent()
       if (managed && !nextTask.scheduledOrigin && !nextTask.wechatOrigin) {
         const rows = nextTask.conversationFileDeliveries ??= []
         let row = rows.find(item => item.runId === managed.runId && item.callId === managed.callId)

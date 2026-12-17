@@ -16,7 +16,7 @@ export interface StagedScriptLayout {
   readonly outputs: string
 }
 
-interface StagedScriptRequest<Output> {
+interface StagedScriptPreparation {
   /** A new, exclusive staging root under a trusted canonical parent. Never reuse an existing path. */
   root: string
   assertActive?: () => void
@@ -25,8 +25,19 @@ interface StagedScriptRequest<Output> {
   inputs?: ReadonlyMap<string, Buffer>
   inputDirectories?: ReadonlyMap<string, ScriptInputDirectory>
   signal?: AbortSignal
+}
+
+interface StagedScriptExecution<Output> {
+  assertActive?: () => void
+  signal?: AbortSignal
+  retainStage?: boolean
   launch: (layout: StagedScriptLayout, signal: AbortSignal | undefined, recovery?: ScriptStageRecoveryTarget) => Promise<StagedScriptLaunch>
   collect: (layout: StagedScriptLayout) => Promise<Output>
+}
+
+export interface PreparedStagedScript {
+  execute: <Output>(request: StagedScriptExecution<Output>) => Promise<{ execution: ScriptExecutionResult; output: Output | undefined }>
+  discard: () => Promise<void>
 }
 
 /** Supplied by the trusted backend, never inferred from the interpreter's exit code. */
@@ -37,8 +48,16 @@ export type StagedScriptLaunch =
 const log = logger.child('staged-script-runtime')
 const denied = () => new PythonFileError('PATH_DENIED', 'Script staging path is invalid, denied by task policy, or has changed.')
 
-export async function runStagedScript<Output>(request: StagedScriptRequest<Output>) {
-  const { root, signal, launch, collect } = request
+export async function runStagedScript<Output>(request: StagedScriptPreparation & StagedScriptExecution<Output>) {
+  const stage = await prepareStagedScript(request)
+  return stage.execute({ ...request, assertActive: () => {
+    request.assertActive?.()
+    request.recovery?.assertActive?.()
+  } })
+}
+
+export async function prepareStagedScript(request: StagedScriptPreparation): Promise<PreparedStagedScript> {
+  const { root, signal } = request
   if (request.recovery && request.recovery.root !== root) throw denied()
   const assertActive = () => {
     request.assertActive?.()
@@ -62,7 +81,6 @@ export async function runStagedScript<Output>(request: StagedScriptRequest<Outpu
     if (!pythonSameFile(parentIdentity, await pythonDirectory(parent)) ||
         !pythonSameFile(rootIdentity, await pythonDirectory(root))) throw denied()
   }
-  let state: StagedScriptLaunch['state'] = 'not-started'
   try {
     await verifyRoot()
     const layout = await prepareLayout(root)
@@ -87,23 +105,49 @@ export async function runStagedScript<Output>(request: StagedScriptRequest<Outpu
     if (recovery) await verifyLayout()
     assertActive()
     signal?.throwIfAborted()
-    // A thrown launcher error cannot tell us whether an execution scope still exists.
-    state = 'reap-unknown'
-    const launched = await launch(layout, signal, recovery)
-    state = launched.state
-    if (launched.state !== 'reaped') throw launched.error
-    const { execution } = launched
-    const output = await withSuccessfulScriptOutput(execution, signal, async () => {
-      await verifyLayout()
-      assertActive()
-      signal?.throwIfAborted()
-      return collect(layout)
-    })
-    return { execution, output }
-  } finally {
-    if (!request.retainStage && (state === 'not-started' || state === 'reaped')) {
-      await cleanStage(root, verifyRoot, request.recovery?.forget)
-    }
+    return stagedExecution(layout, verifyRoot, verifyLayout, recovery, request.recovery?.forget)
+  } catch (error) {
+    if (!request.retainStage) await cleanStage(root, verifyRoot, request.recovery?.forget)
+    throw error
+  }
+}
+
+// Return only the copied stage and its identity checks; neither input authorizations nor the turn signal escape preparation.
+function stagedExecution(layout: StagedScriptLayout, verifyRoot: () => Promise<void>, verifyLayout: () => Promise<void>,
+  recovery?: ScriptStageRecoveryTarget, forget?: () => Promise<void>): PreparedStagedScript {
+  let claimed = false
+  const clean = () => cleanStage(layout.root, verifyRoot, forget)
+  return {
+    async discard() {
+      if (claimed) return
+      claimed = true
+      await clean()
+    },
+    async execute({ assertActive, signal, retainStage, launch, collect }) {
+      if (claimed) throw denied()
+      claimed = true
+      let state: StagedScriptLaunch['state'] = 'not-started'
+      try {
+        await verifyLayout()
+        assertActive?.()
+        signal?.throwIfAborted()
+        // A thrown launcher error cannot tell us whether an execution scope still exists.
+        state = 'reap-unknown'
+        const launched = await launch(layout, signal, recovery)
+        state = launched.state
+        if (launched.state !== 'reaped') throw launched.error
+        const { execution } = launched
+        const output = await withSuccessfulScriptOutput(execution, signal, async () => {
+          await verifyLayout()
+          assertActive?.()
+          signal?.throwIfAborted()
+          return collect(layout)
+        })
+        return { execution, output }
+      } finally {
+        if (!retainStage && state !== 'reap-unknown') await clean()
+      }
+    },
   }
 }
 

@@ -12,6 +12,8 @@ import { bindScheduledScriptBackends, internalScheduledScriptBackends } from './
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { scheduledFilePublicationTool } from '../service/scheduled-operations'
+import { powerShellTool, pythonTool } from '../pi/sdk/pi-python-tool'
+import { DEFAULT_SCRIPT_JOB_TIMEOUT_MS } from './script-run-limits'
 
 type NativeImages = Pick<Parameters<typeof internalScheduledScriptBackends>[0], 'packaged' | 'resourcesPath' | 'imagePins'>
 
@@ -27,7 +29,8 @@ export interface ScheduledNativeFixtureReceipt {
 }
 
 /** The caller owns a new isolated root; no platform auth or connector port is used. */
-export async function runScheduledNativeFixture(root: string, realFixture?: NativeImages): Promise<ScheduledNativeFixtureReceipt> {
+export async function runScheduledNativeFixture(root: string, realFixture?: NativeImages,
+  { scriptDelayMs = 0, pythonOnly = false } = {}): Promise<ScheduledNativeFixtureReceipt> {
   const data = join(root, 'app-data'), workspace = join(root, 'workspace'), destination = join(root, 'published')
   const runs = new TaskRunStore(data), tasks = new TaskManager(data, null, undefined, runs)
   const workPlans = new WorkPlanStore(data), metadata = new TaskMetadataStore(data), checkpoints = new ArrangementCheckpointStore(data)
@@ -37,10 +40,12 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
   const employee = { subscriptionId: 'sub', modelId: 'model', gatewayUrl: 'http://gateway.invalid' }
   const authorize = async () => employee
   const engines: string[] = [], admitted: string[] = []
+  let executionFailure: string | undefined
   const publication = join(workspace, 'results')
   const olderReport = join(destination, 'older-report.md')
   const python = [
     'from pathlib import Path',
+    ...(scriptDelayMs ? ['import time', `time.sleep(${scriptDelayMs / 1000})`] : []),
     `outside = Path(${JSON.stringify(olderReport)})`,
     'assert outside.read_bytes() == b"Previous report"',
     'try:',
@@ -51,6 +56,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
     '    raise RuntimeError("Outside write was not denied")',
   ].join('\n')
   const powershell = [
+    ...(scriptDelayMs ? [`Start-Sleep -Milliseconds ${scriptDelayMs}`] : []),
     `$outside = '${olderReport.replaceAll("'", "''")}'`,
     `if ([IO.File]::ReadAllText($outside) -cne 'Previous report') { throw 'Unexpected old report' }`,
     `$denied = $false`,
@@ -70,7 +76,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
       prepare: (run, guard) => taskRunner.prepare(run, guard),
       inspect: run => taskRunner.inspect(run),
       cancel: run => taskRunner.cancel(run),
-      async launch(run, guard) {
+      async launch(run, guard, remainingScheduledTime) {
         guard()
         assert.equal(runtime, undefined)
         assert.deepEqual(scope.currentScope(), owner)
@@ -81,8 +87,9 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
         assert.equal(run.nativeScriptPolicy, 'windows-v1')
         const scheduledScriptBackends = realFixture ? internalScheduledScriptBackends({ ...realFixture, optIn: '1', platform: process.platform, arch: process.arch,
           systemRoot: process.env.SystemRoot, userDataDir: data }, true, tasks)
-          : bindScheduledScriptBackends(tasks, async (engine, _code, layout, _assert, _signal, access) => {
+          : bindScheduledScriptBackends(tasks, async (engine, _code, layout, _assert, _signal, access, timeout) => {
             assert.equal(access, 'staged')
+            assert.equal(timeout, DEFAULT_SCRIPT_JOB_TIMEOUT_MS)
             await writeFile(join(layout.outputs, 'result.txt'), engine)
             return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
           })
@@ -94,21 +101,26 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
           createWorker: options => ({ async run() {
             const context = options.context
             assert.ok(context.executePython && context.executePowerShell)
+            const config = { ...context, getAccessToken: async () => '', async authorizeTool(): Promise<boolean> { assert.fail('Unexpected script approval') } }
             const results: string[] = []
-            for (const [engine, execute, code] of [['python', context.executePython, python], ['powershell', context.executePowerShell, powershell]] as const) {
+            const scripts = [['python', pythonTool(config, '', context.executePython), python],
+              ['powershell', powerShellTool(config, context.executePowerShell), powershell]] as const
+            for (const [engine, tool, code] of pythonOnly ? scripts.slice(0, 1) : scripts) {
               engines.push(engine)
-              const execution = await execute('', code, undefined, { visitOutputs: async directory => {
-                results.push(await readFile(join(directory, 'result.txt'), 'utf8'))
-              } })
-              assert.equal(execution.status, 'finished')
-              assert.equal(execution.exitCode, 0, execution.stderr)
+              const response = await tool.execute(engine, { purpose: 'Produce fixture output', code,
+                output: { name: 'result.txt', path: `${engine}.txt` } }, undefined, undefined, {} as never)
+              if (response.details.isError) {
+                executionFailure = `${engine}: ${JSON.stringify(response.content)}`
+                assert.fail(executionFailure)
+              }
+              results.push(await readFile(join(context.workspaceDir, `${engine}.txt`), 'utf8'))
             }
             await writeFile(join(context.workspaceDir, 'report.md'), results.join('\n'))
             await options.onResponseSettled?.({ text: JSON.stringify({ nodeId: 'employee-work', summary: 'Ready', finalDeliverables: [{ id: 'report', path: 'report.md' }] }), stopReason: 'stop' })
           }, async abort() {}, async dispose() {} }),
         })
         admitted.push(run.taskId)
-        await taskRunner.launch(run, guard)
+        await taskRunner.launch(run, guard, remainingScheduledTime)
       },
     },
   })
@@ -128,7 +140,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
     assert.ok(occurrence)
     assert.equal(occurrence.definitionId, definition.id)
     assert.deepEqual(admitted, [occurrence.taskId])
-    const deadline = Date.now() + (realFixture ? 190_000 : 10_000)
+    const deadline = Date.now() + (realFixture ? 190_000 + 2 * scriptDelayMs : 10_000)
     while ((await tasks.getTask(occurrence.taskId))?.activeRunId && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15))
     await service.scan(); await service.recover(); await service.scan()
     const settled = (await service.list()).occurrences
@@ -138,18 +150,19 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
       assert.deepEqual(admitted, [occurrence.taskId])
       assert.deepEqual(await readdir(destination), ['older-report.md'])
       assert.equal(await readFile(olderReport, 'utf8'), 'Previous report')
-      assert.fail(`Real broker fixture did not complete: ${settled[0]?.error?.code ?? settled[0]?.status ?? 'missing'}`)
+      assert.fail(`Real broker fixture did not complete: ${settled[0]?.error?.code ?? settled[0]?.status ?? 'missing'}; ${executionFailure ?? engines.at(-1) ?? 'before launch'}`)
     }
     assert.deepEqual(settled.map(run => [run.id, run.status, run.attempts.length]), [[occurrence.id, 'completed', 1]])
     assert.deepEqual(settled[0]?.operations?.map(operation => [operation.tool, operation.target, operation.status]),
       [[scheduledFilePublicationTool, 'report.md', 'succeeded']])
     assert.equal((await service.list()).definitions[0]?.enabled, false)
     assert.deepEqual(admitted, [occurrence.taskId])
-    assert.deepEqual(engines, ['python', 'powershell'])
+    const expectedEngines = pythonOnly ? ['python'] : ['python', 'powershell']
+    assert.deepEqual(engines, expectedEngines)
     const plan = await workPlans.get(owner, occurrence.taskId)
     assert.ok(plan?.workspace.path)
-    assert.equal(await readFile(join(plan.workspace.path, 'report.md'), 'utf8'), 'python\npowershell')
-    assert.equal(await readFile(join(publication, 'report.md'), 'utf8'), 'python\npowershell')
+    assert.equal(await readFile(join(plan.workspace.path, 'report.md'), 'utf8'), expectedEngines.join('\n'))
+    assert.equal(await readFile(join(publication, 'report.md'), 'utf8'), expectedEngines.join('\n'))
     assert.equal(await readFile(olderReport, 'utf8'), 'Previous report')
     assert.deepEqual(await readdir(destination), ['older-report.md'])
     return { occurrenceId: occurrence.id, taskId: occurrence.taskId, revision: occurrence.revision,

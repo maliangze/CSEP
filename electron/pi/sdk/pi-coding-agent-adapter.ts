@@ -97,6 +97,7 @@ import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python
 import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
 import { bundledPythonExecutable } from '../../runtime/python-runtime'
 import { powerShellTool, powerShellToolAllowed, pythonFixtureTool, pythonTool, pythonToolAllowed, scriptToolSummary } from './pi-python-tool'
+import { scriptJobToolNames, scriptJobTools } from './pi-script-job-tools'
 import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-model-trace'
 import { fetchWithModelDiagnostics } from './model-transport-diagnostics'
 import { guardGatewayResponse } from './gateway-response'
@@ -511,13 +512,14 @@ export function sessionToolOptions(
   wechatOutboundEnabled = false,
   scheduledTextDelivery = false,
   powerShellEnabled = false,
+  scriptJobsEnabled = false,
 ): { tools?: string[]; noTools?: 'all' } {
   if (disableTools) return { noTools: 'all' }
   const allowedTools = toolPolicy && isUnrestrictedToolPolicy(toolPolicy)
     ? [...BUILTIN_TOOL_NAMES]
     : toolPolicy ? [...toolPolicy.allowedTools] : [...DEFAULT_SESSION_TOOLS]
   return { tools: [...new Set([
-    ...allowedTools.filter(name => !isScriptTool(name) && name !== PDF_EXPORT_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && name !== WECHAT_SEND_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
+    ...allowedTools.filter(name => !isScriptTool(name) && !scriptJobToolNames.has(name) && name !== PDF_EXPORT_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && name !== WECHAT_SEND_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
       (!name.startsWith('media_') || registeredMediaNames.includes(name as MediaToolName)) &&
       (!name.startsWith('video_') || registeredVideoNames.includes(name as VideoToolName))),
     ...(!toolPolicy || allowedTools.length > 0 ? [CURRENT_TIME_TOOL_NAME] : []),
@@ -534,6 +536,7 @@ export function sessionToolOptions(
     ...(scheduleManagementEnabled ? SCHEDULE_MANAGEMENT_TOOLS.filter(name => toolPolicy?.preset !== 'read-only' || SCHEDULE_READ_TOOLS.has(name)) : []),
     ...(pythonEnabled && pythonToolAllowed({ disableTools }) ? [RUN_PYTHON_TOOL] : []),
     ...(powerShellEnabled ? [RUN_POWERSHELL_TOOL] : []),
+    ...(scriptJobsEnabled ? scriptJobToolNames : []),
   ])] }
 }
 
@@ -859,6 +862,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       else if (pythonExecutable) pi.registerTool(pythonTool(config, pythonExecutable, undefined, skillDirectoryAlias))
     }
     if (config.executePowerShell && powerShellToolAllowed(config)) pi.registerTool(powerShellTool(config, config.executePowerShell, skillDirectoryAlias))
+    if (!config.disableTools && config.scriptJobs) for (const tool of scriptJobTools(config.scriptJobs)) pi.registerTool(tool)
     pi.on('tool_result', event => {
       const details: unknown = event.details
       if (isScriptTool(event.toolName) && details && typeof details === 'object' && 'isError' in details && details.isError === true) return { isError: true }
@@ -999,6 +1003,15 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       if (toolName === RUN_POWERSHELL_TOOL) {
         return powerShellToolAllowed(config) && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: 'PowerShell is not available for this run.' }
+      }
+      if (scriptJobToolNames.has(toolName)) {
+        if (config.disableTools || !config.scriptJobs || !pi.getActiveTools().includes(toolName)) {
+          return { block: true, reason: 'Script jobs are not available for this run.' }
+        }
+        if (toolName === 'job_kill' && !await authorize(toolName, event.input, { toolName, input: event.input, registeredTool: true })) {
+          return { block: true, reason: 'Stopping the script job was not approved.' }
+        }
+        return { block: false }
       }
       if (toolName === CREATE_SCHEDULED_TASK_TOOL) {
         return !config.disableTools && config.conversationSchedule && pi.getActiveTools().includes(toolName)
@@ -1298,7 +1311,7 @@ class PiCodingAgentSession implements PiAgentSession {
     this.session.agent.state.messages = this.session.sessionManager.buildSessionContext().messages
   }
 
-  async prompt(text: string, options?: { images?: readonly { type: 'image'; data: string; mimeType: string }[] }): Promise<void> {
+  async prompt(text: string, options?: Parameters<PiAgentSession['prompt']>[1]): Promise<void> {
     if (this.isolatedTextOnly && options?.images?.length && (!this.isolatedImageInput || options.images.length !== 1)) {
       throw new Error('Isolated text sessions do not accept attachments.')
     }
@@ -1314,7 +1327,14 @@ class PiCodingAgentSession implements PiAgentSession {
     this.mcp.browserSnapshotApproval?.reset()
     try {
       const images = options?.images?.map(image => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }))
-      await this.session.prompt(text, this.isolatedTextOnly ? { expandPromptTemplates: false, images } : images?.length ? { images } : undefined)
+      if (options?.scriptSummary) {
+        const active = this.session.getActiveToolNames()
+        this.session.setActiveToolsByName([])
+        try {
+          await this.session.sendCustomMessage({ customType: 'script-job-summary', content: text, display: false,
+            details: options.scriptSummary }, { triggerTurn: true })
+        } finally { this.session.setActiveToolsByName(active) }
+      } else await this.session.prompt(text, this.isolatedTextOnly ? { expandPromptTemplates: false, images } : images?.length ? { images } : undefined)
     } finally { this.mcp.browserSnapshotApproval?.reset() }
     if (this.requestTracker?.failure) throw this.requestTracker.failure
   }
@@ -1773,7 +1793,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         resourceLoader,
         sessionManager,
         // Advertise only the task policy's tools so the model cannot select denied tools.
-        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!(config.nativeExecutionFixture || config.executePython || pythonExecutable), !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config), powerShellToolAllowed(config)),
+        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!(config.nativeExecutionFixture || config.executePython || pythonExecutable), !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config), powerShellToolAllowed(config), !!config.scriptJobs),
         // Apply retries at the session layer only; never inherit workstation CLI retry overrides.
         settingsManager,
       })

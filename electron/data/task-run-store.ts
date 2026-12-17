@@ -27,6 +27,8 @@ export type TaskRunOutcome =
   | 'stopped'
   | 'interrupted'
 
+type TaskRunInputKind = 'user' | 'script-summary'
+
 export interface TaskRunRecord {
   version: 3
   id: string
@@ -45,6 +47,7 @@ export interface TaskRunRecord {
   outcome: TaskRunOutcome
   error: string | null
   prompt?: string
+  inputKind?: TaskRunInputKind
   arrangementNodeId?: string
   resumedFromRunId?: string
   executionKind?: 'conversation' | 'arrangement'
@@ -60,6 +63,7 @@ export interface CreateTaskRunInput {
   runtimeKey: string
   workspaceDir: string
   prompt: string
+  inputKind?: TaskRunInputKind
   startedAt?: number
   arrangementNodeId?: string
   resumedFromRunId?: string
@@ -125,11 +129,12 @@ export class TaskRunStore implements TaskRunStorePort {
       endedAt: null,
       outcome: 'running',
       error: null,
-      prompt: input.prompt,
+      ...(input.inputKind === 'script-summary' ? {} : { prompt: input.prompt }),
+      ...(input.inputKind !== undefined ? { inputKind: input.inputKind } : {}),
       ...(input.arrangementNodeId ? { arrangementNodeId: input.arrangementNodeId } : {}),
       ...(input.resumedFromRunId ? { resumedFromRunId: input.resumedFromRunId } : {}),
       ...(input.executionKind ? { executionKind: input.executionKind } : {}),
-      ...(input.attachmentMetadata?.length ? { attachmentMetadata: structuredClone(input.attachmentMetadata) } : {}),
+      ...(input.inputKind !== 'script-summary' && input.attachmentMetadata?.length ? { attachmentMetadata: structuredClone(input.attachmentMetadata) } : {}),
       ...(input.knowledge ? { knowledge: structuredClone(input.knowledge) } : {}),
     }
     await Promise.all([
@@ -285,6 +290,7 @@ export class TaskRunStore implements TaskRunStorePort {
   ): boolean {
     return Boolean(
       record &&
+      (record.inputKind === undefined || record.inputKind === 'user' || record.inputKind === 'script-summary') &&
       (record.knowledge === undefined || knowledgeSelectionSchema.safeParse(record.knowledge).success) &&
       record.version === 3 &&
       record.id === runId &&

@@ -6,6 +6,7 @@
  * 这样任务生命周期的公共约束集中在这里，具体执行方式不会反向污染调度逻辑。
  */
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError, type ConnectorBinding } from '../domain/connectors'
 import type { ScheduledConnectorCatalog, ScheduledConnectorEntry } from '../../src/shared/scheduled-tasks'
 import { TaskStatus, type TaskExecutionEvent, type ToolAuthorizationRequest } from '../../src/shared/types'
@@ -19,6 +20,7 @@ import { ConversationArtifactStore } from '../data/conversation-artifact-store'
 import type { ConversationArtifactStorePort } from '../domain/conversation-artifacts'
 import type { TaskManager } from './task-manager'
 import { WorkspaceLockManager } from './workspace-lock-manager'
+import { ScopedScriptJobs } from './scoped-script-jobs'
 import { ConversationExecutor, type ConversationExecutorOptions } from './conversation-executor'
 import { RunQueue } from './run-queue'
 import { EventPipeline } from './run-events'
@@ -117,6 +119,9 @@ export interface TaskRuntimeOptions {
   nativeExecutionFixture?: ConversationExecutorOptions['nativeExecutionFixture']
   conversationPythonBackend?: ConversationExecutorOptions['conversationPythonBackend']
   conversationPowerShellBackend?: ConversationExecutorOptions['conversationPowerShellBackend']
+  enableScriptJobs?: boolean
+  onScriptJobsChanged?: () => void
+  admitScriptSummary?: ConversationExecutorOptions['admitScriptSummary']
   /** Native backends are paired with an occurrence grant supplied by the host runner. */
   scheduledScriptBackends?: Pick<NonNullable<ArrangementExecutionOptions['scheduledScripts']>, 'python' | 'powershell'>
   taskRunStore?: TaskRunStorePort
@@ -157,6 +162,8 @@ export class TaskRuntime {
   private readonly scheduledOperations: TaskRuntimeOptions['scheduledOperations']
   private readonly scheduledScriptBackends: TaskRuntimeOptions['scheduledScriptBackends']
   private readonly conversationPythonBackend: TaskRuntimeOptions['conversationPythonBackend']
+  private readonly conversationPowerShellBackend: TaskRuntimeOptions['conversationPowerShellBackend']
+  private readonly scriptJobs?: ScopedScriptJobs
   private scheduledScriptFailure?: Error
   private readonly wechatOutbound: TaskRuntimeOptions['wechatOutbound']
   private readonly scheduledConnectorBinding: TaskRuntimeOptions['scheduledConnectorBinding']
@@ -201,6 +208,7 @@ export class TaskRuntime {
   constructor(options: TaskRuntimeOptions) {
     this.scheduledScriptBackends = options.scheduledScriptBackends
     this.conversationPythonBackend = options.conversationPythonBackend
+    this.conversationPowerShellBackend = options.conversationPowerShellBackend
     this.onConversationSettled = options.onConversationSettled
     this.createModelTrace = options.createModelTrace
     this.taskManager = options.taskManager
@@ -278,6 +286,8 @@ export class TaskRuntime {
         data: { requestId: request.requestId, toolName: request.toolName, approved, reason },
       }),
     })
+    this.scriptJobs = options.enableScriptJobs && options.userDataDir ? new ScopedScriptJobs(options.userDataDir, this.taskManager, options.onScriptJobsChanged) : undefined
+    this.scriptJobs?.enable()
     this.conversationExecutor = new ConversationExecutor({
       taskManager: this.taskManager,
       taskRunStore: this.taskRunStore,
@@ -290,6 +300,17 @@ export class TaskRuntime {
       nativeExecutionFixture: options.createWorker ? options.nativeExecutionFixture : undefined,
       conversationPythonBackend: options.conversationPythonBackend,
       conversationPowerShellBackend: options.conversationPowerShellBackend,
+      scriptJobs: this.scriptJobs,
+      admitScriptSummary: options.admitScriptSummary,
+      acquireScriptPublication: async (workspace, signal) => {
+        const id = randomUUID()
+        for (;;) {
+          signal.throwIfAborted()
+          const release = this.locks.acquire(id, workspace)
+          if (release) return () => { release(); void this.pump() }
+          await delay(100, undefined, { signal })
+        }
+      },
       getRefreshToken: this.getRefreshToken,
       onAuthenticationRequired: this.onAuthenticationRequired,
       authorizeEmployee: this.authorizeEmployee,
@@ -302,7 +323,10 @@ export class TaskRuntime {
       requestPump: () => { void this.pump() },
       onQueued: input => {
         this.reportMonitorQueued(input)
-        this.reportMonitorInput({ taskId: input.taskId, runId: input.runId, content: this.admission.find(input.runId)?.workerPrompt ?? input.prompt })
+        const queued = this.admission.find(input.runId)
+        if (!queued?.scriptSummary) {
+          this.reportMonitorInput({ taskId: input.taskId, runId: input.runId, content: queued?.workerPrompt ?? input.prompt })
+        }
       },
       onOutput: input => this.reportMonitorOutput(input),
       onStarted: input => this.reportMonitorStarted(input),
@@ -368,7 +392,7 @@ export class TaskRuntime {
     }
   }
 
-  async executeTask(taskId: string, options: { conversation?: boolean; knowledge?: import('../../src/shared/knowledge-selection').KnowledgeSelection; signal?: AbortSignal; beforeAdmission?: () => void; fullFileAccess?: boolean; scheduledNativeAdmission?: ScheduledNativeAdmission } = {}): Promise<void> {
+  async executeTask(taskId: string, options: { conversation?: boolean; knowledge?: import('../../src/shared/knowledge-selection').KnowledgeSelection; signal?: AbortSignal; beforeAdmission?: () => void; fullFileAccess?: boolean; scheduledNativeAdmission?: ScheduledNativeAdmission; remainingScheduledTime?: () => number } = {}): Promise<void> {
     options.beforeAdmission?.()
     this.startLifecycleAudit()
     options.signal?.throwIfAborted()
@@ -479,6 +503,7 @@ export class TaskRuntime {
         if (!admittedTask || admittedTask.activeRunId !== runId) return
         this.admission.push({ taskId, runId, subscriptionId: primarySubscriptionId, employee, prompt: activePlan.goal, conversation: false, arrangement: activePlan, knowledge: taskKnowledge, fullFileAccess: options.fullFileAccess,
           ...(activePlan.scheduledOrigin && options.scheduledNativeAdmission ? { scheduledNativeAdmission: options.scheduledNativeAdmission } : {}),
+          remainingScheduledTime: activePlan.scheduledOrigin ? options.remainingScheduledTime : undefined,
           ...(activePlan.inputSnapshot?.attachments?.length ? { attachmentRefs: activePlan.inputSnapshot.attachments } : {}) })
         if (employee) {
           this.reportMonitorQueued({ taskId, runId, prompt: activePlan.goal, subscriptionId: primarySubscriptionId, title: task.title, modelId: employee.modelId, taskType: 'arrangement' })
@@ -859,6 +884,12 @@ export class TaskRuntime {
   }
 
   async cancelTask(taskId: string, reason?: string): Promise<void> {
+    const owner = this.taskManager.getCurrentUserScope()
+    const stoppingJobs = owner ? this.scriptJobs?.stopWork(owner, taskId) : undefined
+    try { await this.cancelTaskRun(taskId, reason) } finally { await stoppingJobs }
+  }
+
+  private async cancelTaskRun(taskId: string, reason?: string): Promise<void> {
     this.arrangementPreparations.get(taskId)?.abort()
     const stopReason = redactText(reason?.trim() || '用户终止了这项工作')
     const activeArrangement = this.activeArrangements.get(taskId)
@@ -913,6 +944,7 @@ export class TaskRuntime {
 
   async stopAll(): Promise<void> {
     const closingBrowsers = this.conversationExecutor.closeBrowsers()
+    const stoppingJobs = this.scriptJobs?.stopAll()
     for (const controller of this.arrangementPreparations.values()) controller.abort()
     if (this.lifecycleAuditTimer) clearInterval(this.lifecycleAuditTimer)
     this.lifecycleAuditTimer = null
@@ -946,8 +978,27 @@ export class TaskRuntime {
       await Promise.all([active.worker.abort(), this.media?.stopTask(active.taskId, { preserveDeferredDownloads: true }), this.video?.stopTask(active.taskId)])
       await active.completion
     }))])
-    await closingBrowsers
+    await Promise.all([closingBrowsers, stoppingJobs])
     await this.conversationExecutor.disposeSessions()
+  }
+
+  resumeScriptJobs(): void { this.scriptJobs?.enable() }
+
+  async scriptJobView() { return await this.scriptJobs?.view() ?? [] }
+
+  hasActiveScriptJobs(): boolean { return this.scriptJobs?.hasActiveBackground() ?? false }
+
+  async controlScriptJob(taskId: string, jobId: string, action: 'promote' | 'stop'): Promise<boolean> {
+    const jobs = await this.scriptJobs?.forWork(taskId)
+    return jobs ? action === 'promote' ? jobs.promote(jobId) : jobs.cancel(jobId) : false
+  }
+
+  async stopScriptJobs(taskId: string, scope: import('../data/scope-path').TaskOwnerScope): Promise<void> {
+    if (!this.scriptJobs) return
+    await this.scriptJobs.stopWork(scope, taskId)
+    if ((await this.scriptJobs.view()).some(job => job.taskId === taskId && job.state === 'unknown')) {
+      throw new AppError('INVALID_STATE', { message: '有脚本尚未确认停止，保留工作与待核实记录。' })
+    }
   }
 
   releaseTaskResources(taskId: string, scope: import('../data/scope-path').TaskOwnerScope): Promise<void> {
@@ -1099,9 +1150,10 @@ export class TaskRuntime {
       const grant = queued.scheduledNativeAdmission
       const backends = this.scheduledScriptBackends
       const origin = plan.scheduledOrigin
-      const interactivePython = this.conversationPythonBackend && !origin && !task.scheduledOrigin && !task.wechatOrigin &&
+      const interactiveScripts = (this.conversationPythonBackend || this.conversationPowerShellBackend) && !origin && !task.scheduledOrigin && !task.wechatOrigin &&
         scope && plan.owner.memberId === scope.memberId && plan.owner.enterpriseId === scope.enterpriseId ? {
-          backend: this.conversationPythonBackend,
+          python: this.conversationPythonBackend,
+          powershell: this.conversationPowerShellBackend,
           assertCurrent: this.taskManager.captureCurrentScopeAssertion(),
         } : undefined
       const scheduledScripts = backends && origin && !origin.localOnly && grant && grant.taskId === taskId && grant.planHash === plan.planHash &&
@@ -1144,7 +1196,8 @@ export class TaskRuntime {
         ? this.wechatOutbound(scope, queued.signal) : undefined
       arrangement = new ArrangementExecutor({
         scheduledScripts,
-        interactivePython,
+        interactiveScripts,
+        remainingScheduledTime: queued.remainingScheduledTime,
         fullFileAccess: queued.fullFileAccess,
         scheduledTools,
         wechatOutbound,

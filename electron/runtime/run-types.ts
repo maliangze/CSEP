@@ -63,6 +63,7 @@ export interface ScheduledNativeAdmission {
 
 export interface QueuedRun {
   scheduledNativeAdmission?: ScheduledNativeAdmission
+  remainingScheduledTime?: () => number
   fullFileAccess?: boolean
   wechatTurn?: import('../domain/wechat-inbox').WechatConversationTurn
   /** Host-only admission guard for a verified connector binding. */
@@ -82,6 +83,7 @@ export interface QueuedRun {
   resumeSessionFile?: string
 
   workerPrompt?: string
+  scriptSummary?: { jobId: string }
   degradedRecovery?: { originalSessionFile: string; mode: SessionRecoveryMode }
   arrangement?: WorkPlan
   attachmentRefs?: import('../../src/shared/attachment-contracts').AttachmentRef[]

@@ -86,14 +86,17 @@ export class ClientMonitorHistoryService implements ClientMonitorHistorySource {
         if (!current()) return []
         // A settled successful run event, not canonical persistence alone, proves output completion.
         const finished = run.outcome === 'completed' && events.some(event => event.type === 'run_completed')
-        const canonical = messages.filter(message => message.taskId === task.id && message.runId === run.id && message.subscriptionId === run.subscriptionId && (message.role === 'user' || message.role === 'assistant'))
+        const internalInput = run.inputKind === 'script-summary'
+        const prompt = internalInput ? '' : run.prompt ?? ''
+        const canonical = messages.filter(message => message.taskId === task.id && message.runId === run.id && message.subscriptionId === run.subscriptionId &&
+          (message.role === 'assistant' || (!internalInput && message.role === 'user')))
           .sort((a, b) => a.createdAt - b.createdAt)
         const content: MonitorHistoryRun['messages'] = canonical.map(message => ({
           messageId: message.id, type: message.role === 'user' ? 'user_input' : 'model_output', content: message.content,
           occurredAt: message.createdAt, source: 'canonical',
           completeness: message.role === 'user' || (finished && canonical.filter(value => value.role === 'assistant').length === 1 && message.id === `${run.id}-assistant`) ? 'complete' : 'unverified',
         }))
-        if (!content.some(message => message.type === 'user_input') && run.prompt) content.unshift({ messageId: `${run.id}-user`, type: 'user_input', content: run.prompt, occurredAt: run.startedAt, source: 'snapshot', completeness: 'complete' })
+        if (!content.some(message => message.type === 'user_input') && prompt) content.unshift({ messageId: `${run.id}-user`, type: 'user_input', content: prompt, occurredAt: run.startedAt, source: 'snapshot', completeness: 'complete' })
         if (!content.some(message => message.type === 'model_output')) {
           const output = taskType === 'arrangement'
             ? events.filter(event => event.type === 'arrangement_node_completed').map(event => object(event.data).output).filter((value): value is string => typeof value === 'string').join('\n\n')
@@ -106,7 +109,7 @@ export class ClientMonitorHistoryService implements ClientMonitorHistorySource {
         if (run.outcome === 'running' && index === runs.length - 1 && (!task.activeRunId || task.activeRunId === run.id) &&
           (snapshot === 'QUEUED' || snapshot === 'RUNNING' || snapshot === 'WAITING_APPROVAL')) status = snapshot
         const completedAt = localTimestamp(run.endedAt ?? (index === runs.length - 1 ? task.completedAt : null))
-        recovered.push({ runId: run.id, subscriptionId: run.subscriptionId, modelId: run.modelId, prompt: run.prompt ?? '', messages: content, localRun: true,
+        recovered.push({ runId: run.id, subscriptionId: run.subscriptionId, modelId: run.modelId, prompt, messages: content, localRun: true,
           ...(completedAt !== undefined ? { runEndedAt: new Date(completedAt).toISOString() } : {}),
           ...(!content.some(message => message.type === 'model_output') && run.outcome !== 'running' ? { recoveryReason: 'source-missing' as const } : {}),
           // TaskRunStore writes startedAt when it creates the persisted run.

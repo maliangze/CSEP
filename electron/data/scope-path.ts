@@ -163,6 +163,10 @@ export class ScopePath {
     return join(this.scriptStorageRoot, createHash('sha256').update(this.scopeKey(scope)).digest('hex'))
   }
 
+  scriptJobIndexFile(scope: TaskOwnerScope): string {
+    return join(this.scriptStagingScopeDir(scope), 'jobs-v1.json')
+  }
+
   /** 任务快照文件。 */
   taskSnapshotFile(scope: TaskOwnerScope): string {
     return join(this.ownerRoot(scope), 'tasks.json')

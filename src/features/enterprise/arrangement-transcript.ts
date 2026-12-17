@@ -10,6 +10,7 @@ export interface TranscriptEntry {
   toolName?: string
   state?: 'running' | 'completed' | 'failed' | 'waiting-user' | 'unconfirmed'
   at: number
+  endedAt?: number
 }
 
 export interface NodeTranscript {
@@ -182,8 +183,10 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
         entry.text = '执行工具操作'
         entry.toolName = toolName
       }
-      if (type === 'tool_execution_end') entry.state = data.failureReason === 'execution-uncertain' ? 'unconfirmed'
-        : data.success === false ? 'failed' : 'completed'
+      if (type === 'tool_execution_end') {
+        entry.endedAt = at
+        entry.state = data.failureReason === 'execution-uncertain' ? 'unconfirmed' : data.success === false ? 'failed' : 'completed'
+      }
     } else if (type === 'auto_retry_start' || type === 'approval_requested') {
       node.entries.push({ id: `${runId}:${event.sequence}:status`, kind: 'status',
         text: type === 'auto_retry_start' ? '连接暂时中断，正在重试' : '等待你的操作确认', at })

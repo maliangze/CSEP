@@ -338,6 +338,13 @@ const electronAPI = {
   resumeMediaTracking: input => ipcRenderer.invoke(INVOKE_CHANNELS.MEDIA_RESUME, input),
   redoMediaJob: input => ipcRenderer.invoke(INVOKE_CHANNELS.MEDIA_REDO, input),
   getAllTasks: () => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_GET_ALL),
+  listScriptJobs: () => ipcRenderer.invoke(INVOKE_CHANNELS.SCRIPT_JOB_LIST),
+  controlScriptJob: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCRIPT_JOB_CONTROL, input),
+  onScriptJobsChanged: callback => {
+    const handler = () => callback();
+    ipcRenderer.on(EVENT_CHANNELS.SCRIPT_JOBS_CHANGED, handler);
+    return () => ipcRenderer.removeListener(EVENT_CHANNELS.SCRIPT_JOBS_CHANGED, handler);
+  },
   listTaskRuns: taskId => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_LIST_RUNS, taskId),
   getTaskContextUsage: taskId => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_CONTEXT_USAGE, taskId),
   getTaskRun: (taskId, runId) => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_GET_RUN, { taskId, runId }),

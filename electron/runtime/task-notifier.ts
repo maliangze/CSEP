@@ -20,6 +20,7 @@ export interface TaskNotifier {
  * 所以两个接口分开声明——按最小需要注入，而不是把整个出口塞给每个使用者。
  */
 export interface RendererPort extends TaskNotifier {
+  scriptJobsChanged?(): void
   planningRecordChanged?(change: PlanningRecordChange): void
   scheduledCreationsChanged?(): void
   /** SEP platform notification updates. Optional for existing task-only ports. */

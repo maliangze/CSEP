@@ -33,7 +33,7 @@ test('native scheduled scripts require a matching host grant and expire with the
   const scope = { memberId: 'm', enterpriseId: 'e' }
   const origin = { definitionId: 'a'.repeat(64), occurrenceId: 'b'.repeat(64) }
   const employee = { subscriptionId: 'sub', modelId: 'model', gatewayUrl: 'http://gateway.invalid' }
-  const cases = ['unmarked', 'other-task', 'other-revision', 'other-owner', 'paths', 'local-only', 'allowed', 'full-local', 'unconfirmed-full-local', 'reap-unknown'] as const
+  const cases = ['unmarked', 'other-task', 'other-revision', 'other-owner', 'paths', 'local-only', 'allowed', 'python', 'powershell', 'full-local', 'unconfirmed-full-local', 'reap-unknown'] as const
   const grants = await Promise.all(cases.map(async (name, index) => {
     const workspace = join(root, name)
     await mkdir(workspace)
@@ -65,11 +65,20 @@ test('native scheduled scripts require a matching host grant and expire with the
     const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs, workPlanStore: workPlans,
       getRefreshToken: () => 'test-only', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {}, resolveEmployee: () => employee,
       authorizeScheduledEmployee: async () => employee,
-      scheduledScriptBackends: backends,
+      scheduledScriptBackends: grant.name === 'python' ? { python: backends.python }
+        : grant.name === 'powershell' ? { powershell: backends.powershell } : backends,
       conversationPythonBackend: () => assert.fail('Scheduled work must not use the interactive script backend'),
+      conversationPowerShellBackend: () => assert.fail('Scheduled work must not use the interactive script backend'),
       createWorker: options => ({ async run() {
         context = options.context
-        if (grant.name === 'allowed' || grant.name === 'full-local' || grant.name === 'reap-unknown') {
+        if (grant.name === 'python' || grant.name === 'powershell') {
+          assert.ok(context.scriptLifetime)
+          assert.equal(Boolean(context.executePowerShell), grant.name === 'powershell')
+          assert.equal(Boolean(context.executePython), grant.name === 'python')
+          const execute = context.executePython ?? context.executePowerShell
+          assert.ok(execute)
+          await execute('', 'fixture', undefined, { visitOutputs: async out => assert.equal(await readFile(join(out, 'result.txt'), 'utf8'), grant.name) })
+        } else if (grant.name === 'allowed' || grant.name === 'full-local' || grant.name === 'reap-unknown') {
           assert.ok(context.executePython && context.executePowerShell && context.scriptLifetime)
           if (grant.name === 'reap-unknown') {
             const collect = async () => assert.fail('A process with unknown exit status collected outputs')
@@ -101,7 +110,8 @@ test('native scheduled scripts require a matching host grant and expire with the
       const settled = await tasks.getTask(task.id)
       assert.equal(settled?.activeRunId, null)
       assert.equal(settled?.status, grant.name === 'reap-unknown' ? 'paused' : 'completed', settled?.error ?? grant.name)
-      assert.deepEqual(engines, grant.name === 'allowed' || grant.name === 'full-local' ? ['python', 'powershell'] : grant.name === 'reap-unknown' ? ['python'] : [])
+      assert.deepEqual(engines, grant.name === 'allowed' || grant.name === 'full-local' ? ['python', 'powershell']
+        : grant.name === 'python' || grant.name === 'powershell' ? [grant.name] : grant.name === 'reap-unknown' ? ['python'] : [])
       if (grant.name === 'allowed' || grant.name === 'full-local') {
         assert.ok(context?.scriptLifetime?.signal.aborted)
         await assert.rejects(context!.executePython!('', 'fixture'))
@@ -112,16 +122,20 @@ test('native scheduled scripts require a matching host grant and expire with the
 
 test('a one-time scheduled occurrence supplies the exact host grant and is not dispatched twice', async t => {
   const fixture = process.env.CSEP_TEST_SCHEDULED_NATIVE_FIXTURE
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-native-occurrence-')))
+  const longScripts = fixture ? process.env.CSEP_TEST_LONG_SCRIPTS : undefined
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sched-')))
   if (!fixture) t.after(() => rm(root, { recursive: true, force: true }))
   if (fixture) {
     assert.ok(isAbsolute(fixture) && process.platform === 'win32' && process.arch === 'x64')
     t.diagnostic('Using the real Windows broker and interpreters from a pinned fixture.')
     t.diagnostic(`Fixture data and evidence: ${root}`)
+    if (longScripts) t.diagnostic(`Running ${longScripts === 'python' ? 'Python' : 'both interpreters'} through the Windows broker for 125 seconds each.`)
   }
   await runScheduledNativeFixture(root, fixture ? { packaged: true, resourcesPath: join(fixture, 'resources'),
-    imagePins: JSON.parse(await readFile(join(fixture, 'native-chat-sandbox.images.json'), 'utf8')) as unknown } : undefined)
+    imagePins: JSON.parse(await readFile(process.env.CSEP_TEST_WINDOWS_SCRIPT_PINS ?? join(fixture, 'native-chat-sandbox.images.json'), 'utf8')) as unknown } : undefined,
+    { scriptDelayMs: longScripts ? 125_000 : 0, pythonOnly: longScripts === 'python' })
 })
+
 
 for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat', 'text-only', 'unclassified'] as const) test(mode === 'text-only'
   ? 'an imported text-only plan completes successive occurrences from accepted summaries'

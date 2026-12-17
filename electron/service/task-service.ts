@@ -87,6 +87,9 @@ export interface TaskServiceDependencies {
       owner: TaskOwnerScope, assertCurrent: () => void): Promise<ArrangementDiscussionIntent>
   }
   releaseTaskResources?: (taskId: string, scope: TaskOwnerScope) => Promise<void>
+  scriptJobs?: () => Promise<import('../../src/shared/script-jobs').ScriptJobView[]>
+  controlScriptJob?: (taskId: string, jobId: string, action: 'promote' | 'stop') => Promise<boolean>
+  beforeDeleteScriptJobs?: (taskId: string, scope: TaskOwnerScope) => Promise<void>
 }
 
 export interface CreateTaskInput {
@@ -427,6 +430,11 @@ export class TaskService {
   /** Media records retain receipts; ordinary running-task deletion is guarded inside TaskManager's commit. */
   async delete(taskId: string): Promise<void> {
     const scope = this.scope()
+    if (this.deps.beforeDeleteScriptJobs && !(await this.deps.taskManager.getTask(taskId))?.activeRunId) {
+      this.assertScope(scope)
+      await this.deps.beforeDeleteScriptJobs(taskId, scope)
+      this.assertScope(scope)
+    }
     if (await this.deps.media?.archiveIfMedia(taskId)) {
       this.assertScope(scope)
       this.deps.taskManager.hideTaskRecord(taskId, scope)
@@ -460,6 +468,8 @@ export class TaskService {
       }
       const archived: string[] = []
       for (const { task } of members) {
+        await this.deps.beforeDeleteScriptJobs?.(task.id, scope)
+        this.assertScope(scope)
         if (await this.deps.media?.archiveIfMedia(task.id)) archived.push(task.id)
         this.assertScope(scope)
       }
@@ -468,6 +478,20 @@ export class TaskService {
       }
       await Promise.all(members.map(({ task }) => this.deps.releaseTaskResources?.(task.id, scope)))
     })
+  }
+
+  async scriptJobs() {
+    const scope = this.scope()
+    const jobs = await this.deps.scriptJobs?.() ?? []
+    this.assertScope(scope)
+    return jobs
+  }
+
+  async controlScriptJob(input: { taskId: string; jobId: string; action: 'promote' | 'stop' }): Promise<boolean> {
+    const scope = this.scope()
+    await this.requireTask(input.taskId)
+    this.assertScope(scope)
+    return await this.deps.controlScriptJob?.(input.taskId, input.jobId, input.action) ?? false
   }
 
   async updateDetails(taskId: string, input: { title?: string; pinned?: boolean }): Promise<TaskReadView> {

@@ -1,6 +1,6 @@
 import { afterEach, describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { TaskRunStore } from './task-run-store'
@@ -172,6 +172,35 @@ describe('TaskRunStore', () => {
     assert.deepEqual(await read(), [])
     delete run.prompt
     assert.equal((await read())[0]?.content, 'original question')
+  })
+
+  it('keeps internal script input off disk and out of reopened messages, without hiding real user text', async () => {
+    const data = await makeUserDataDir()
+    const store = new TaskRunStore(data)
+    const owner = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
+    const base = { taskId: 'task-a', subscriptionId: 'employee-a', modelId: 'model-a', runtimeKey: 'runtime-a', workspaceDir: 'C:/workspace', executionKind: 'conversation' } as const
+    const prompt = '【客户端后台结果】{"stdout":"internal-raw-output"}'
+    const internal = await store.create(owner, { ...base, runId: 'internal', inputKind: 'script-summary', prompt, startedAt: 10 })
+    const runFile = store.getPaths(owner, base.taskId, internal.id).runFile
+    assert.doesNotMatch(await readFile(runFile, 'utf8'), /internal-raw-output/)
+    await store.events.appendEvent(owner, { taskId: base.taskId, runId: internal.id, subscriptionId: base.subscriptionId,
+      sequence: 1, type: 'text_delta', occurredAt: 11, data: { text: 'Summary answer' } })
+    await store.finish(owner, base.taskId, internal.id, 'completed')
+    await store.create(owner, { ...base, runId: 'quoted-by-user', prompt, startedAt: 12 })
+    const reopened = new TaskRunStore(data)
+    const saved = await reopened.get(owner, base.taskId, internal.id)
+    assert.equal(saved?.inputKind, 'script-summary')
+    assert.equal(saved?.prompt, undefined)
+    assert.equal(saved?.executionKind, 'conversation')
+    const messages = await projectTaskMessages({ listRuns: id => reopened.list(owner, id),
+      getTimeline: (id, runId) => reopened.events.getTimeline(owner, id, runId) }, base.taskId, 'Task goal', {
+      createdAt: 1, loadAttachments: async () => assert.fail('internal turn loaded initial attachments'),
+    })
+    assert.deepEqual(messages.map(message => [message.role, message.content, message.runId]), [
+      ['assistant', 'Summary answer', 'internal'], ['user', prompt, 'quoted-by-user'],
+    ])
+    await writeFile(runFile, JSON.stringify({ ...saved, inputKind: 'unrecognized' }))
+    assert.equal(await reopened.get(owner, base.taskId, internal.id), null)
   })
 })
 

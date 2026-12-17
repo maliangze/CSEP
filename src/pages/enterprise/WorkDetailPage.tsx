@@ -9,6 +9,7 @@ import { Empty, StepStateChip } from '../../components/enterprise/atoms';
 import { EmployeeFace } from '../../components/enterprise/EmployeeFace';
 import { ArrangementTranscript } from '../../components/enterprise/arrange/ArrangementTranscript';
 import { WorkConversation } from '../../components/enterprise/WorkTalkDrawer';
+import { WorkScriptJobs } from '../../components/enterprise/WorkScriptJobs';
 import { ArrangementDiscussion } from '../../components/enterprise/arrange/ArrangementDiscussion'
 import { WechatConversationAttachments } from '../../components/enterprise/WechatConversationAttachments';
 import { InlineFileApproval } from '../../components/enterprise/InlineFileApproval';
@@ -263,7 +264,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
               fallbackTitle={workspace.works.find(item => item.id === work.scheduledFollowup?.taskId)?.title} />
           </div>}
           {isConversation ? <section className="ent-chat-panel" aria-label="工作对话">
-            <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation} />
+            <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation}
+              openScriptPanel={setPanel} />
           </section> : canDiscussResult ? <section className="ent-chat-panel ent-scheduled-chat" aria-label="本次定时执行的对话">
             {followup ? <WorkConversation key={followup.id} work={followup} workspace={workspace} addFileRef={addToConversation}
               mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} beforeMessages={runRecord}
@@ -359,6 +361,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
 
           {/* 普通会话的结构化活动仍可单独查看。 */}
           {isConversation ? <section className="ent-panel ent-wk-inspector-content" aria-label="工作过程" hidden={panel !== 'process'}>
+            <WorkScriptJobs key={work.id} jobs={work.scriptJobs ?? []} viewResults={() => setPanel('results')} />
             <Process work={work} workspace={workspace} />
           </section> : null}
 

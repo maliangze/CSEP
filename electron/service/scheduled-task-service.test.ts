@@ -1556,13 +1556,36 @@ test('scheduled execution stops instead of waiting for legacy runtime approval o
 
 test('runtime timeout requests cancellation and records timeout without task replay', async () => {
   let stopped = false
-  const h = harness({ async inspect() { return { state: stopped ? 'failed' : 'running' } }, async cancel() { stopped = true } })
+  let starts = 0
+  let remaining!: () => number
+  const h = harness({ async launch(_run, guard, budget) { guard(); starts++; remaining = budget },
+    async inspect() { return { state: stopped ? 'failed' : 'running' } }, async cancel() { stopped = true } })
   await enable(h); await h.service.scan()
-  h.advance(3602001); await h.service.scan()
+  assert.equal(remaining(), 4 * 3600000)
+  h.advance(2000 + 4 * 3600000 - 1); await h.service.scan()
+  assert.equal(remaining(), 1)
+  assert.equal(h.data.occurrences[0].status, 'running')
+  h.advance(2000 + 4 * 3600000); await h.service.scan()
   assert.equal(h.data.occurrences[0].status, 'cancelling')
   await h.service.scan()
   assert.equal(h.data.occurrences[0].status, 'timed_out')
-  assert.equal(h.starts, 1); h.service.stop()
+  assert.equal(h.data.occurrences[0].error?.code, 'SCHEDULED_RUN_TIMEOUT')
+  assert.equal(starts, 1); h.service.stop()
+})
+
+test('a new automatic trigger is skipped while the same definition is still running', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const draft = await h.service.create('hourly', { ...input, scheduledAt: 3600000, recurrence: { frequency: 'cron', interval: 1, expression: '0 * * * *', preset: 'hourly' } })
+  const planned = await h.service.plan(draft.id, draft.revision)
+  await h.service.confirm(draft.id, planned.revision)
+  h.advance(3600000); await h.service.scan()
+  h.advance(2 * 3600000); await h.service.scan()
+  assert.equal(h.starts, 1)
+  assert.equal(h.data.occurrences[0].status, 'running')
+  assert.equal(h.data.occurrences[1].status, 'missed')
+  assert.equal(h.data.occurrences[1].error?.code, 'PREVIOUS_OCCURRENCE_ACTIVE')
+  assert.deepEqual(h.data.occurrences[1].attempts, [])
 })
 
 test('catch-up inside the 24 hour window creates one late occurrence', async () => {

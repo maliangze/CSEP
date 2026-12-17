@@ -47,6 +47,7 @@ function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ su
     './auto-planning-scope': { usePlanningSession: () => ({ subscribe() {}, getRecords: () => [] }) },
     './planning-records': { mergePlanningRecords: (items: unknown) => items },
     './use-arrangement-plans': { useArrangementPlans: () => ({ plans: {}, events: {}, executions: {}, recordEvent() {} }) },
+    './use-work-script-jobs': { useWorkScriptJobs: () => [] },
     './use-skill-library': { useSkillLibrary: () => ({ skills: [] }) },
     './skill-load-state': { needsSkillLibrary: () => false },
     './skill-page-state': {

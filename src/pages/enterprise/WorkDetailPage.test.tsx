@@ -12,6 +12,7 @@ import { FeedbackProvider, useFeedback } from '../../components/feedback/Feedbac
 import { useOperationFeedback } from '../../components/feedback/use-operation-feedback';
 import * as atoms from '../../components/enterprise/atoms';
 import { EmployeeFace } from '../../components/enterprise/EmployeeFace';
+import { WorkScriptJobs } from '../../components/enterprise/WorkScriptJobs';
 import { ArrangementSteps } from '../../components/enterprise/arrange/ArrangementSteps';
 import { ArrangementTranscriptView } from '../../components/enterprise/arrange/ArrangementTranscript';
 import { buildArrangementTranscript } from '../../features/enterprise/arrangement-transcript';
@@ -71,7 +72,8 @@ const dependencies: Record<string, unknown> = {
     React.createElement(ArrangementTranscriptView, { ...props, nodes: buildArrangementTranscript(props.work.steps, []) }) },
   '../../components/enterprise/arrange/ArrangementDiscussion': { ArrangementDiscussion: () => React.createElement('section', { 'aria-label': '编排会话' }) },
   '../../components/enterprise/WorkPlanDrawer': { WorkPlanDrawer: () => null },
-  '../../components/enterprise/WorkTalkDrawer': { WorkConversation: () => null, WorkTalkDrawer: () => null },
+  '../../components/enterprise/WorkTalkDrawer': { WorkConversation: ({ beforeComposer }: { beforeComposer?: React.ReactNode }) => beforeComposer ?? null, WorkTalkDrawer: () => null },
+  '../../components/enterprise/WorkScriptJobs': { WorkScriptJobs },
   '../../components/enterprise/WechatConversationAttachments': { WechatConversationAttachments: () => null },
   '../../components/enterprise/IconHint': { IconHint: ({ children, label }: { children: React.ReactNode; label: string }) => React.createElement('span', { 'data-hint': label }, children) },
   '../../components/enterprise/WorkIndicators': { WorkStatusIcon: ({ work }: { work: WorkItem }) => <span data-work-status={work.status} />, WorkTypeTag: () => null },
@@ -207,6 +209,15 @@ function renderDetail(item: WorkItem, overrides: Partial<EnterpriseWorkspace> = 
     else Object.defineProperty(globalThis, 'React', { configurable: true, value: previousReact });
   }
 }
+
+it('keeps script jobs in the process panel without a status strip above the conversation composer', () => {
+  const html = renderDetail({ ...work, backgroundSummary: { active: 0, queued: 0, collecting: 0, needsReview: 1 },
+    scriptJobs: [{ jobId: 'job', taskId: work.id, runId: 'run', engine: 'python', purpose: '生成验收报告',
+      state: 'unknown', background: true, createdAt: 1, endedAt: 2, version: 1 }] });
+  assert.doesNotMatch(html, /ent-script-job-status|查看进度|1 项待核实/);
+  assert.match(html, /aria-label="查看工作过程"/);
+  assert.match(html, /aria-label="工作过程"[^>]*>.*aria-label="后台脚本任务".*Python · 待核实/);
+});
 
 it('returns directly to a new conversation regardless of work type or navigation history', () => {
   for (const canGoBack of [true, false]) {

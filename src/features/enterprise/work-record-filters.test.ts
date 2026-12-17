@@ -39,6 +39,12 @@ const records: Fixture[] = [
 const base: WorkRecordFilterState = { bucket: 'all', workType: 'all', search: '' }
 
 describe('work record filters', () => {
+  it('counts two running background tasks as one work without changing its active turn flag', () => {
+    const work: Fixture = { ...records[1]!, isActive: false, backgroundSummary: { active: 2, queued: 0, collecting: 0, needsReview: 1 } }
+    assert.deepEqual(countWorkRecordStatuses([work], base), { all: 1, active: 1, mine: 1, done: 0, stopped: 0 })
+    assert.equal(work.isActive, false)
+    assert.equal(countWorkRecordStatuses([{ ...work, backgroundSummary: { active: 0, queued: 0, collecting: 0, needsReview: 0 } }], base).done, 1)
+  })
   it('defaults to all records while preserving explicit filters and supporting reset', () => {
     assert.deepEqual(readWorkRecordFilters({ name: 'records' }), { bucket: 'all', workType: 'all', search: '' })
     assert.deepEqual(readWorkRecordFilters({ name: 'records', bucket: 'mine' }), { bucket: 'mine', workType: 'all', search: '' })

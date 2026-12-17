@@ -139,6 +139,10 @@ export const taskRoutes = [
     tasks: await ctx.tasks.list(),
   })),
 
+  route(INVOKE_CHANNELS.SCRIPT_JOB_LIST, NO_INPUT, async ctx => ({ success: true, jobs: await ctx.tasks.scriptJobs() }), { trustedMainFrame: true }),
+  route(INVOKE_CHANNELS.SCRIPT_JOB_CONTROL, z.strictObject({ taskId: taskId.max(128), jobId: z.uuid(), action: z.enum(['promote', 'stop']) }),
+    async (ctx, input) => ({ success: true, accepted: await ctx.tasks.controlScriptJob(input) }), { trustedMainFrame: true }),
+
   route(INVOKE_CHANNELS.TASK_GET_STATS, NO_INPUT, async ctx => ({
     success: true,
     stats: await ctx.tasks.stats(),

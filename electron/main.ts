@@ -108,6 +108,10 @@ if (deepLinks.primary) app.whenReady().then(async () => {
       initialBehavior: await closeSettings.read(),
       publish: requestId => bridge.windowCloseRequested(requestId),
       quit: () => app.quit(),
+      confirmQuit: window => !backend.peekTaskRuntime()?.hasActiveScriptJobs() || dialog.showMessageBoxSync(window, {
+        type: 'warning', message: '仍有后台脚本任务。退出将中断这些任务，不会撤销已经提交的外部请求。',
+        buttons: ['继续运行', '退出客户端'], defaultId: 0, cancelId: 0, noLink: true,
+      }) === 1,
       isUpdateInstallPrepared: () => updater.isInstallPrepared(),
     });
     function openMainWindow(speech: SpeechPermissionGate, skillImport: SkillImportService, showOnReady = true): void {

@@ -789,7 +789,7 @@ describe('conversation task lifecycle', () => {
 
 // Public surface regression coverage.
 const PUBLIC_SIGNATURES = [
-  'async executeTask(taskId: string, options: { conversation?: boolean; knowledge?: import(\'../../src/shared/knowledge-selection\').KnowledgeSelection; signal?: AbortSignal; beforeAdmission?: () => void; fullFileAccess?: boolean; scheduledNativeAdmission?: ScheduledNativeAdmission } = {}): Promise<void> {',
+  'async executeTask(taskId: string, options: { conversation?: boolean; knowledge?: import(\'../../src/shared/knowledge-selection\').KnowledgeSelection; signal?: AbortSignal; beforeAdmission?: () => void; fullFileAccess?: boolean; scheduledNativeAdmission?: ScheduledNativeAdmission; remainingScheduledTime?: () => number } = {}): Promise<void> {',
   'async continueConversation(',
   'async getContextUsage(taskId: string)',
   'hasConversationRun(taskId: string): boolean {',
@@ -822,8 +822,8 @@ describe('TaskRuntime public surface', () => {
     assert.deepEqual(
       declared.sort(),
       [
-        'cancelTask', 'confirmArrangementNodes', 'continueConversation', 'executeTask', 'getContextUsage', 'hasConversationRun', 'interruptConversation', 'pauseTask',
-        'pendingApproval', 'releaseTaskResources', 'requestTaskToolApproval', 'respondToApproval', 'retryTask', 'startWechatConversation', 'stopAll', 'stopArrangement', 'switchConversationEmployee',
+        'cancelTask', 'confirmArrangementNodes', 'continueConversation', 'controlScriptJob', 'executeTask', 'getContextUsage', 'hasActiveScriptJobs', 'hasConversationRun', 'interruptConversation', 'pauseTask',
+        'pendingApproval', 'releaseTaskResources', 'requestTaskToolApproval', 'respondToApproval', 'resumeScriptJobs', 'retryTask', 'scriptJobView', 'startWechatConversation', 'stopAll', 'stopArrangement', 'stopScriptJobs', 'switchConversationEmployee',
       ],
       'public method set changed: runtime must expose only the documented methods',
     )

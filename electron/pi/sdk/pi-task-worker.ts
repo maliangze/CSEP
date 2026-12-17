@@ -64,6 +64,11 @@ export interface PiTaskWorkerContext {
   executePython?: PiAgentSessionConfig['executePython']
   executePowerShell?: PiAgentSessionConfig['executePowerShell']
   scriptLifetime?: PiAgentSessionConfig['scriptLifetime']
+  scriptTimeout?: PiAgentSessionConfig['scriptTimeout']
+  scriptJobs?: PiAgentSessionConfig['scriptJobs']
+  scriptPublication?: PiAgentSessionConfig['scriptPublication']
+  summarizeScriptJob?: PiAgentSessionConfig['summarizeScriptJob']
+  scriptSummary?: { jobId: string }
   pythonExportStateDir?: PiAgentSessionConfig['pythonExportStateDir']
   disableTools?: boolean
   jsonObjectResponse?: PiAgentSessionConfig['jsonObjectResponse']
@@ -231,6 +236,10 @@ export class PiTaskWorker {
         executePython: this.context.executePython,
         executePowerShell: this.context.executePowerShell,
         scriptLifetime: this.context.scriptLifetime,
+        scriptTimeout: this.context.scriptTimeout,
+        scriptJobs: this.context.scriptJobs,
+        scriptPublication: this.context.scriptPublication,
+        summarizeScriptJob: this.context.summarizeScriptJob,
         pythonExportStateDir: this.context.pythonExportStateDir,
         disableTools: this.context.disableTools,
         jsonObjectResponse: this.context.jsonObjectResponse,
@@ -361,7 +370,7 @@ export class PiTaskWorker {
           const images = this.context.inputImages
             ? this.context.inputImages.map(image => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }))
             : undefined
-          await session.prompt(nextPrompt, images?.length ? { images } : undefined)
+          await session.prompt(nextPrompt, this.context.scriptSummary ? { scriptSummary: this.context.scriptSummary } : images?.length ? { images } : undefined)
         } catch (error) {
           const intentionalAbort = yielded && error instanceof Error && isHandoffAbort(error.message) &&
             (session.getSettledResponse?.().stopReason === 'aborted' || error.name === 'AbortError' && error.message === 'Gateway retry cancelled.')

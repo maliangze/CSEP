@@ -121,7 +121,7 @@ import { runtimeFileToolPolicy } from '../runtime/file-tool-policy'
 import { ScheduledWorkSource } from '../service/scheduled-work-source'
 import { validateArrangementNodes, type ArrangementDraft, type RequestedTaskPermissionPolicy } from '../domain/arrangement-plan'
 import type { ArrangementWorkPlan } from '../../src/shared/scheduled-tasks'
-import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission } from './native-script-admission'
+import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission, windowsScriptJobsAdmitted } from './native-script-admission'
 
 declare const __SEP_NATIVE_CHAT_SCRIPT_IMAGES__: unknown
 declare const __SEP_STANDARD_SCRIPT_IMAGES__: unknown
@@ -589,6 +589,15 @@ class BackendRuntime {
         },
       },
       releaseTaskResources: async (taskId, scope) => { await this.runtime.peek()?.releaseTaskResources(taskId, scope) },
+      scriptJobs: async () => {
+        const runtime = this.runtime.peek() ?? (this.scriptJobsEnabled() ? await this.getTaskRuntime() : undefined)
+        return await runtime?.scriptJobView() ?? []
+      },
+      controlScriptJob: async (taskId, jobId, action) => await this.runtime.peek()?.controlScriptJob(taskId, jobId, action) ?? false,
+      beforeDeleteScriptJobs: async (taskId, scope) => {
+        const runtime = this.runtime.peek() ?? (this.scriptJobsEnabled() ? await this.getTaskRuntime() : undefined)
+        await runtime?.stopScriptJobs(taskId, scope)
+      },
       media: this.media, runSnapshots: mediaStore, conversationQueue: this.conversationQueue })
     this.conversations = new ConversationService({ ...shared, tasks: this.tasks, workPlans: this.workPlans, queue: this.conversationQueue })
     const previewFiles = this.previewFiles = new DocumentPreviewStore(userDataDir, this.workPlans, this.arrangementCheckpoints)
@@ -905,6 +914,7 @@ class BackendRuntime {
   }
 
   resumeClientMonitor(): Promise<void> {
+    this.runtime.peek()?.resumeScriptJobs()
     this.conversationQueue.start()
     return Promise.all([this.sessionRecovery.resume(), this.wechat.resume()]).then(() => undefined)
   }
@@ -1007,6 +1017,12 @@ class BackendRuntime {
     return entry.manager.getValidToken()
   }
 
+  private scriptJobsEnabled(): boolean {
+    return windowsScriptJobsAdmitted({ packaged: app.isPackaged, platform: process.platform, arch: process.arch,
+      isolatedCandidate: isolatedNativeCandidate, candidateOptIn: process.env.SEP_NATIVE_CHAT_SANDBOX,
+      jobsOptIn: process.env.SEP_INTERNAL_SCRIPT_JOBS })
+  }
+
   private async loadTaskRuntime(): Promise<TaskRuntime> {
     if (!this.isEncryptionAvailable()) {
       log.warn('safeStorage encryption is not available on this platform')
@@ -1040,6 +1056,9 @@ class BackendRuntime {
         async () => (await import('./create-speech-runtime')).createSpeechRuntime())
     }) : undefined
     const runtime = new TaskRuntime({
+      enableScriptJobs: this.scriptJobsEnabled(),
+      onScriptJobsChanged: () => this.renderer.scriptJobsChanged?.(),
+      admitScriptSummary: (taskId, start) => this.conversationQueue.admitScriptSummary(taskId, start),
       conversationPythonBackend: devBackends?.conversation.python ?? scriptBackends?.conversation.python ?? macPythonBackend,
       conversationPowerShellBackend: devBackends?.conversation.powershell ?? scriptBackends?.conversation.powershell,
       scheduledScriptBackends: devBackends?.scheduled ?? scriptBackends?.scheduled,

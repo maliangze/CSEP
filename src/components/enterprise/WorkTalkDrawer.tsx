@@ -65,6 +65,7 @@ interface ConversationProps {
   onSkippedChange?: (skipped: boolean) => void;
   beforeMessages?: ReactNode;
   beforeComposer?: ReactNode;
+  openScriptPanel?: (panel: 'process' | 'results') => void;
 }
 
 export function WorkConversation(props: ConversationProps): React.JSX.Element {
@@ -95,7 +96,7 @@ function WechatConversationRecord({ work, workspace, onClose }: ConversationProp
   </>;
 }
 
-function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef, beforeMessages, beforeComposer }: ConversationProps): React.JSX.Element {
+function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef, beforeMessages, openScriptPanel, beforeComposer }: ConversationProps): React.JSX.Element {
   const queued = useConversationQueue(work.id, workspace.attachmentScopeKey);
   const skipped = queued.queue.skipped === true;
   useEffect(() => { onSkippedChange?.(skipped); }, [onSkippedChange, skipped]);
@@ -283,7 +284,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
             <FileAttachmentTarget.Provider value={addFile}>
               <ConversationMessages work={work} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey} preparing={preparing} mediaState={mediaState}
                 onOpenSchedule={id => workspace.navigate({ name: 'scheduled', taskId: id, view: 'configuration' })}
-                onScheduleAction={sendScheduleAction} scheduleActionDisabled={workspace.busy || queued.busy || work.isActive || sending || canSkip} />
+                onScheduleAction={sendScheduleAction} scheduleActionDisabled={workspace.busy || queued.busy || work.isActive || sending || canSkip} openScriptPanel={openScriptPanel} />
             </FileAttachmentTarget.Provider>
           </div>
         </div>

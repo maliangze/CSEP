@@ -4,6 +4,8 @@
 .ent-chat-panel .ent-talk { max-height: none; margin: 0; overflow: visible; }
 .ent-conversation-body { overflow-anchor: none; }
 .ent-conversation-status { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; color: var(--ent-ink-2); font-size: var(--ent-fs-note); }
+.ent-script-job-update summary { overflow-wrap: anywhere; }
+.ent-script-job-update time { white-space: nowrap; }
 .ent-wechat-conversation-foot { flex-wrap: wrap; justify-content: space-between; }
 .ent-wechat-conversation-foot .ent-conversation-status { margin: 0; }
 .ent-conversation-skip { margin-bottom: 8px; }
