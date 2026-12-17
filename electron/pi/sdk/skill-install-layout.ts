@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { preparedEmployeeSkillSchema, type PreparedEmployeeSkill } from '../../common/platform/employee-runtime-contract'
 import type { SkillArtifactAvailable } from '../../common/platform/skill-artifact-contract'
@@ -40,6 +40,20 @@ export function isCompactSkillPath(entryFile: string): boolean {
   }
 }
 
+// Only the prefix above skills-v2 can move. Never use the recorded path for I/O.
+function matchesInstallationPath(recorded: string, manifest: z.infer<typeof installationManifestSchema>): boolean {
+  const suffix = join('skills-v2', skillInstallationKey(manifest.cacheIdentity, manifest), manifest.name,
+    dirname(manifest.artifact?.entryPath ?? 'SKILL.md'))
+  return isAbsolute(recorded) && !recorded.includes('\0') && resolve(recorded) === recorded && recorded.endsWith(sep + suffix)
+}
+
+/** Reconstruct the exact original bytes, including any path-dependent inner manifest hash. */
+export function matchesSkillInstallationManifest(actual: Buffer, expected: Buffer, rebuild: (path: string) => Buffer): boolean {
+  if (actual.equals(expected)) return true
+  const manifest = installationManifestSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(actual)))
+  return matchesInstallationPath(manifest.path, manifest) && actual.equals(rebuild(manifest.path))
+}
+
 /** Validate flattened installations without changing legacy snapshot/loader support. */
 export function verifySkillInstallationIdentity(entryFile: string, manifestBytes: Buffer, entryBytes: Buffer): void {
   const manifest = installationManifestSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes)))
@@ -53,7 +67,7 @@ export function verifySkillInstallationIdentity(entryFile: string, manifestBytes
   if (basename(dirname(installation)) !== 'skills-v2'
     || createHash('sha256').update(entryBytes).digest('hex') !== manifest.sha256
     || resolve(packageRoot) !== resolve(expected) || resolve(entryFile) !== resolve(expectedEntry)
-    || resolve(manifest.path) !== resolve(dirname(entryFile))) {
+    || !matchesInstallationPath(manifest.path, manifest)) {
     throw new Error('Employee skill installation identity mismatch.')
   }
 }

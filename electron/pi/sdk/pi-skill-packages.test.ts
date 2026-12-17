@@ -1,7 +1,7 @@
 import { afterEach, describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { readdirSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, writeFile, lstat, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, writeFile, lstat, rename, rm } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, toNamespacedPath } from 'node:path'
@@ -221,6 +221,48 @@ describe('SkillStore', () => {
   }
 
   for (const format of ['text', 'single-file', 'zip'] as const) {
+    it(`reuses a relocated ${format} installation without trusting its recorded root`, async t => {
+      const { runtimeRoot } = await createStore()
+      t.after(() => rm(dirname(runtimeRoot), { recursive: true, force: true }))
+      const runtime = artifactFixture()
+      const files = [{ path: 'nested/orders/SKILL.md', bytes: Buffer.from(runtime.content) },
+        { path: 'nested/orders/guide.md', bytes: Buffer.from('Approved guide') }]
+      const bytes = zipFixture(files)
+      if (format === 'zip') runtime.artifact = zipDescriptor(bytes, files, files[0]!.path)
+      const downloads = format === 'text' ? undefined : serveArtifact(runtime, format === 'zip' ? { bytes } : {})
+      if (format === 'text') installPlatformMock(runtime)
+      const input = { ...request(), ...(format === 'text' ? {} : { runtimeSkills: [runtime], skillArtifactProtocolVersion: 1 as const }) }
+      const first = await new SkillStore(runtimeRoot).prepare(input)
+      const moved = join(dirname(runtimeRoot), 'new profile', 'runtime')
+      await mkdir(dirname(moved))
+      await rename(runtimeRoot, moved)
+      const store = new SkillStore(moved)
+      const prepared = await store.prepare(input)
+      const path = first.skillPaths[0]!.replace(runtimeRoot, moved)
+      assert.deepEqual(prepared.skillPaths, [path])
+      assert.equal(prepared.skills[0]!.path, path)
+      assert.deepEqual(await store.prepare(input), prepared)
+      if (downloads) assert.equal(downloads(), 1)
+      const manifest = join(path, format === 'text' ? 'manifest.json' : packageManifestName)
+      const original = await readFile(manifest)
+      assert.equal(JSON.parse(original.toString()).path, first.skillPaths[0])
+      if (format === 'zip') assert.equal(prepared.skills[0]!.packageManifestSha256, packageSha256(original))
+      const options = employeeSkillLoaderOptions(moved, moved, prepared.skillPaths, loadSkills)
+      const base = loadSkills({ cwd: moved, agentDir: moved, skillPaths: prepared.skillPaths, includeDefaults: false })
+      assert.equal(options.skillsOverride!(base).skills[0]!.filePath, join(path, 'SKILL.md'))
+
+      const invalid = JSON.parse(original.toString())
+      invalid.path = join(invalid.path, 'foreign')
+      await writeFile(manifest, JSON.stringify(invalid))
+      await assert.rejects(store.prepare(input), /integrity mismatch/)
+      assert.throws(() => employeeSkillLoaderOptions(moved, moved, prepared.skillPaths, loadSkills), /integrity mismatch/)
+      assert.throws(() => options.skillsOverride!(base), /integrity mismatch/)
+      await writeFile(manifest, original)
+      await writeFile(join(path, format === 'zip' ? 'guide.md' : format === 'single-file' ? 'manifest.json' : 'SKILL.md'), 'changed')
+      await assert.rejects(store.prepare(input), /integrity mismatch/)
+      assert.throws(() => options.skillsOverride!(base), /integrity mismatch/)
+    })
+
     it(`rejects foreign identity manifests on ${format} cache reuse and loader reload`, async t => {
       const { runtimeRoot } = await createStore()
       t.after(() => rm(dirname(runtimeRoot), { recursive: true, force: true }))
