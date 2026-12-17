@@ -19,6 +19,7 @@ import type { RendererPort } from '../runtime/task-notifier'
 
 export class RendererBridge implements RendererPort {
   wechatShareAvailable(): void { this.send(EVENT_CHANNELS.WECHAT_SHARE_AVAILABLE) }
+  browserWorkspaceChanged(taskId: string): void { this.send(EVENT_CHANNELS.BROWSER_WORKSPACE_CHANGED, taskId) }
   private window: BrowserWindow | null = null
   private rendererDocument?: RendererDocument
   private stopWatchingExpansion: (() => void) | undefined

@@ -327,6 +327,9 @@ export interface WindowChromeRuntime {
 }
 
 export interface ElectronAPI {
+  browserWorkspaceCommand?(input: import('./browser-workspace').BrowserWorkspaceCommand): Promise<IpcCommandResult & { data?: import('./browser-workspace').BrowserWorkspaceState }>
+  browserWorkspaceViewport?(input: import('./browser-workspace').BrowserWorkspaceViewport): void
+  onBrowserWorkspaceChanged?(callback: (taskId: string) => void): () => void
   getConnectorState(id: import('./connectors').ConnectorId): Promise<{ success: boolean; data?: import('./connectors').ConnectorState; error?: IpcError }>
   getWechatState(): Promise<IpcCommandResult & { data?: WechatConnectorState }>
   configureWechatWorkspace(taskId: string, enable: boolean): Promise<IpcCommandResult & { data?: WechatConnectorState }>

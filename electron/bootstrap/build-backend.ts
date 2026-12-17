@@ -1,4 +1,6 @@
 import { NotificationService } from '../service/notification-service'
+import type { BrowserWorkspace } from './browser-workspace'
+import { BrowserWorkspaceService } from '../service/browser-workspace-service'
 import { NotificationSocket } from '../common/platform/notification-socket'
 import { SkillSubmissionStore } from '../data/skill-submission-store'
 import { SkillLibraryService } from '../service/skill-library-service'
@@ -142,6 +144,7 @@ const log = logger.child('build-backend')
 export const AUTH_CLEANUP_BUDGET_MS = 5_000
 
 export interface BackendOptions {
+  browserWorkspace?: BrowserWorkspace
   skillImport?: SkillImportService
   selectScheduledOutputDirectory?: (path: string) => Promise<string | null>
   /** Electron 的 userData 目录。所有持久化路径都从它派生。 */
@@ -160,6 +163,8 @@ export interface BackendOptions {
  * 用 `createBackend()` 创建——这个类不导出，避免出现第二个装配入口。
  */
 class BackendRuntime {
+  readonly browserWorkspace?: BrowserWorkspaceService
+  private readonly browserWorkspaceHost?: BrowserWorkspace
   private readonly selectScheduledOutputDirectory: BackendOptions['selectScheduledOutputDirectory']
   private arrangementDiscussionLifetime = new AbortController()
   readonly connectors: ConnectorService
@@ -221,7 +226,8 @@ class BackendRuntime {
   private authenticationCleanup: Promise<void> | null = null
   private readonly sessionRecovery: SessionRecovery
 
-  constructor({ userDataDir, renderer, isEncryptionAvailable = () => true, mediaGateway, mediaCapabilities, skillImport, selectScheduledOutputDirectory }: BackendOptions) {
+  constructor({ userDataDir, renderer, isEncryptionAvailable = () => true, mediaGateway, mediaCapabilities, skillImport, selectScheduledOutputDirectory, browserWorkspace }: BackendOptions) {
+    this.browserWorkspaceHost = browserWorkspace
     this.selectScheduledOutputDirectory = selectScheduledOutputDirectory
     this.skillImport = skillImport
     this.userDataDir = userDataDir
@@ -591,8 +597,17 @@ class BackendRuntime {
             .interpretArrangementDiscussion(input, signal, toolAccess)
         },
       },
-      releaseTaskResources: async (taskId, scope) => { await this.runtime.peek()?.releaseTaskResources(taskId, scope) },
+      releaseTaskResources: async (taskId, scope) => {
+        this.browserWorkspace?.revokeTask(scope, taskId)
+        this.browserWorkspaceHost?.close(scope, taskId)
+        await this.runtime.peek()?.releaseTaskResources(taskId, scope)
+      },
       media: this.media, runSnapshots: mediaStore, conversationQueue: this.conversationQueue })
+    if (browserWorkspace) this.browserWorkspace = new BrowserWorkspaceService(browserWorkspace, () => {
+      const scope = this.currentScope()
+      const auth = this.authSession.getMeta()
+      return scope && auth?.memberId === scope.memberId && auth.enterpriseId === scope.enterpriseId ? scope : null
+    }, this.tasks, () => this.authSession.getSessionRevision())
     this.conversations = new ConversationService({ ...shared, tasks: this.tasks, workPlans: this.workPlans, queue: this.conversationQueue })
     const previewFiles = this.previewFiles = new DocumentPreviewStore(userDataDir, this.workPlans, this.arrangementCheckpoints)
     this.resultArchive = new ResultArchiveService(archiveStore, this, () => app.getPath('documents'), () => this.authSession.getSessionRevision())
@@ -873,6 +888,8 @@ class BackendRuntime {
 
   /** 收干净所有在跑的 run。运行时没加载过就没有 run。 */
   async stopAll(options?: { forLogin: boolean }): Promise<void> {
+    this.browserWorkspace?.suspend()
+    this.browserWorkspaceHost?.clear()
     const discussionLifetime = this.arrangementDiscussionLifetime
     discussionLifetime.abort()
     this.attachments.wechatShares.changingWorkspace(options?.forLogin === true)

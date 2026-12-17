@@ -378,6 +378,13 @@ const electronAPI = {
     ipcRenderer.on(EVENT_CHANNELS.TOOL_APPROVAL_REQUEST, handler);
     return () => ipcRenderer.removeListener(EVENT_CHANNELS.TOOL_APPROVAL_REQUEST, handler);
   },
+  browserWorkspaceCommand: input => ipcRenderer.invoke(INVOKE_CHANNELS.BROWSER_WORKSPACE_COMMAND, input),
+  browserWorkspaceViewport: input => ipcRenderer.send(SEND_CHANNELS.BROWSER_WORKSPACE_VIEWPORT, input),
+  onBrowserWorkspaceChanged: callback => {
+    const handler = (_event: IpcRendererEvent, taskId: unknown) => { if (typeof taskId === 'string') callback(taskId); };
+    ipcRenderer.on(EVENT_CHANNELS.BROWSER_WORKSPACE_CHANGED, handler);
+    return () => ipcRenderer.removeListener(EVENT_CHANNELS.BROWSER_WORKSPACE_CHANGED, handler);
+  },
   onTaskUpdated: callback => {
     const handler = (_event: IpcRendererEvent, task: ClientTask) => callback(task);
     ipcRenderer.on(EVENT_CHANNELS.TASK_UPDATED, handler);

@@ -19,6 +19,7 @@ import { resolveSkillImportInstances } from './common/runtime-config';
 import type { SkillImportService } from './service/skill-import-service';
 import { registerResultFileScheme, installResultFileProtocol } from './bootstrap/result-file-protocol';
 import { RendererBridge } from './bootstrap/renderer-bridge';
+import { BrowserWorkspace } from './bootstrap/browser-workspace';
 import { installShutdownHandler } from './bootstrap/shutdown';
 import { WindowCloseController } from './bootstrap/window-close';
 import { WindowCloseSettings } from './data/window-close-settings';
@@ -90,7 +91,9 @@ if (deepLinks.primary) app.whenReady().then(async () => {
         if (state.visible && !importVisible) focusMainWindow();
         importVisible = state.visible;
       } });
+    const browserWorkspace = new BrowserWorkspace(() => bridge.currentWindow(), taskId => bridge.browserWorkspaceChanged(taskId));
     const backend = await createBackend({
+      browserWorkspace,
       userDataDir: app.getPath('userData'),
       renderer: bridge,
       isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
@@ -115,6 +118,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
     function openMainWindow(speech: SpeechPermissionGate, skillImport: SkillImportService, showOnReady = true): void {
       const window = createMainWindow({ speech, showOnReady, rendererDocument, onClosed: () => {
         bridge.attach(null);
+        browserWorkspace.clear();
         backend.attachments.wechatShares.clear();
         void skillImport.cancelActive();
       } });
