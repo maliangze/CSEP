@@ -42,24 +42,12 @@ async function delta(response: Response): Promise<Delta> {
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('content-type'), 'text/event-stream')
   const frames = (await response.text()).trim().split('\n\n')
-  assert.equal(frames.length, 3)
-  assert.equal(frames[2], 'data: [DONE]')
-  const chunks = frames.slice(0, 2).map(frame => JSON.parse(frame.slice(6)) as {
-    id: string; model: string; object: string; created: number;
-    choices: Array<{ index: number; delta: Delta; finish_reason: string | null }>
-  })
-  for (const chunk of chunks) {
-    assert.equal(chunk.object, 'chat.completion.chunk')
-    assert.equal(chunk.model, 'local-test-model')
-    assert.equal(chunk.created, 1)
-    assert.equal(chunk.choices[0].index, 0)
-  }
-  assert.equal(chunks[0].id, chunks[1].id)
-  const first = chunks[0].choices[0]
-  assert.equal(first.finish_reason, null)
-  assert.deepEqual(chunks[1].choices[0].delta, {})
-  assert.equal(chunks[1].choices[0].finish_reason, first.delta.tool_calls ? 'tool_calls' : 'stop')
-  return first.delta
+  const events = frames.map(frame => JSON.parse(frame.split('\ndata: ')[1]!))
+  assert.equal(events.at(-1).type, 'response.completed')
+  assert.equal(events.at(-1).response.model, 'local-test-model')
+  const item = events[0].item
+  return item.type === 'function_call' ? { role: 'assistant', tool_calls: [{ index: 0, type: 'function', id: item.call_id,
+    function: { name: item.name, arguments: item.arguments } }] } : { role: 'assistant', content: item.content[0].text }
 }
 
 function append(request: Body, answer: Delta, result: unknown): WireCall {
