@@ -27,6 +27,7 @@
     "test:results:electron": "node scripts/test-result-files-electron.mjs",
     "test:pdf-export:electron": "node --test scripts/pdf-export-packaging.test.mjs",
     "test:html-preview:electron": "node scripts/test-static-html-preview-electron.mjs",
+    "test:browser-workspace:electron": "node scripts/test-browser-workspace-electron.mjs",
     "test:tasks": "tsx --test electron/bootstrap/*.test.ts electron/common/*.test.ts electron/common/platform/*.test.ts electron/controller/*.test.ts electron/data/*.test.ts electron/domain/*.test.ts electron/errors/*.test.ts electron/pi/sdk/*.test.ts electron/runtime/*.test.ts electron/service/*.test.ts",
     "test:invariants": "tsx --test electron/runtime/concurrency-invariants.test.ts electron/runtime/defect-regressions.test.ts electron/runtime/run-parts.test.ts electron/runtime/task-runtime.test.ts electron/service/employee-authorizer.test.ts electron/common/load-once.test.ts electron/controller/ipc-contract.test.ts electron/controller/app-lifecycle.test.ts electron/errors/*.test.ts",
     "poc:gw": "tsx poc/fake-gateway.ts",
