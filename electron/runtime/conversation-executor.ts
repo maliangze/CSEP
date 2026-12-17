@@ -104,6 +104,7 @@ const CONVERSATION_MEDIA_DELIVERY_PROMPT = `【媒体成果交付】
 用户未明确要求另存指定目录时，直接交付已保存媒体成果，无需额外转存或创建说明文件。用户明确要求另存指定目录时，仅使用实际可用的导出能力；无法另存时区分“媒体已保存”和“未另存到指定目录”，不得重新生成媒体来解决导出问题。`
 
 export interface ConversationExecutorOptions {
+  browserWorkspace?: import('../domain/browser-workspace').BrowserWorkspaceRuntimePort
   taskManager: TaskManager
   taskRunStore: TaskRunStorePort | null
   workPlanStore?: WorkPlanStorePort | null
@@ -638,6 +639,8 @@ export class ConversationExecutor {
           sendWechat,
           localMedia,
           browserArtifactTaskId,
+          browserWorkspace: scope && interactiveConversation && !wechat
+            ? this.options.browserWorkspace?.agent(scope, taskId) : undefined,
           browserProfileScopeDir: scope && interactiveConversation
             ? this.options.taskRunStore?.getBrowserProfileScopeDir(scope) : undefined,
           pythonExportStateDir: runPaths ? join(runPaths.taskDir, 'python-exports') : undefined,
@@ -679,7 +682,8 @@ export class ConversationExecutor {
               return approved
             }
             if (wechat && interactiveConversation && !detection && isWechatBrowserDirectOperation(request)) return isActiveTurn()
-            return this.options.approvals.requestTaskTool(request, detection, !!task.scheduledOrigin, wechat ? confirmWechatTool : undefined)
+            return this.options.approvals.requestTaskTool(request, detection, !!task.scheduledOrigin, wechat ? confirmWechatTool : undefined,
+              request.summary?.kind === 'browser-workspace' ? mediaSignal : undefined)
           }
           const assertCurrent = () => {
             mediaSignal.throwIfAborted()
@@ -1042,6 +1046,7 @@ export class ConversationExecutor {
   closeBrowser(taskId: string): Promise<void> {
     const scope = this.options.taskManager.getCurrentUserScope()
     if (!scope) return Promise.resolve()
+    this.options.browserWorkspace?.close(scope, taskId)
     return this.conversationAdapters.get(`${scope.enterpriseId}:${scope.memberId}:${taskId}`)?.closeBrowser() ?? Promise.resolve()
   }
 

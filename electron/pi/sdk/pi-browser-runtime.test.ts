@@ -1123,6 +1123,7 @@ describe('background browser and manual window', () => {
       runtime = await createHostMcpRuntime([createPlaywrightMcpServer()], tmpdir(), true, undefined, async detection => {
         assert.ok(detection)
         http.setHandoffState('complete-throttled')
+        assert.ok(detection.waitForCompletion)
         await detection.waitForCompletion(detection.signal)
         return true
       })

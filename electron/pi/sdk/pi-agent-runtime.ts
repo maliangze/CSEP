@@ -79,6 +79,7 @@ export interface PiAgentSessionConfig {
   /** Host-only conversation ID, bound after validating the conversation result directory. */
   browserArtifactTaskId?: string
   browserProfileScopeDir?: string
+  browserWorkspace?: import('../../domain/browser-workspace').BrowserWorkspaceAgent
   employeeProfile?: import('../../domain/employee-profile').EmployeeProfile
   /** Host-owned instructions retained outside compacted conversation history. */
   fixedSystemPrompt?: string

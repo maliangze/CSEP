@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ToolAuthorizationRequest } from '../../src/shared/types'
 import type { ToolApprovalResponse } from '../../src/shared/ipc'
-import { isDetectedBrowserHandoff, NATIVE_FIXTURE_EXTERNAL_WRITE, toolApprovalTimeoutMs } from '../../src/shared/tool-approval'
+import { isDetectedBrowserHandoff, isEmbeddedBrowserHandoff, NATIVE_FIXTURE_EXTERNAL_WRITE, toolApprovalTimeoutMs } from '../../src/shared/tool-approval'
 import { MAIL_ASSISTANT_TOOL } from '../../src/shared/mail-assistant'
 import { LOCAL_MEDIA_TOOL } from '../../src/shared/local-media-progress'
 import { MEDIA_QUOTE_CONFIRMATION } from '../../src/shared/media-quote-confirmation'
@@ -27,6 +27,7 @@ const directTaskTools = new Set(['write', 'edit', LOCAL_MEDIA_TOOL, RUN_PYTHON_T
 
 function canExecuteDirectly(input: ApprovalInput): boolean {
   if (input.toolName === ORIGINAL_DOCUMENT_REPLACE_TOOL) return false
+  if (input.summary?.kind === 'browser-workspace') return false
   if (directTaskTools.has(input.toolName)) return true
   if (!input.registeredTool) return false
   // Registered tools are already enabled for the run. Keep consent for actions
@@ -86,7 +87,10 @@ export class ToolApprovals {
 
   requestDecision(input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, detection?: BrowserHandoffDetection, signal?: AbortSignal): Promise<{ approved: boolean; reason: string }> {
     if (signal?.aborted) return Promise.resolve({ approved: false, reason: 'run_cancelled' })
-    if (isDetectedBrowserHandoff(input) !== !!detection || detection?.signal.aborted) return Promise.resolve({ approved: false, reason: 'invalid_request' })
+    if (isDetectedBrowserHandoff(input) !== !!detection?.waitForCompletion ||
+      (detection && !detection.waitForCompletion && !isEmbeddedBrowserHandoff(input)) || detection?.signal.aborted) {
+      return Promise.resolve({ approved: false, reason: 'invalid_request' })
+    }
     const timestamp = Date.now()
     const timeoutMs = Math.min(this.timeoutMs ?? toolApprovalTimeoutMs(input), (input.expiresAt ?? Infinity) - timestamp)
     if (timeoutMs <= 0) return Promise.resolve({ approved: false, reason: 'timeout' })
@@ -119,7 +123,7 @@ export class ToolApprovals {
       void (async () => {
         try { await this.onRequest(request) }
         catch { this.resolve(request.requestId, false, 'request_delivery_failed'); return }
-        if (!detection || !verification || verification.signal.aborted) return
+        if (!detection?.waitForCompletion || !verification || verification.signal.aborted) return
         try {
           await detection.waitForCompletion(verification.signal)
           if (!verification.signal.aborted) {

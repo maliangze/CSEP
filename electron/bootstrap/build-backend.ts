@@ -1059,6 +1059,7 @@ class BackendRuntime {
         async () => (await import('./create-speech-runtime')).createSpeechRuntime())
     }) : undefined
     const runtime = new TaskRuntime({
+      browserWorkspace: this.browserWorkspaceHost,
       conversationPythonBackend: devBackends?.conversation.python ?? scriptBackends?.conversation.python ?? macPythonBackend,
       conversationPowerShellBackend: devBackends?.conversation.powershell ?? scriptBackends?.conversation.powershell,
       scheduledScriptBackends: devBackends?.scheduled ?? scriptBackends?.scheduled,

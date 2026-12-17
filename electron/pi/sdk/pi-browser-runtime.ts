@@ -21,6 +21,8 @@ import { handoffCompletionSchema, prepareHandoffDetection } from './pi-browser-h
 import { BrowserAccessGuard, type BrowserRateLimit } from './pi-browser-access-guard'
 import { createPlaywrightMcpServer, isOrdinaryBrowserOrigin, isRoutineBrowserCall } from './pi-playwright-mcp'
 import type { ScheduledToolExecution } from '../../domain/connectors'
+import type { BrowserWorkspaceAgent } from '../../domain/browser-workspace'
+import { createEmbeddedBrowserRuntime } from './pi-browser-workspace'
 
 export const BROWSER_MODE_TOOL = 'mcp__playwright__browser_set_mode'
 const BROWSER_SNAPSHOT_TOOL = 'mcp__playwright__browser_snapshot'
@@ -474,13 +476,16 @@ export async function createHostMcpRuntime(
   browserProfileScopeDir?: string,
   scheduledExecution?: ScheduledToolExecution,
   publicReadConversationKey?: string,
+  embeddedWorkspace?: BrowserWorkspaceAgent,
 ): Promise<McpRuntime> {
   if (!builtinBrowser) return createMcpRuntime(servers, workspaceDir, fetches)
   const browserServers = servers.filter(server => server.name === 'playwright')
   const other = await createMcpRuntime(servers.filter(server => server.name !== 'playwright'), workspaceDir, fetches)
   let runtime = other
   try {
-    const createBrowser = (handoff?: BrowserHandoff, accessGuard?: BrowserAccessGuard) => createBuiltinBrowserRuntime(browserServers.length ? browserServers : [createPlaywrightMcpServer()],
+    const createBrowser = async (handoff?: BrowserHandoff, accessGuard?: BrowserAccessGuard) => embeddedWorkspace
+      ? createEmbeddedBrowserRuntime(embeddedWorkspace, handoff, browserArtifactTaskId ? { path: workspaceDir, taskId: browserArtifactTaskId } : undefined)
+      : createBuiltinBrowserRuntime(browserServers.length ? browserServers : [createPlaywrightMcpServer()],
       workspaceDir, handoff, browserArtifactTaskId, browserProfileScopeDir, scheduledExecution, accessGuard,
       owner && (() => { void owner.close().catch(() => undefined) }))
     const browser = owner ? await owner.acquire(JSON.stringify([workspaceDir, browserArtifactTaskId, browserProfileScopeDir]), createBrowser, waitForHuman)

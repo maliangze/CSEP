@@ -51,6 +51,7 @@ export interface PiTaskWorkerContext {
   localMedia?: PiAgentSessionConfig['localMedia']
   browserArtifactTaskId?: PiAgentSessionConfig['browserArtifactTaskId']
   browserProfileScopeDir?: PiAgentSessionConfig['browserProfileScopeDir']
+  browserWorkspace?: PiAgentSessionConfig['browserWorkspace']
   employeeProfile?: PiAgentSessionConfig['employeeProfile']
   fixedSystemPrompt?: string
   arrangementNodeId?: string
@@ -211,6 +212,7 @@ export class PiTaskWorker {
         localMedia: this.context.localMedia,
         browserArtifactTaskId: this.context.browserArtifactTaskId,
         browserProfileScopeDir: this.context.browserProfileScopeDir,
+        browserWorkspace: this.context.browserWorkspace,
         employeeProfile: this.context.employeeProfile,
         fixedSystemPrompt: this.context.fixedSystemPrompt,
         arrangementNodeId: this.context.arrangementNodeId,
