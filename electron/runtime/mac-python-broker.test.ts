@@ -1,5 +1,7 @@
 import * as assert from 'node:assert/strict'
-import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { lstat, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -35,7 +37,7 @@ test('the macOS backend selects native only for eligible staged turns', () => {
   }
   const scheduledTurn = { ...turn, onReapUnknown() {}, policy: { ...policy, unattended: true,
     preset: 'workspace-edit', scheduledPermissionPreset: 'workspace-edit' } satisfies TaskToolPolicy }
-  for (const backend of [scheduled!.python, scheduled!.powershell]) {
+  for (const backend of [scheduled.python, scheduled.powershell!]) {
     assert.equal(typeof backend(scheduledTurn), 'function')
     assert.equal(backend({ ...scheduledTurn, onReapUnknown: undefined }), undefined)
     assert.equal(backend({ ...scheduledTurn, policy: { ...scheduledTurn.policy, fileAccess: 'local',
@@ -43,7 +45,10 @@ test('the macOS backend selects native only for eligible staged turns', () => {
   }
   const legacy = macScriptBackends(manager, '', false)
   assert.equal(legacy.conversation.powershell, undefined)
-  assert.equal(legacy.scheduled, undefined)
+  assert.equal(legacy.scheduled.powershell, undefined)
+  assert.equal(typeof legacy.scheduled.python(scheduledTurn), 'function')
+  assert.equal(legacy.scheduled.python(turn), undefined)
+  assert.equal(legacy.scheduled.python({ ...scheduledTurn, onReapUnknown: undefined }), undefined)
   assert.equal(typeof legacy.conversation.python(turn), 'function')
 })
 
@@ -64,13 +69,22 @@ test('macOS probes each eligible engine independently before granting a script b
     assert.deepEqual(checked, ['python', 'powershell'])
   }
   const legacy = await verifiedMacScriptBackends(manager, tmpdir(), false, async (_root, engine) => assert.equal(engine, 'python'))
-  assert.equal(legacy.scheduled, undefined)
+  assert.deepEqual(Object.keys(legacy.scheduled!), ['python'])
   assert.equal(legacy.conversation.powershell, undefined)
 })
 
 test('the PowerShell host gate rejects old and malformed Darwin releases', () => {
   for (const release of ['21.1.0', '23.6.0', '', 'Infinity', 'unknown']) assert.equal(macPowerShellSupported(release), false)
   for (const release of ['24.0.0', '25.1.0']) assert.equal(macPowerShellSupported(release), true)
+})
+
+test('macOS grants direct outbound IP access without opening listeners or injecting proxy credentials', () => {
+  for (const engine of ['python', 'powershell'] as const) {
+    const rules = macScriptProfile(engine)
+    assert.match(rules, /\(allow network-outbound \(remote tcp\) \(remote udp\)/)
+    assert.doesNotMatch(rules, /network-inbound|network-bind|\(allow network\*|\(allow default/)
+    assert.equal(Object.keys(macScriptCommand(engine, layout).env).some(key => /proxy/i.test(key)), false)
+  }
 })
 
 test('macOS native profiles grant only the named Darwin uname queries to Python', () => {
@@ -115,7 +129,7 @@ test('macOS broker refuses full access and relative resources before launching',
   }
 })
 
-test('native macOS Python can deliver a staged result but cannot access host data, network or child processes', { skip }, async t => {
+test('native macOS Python delivers staged output but cannot read host samples, bind listeners or spawn children', { skip }, async t => {
   // All real brokers in this test file are direct children of this test worker.
   t.diagnostic(`CSEP macOS broker parent=${process.pid}`)
   const parent = await mkdtemp(join(await realpath(tmpdir()), 'csep-mac-python-'))
@@ -166,6 +180,54 @@ print('CSEP:written', flush=True)
   assert.equal(await readFile(sentinel, 'utf8'), 'host data')
 })
 
+async function waitForPartial(marker: string, finished: Promise<{ execution: ScriptExecutionResult }>) {
+  for (let i = 0; i < 450; i++) {
+    const early = await Promise.race([finished, delay(100)])
+    if (early) assert.fail(`Interpreter returned before explicit cancellation: ${describeExit(early.execution)}`)
+    const text = await readFile(marker, 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error })
+    if (text === 'partial') return
+  }
+  assert.fail('Interpreter did not reach the cancellation checkpoint')
+}
+
+function checkPeerFiles(engine: 'python' | 'powershell', files: string[]): string {
+  if (engine === 'python') return `
+from pathlib import Path
+def denied(action):
+    try:
+        action()
+    except PermissionError:
+        return
+    raise AssertionError('peer modification succeeded')
+for name in ${JSON.stringify(files)}:
+    sample = Path(name)
+    denied(lambda: Path(name + '.new').touch(exist_ok=False))
+    denied(lambda: sample.write_bytes(b'changed'))
+    denied(lambda: sample.rename(name + '.moved'))
+    denied(sample.unlink)
+Path('outputs/result').write_bytes(b'checked')
+`
+  return `
+$ErrorActionPreference = 'Stop'
+function Assert-Denied([scriptblock] $Action) {
+  try { & $Action } catch {
+    $cause = $_.Exception.GetBaseException()
+    if ($cause -is [UnauthorizedAccessException]) { return }
+    if ($cause -is [IO.IOException] -and $cause.HResult -in 1,13) { return }
+    throw
+  }
+  throw 'Peer modification succeeded'
+}
+foreach ($file in @(${files.map(path => `'${path.replaceAll("'", "''")}'`).join(',')})) {
+  Assert-Denied { [IO.File]::Open($file + '.new', 'CreateNew', 'Write').Dispose() }
+  Assert-Denied { [IO.File]::WriteAllText($file, 'changed') }
+  Assert-Denied { [IO.File]::Move($file, $file + '.moved') }
+  Assert-Denied { [IO.File]::Delete($file) }
+}
+[IO.File]::WriteAllText('outputs/result', 'checked')
+`
+}
+
 for (const [engine, code] of [
   ['python', `print('CSEP:entered', flush=True)
 from pathlib import Path
@@ -205,22 +267,54 @@ while ($true) { Start-Sleep -Seconds 1 }`],
       collect: () => assert.fail('Cancelled scripts must not collect outputs.'),
     })
     try {
-      let started = false
-      for (let i = 0; i < 450 && !started; i++) {
-        const early = await Promise.race([finished, delay(100)])
-        if (early) assert.fail(`${engine} returned before explicit cancellation: ${describeExit(early.execution)}`)
-        started = (await readFile(marker, 'utf8').catch(() => undefined)) === 'partial'
-      }
-      assert.equal(started, true, 'Interpreter did not reach the cancellation checkpoint')
+      await waitForPartial(marker, finished)
     } finally { controller.abort(); await finished }
     const { execution, output } = await finished
     assert.equal(execution.status, 'cancelled', execution.stderr)
     assert.equal(output, undefined)
     await assert.rejects(lstat(root), { code: 'ENOENT' })
   })
+
+  const peer = engine === 'python' ? 'powershell' : 'python'
+  test(`native macOS ${peer} preserves another running interpreter's staged files`, { skip }, async t => {
+    const parent = await mkdtemp(join(await realpath(tmpdir()), 'csep mac-peer-'))
+    t.after(() => rm(parent, { recursive: true, force: true }))
+    const root = join(parent, 'run'), other = join(parent, 'run-peer')
+    const work = join(root, 'execution-copy')
+    const files = ['inputs/sample', 'outputs/partial.txt', 'scratch/nested/sample'].map(name => join(work, name))
+    const prepare = engine === 'python'
+      ? "from pathlib import Path\nPath('scratch/nested').mkdir()\nPath('scratch/nested/sample').write_bytes(b'partial')"
+      : "$ErrorActionPreference = 'Stop'\n$null = [IO.Directory]::CreateDirectory('scratch/nested')\n[IO.File]::WriteAllText('scratch/nested/sample', 'partial')"
+    const controller = new AbortController()
+    const launch = macScriptBroker(resources!, 60_000)
+    const owner = runStagedScript({ root, signal: controller.signal, inputs: new Map([['sample', Buffer.from('partial')]]),
+      launch: (stage, signal) => launch(engine, `${prepare}\n${code}`, stage, () => {}, signal),
+      collect: () => assert.fail('The interrupted owner must not deliver output.'),
+    })
+    const verify = async () => {
+      for (const file of files) {
+        assert.equal(await readFile(file, 'utf8'), 'partial')
+        for (const suffix of ['.new', '.moved']) await assert.rejects(lstat(file + suffix), { code: 'ENOENT' })
+      }
+    }
+    try {
+      await waitForPartial(files[1]!, owner)
+      await verify()
+      const { execution, output } = await runStagedScript({ root: other,
+        launch: (stage, signal) => launch(peer, checkPeerFiles(peer, files), stage, () => {}, signal),
+        collect: stage => readFile(join(stage.outputs, 'result'), 'utf8'),
+      })
+      assert.equal(execution.status, 'finished')
+      assert.equal(execution.exitCode, 0, describeExit(execution))
+      assert.equal(output, 'checked')
+      await verify()
+    } finally { controller.abort(); await owner }
+    assert.equal((await owner).execution.status, 'cancelled')
+    assert.deepEqual(await readdir(parent), [])
+  })
 }
 
-test('bundled macOS PowerShell delivers staged output without access to host data, network or subprocesses', { skip }, async t => {
+test('bundled macOS PowerShell delivers staged output but cannot read host samples, bind listeners or spawn children', { skip }, async t => {
   const parent = await mkdtemp(join(await realpath(tmpdir()), 'csep-mac-powershell-'))
   t.after(() => rm(parent, { recursive: true, force: true }))
   const outside = join(parent, 'outside.txt')
@@ -267,6 +361,48 @@ Assert-Denied { [Diagnostics.Process]::Start((Join-Path $PSHOME 'pwsh'), '-NoPro
   assert.equal(output, 'HELLO')
   assert.equal(await readFile(outside, 'utf8'), 'host secret')
 })
+
+for (const engine of ['python', 'powershell'] as const) {
+  test(`macOS ${engine} connects directly to a loopback service`, { skip }, async t => {
+    const parent = await mkdtemp(join(await realpath(tmpdir()), 'csep-mac-network-'))
+    t.after(() => rm(parent, { recursive: true, force: true }))
+    const hits: string[] = []
+    const server = createServer((req, res) => { hits.push(req.url!); res.end('ok') })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const address = server.address()
+    assert.ok(address && typeof address === 'object')
+    const { port } = address
+    const { conversation } = macScriptBackends({ async allocateActiveScriptStaging() {
+      return { root: join(parent, 'run'), assertActive() {} }
+    } }, resources!)
+    const execute = conversation[engine]!({ policy: { workspaceDir: parent, allowedPaths: [], deniedPaths: [], allowedTools: [],
+      fileAccess: 'workspace', approvalMode: 'confirm-each', commandPolicy: 'disabled' }, assertCurrent() {},
+      signal: new AbortController().signal })!
+    const code = engine === 'python' ? `
+import os, socket
+assert not any(k.lower() in ('http_proxy', 'https_proxy') for k in os.environ)
+with socket.create_connection(('127.0.0.1', ${port}), timeout=5) as s:
+    s.sendall(b'GET /python HTTP/1.1\\r\\nHost: 127.0.0.1:${port}\\r\\nConnection: close\\r\\n\\r\\n')
+    assert s.makefile('rb').readline().startswith(b'HTTP/1.1 200 ')
+` : `
+$ErrorActionPreference = 'Stop'
+if ($env:HTTP_PROXY -or $env:HTTPS_PROXY) { throw 'Unexpected proxy' }
+$client = [Net.Sockets.TcpClient]::new()
+$client.ReceiveTimeout = 5000
+$client.Connect([Net.IPAddress]::Loopback, ${port})
+$stream = $client.GetStream()
+$bytes = [Text.Encoding]::ASCII.GetBytes("GET /powershell HTTP/1.1\`r\`nHost: 127.0.0.1:${port}\`r\`nConnection: close\`r\`n\`r\`n")
+$stream.Write($bytes, 0, $bytes.Length)
+if (-not ([IO.StreamReader]::new($stream)).ReadLine().StartsWith('HTTP/1.1 200 ')) { throw 'Direct connection failed' }
+$client.Dispose()
+`
+    const result = await execute('', code)
+    assert.equal(result.exitCode, 0, describeExit(result))
+    assert.deepEqual(hits, [`/${engine}`])
+  })
+}
 
 test('macOS native interpreters publish a new scheduled report once', { skip }, async t => {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'csep-mac-scheduled-runtime-'))

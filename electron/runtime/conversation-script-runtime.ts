@@ -89,10 +89,10 @@ export function macScriptBackends(manager: Pick<TaskManager, 'allocateActiveScri
     turn.policy?.fileAccess === 'workspace' ? backend(turn) : undefined
   const conversation = { python: staged(bindConversationPythonBackend(manager, launch)),
     powershell: powershell ? staged(bindConversationScriptBackend(manager, launch, 'powershell')) : undefined }
-  const scheduled = powershell ? {
+  const scheduled = {
     python: staged(bindStagedScriptBackend(manager, launch, 'python', true)),
-    powershell: staged(bindStagedScriptBackend(manager, launch, 'powershell', true)),
-  } : undefined
+    powershell: powershell ? staged(bindStagedScriptBackend(manager, launch, 'powershell', true)) : undefined,
+  }
   return { conversation, scheduled }
 }
 
@@ -114,7 +114,7 @@ export async function verifiedMacScriptBackends(manager: Pick<TaskManager, 'allo
       continue
     }
     conversation[engine] = backends.conversation[engine]
-    if (backends.scheduled) scheduled[engine] = backends.scheduled[engine]
+    scheduled[engine] = backends.scheduled[engine]
   }
   if (!conversation.python && !conversation.powershell) throw new Error('No verified macOS script runtime is available.')
   return { conversation, scheduled: scheduled.python || scheduled.powershell ? scheduled : undefined }

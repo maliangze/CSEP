@@ -5,10 +5,12 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const required = [
-  'native macOS Python can deliver a staged result but cannot access host data, network or child processes',
-  'bundled macOS PowerShell delivers staged output without access to host data, network or subprocesses',
+  'native macOS Python delivers staged output but cannot read host samples, bind listeners or spawn children',
+  'bundled macOS PowerShell delivers staged output but cannot read host samples, bind listeners or spawn children',
   'macOS native interpreters publish a new scheduled report once',
   ...['python', 'powershell'].flatMap(engine => [
+    `macOS ${engine} connects directly to a loopback service`,
+    `native macOS ${engine} preserves another running interpreter's staged files`,
     `native macOS ${engine} is stopped on timeout and never publishes partial output`,
     `native macOS ${engine} reaps an explicitly cancelled script without delivering output`,
   ]),

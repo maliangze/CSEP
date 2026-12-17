@@ -273,13 +273,17 @@ test('both macOS architectures must pass without packaging before any installer 
 
 test('macOS native evidence requires one complete passing run for both engines', () => {
   const names = [
-    'native macOS Python can deliver a staged result but cannot access host data, network or child processes',
-    'bundled macOS PowerShell delivers staged output without access to host data, network or subprocesses',
+    'native macOS Python delivers staged output but cannot read host samples, bind listeners or spawn children',
+    'bundled macOS PowerShell delivers staged output but cannot read host samples, bind listeners or spawn children',
+    'macOS python connects directly to a loopback service',
+    'macOS powershell connects directly to a loopback service',
     'macOS native interpreters publish a new scheduled report once',
     'native macOS python is stopped on timeout and never publishes partial output',
     'native macOS powershell is stopped on timeout and never publishes partial output',
     'native macOS python reaps an explicitly cancelled script without delivering output',
     'native macOS powershell reaps an explicitly cancelled script without delivering output',
+    "native macOS python preserves another running interpreter's staged files",
+    "native macOS powershell preserves another running interpreter's staged files",
   ]
   const passed = names.map((name, i) => `ok ${i + 1} - ${name}`).join('\r\n') + '\r\n# fail 0\r\n# cancelled 0\r\n# skipped 0\r\n# todo 0'
   const failed = `not ok 1 - ${names[0]}\n  ---\n  error: 'exit=null, signal=SIGABRT, checkpoint=entered; /private/user'\n  ...\n` +
@@ -292,8 +296,10 @@ test('macOS native evidence requires one complete passing run for both engines',
   assert.deepEqual(macFailureAnnotations(passed), [])
   checkMacNativeResults(passed)
   assert.throws(() => checkMacNativeResults(`${passed}\n# fail 1`), /fail/)
-  assert.throws(() => checkMacNativeResults(`${passed}\nok 8 - ${names[0]}`), /one passing test/)
-  assert.throws(() => checkMacNativeResults(passed.replace(names[1], 'another test')), /one passing test/)
+  for (const name of names) {
+    assert.throws(() => checkMacNativeResults(`${passed}\nok ${names.length + 1} - ${name}`), /one passing test/)
+    assert.throws(() => checkMacNativeResults(passed.replace(name, 'missing')), /one passing test/)
+  }
   assert.throws(() => checkMacNativeResults(passed.replace('ok 1', 'not ok 1')), /Failed/)
 })
 

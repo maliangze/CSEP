@@ -17,6 +17,16 @@ const profile = `
 (deny default)
 (deny process-fork)
 (allow process-exec (literal (param "IMAGE")))
+; Scripts may initiate IP connections. Keep listeners and unrelated local IPC denied.
+(allow network-outbound (remote tcp) (remote udp) (control-name "com.apple.netsrc")
+  (literal "/private/var/run/mDNSResponder"))
+(allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)) (socket-domain AF_ROUTE))
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.dnssd.service")
+  (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+  (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))
+(allow file-read-data (literal "/private/etc/hosts") (literal "/private/etc/services")
+  (literal "/private/etc/ssl/cert.pem") (literal "/private/var/run/resolv.conf"))
 (allow file-read-metadata)
 ; dyld/libignition opens the root directory during startup. Never grant its descendants.
 (allow file-read-data (literal "/"))
@@ -90,7 +100,7 @@ export async function verifyMacScript(resources: string, engine: ScriptEngine): 
 }
 
 export function macScriptBroker(resourcesPath: string, timeoutMs = PYTHON_TIMEOUT_SECONDS * 1_000): StagedScriptBroker {
-  return async (engine, code, layout, assertActive, signal, access = 'staged') => {
+  return async (engine, code, layout, assertActive, signal, access = 'staged', launchTimeout) => {
     const arch = process.arch
     if (process.platform !== 'darwin' || (arch !== 'arm64' && arch !== 'x64') ||
         access !== 'staged' || !isAbsolute(resourcesPath) || (engine === 'powershell' && !macPowerShellSupported(release()))) {
@@ -120,7 +130,7 @@ export function macScriptBroker(resourcesPath: string, timeoutMs = PYTHON_TIMEOU
         '-D', `IMAGE=${image}`, '-D', `RUNTIME=${runtime}`, '-D', `WORK=${layout.work}`,
         '-D', `INPUTS=${layout.inputs}`, '-D', `OUTPUTS=${layout.outputs}`, '-D', `SCRATCH=${layout.scratch}`,
         ...(isPowerShell ? ['-D', `PROGRAM=${program}`] : []), ...args],
-      { cwd: layout.work, env, signal, timeoutMs, input: isPowerShell ? undefined : code })
+      { cwd: layout.work, env, signal, timeoutMs: launchTimeout ?? timeoutMs, input: isPowerShell ? undefined : code })
       return { state: 'reaped', execution }
     } catch (error) { return { state: 'reap-unknown', error } }
   }
