@@ -1,13 +1,22 @@
 import { FileKey, MessageSquareShare, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { WindowsWechatShareStatus } from '../../shared/windows-wechat-share-contracts'
+import type { WindowsWechatShareProgress, WindowsWechatShareStatus } from '../../shared/windows-wechat-share-contracts'
 import { useFeedback } from '../feedback/FeedbackProvider'
 import { useOperationFeedback } from '../feedback/use-operation-feedback'
 import '../../styles/windows-wechat-share-settings.css'
 
-function statusLabel(status: WindowsWechatShareStatus['status']): string {
+function statusLabel({ status, installed }: WindowsWechatShareStatus): string {
+  if (status === 'external' && !installed) return '由正式版管理'
   return { enabled: '已启用', disabled: '未启用', unavailable: '当前版本未包含', external: '本机已安装', repair: '需要修复', update: '有可用更新', busy: '处理中', error: '需要重试', untrusted: '需要确认证书', conflict: '存在注册冲突' }[status]
 }
+
+const progressLabels = {
+  checking: '正在检查微信分享组件', signing: '正在生成临时签名', 'checking-trust': '正在检查证书信任状态',
+  installing: '正在安装微信分享组件', registering: '正在注册微信分享入口', disabling: '正在关闭微信分享入口',
+  'opening-certificate': '正在打开签名证书', canceling: '正在取消启用', downloading: '正在下载签名工具',
+} satisfies Record<WindowsWechatShareProgress['phase'], string>
+
+const downloadSize = (bytes: number) => (bytes / 1_000_000).toFixed(1)
 
 export function WindowsWechatShareSettings() {
   const feedback = useFeedback()
@@ -15,6 +24,7 @@ export function WindowsWechatShareSettings() {
   const confirmation = useRef<AbortController | null>(null)
   const [state, setState] = useState<WindowsWechatShareStatus | null>(null)
   const [operation, setOperation] = useState<'loading' | 'enabling' | 'disabling' | 'certificate' | 'canceling' | null>('loading')
+  const [activeProgress, setActiveProgress] = useState<WindowsWechatShareProgress>()
   const [error, setError] = useState<string | null>(null)
   const load = useCallback(async () => {
     const scope = capture()
@@ -35,8 +45,33 @@ export function WindowsWechatShareSettings() {
     void load()
     return () => confirmation.current?.abort()
   }, [load])
+  const wasBusyOnRead = state?.status === 'busy'
+  useEffect(() => {
+    if (operation === 'loading' || (!operation && !wasBusyOnRead)) return
+    const scope = capture()
+    let disposed = false
+    let timer: number | undefined
+    const schedule = () => { timer = window.setTimeout(() => { void poll() }, 500) }
+    const poll = async () => {
+      try {
+        const result = await window.electronAPI?.getWindowsWechatShareStatus?.()
+        if (disposed || !scope.isCurrent()) return
+        if (result?.success && result.data) {
+          if (operation) {
+            if (result.data.status === 'busy') setActiveProgress(result.data.progress)
+          } else {
+            setState(result.data)
+          }
+          if (!operation && result.data.status !== 'busy') return
+        }
+      } catch { /* the operation response remains authoritative */ }
+      if (!disposed && scope.isCurrent()) schedule()
+    }
+    schedule()
+    return () => { disposed = true; window.clearTimeout(timer) }
+  }, [capture, operation, wasBusyOnRead])
   const change = async (enabled: boolean) => {
-    if (operation || confirmation.current) return
+    if (operation || wasBusyOnRead || confirmation.current) return
     const scope = capture()
     const preparing = enabled && state?.localSigning && state.status !== 'untrusted'
     if (enabled && !(state?.localSigning && state.status === 'untrusted')) {
@@ -54,6 +89,7 @@ export function WindowsWechatShareSettings() {
       confirmation.current = null
       if (!accepted || !scope.isCurrent()) return
     }
+    setActiveProgress({ phase: enabled ? 'checking' : 'disabling' })
     setOperation(enabled ? 'enabling' : 'disabling')
     setError(null)
     try {
@@ -67,12 +103,15 @@ export function WindowsWechatShareSettings() {
       if (scope.isCurrent()) setOperation(null)
     }
   }
-  const busy = operation !== null
+  const busy = operation !== null || wasBusyOnRead
+  const progress = operation ? activeProgress : wasBusyOnRead ? state.progress : undefined
+  const download = progress?.phase === 'downloading' ? progress : undefined
   const awaitingTrust = state?.status === 'untrusted' && state.localSigning
   const cancelSigning = async () => {
     if (busy || confirmation.current || !awaitingTrust) return
     const scope = capture()
     setError(null)
+    setActiveProgress({ phase: 'canceling' })
     setOperation('canceling')
     try {
       const result = await window.electronAPI.cancelWindowsWechatShareSigning()
@@ -89,6 +128,7 @@ export function WindowsWechatShareSettings() {
     if (busy || confirmation.current || state?.status !== 'untrusted' || !state.certificateAvailable) return
     const scope = capture()
     setError(null)
+    setActiveProgress({ phase: 'opening-certificate' })
     setOperation('certificate')
     try {
       const result = await window.electronAPI.openWindowsWechatShareCertificate()
@@ -101,9 +141,17 @@ export function WindowsWechatShareSettings() {
   }
   return <section className="windows-wechat-share-settings" aria-label="微信分享入口设置">
     <div className="windows-wechat-share-heading"><MessageSquareShare size={19} aria-hidden /><strong>微信分享组件</strong></div>
-    <div className="windows-wechat-share-status" role="status"><span className={`windows-wechat-share-dot ${busy ? 'busy' : state?.status ?? 'error'}`} aria-hidden />{operation === 'loading' ? '正在读取状态' : busy ? '处理中' : state ? statusLabel(state.status) : '状态未知'}{state?.packageVersion ? ` · ${state.packageVersion}` : ''}</div>
-    <p className="windows-wechat-share-message" aria-live="polite">{error || state?.message || (busy ? '正在读取微信分享入口状态。' : '')}</p>
-    {awaitingTrust && <div className="windows-wechat-share-guide">
+    <div className="windows-wechat-share-status" role="status">
+      {busy ? <RefreshCw size={14} className="ent-spin" aria-hidden /> : <span className={`windows-wechat-share-dot ${state?.status ?? 'error'}`} aria-hidden />}
+      {operation === 'loading' ? '正在读取状态' : download?.retrying ? '正在重试下载签名工具' : progress ? progressLabels[progress.phase] : busy ? '处理中' : state ? statusLabel(state) : '状态未知'}
+      {!busy && state?.packageVersion ? ` · ${state.packageVersion}` : ''}
+    </div>
+    {download && operation !== 'loading' && <div className="windows-wechat-share-progress">
+      <div><span>{downloadSize(download.receivedBytes)} / {downloadSize(download.totalBytes)} MB</span><span>{Math.floor(download.receivedBytes / download.totalBytes * 100)}%</span></div>
+      <progress max={download.totalBytes} value={download.receivedBytes} aria-label="签名工具下载进度" />
+    </div>}
+    {(error || (!busy && state?.message)) && <p className="windows-wechat-share-message" aria-live="polite">{error || state?.message}</p>}
+    {awaitingTrust && operation !== 'enabling' && <div className="windows-wechat-share-guide">
       <ol aria-label="证书导入步骤">
         <li>打开签名证书后，在 Windows 窗口点<strong>「安装证书」</strong>。</li>
         <li>在向导第一页选<strong>「本地计算机」</strong>，不要选「当前用户」。如有管理员提示，请确认。</li>
