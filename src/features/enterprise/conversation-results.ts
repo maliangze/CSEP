@@ -10,6 +10,18 @@ export interface ConversationResult {
   createdAt?: number
 }
 
+/** Match only paths to files registered for this reply, including workspace-relative aliases. */
+export function conversationResultPaths(results: readonly ConversationResult[], workDir: string | null): string[] {
+  const workspace = workDir?.replace(/\\/g, '/').replace(/\/+$/, '')
+  return results.flatMap(({ file }) => {
+    if (!file.path) return []
+    const path = file.path.replace(/\\/g, '/').replace(/^\.\//, '')
+    if (!workspace) return [path]
+    if (path.startsWith(`${workspace}/`)) return [path, path.slice(workspace.length + 1)]
+    return /^(?:\/|[a-z][a-z0-9+.-]*:)/i.test(path) ? [path] : [path, `${workspace}/${path}`]
+  })
+}
+
 function readableResultText(text: string): string {
   return text.replace(/(?:%[0-9a-f]{2})+/gi, encoded => {
     try { return decodeURIComponent(encoded) } catch { return encoded }

@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { ConversationProcessView } from '../../components/enterprise/ConversationProcess'
 import { CreationProgress } from '../../components/enterprise/scheduled/CreationProgress'
 import { DiagnosticExport } from '../../components/enterprise/DiagnosticExport'
+import { MessageContent } from '../../components/enterprise/MessageContent'
 import * as transcript from './conversation-transcript'
 import { buildConversationTranscript } from './conversation-transcript'
 import type { WorkItem, WorkMessage } from './types'
@@ -41,7 +42,7 @@ const dependencies: Record<string, unknown> = {
   './scheduled/CreationProgress': { CreationProgress },
   './DiagnosticExport': { DiagnosticExport },
   './EmployeeFace': { EmployeeFace: () => null },
-  './MessageContent': { MessageContent: ({ content }: { content: string }) => React.createElement('div', null, content) },
+  './MessageContent': { MessageContent },
   './attachments/AttachmentMediaPreview': attachmentPreview,
   '../../shared/attachment-media-formats': attachmentMediaFormats,
   '../../shared/document-preview': documentPreview,
@@ -369,6 +370,47 @@ test('places generated document and media cards after their reply text and befor
   assert.match(html, /预览文档：销售总结.md/)
   assert.match(html, /result-file-card-media/)
   assert.equal((html.match(/aria-label="产物 /g) ?? []).length, 2)
+})
+
+test('deduplicates local video links only in the completed reply that owns the video preview', () => {
+  const name = 'compose-example.mp4'
+  const path = `成果/task/${name}`
+  const work = { id: 'task', workDir: 'C:\\工作目录', currentEmployeeName: '通用助手', createdAt: 1, updatedAt: 5,
+    messages: [
+      { id: 'earlier', role: 'employee', content: `[此前的链接](${path})`, createdAt: 1, runId: 'earlier-run' },
+      { id: 'request', role: 'user', content: '导出成品', createdAt: 2, runId: 'export-run' },
+      { id: 'reply', role: 'employee', createdAt: 3, runId: 'export-run', content: [
+        '已导出成片，总时长 5.5 秒。',
+        `[查看并下载成片](${path})`,
+        `[成片绝对路径](C:/工作目录/${path})`,
+        `[同名其他成片](成果/other-task/${name})`,
+        `[网页成片](https://example.com/${name})`,
+      ].join('\n\n') },
+    ],
+    deliverables: [{ id: 'task-file-0', name, path, format: 'mp4', note: '' }],
+    conversationFileDeliveries: [{ runId: 'export-run', fileIndexes: [0] }],
+  } as WorkItem
+  const render = (snapshot: WorkItem) => renderWithFeedback(React.createElement(ConversationMessagesView, {
+    work: snapshot, employees: [], preparing: false, runs: [], loading: false, error: null, onReload() {},
+  }))
+  const streaming = render({ ...work, isActive: true, activeRunId: 'export-run' })
+  assert.match(streaming, /查看并下载成片/)
+  assert.doesNotMatch(streaming, /result-file-preview/)
+
+  const html = render(work)
+  assert.doesNotMatch(html, /查看并下载成片|成片绝对路径/)
+  assert.match(html, /此前的链接/)
+  assert.match(html, /同名其他成片/)
+  assert.match(html, /href="https:\/\/example\.com\/compose-example\.mp4"/)
+  assert.match(html, /aria-label="产物 compose-example\.mp4"/)
+  assert.match(html, /class="result-file-preview"/)
+  assert.match(html, /aria-label="打开 compose-example\.mp4 所在文件夹"/)
+  assert.match(html, /已导出成片，总时长 5\.5 秒。/)
+  assert.ok(html.indexOf('已导出成片，总时长 5.5 秒。') < html.indexOf('class="result-file-preview"'))
+
+  const absoluteRegistration = render({ ...work, deliverables: [{ ...work.deliverables[0]!, path: `C:\\工作目录\\${path.replaceAll('/', '\\')}` }] })
+  assert.doesNotMatch(absoluteRegistration, /查看并下载成片|成片绝对路径/)
+  assert.match(absoluteRegistration, /class="result-file-preview"/)
 })
 
 test('keeps registered CAD, drawing and image results hidden until their reply finishes', () => {

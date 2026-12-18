@@ -9,7 +9,7 @@ import { DiagnosticExport } from './DiagnosticExport'
 import type { ElectronAPI } from '../../shared/ipc'
 import { EmployeeFace } from './EmployeeFace'
 import { MessageContent } from './MessageContent'
-import { groupConversationResults, type ConversationResult } from '../../features/enterprise/conversation-results'
+import { conversationResultPaths, groupConversationResults, type ConversationResult } from '../../features/enterprise/conversation-results'
 import { imageCopyHandlers, useContentCopy, type CopyMenuHandler } from '../ContentCopyMenu'
 import { AttachmentMediaPreview, formatAttachmentBytes } from './attachments/AttachmentMediaPreview'
 import { attachmentPreviewKind } from '../../shared/attachment-media-formats'
@@ -110,6 +110,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
     const entries = run?.entries ?? []
     const hasContent = item.messages.some(message => message.content.trim())
     const replyResults = item.active ? undefined : results.get(item.id)
+    const localResultPaths = replyResults && conversationResultPaths(replyResults, work.workDir)
     const processError = item.id === lastReply?.id ? error : null
     const latestFailure = work.status === 'failed' && work.lastRunId && item.runId === work.lastRunId &&
       work.stopReason === RUNTIME_FAILURE_MESSAGES.MODEL_REQUEST_TOO_LARGE ? work.stopReason : undefined
@@ -128,7 +129,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
       </div> : null}
       {item.messages.filter(message => message.content.trim()).map(message => work.fromWechat
         ? <p key={message.id} className="ent-wechat-message">{message.content}</p>
-        : <MessageContent key={message.id} content={message.content} hideCadViewerLinks />)}
+        : <MessageContent key={message.id} content={message.content} hideCadViewerLinks localResultPaths={localResultPaths} />)}
       <ConversationResultCards taskId={work.id} results={replyResults} />
       {!item.active && item.runId && run?.diagnosticAvailable && onExportDiagnostic ?
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}

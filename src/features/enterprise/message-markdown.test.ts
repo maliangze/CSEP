@@ -73,6 +73,53 @@ test('CAD Viewer links and their empty list entries disappear from conversation 
   assert.match(render(content), /href="http:\/\/127\.0\.0\.1/)
 })
 
+test('hides only local result links already represented by a result card', () => {
+  const path = '成果/task/compose-123.mp4'
+  const content = `成片已保存。\n\n- [查看并下载成片](${path})\n- [打开网页](https://example.com/video)\n\n[查看同一成片][result]\n\n[result]: ${path}`
+  const html = renderToStaticMarkup(React.createElement(MessageContent, { content, localResultPaths: [path] }))
+  assert.match(html, /<p>成片已保存。<\/p>/)
+  assert.match(html, /<li><a href="https:\/\/example\.com\/video"/)
+  assert.equal(html.match(/<li>/g)?.length, 1)
+  assert.doesNotMatch(html, /查看并下载成片|查看同一成片|compose-123\.mp4|<p><\/p>/)
+})
+
+test('keeps links without a matching card, including identical basenames from other directories', () => {
+  const content = '[同名其他文件](成果/other/final.mp4)\n\n[裸文件名](final.mp4)\n\n[当前成片](成果/task/final.mp4)'
+  const html = renderToStaticMarkup(React.createElement(MessageContent, { content, localResultPaths: ['成果/task/final.mp4'] }))
+  assert.match(html, /同名其他文件/)
+  assert.match(html, /裸文件名/)
+  assert.doesNotMatch(html, /当前成片/)
+  assert.match(render(content), /当前成片/)
+  assert.match(renderToStaticMarkup(React.createElement(MessageContent, { content, localResultPaths: [] })), /当前成片/)
+})
+
+test('matches encoded Chinese filenames and Windows path separators', () => {
+  const path = '成果/task/我的 成片.mp4'
+  const content = `[编码路径](${encodeURI(path)})\n\n[相对路径](<./${path}>)\n\n[Windows 路径](C:/Output/final.mp4)`
+  const html = renderToStaticMarkup(React.createElement(MessageContent, { content,
+    localResultPaths: [path.replaceAll('/', '\\'), 'C:\\Output\\final.mp4'] }))
+  assert.doesNotMatch(html, /编码路径|相对路径|Windows 路径/)
+})
+
+test('preserves inline explanations, code, quoted links, tables and checklist state', () => {
+  const path = '成果/task/final.mp4'
+  const content = `说明与[行内链接](${path})一同保留。\n\n\`[代码](${path})\`\n\n> [引用](${path})\n\n| 文件 |\n| --- |\n| [表格](${path}) |\n\n- [x] [已选项](${path})\n- 其他内容\n\n[单独链接](${path})`
+  const html = renderToStaticMarkup(React.createElement(MessageContent, { content, localResultPaths: [path] }))
+  for (const text of ['说明与', '行内链接', '一同保留', '代码', '引用', '表格', '已选项', '其他内容']) assert.ok(html.includes(text), text)
+  assert.match(html, /type="checkbox"/)
+  assert.doesNotMatch(html, /单独链接/)
+})
+
+test('keeps web links and unsafe protocol handling even with matching card paths', () => {
+  const content = '[网页](https://example.com/final.mp4)\n\n[其他协议](file:///C:/final.mp4)\n\n[危险](javascript:alert(1))'
+  const html = renderToStaticMarkup(React.createElement(MessageContent, { content,
+    localResultPaths: ['https://example.com/final.mp4', 'file:///C:/final.mp4', 'javascript:alert(1)'] }))
+  assert.match(html, /href="https:\/\/example\.com\/final\.mp4"/)
+  assert.match(html, /<span>其他协议<\/span>/)
+  assert.match(html, /<span>危险<\/span>/)
+  assert.doesNotMatch(html, /href="(?:file:|javascript:)/)
+})
+
 test('summaries extract readable text with Chinese emphasis, links, code and block boundaries', () => {
   assert.equal(messageSummary('工具返回**生成成功、已保存**。\n\n- **实际规格：**1080×1920\n- [查看记录](https://example.com)\n\n`**原样代码**`'),
     '工具返回生成成功、已保存。 实际规格：1080×1920 查看记录 **原样代码**')
