@@ -5,7 +5,94 @@ import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 
 const headers = { 'content-type': 'text/event-stream', 'x-request-id': 'sep-1', 'x-compute-request-id': 'compute-2',
   'x-upstream-request-id': 'upstream-3', 'x-sep-execution-id': 'execution-4' }
-const text = 'data: {"choices":[{"delta":{"content":"partial text"},"finish_reason":null}]}\n\n'
+const text = 'data: {"type":"response.output_text.delta","delta":"partial text"}\n\n'
+
+for (const status of ['completed', 'incomplete']) {
+  it(`normalizes response.done with ${status} status and preserves usage without a DONE trailer`, async () => {
+    const response = { object: 'response', status, output: [], usage: { input_tokens: 12, output_tokens: 3 } }
+    for (const type of ['response.done', 'response.' + status]) {
+      for (const body of [{ type, response }, { response }]) {
+        const stream = await guardGatewayResponse(new Response(`event: ${type}\ndata: ${JSON.stringify(body)}\n\n`, { headers }),
+          { onFailure: () => assert.fail('unexpected failure') })
+        const wire = await stream.text()
+        assert.deepEqual(JSON.parse(wire.slice(6)), { type: 'response.' + status, response })
+      }
+    }
+  })
+}
+
+it('uses the SSE name for missing delta types and preserves existing data types', async () => {
+  const delta = 'event: response.output_text.delta\ndata: {"delta":"hello"}\n\n'
+  const end = 'event: generic\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+  const stream = await guardGatewayResponse(new Response(delta + end, { headers }), { onFailure() {} })
+  const events = (await stream.text()).trim().split('\n\n').map(frame => JSON.parse(frame.slice(6)))
+  assert.deepEqual(events[0], { type: 'response.output_text.delta', delta: 'hello' })
+  assert.equal(events[1].type, 'response.completed')
+})
+
+it('keeps nested response.done failures and late errors visible, including cancellation', async () => {
+  const error = { code: 'UPSTREAM_BUSY', message: 'grant-secret', source: 'upstream' }
+  const completed = 'data: {"type":"response.done","response":{"status":"completed"}}\n\n'
+  for (const frame of [
+    'event: response.done\ndata: ' + JSON.stringify({ response: { status: 'failed', error } }),
+    'data: ' + JSON.stringify({ type: 'response.done', response: { status: 'completed', error } }),
+    'event: response.cancelled\ndata: ' + JSON.stringify({ error }),
+    'data: ' + JSON.stringify({ type: 'response.canceled', error }),
+    completed + 'event: error\ndata: ' + JSON.stringify({ error }),
+  ]) {
+    const failures: GatewayResponseFailure[] = []
+    const stream = await guardGatewayResponse(new Response(text + frame + '\n\ndata: [DONE]\n\n', { headers }),
+      { secrets: ['grant-secret'], onFailure: failure => failures.push(failure) })
+    await assert.rejects(stream.text(), { message: RUNTIME_FAILURE_MESSAGES.SERVICE_UNAVAILABLE })
+    assert.deepEqual(failures.map(failure => [failure.kind, failure.diagnostic.code]), [['sse', 'UPSTREAM_BUSY']])
+    assert.doesNotMatch(JSON.stringify(failures), /grant-secret/)
+  }
+})
+
+it('rejects duplicate, mismatched and unknown terminal statuses', async () => {
+  const end = 'data: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+  for (const frame of [end + end, end.replace('"completed"', '"incomplete"'), 'event: response.done\ndata: {"response":{}}\n\n']) {
+    const stream = await guardGatewayResponse(new Response(frame, { headers }), { onFailure() {} })
+    await assert.rejects(stream.text(), { message: RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED })
+  }
+})
+
+it('recognizes code-only and status-only Responses rate limits inside HTTP 200 streams', async () => {
+  const error = { code: 'rate_limit_exceeded', message: 'Limited' }
+  for (const [name, data] of [
+    ['response.failed', { response: { status: 'failed', error } }],
+    ['response.done', { type: 'response.done', response: { status: 'failed', error } }],
+    ['error', error],
+    ['error', { status: 429, message: 'Limited' }],
+    ['error', { ...error, retryable: false }],
+  ] as const) {
+    const failures: GatewayResponseFailure[] = []
+    const frame = `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
+    const stream = await guardGatewayResponse(new Response(frame, { headers }), { onFailure: failure => failures.push(failure) })
+    await assert.rejects(stream.text(), { message: '429: ' + RUNTIME_FAILURE_MESSAGES.RATE_LIMITED })
+    assert.equal(failures.length, 1)
+    const { diagnostic } = failures[0]
+    assert.equal(diagnostic.httpStatus, 200)
+    assert.equal(diagnostic.computeStatus, 429)
+    assert.equal(diagnostic.retryable, 'retryable' in data ? data.retryable : true)
+  }
+})
+
+it('fails a damaged named Responses delta without exposing its data or losing earlier text', async () => {
+  for (const data of ['{"delta":"PRIVATE', 'null', '[]', '"PRIVATE"']) {
+    const failures: GatewayResponseFailure[] = []
+    const frame = 'event: response.output_text.delta\ndata: ' + data + '\n\n'
+    const end = 'data: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+    const stream = await guardGatewayResponse(new Response(text + frame + end, { headers }), {
+      onFailure: failure => failures.push(failure),
+    })
+    const reader = stream.body!.getReader()
+    assert.match(new TextDecoder().decode((await reader.read()).value), /partial text/)
+    await assert.rejects(reader.read(), { message: RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED })
+    assert.deepEqual(failures.map(failure => failure.kind), ['incomplete'])
+    assert.doesNotMatch(JSON.stringify(failures), /PRIVATE/)
+  }
+})
 
 it('recognizes SSE 429 evidence without changing the outer HTTP success status', async () => {
   const failures: GatewayResponseFailure[] = []
@@ -72,9 +159,9 @@ it('does not treat a finish_reason followed by EOF without DONE as a complete tr
   assert.equal(failures[0].kind, 'incomplete')
 })
 
-it('parses fragmented UTF-8 and CRLF/multiline SSE with a successful DONE', async () => {
+it('parses fragmented UTF-8 and CRLF/multiline SSE with a Responses terminal event', async () => {
   const failures: GatewayResponseFailure[] = []
-  const bytes = Buffer.from('data: {"choices":\r\ndata: [{"delta":{"content":"你好"}}]}\r\n\r\ndata: [DONE]\r\n\r\n')
+  const bytes = Buffer.from('data: {"choices":\r\ndata: [{"delta":{"content":"你好"}}]}\r\n\r\ndata: {"type":"response.completed","response":{"status":"completed"}}\r\n\r\n')
   let index = 0
   const response = await guardGatewayResponse(new Response(new ReadableStream<Uint8Array>({
     pull(controller) { if (index < bytes.length) controller.enqueue(bytes.subarray(index, ++index)); else controller.close() },
@@ -83,11 +170,35 @@ it('parses fragmented UTF-8 and CRLF/multiline SSE with a successful DONE', asyn
   assert.deepEqual(failures, [])
 })
 
-it('bounds oversized frames and cancellation never waits for a remote cancel acknowledgement', { timeout: 1000 }, async () => {
+it('applies the SEP 8 MiB limit per raw UTF-8 frame across split CRLF and whole reads', async () => {
+  const max = 8 * 1024 * 1024
+  const start = 'event: response.output_text.delta\r\ndata: {"delta":"'
+  const end = '"}\r\n\r\n'
+  const bytes = max - start.length - end.length
+  const content = '中'.repeat(Math.floor(bytes / 3)) + 'x'.repeat(bytes % 3)
+  const frame = Buffer.from(start + content + end)
+  const terminal = Buffer.from('data: {"type":"response.completed","response":{"status":"completed"}}\n\n')
+  assert.equal(frame.length, max)
+  const source = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let offset = 0; offset < max - 1; offset += 65536) controller.enqueue(frame.subarray(offset, Math.min(offset + 65536, max - 1)))
+      controller.enqueue(Buffer.concat([frame.subarray(-1), terminal]))
+      controller.close()
+    },
+  })
+  const valid = await guardGatewayResponse(new Response(source, { headers }), { onFailure() {} })
+  const first = (await valid.text()).split('\n\n')[0]
+  assert.equal(JSON.parse(first.slice(6)).delta, content)
+  const oversized = Buffer.from(start + content + 'x' + end)
+  const invalid = await guardGatewayResponse(new Response(Buffer.concat([oversized, terminal]), { headers }), { onFailure() {} })
+  await assert.rejects(invalid.text(), { message: RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED })
+})
+
+it('bounds oversized frames and cancellation never waits for a remote cancel acknowledgement', { timeout: 5000 }, async () => {
   let cancelled = false
   const failures: GatewayResponseFailure[] = []
   const response = await guardGatewayResponse(new Response(new ReadableStream<Uint8Array>({
-    start(controller) { controller.enqueue(Buffer.from('data: ' + 'x'.repeat(1024 * 1024 + 1))) },
+    start(controller) { controller.enqueue(Buffer.from('data: ' + 'x'.repeat(8 * 1024 * 1024 + 1))) },
     cancel() { cancelled = true; return new Promise(() => {}) },
   }), { headers }), { onFailure: failure => failures.push(failure) })
   await assert.rejects(response.text(), { message: RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED })

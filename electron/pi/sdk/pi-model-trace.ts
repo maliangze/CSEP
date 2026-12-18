@@ -8,7 +8,8 @@ const roles: Record<string, string> = { system: '系统消息', developer: '开�
 export function readableTraceValue(value: unknown): string {
   if (typeof value === 'string') return redactModelTraceText(value)
   return JSON.stringify(value, function (this: Record<string, unknown>, key, item: unknown) {
-    if (isSensitiveModelTraceKey(key)) return '[redacted]'
+    if (isSensitiveModelTraceKey(key) || key === 'encrypted_content' || key === 'thinkingSignature') return '[redacted]'
+    if (key === 'image_url' && typeof item === 'string' && item.startsWith('data:')) return '[image data omitted]'
     if (key === 'arguments' && this.name === RUN_PYTHON_TOOL) return '[Python source omitted]'
     if (key === 'data' && typeof item === 'string' && (this.type === 'image' || this.type === 'reasoning.encrypted' || typeof this.mimeType === 'string')) return `[binary data omitted: ${item.length} characters]`
     return typeof item === 'string' ? redactModelTraceText(item) : item
@@ -17,18 +18,36 @@ export function readableTraceValue(value: unknown): string {
 
 export function modelPayloadText(payload: unknown): string {
   if (!payload || typeof payload !== 'object') return readableTraceValue(payload)
-  const { messages, tools, ...settings } = payload as Record<string, unknown>
+  const { messages: legacyMessages, input, tools, ...settings } = payload as Record<string, unknown>
+  const messages = input ?? legacyMessages
   const sections = [`请求配置\n${readableTraceValue(settings)}`]
   const pythonCalls = new Set<string>()
+  const knownTools = new Map<string, string>()
   if (Array.isArray(messages)) for (const [index, item] of messages.entries()) {
     if (!item || typeof item !== 'object') continue
+    if (item.type === 'function_call') {
+      if (typeof item.call_id === 'string' && typeof item.name === 'string') knownTools.set(item.call_id, item.name)
+      sections.push(`工具调用 · ${index + 1}\n${readableTraceValue(item)}`)
+      continue
+    }
+    if (item.type === 'function_call_output') {
+      const name = knownTools.get(item.call_id)
+      const output = name === undefined ? '[Unattributed tool output omitted]'
+        : name === RUN_PYTHON_TOOL ? '[Python output omitted]' : readableTraceValue(item.output)
+      sections.push(`工具返回 · ${index + 1}\n${readableTraceValue(item.call_id)}\n${output}`)
+      continue
+    }
+    if (item.type === 'reasoning') {
+      sections.push(`推理记录 · ${index + 1}\n${readableTraceValue(item.summary ?? [])}`)
+      continue
+    }
     const { content, role, ...metadata } = item as Record<string, unknown>
     if (Array.isArray(metadata.tool_calls)) for (const call of metadata.tool_calls) {
       if (call?.function?.name === RUN_PYTHON_TOOL && typeof call.id === 'string') pythonCalls.add(call.id)
     }
     const body = role === 'tool' && typeof metadata.tool_call_id === 'string' && pythonCalls.has(metadata.tool_call_id)
       ? '[Python output omitted]'
-      : Array.isArray(content) ? content.map(part => part?.type === 'text' ? readableTraceValue(part.text) : readableTraceValue(part)).join('\n\n') : readableTraceValue(content)
+      : Array.isArray(content) ? content.map(part => ['text', 'input_text', 'output_text'].includes(part?.type) ? readableTraceValue(part.text) : readableTraceValue(part)).join('\n\n') : readableTraceValue(content)
     sections.push(`消息 ${index + 1} · ${roles[String(role)] ?? String(role)}\n${readableTraceValue(metadata)}\n\n${body}`)
   }
   if (Array.isArray(tools)) sections.push(`工具定义（${tools.length} 项）\n${readableTraceValue(tools)}`)

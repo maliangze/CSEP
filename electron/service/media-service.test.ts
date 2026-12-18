@@ -1,3 +1,4 @@
+import { endResponse, writeResponseDelta } from '../../scripts/responses-test-fixture'
 import { afterEach, describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
@@ -1042,14 +1043,11 @@ describe('media capability and handoff regressions', () => {
       request.on('end', () => {
         requests++
         response.writeHead(200, { 'Content-Type': 'text/event-stream' })
-        const chunk = (delta: unknown, finishReason: string | null = null) => response.write(`data: ${JSON.stringify({
-          id: 'media-handoff', object: 'chat.completion.chunk', created: 1, model: 'model-a',
-          choices: [{ index: 0, delta, finish_reason: finishReason }],
-        })}\n\n`)
+        const chunk = (delta: unknown, finishReason: string | null = null) => writeResponseDelta(response, delta, finishReason)
         chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'generate-image', type: 'function',
           function: { name: 'media_generate_image', arguments: JSON.stringify({ creativeBrief: 'Product photograph', parameters: input().parameters }) } }] })
         chunk({}, 'tool_calls')
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))

@@ -1,3 +1,4 @@
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../../scripts/responses-test-fixture'
 import { afterEach, describe, it, type TestContext } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createServer, type ServerResponse } from 'node:http'
@@ -32,38 +33,23 @@ interface RequestBody {
   max_completion_tokens?: number
 }
 
-const gatewayRequestSchema = z.object({
-  model: z.string(),
-  messages: z.array(z.object({
-    role: z.enum(['system', 'user', 'assistant', 'tool']),
-    content: z.string().nullable(),
-    reasoning_content: z.string().optional(),
-    tool_calls: z.array(z.unknown()).optional(),
-    tool_call_id: z.string().optional(),
-    name: z.string().optional(),
-  }).strict()),
-  stream: z.literal(true),
-  stream_options: z.object({ include_usage: z.literal(true) }).strict(),
-  temperature: z.number().optional(),
-  tools: z.array(z.unknown()).optional(),
-}).strict()
+const gatewayRequestSchema = z.object({ model: z.string(), input: z.array(z.object({}).passthrough()), stream: z.literal(true), store: z.literal(false),
+  temperature: z.number().optional(), tools: z.array(z.object({ type: z.literal('function'), name: z.string(), parameters: z.object({}).passthrough() }).passthrough()).optional() }).strict()
 
 function answer(response: ServerResponse, text: string, promptTokens = 10): void {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' })
   chunk(response, { role: 'assistant', content: text })
   chunk(response, {}, 'stop')
-  response.end(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: promptTokens, completion_tokens: 1, total_tokens: promptTokens + 1 } })}\n\ndata: [DONE]\n\n`)
+  endResponse(response, promptTokens, 1)
 }
 
-function chunk(response: ServerResponse, delta: Record<string, unknown>, finishReason: string | null = null): void {
-  response.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', model: 'model', choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`)
-}
+const chunk = writeResponseDelta
 
 function callMediaTool(response: ServerResponse, id: string, name: MediaToolName, input: unknown): void {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' })
   chunk(response, { role: 'assistant', tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(input) } }] })
   chunk(response, {}, 'tool_calls')
-  response.end('data: [DONE]\n\n')
+  endResponse(response)
 }
 
 async function fixture(t: TestContext, handle: (body: RequestBody, response: ServerResponse, root: string) => void,
@@ -82,10 +68,10 @@ async function fixture(t: TestContext, handle: (body: RequestBody, response: Ser
     let body = ''
     request.on('data', data => { body += String(data) })
     request.on('end', () => {
-      const parsed = JSON.parse(body) as RequestBody
+      const parsed = fixtureTranscript(JSON.parse(body)) as RequestBody
       requests.push(parsed)
       response.setHeader('x-request-id', `platform-test-${requests.length}`)
-      const validated = gatewayRequestSchema.safeParse(parsed)
+      const validated = gatewayRequestSchema.safeParse(JSON.parse(body))
       if (!validated.success) {
         payloadErrors.push(validated.error.message)
         response.writeHead(400, { 'Content-Type': 'application/json' })
@@ -168,7 +154,7 @@ describe('real SDK model request awareness', () => {
         response.writeHead(200, { 'Content-Type': 'text/event-stream' })
         chunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'read-input', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'input.txt' }) } }] })
         chunk(response, {}, 'tool_calls')
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       } else if (calls === 2) {
         response.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '0' })
         response.end(JSON.stringify({ error: { message: 'Try again', type: 'server_error' } }))
@@ -404,7 +390,7 @@ describe('real SDK model request awareness', () => {
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       chunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'read-legacy', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'legacy.txt' }) } }] })
       chunk(response, {}, 'tool_calls')
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
     const text = '\u4e2d\u6587\u6d4b\u8bd5'.repeat(10)
     await writeFile(join(f.root, 'legacy.txt'), Buffer.from('d6d0cec4b2e2cad4'.repeat(10), 'hex'))
@@ -422,7 +408,7 @@ describe('real SDK model request awareness', () => {
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       chunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'denied-bash', type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: 'echo should-not-run' }) } }] })
       chunk(response, {}, 'tool_calls')
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     }, undefined, { authorizeTool: async () => { approvals++; return false } })
     await f.session.prompt('Run command.')
     assert.equal(approvals, 1)
@@ -491,7 +477,7 @@ describe('real SDK model request awareness', () => {
     assert.equal(overview.fields.runId, 'run')
     assert.equal(overview.fields.outputLimit, undefined)
     assert.equal(overview.fields.outputBudgetSource, 'platform')
-    assert.equal(overview.fields.includeUsage, true)
+    assert.equal(overview.fields.includeUsage, undefined)
     const requestId = overview.fields.requestId
     const user = f.traces.find(record => record.kind === 'input')!
     assert.ok(user.text.includes('First requirement\nSecond requirement\nBearer [redacted]'))
@@ -529,7 +515,7 @@ describe('real SDK model request awareness', () => {
       chunk(response, { role: 'assistant', reasoning_content: '中文' })
       chunk(response, { reasoning_content: 'private-thinking-marker' })
       chunk(response, {}, 'stop')
-      response.end(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 4096, total_tokens: 4106 } })}\n\ndata: [DONE]\n\n`)
+      endResponse(response, 10, 4096)
     })
     await f.session.prompt('First requirement')
     await f.session.prompt('Continue the work')
@@ -564,7 +550,7 @@ describe('real SDK model request awareness', () => {
         response.writeHead(200, { 'Content-Type': 'text/event-stream' })
         chunk(response, { role: 'assistant', content: text })
         chunk(response, {}, finishReason)
-        response.end(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 6000, total_tokens: 6010 } })}\n\ndata: [DONE]\n\n`)
+        endResponse(response, 10, 6000)
       })
       await f.session.prompt('Produce the complete result.')
       assert.deepEqual(f.payloadErrors, [])
@@ -615,7 +601,7 @@ describe('real SDK model request awareness', () => {
       chunk(response, { role: 'assistant', reasoning_content: 'Private thinking body' })
       chunk(response, { content: 'Private response body' })
       chunk(response, {}, 'stop')
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
     await f.session.prompt('Private request body')
     assert.ok(f.logs.some(record => record.message === 'model request overview'))
@@ -682,7 +668,7 @@ describe('real SDK model request awareness', () => {
           chunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: `read-${attempt}`, type: 'function',
             function: { name: 'read', arguments: JSON.stringify({ path: join(root, `${attempt}.txt`) }) } }] })
           chunk(response, {}, 'tool_calls')
-          response.end('data: [DONE]\n\n')
+          endResponse(response)
         } else answer(response, 'Done')
       })
       await writeFile(join(f.root, '1.txt'), 'First result')

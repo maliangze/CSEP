@@ -50,7 +50,7 @@ async function fixture(t, { nested = false, version = '0.83.0', source = 'export
     name: provider, version, type: 'module',
     exports: { './api/*': { import: './dist/api/*.js' } },
   }))
-  await writeFile(join(providerRoot, 'dist/api/openai-completions.js'), source)
+  await writeFile(join(providerRoot, 'dist/api/openai-responses.js'), source)
   const mcpRoot = join(app, 'node_modules/@playwright/mcp')
   const browserCore = join(mcpRoot, 'node_modules/playwright-core')
   await mkdir(browserCore, { recursive: true })
@@ -89,7 +89,7 @@ test('imports a packaged provider with Electron, including Chinese and spaced ar
   await rename(`${archive}.unpacked`, `${moved}.unpacked`)
   const result = await verifyPackagedRuntime(moved)
   assert.equal(result.version, '0.2.0')
-  assert.equal(result.module, `${provider}/api/openai-completions`)
+  assert.equal(result.module, `${provider}/api/openai-responses`)
   assert.equal(result.browser, 'ready')
   assert.equal(result.xlsx, 'ready')
   assert.equal(result.xlsxAnalysis, 'ready')

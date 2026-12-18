@@ -1,6 +1,6 @@
 {
   "name": "longsilicon",
-  "version": "0.5.21",
+  "version": "0.5.22",
   "description": "宇彤枢云客户端",
   "type": "module",
   "main": "out/main/index.js",

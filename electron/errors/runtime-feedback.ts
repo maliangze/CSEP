@@ -46,7 +46,10 @@ export function runtimeFeedback(error: unknown): RuntimeFailure {
       }
       return failure(codes[error.phase])
     }
-    let publicMessage = error.message.replace(/^(?:HTTP\s+)?[45]\d{2}(?:\s+|:\s*)/, '')
+    // Responses wraps the OpenAI error, which may already include its HTTP status.
+    const providerPrefix = /^OpenAI API error \(([45]\d{2})\):\s*/.exec(error.message)
+    const providerMessage = error.message.slice(providerPrefix?.[0].length ?? 0)
+    let publicMessage = providerMessage.replace(/^(?:HTTP\s+)?[45]\d{2}(?:\s+|:\s*)/, '')
     try {
       const body: unknown = JSON.parse(publicMessage)
       if (body && typeof body === 'object' && !Array.isArray(body) && 'message' in body && typeof body.message === 'string') publicMessage = body.message
@@ -59,14 +62,17 @@ export function runtimeFeedback(error: unknown): RuntimeFailure {
     if (transport === 'timeout') return failure('MODEL_TIMEOUT')
     if (transport === 'network' || error.name === 'APIConnectionError' || error.message === 'Connection error.') return failure('NETWORK_ERROR')
     // Pi can flatten a response-stream failure to this message without its transport cause.
-    if (error.message === 'terminated') return failure('MODEL_RESPONSE_INTERRUPTED')
+    if (error.message === 'terminated' || error.message === 'OpenAI Responses stream ended before a terminal response event') {
+      return failure('MODEL_RESPONSE_INTERRUPTED')
+    }
     if (error instanceof AuthenticationRequiredError || error instanceof AppError && error.code === 'AUTH_REQUIRED') return failure('AUTH_REQUIRED')
     // Pi keeps the OpenAI APIError status prefix when flattening an error to text.
     const status = error instanceof AuthApiError ? error.statusCode : 'status' in error ? error.status
-      : Number(/^(?:HTTP\s+)?([45]\d{2})(?:\s|:|$)/i.exec(error.message)?.[1]) || undefined
+      : Number(providerPrefix?.[1] ?? /^(?:HTTP\s+)?([45]\d{2})(?:\s|:|$)/i.exec(providerMessage)?.[1]) || undefined
     if (status === 408 || status === 504) return failure('MODEL_TIMEOUT')
     if (status === 401) return failure('AUTH_REQUIRED')
     if (status === 403) return failure('REQUEST_DENIED')
+    if (status === 404 && providerPrefix) return failure('SERVICE_UNAVAILABLE')
     if (status === 413) return failure('MODEL_REQUEST_TOO_LARGE')
     if (status === 429) return failure('RATE_LIMITED')
     if (typeof status === 'number' && status >= 500 && status <= 599) return failure('SERVICE_UNAVAILABLE')

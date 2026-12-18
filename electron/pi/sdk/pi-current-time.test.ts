@@ -1,7 +1,9 @@
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../../scripts/responses-test-fixture'
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { createServer, type ServerResponse } from 'node:http'
-import { mkdtemp } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CURRENT_TIME_TOOL_NAME, currentTimeToolDefinition } from './pi-current-time'
@@ -49,9 +51,80 @@ describe('current-time tool', () => {
   })
 })
 
-function chunk(response: ServerResponse, delta: unknown, finishReason: string): void {
-  response.write(`data: ${JSON.stringify({ id: 'time-test', object: 'chat.completion.chunk', created: 1, model: 'test', choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`)
-}
+const chunk = writeResponseDelta
+
+for (const previousModel of ['test', 'older-model']) it(`resumes Chat from ${previousModel} and preserves distinct call IDs over two Responses tool rounds`, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sep-responses-history-'))
+  const sessionDir = join(root, '.pi-sessions')
+  await mkdir(sessionDir)
+  const saved = SessionManager.create(root, sessionDir)
+  const oldIds = ['A', 'B'].map(suffix => 'call_' + 'k'.repeat(60) + suffix)
+  const args = { timezone: 'UTC' }
+  const timestamp = Date.now()
+  saved.appendMessage({ role: 'user', content: 'Previous question', timestamp })
+  saved.appendMessage({ role: 'assistant', api: 'openai-completions', provider: 'sep-gateway', model: previousModel, timestamp,
+    stopReason: 'toolUse', content: [
+      { type: 'thinking', thinking: 'private Chat reasoning', thinkingSignature: 'legacy-signature' },
+      ...oldIds.map(id => ({ type: 'toolCall' as const, name: CURRENT_TIME_TOOL_NAME, id, arguments: args })),
+    ],
+    usage: { input: 1, output: 1, totalTokens: 2, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } })
+  for (const id of oldIds) saved.appendMessage({ role: 'toolResult', toolName: CURRENT_TIME_TOOL_NAME, toolCallId: id,
+    isError: false, timestamp, content: [{ type: 'text', text: 'saved result ' + id }] })
+  const requests: Array<{ url?: string; auth?: string; affinity?: string | string[]; body: { model: string; input: Array<{
+    type?: string; call_id?: string; output?: string; id?: string }>; store: boolean } }> = []
+  const server = createServer(async (request, response) => {
+    let raw = ''
+    for await (const part of request) raw += part
+    requests.push({ url: request.url, auth: request.headers.authorization, affinity: request.headers.session_id, body: JSON.parse(raw) })
+    const n = requests.length
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    if (n <= 2) {
+      const item = { type: 'function_call', id: 'fc_new-' + n, call_id: 'new-' + n,
+        name: CURRENT_TIME_TOOL_NAME, arguments: JSON.stringify(args) }
+      response.write(`event: response.output_item.done\ndata: ${JSON.stringify({ output_index: 0, item })}\n\n`)
+      const result = { object: 'response', status: 'completed', output: [item] }
+      response.end(`event: response.done\ndata: ${JSON.stringify({ response: result })}\n\n`)
+      return
+    }
+    writeResponseDelta(response, { content: 'finished' }, 'stop')
+    endResponse(response)
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    await rm(root, { recursive: true, force: true })
+  })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const session = await new PiCodingAgentAdapter().createSession({ modelId: 'test', runId: 'resume', workspaceDir: root,
+    sessionDir, agentDir: join(root, 'agent'), gatewayUrl: `http://127.0.0.1:${address.port}/api/gateway/v1`,
+    resumeSessionFile: saved.getSessionFile(), getAccessToken: async () => 'test-token', authorizeTool: async () => false,
+    disableSkills: true, mcpServers: [] })
+  try {
+    await session.prompt('Continue')
+    assert.equal(requests.length, 3)
+    assert.deepEqual(session.getSettledResponse?.(), { text: 'finished', stopReason: 'stop' })
+  } finally {
+    await session.dispose()
+  }
+  for (const [index, request] of requests.entries()) {
+    const ids = [...oldIds, ...['new-1', 'new-2'].slice(0, index)]
+    assert.equal(request.url, '/api/gateway/v1/responses')
+    assert.equal(request.auth, 'Bearer test-token')
+    assert.equal(request.affinity, undefined)
+    assert.equal(request.body.store, false)
+    assert.equal(request.body.model, 'test')
+    assert.ok(Object.keys(request.body).every(key => ['model', 'input', 'temperature', 'stream', 'tools', 'store'].includes(key)))
+    const calls = request.body.input.filter(item => item.type === 'function_call')
+    const outputs = request.body.input.filter(item => item.type === 'function_call_output')
+    assert.deepEqual(calls.map(call => call.call_id), ids)
+    assert.deepEqual(outputs.map(item => item.call_id), ids)
+    assert.doesNotMatch(JSON.stringify(request.body.input), /private Chat reasoning|legacy-signature/)
+    assert.deepEqual(outputs.slice(0, 2).map(item => item.output), oldIds.map(id => 'saved result ' + id))
+    assert.deepEqual(calls.slice(2).map(call => call.id), ids.slice(2).map(id => 'fc_' + id))
+  }
+})
 
 describe('current-time tool in a real Pi session', () => {
   for (const scenario of ['read-only', 'workspace-edit', 'full-local', 'planner', 'disabled', 'invalid-timezone'] as const) {
@@ -64,14 +137,14 @@ describe('current-time tool in a real Pi session', () => {
       const server = createServer(async (request, response) => {
         let body = ''
         for await (const part of request) body += String(part)
-        requests.push(JSON.parse(body))
+        requests.push(fixtureTranscript(JSON.parse(body)) as typeof requests[number])
         response.writeHead(200, { 'content-type': 'text/event-stream' })
         if (requests.length === 1 && !disabled) {
           chunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'call-time', type: 'function', function: {
             name: CURRENT_TIME_TOOL_NAME, arguments: JSON.stringify({ timezone: scenario === 'invalid-timezone' ? 'Mars/Olympus' : 'Asia/Shanghai' }),
           } }] }, 'tool_calls')
         } else chunk(response, { role: 'assistant', content: 'Time query completed.' }, 'stop')
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       const address = server.address()

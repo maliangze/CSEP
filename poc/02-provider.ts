@@ -1,3 +1,4 @@
+import { writeResponseDelta, endResponse } from '../scripts/responses-test-fixture'
 /**
  * poc/02-provider.ts — PoC ②: 自定义 provider + before_provider_headers 动态令牌
  *
@@ -36,15 +37,8 @@ const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
 
-    const id = `chatcmpl-poc2-${Date.now()}`;
-    const chunks = [
-      { id, object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] },
-      { id, object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: null }] },
-      { id, object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
-    ];
-    for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
-    res.write('data: [DONE]\n\n');
-    res.end();
+    writeResponseDelta(res, { content: 'ok' }, 'stop');
+    endResponse(res);
   });
 });
 
@@ -98,9 +92,9 @@ async function main(): Promise<void> {
 
   modelRuntime.registerProvider('sep-gateway-poc', {
     name: 'SEP Gateway (PoC)',
-    baseUrl: `http://localhost:${PORT}`,
+    baseUrl: `http://localhost:${PORT}/v1`,
     apiKey: 'placeholder',        // will be replaced by before_provider_headers
-    api: 'openai-completions',
+    api: 'openai-responses',
     models: [{
       id: 'poc-model',
       name: 'PoC Model',
