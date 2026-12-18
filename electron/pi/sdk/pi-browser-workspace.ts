@@ -26,6 +26,7 @@ export const BROWSER_VISUAL_SNAPSHOT = 'mcp__playwright__browser_visual_snapshot
 const referenceActions = new Set<WorkspaceBrowserAction>(['click', 'type', 'fill_form', 'select_option'])
 const mutatingActions = new Set<WorkspaceBrowserAction>(['navigate', 'navigate_back', 'click', 'type', 'press_key', 'fill_form', 'select_option', 'take_screenshot'])
 const staleTarget = '浏览器页面、标签页或元素已变化，本次操作未执行。请重新读取后再操作。'
+const reviewMessage = '上次网页操作可能已执行，AI 已暂停。请用户核对结果后点击“已核对，继续 AI”。恢复后先读取网页快照，勿重复提交。'
 
 interface BrowserCallPermit {
   operation: string
@@ -54,6 +55,7 @@ export function createEmbeddedBrowserRuntime(
   const permits = new Map<string, BrowserCallPermit>()
   const limits = new Map<string, { value: BrowserRateLimit; until: number }>()
   let controlRevision = workspace.state().controlRevision
+  let needsSnapshot = false
   let pending: Promise<unknown> = Promise.resolve()
 
   const current = () => {
@@ -76,9 +78,12 @@ export function createEmbeddedBrowserRuntime(
       controlRevision = state.controlRevision
       snapshots.clear()
     }
-    if (state.paused) return { kind: 'blocked', reason: '浏览器已暂停，请等待用户点击“继续 AI”。' }
+    if (state.paused) return { kind: 'blocked', reason: state.reviewRevision ? reviewMessage : '浏览器已暂停，请等待用户点击“继续 AI”。' }
     const page = workspace.current()
     const params = data as { url?: string; action?: string; index?: number; target?: string }
+    if (needsSnapshot && page && browserWorkspaceUrl(page.url) && action !== 'snapshot' && !(action === 'tabs' && params.action === 'list')) {
+      return { kind: 'blocked', reason: '请先调用 browser_snapshot 读取核对后的网页，勿重复提交。' }
+    }
     if (action === 'navigate') {
       const reason = !params.url || !browserWorkspaceUrl(params.url) ? '请输入有效的公网 HTTPS 网址。' : workspace.navigationError(params.url)
       if (reason) return { kind: 'blocked', reason }
@@ -143,6 +148,7 @@ export function createEmbeddedBrowserRuntime(
     const references = await mcp.references(content, result.controls.map(c => c.path))
     if (page.revision !== revision || page.url !== url) throw new BrowserOperationDenied(staleTarget)
     snapshots.set(page.id, { generation, revision, url, references })
+    needsSnapshot = false
     const controls = Array.from(references, ([ref, index]) => {
       const { role, label, url } = result.controls[index]
       return { ref, role, label, ...(url ? { url: browserWorkspaceDisplayUrl(url) } : {}) }
@@ -245,8 +251,16 @@ export function createEmbeddedBrowserRuntime(
             else if (error instanceof PageHttpError) failure.details.browserHttpStatus = error.status
             else if (error instanceof BrowserWorkspaceActionDenied) failure.details.notExecuted = true
             else if (error instanceof BrowserWorkspaceRedirectBlocked) return failure
-            else if (combined.aborted || (error instanceof BrowserOperationDenied ? error.uncertain : name !== 'set_mode' && mutatingActions.has(name))) {
+            else if (name !== 'set_mode' && mutatingActions.has(name) && operation &&
+              (combined.aborted || !(error instanceof BrowserOperationDenied) || error.uncertain)) {
               failure.details.executionUncertain = true
+              if (!lifetime.signal.aborted && operation.pauseForReview()) {
+                permits.clear()
+                snapshots.clear()
+                needsSnapshot = true
+                failure.details.browserWorkspacePaused = true
+                failure.content = result({ error: reviewMessage }, true).content
+              }
             }
             return failure
           } finally {
