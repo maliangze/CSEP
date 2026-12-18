@@ -138,6 +138,19 @@ test('shows scheduling correction progress and does not treat a failed business 
   assert.equal(buildConversationTranscript([uncertain])[0]?.entries[0]?.state, 'unconfirmed')
 })
 
+test('displays the stored retry reason without treating every retry as a network interruption', () => {
+  const reasons = ['模型请求过于频繁，请稍后重试', '网络连接失败，请检查网络后重试', 'PRIVATE_PROVIDER_ERROR', undefined]
+  const events = reasons.map((error, sequence): TaskExecutionEvent => ({ taskId: 'task', runId: 'run', subscriptionId: 'employee',
+    sequence, occurredAt: sequence, type: 'auto_retry_start', data: { error } }))
+  const entries = buildConversationTranscript(events)[0]!.entries
+  assert.deepEqual(entries.map(entry => entry.text), [
+    '模型请求已被限流，等待自动重试', '连接暂时中断，正在重试', '正在自动重试', '正在自动重试',
+  ])
+  const html = renderToStaticMarkup(React.createElement(ConversationProcessView, { entries, active: true, loading: false, error: null, onReload() {} }))
+  assert.match(html, /模型请求已被限流，等待自动重试/)
+  assert.doesNotMatch(html, /PRIVATE_PROVIDER_ERROR/)
+})
+
 test('conversation process and every thinking block start folded, with tool names and states visible after expansion', () => {
   const events: TaskExecutionEvent[] = [
     { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 1, type: 'thinking_delta', occurredAt: 1, data: { text: '先检查资料' } },

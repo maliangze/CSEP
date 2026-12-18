@@ -52,7 +52,7 @@ import { ScheduledImageAuthorizationError, type MediaRunPort, type MediaHostTool
 import type { VideoRunPort, VideoHostTools } from '../domain/video-tools'
 import type { AttachmentInputPort } from '../domain/attachment-input'
 import { ArrangementMediaRecoveryError, type ArrangementMediaPort, type ArrangementMediaSession } from '../domain/arrangement-media-runtime'
-import { runtimeFeedback } from '../errors/runtime-feedback'
+import { runtimeFeedback, sanitizeRuntimeErrorEvent } from '../errors/runtime-feedback'
 import { formatKnowledgeContext, knowledgeRequest, type KnowledgeSearchPort, type KnowledgeSearchResult } from '../common/knowledge-context'
 import { logger } from '../common/logger'
 import { LEGACY_WORD_MIME } from '../common/legacy-word-format'
@@ -64,7 +64,7 @@ import { trackModelFailureEvidence } from './model-failure-evidence'
 import { trackMediaToolFailureEvidence } from './media-tool-failure-evidence'
 import { withTimeout } from '../common/with-timeout'
 import type { WorkFailureCapture } from '../service/arrangement-diagnostic-service'
-import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
+import { isRuntimeRetryReason, RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 import { arrangementClarificationSchema, type ArrangementInputRequest, type ArrangementInputReply } from '../../src/shared/arrangement-input'
 import { bindConversationWechatFiles } from './conversation-wechat-files'
 import { bindScheduledWechatFilePort, bindWechatSend, type WechatOutboundPort } from './wechat-outbound'
@@ -1072,6 +1072,10 @@ export class ArrangementExecutor {
               if (typeof raw[key] === 'string' || typeof raw[key] === 'boolean') progress[key] = raw[key]
             }
             if (event.type === 'tool_execution_end' && raw.failureReason === 'execution-uncertain') progress.failureReason = raw.failureReason
+            if (event.type === 'auto_retry_start') {
+              const retry = sanitizeRuntimeErrorEvent(event).data as { error?: unknown } | null
+              if (isRuntimeRetryReason(retry?.error)) progress.error = retry.error
+            }
             await this.emitNodeEvent(taskId, arrangementRunId, { type: 'arrangement_node_progress', arrangementRunId,
               nodeId: node.id, nodeRunId, subscriptionId: node.subscriptionId, attempt: checkpoint.attempt, data: progress })
           }

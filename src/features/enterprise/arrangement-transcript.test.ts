@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { buildArrangementTranscript, mergeTranscriptEvents, selectTranscriptEvent, visibleModelText } from './arrangement-transcript'
+import { RUNTIME_FAILURE_MESSAGES } from '../../shared/runtime-feedback'
 import type { TaskExecutionEvent } from '../../shared/types'
 import type { WorkStep } from './types'
 
@@ -12,6 +13,18 @@ const event = (sequence: number, nodeId: string, eventType: string, data: Record
 })
 
 describe('arrangement transcript projection', () => {
+  it('shows a known concurrency retry and drops unrecognized diagnostic content', () => {
+    const events = [
+      event(1, 'a', 'auto_retry_start', { error: RUNTIME_FAILURE_MESSAGES.MODEL_CONCURRENCY_LIMIT, diagnostic: 'PRIVATE' }),
+      event(2, 'a', 'auto_retry_start', { error: 'PRIVATE' }),
+      event(3, 'a', 'auto_retry_start'),
+    ].map(item => selectTranscriptEvent(item)!)
+    assert.doesNotMatch(JSON.stringify(events), /PRIVATE/)
+    assert.deepEqual(buildArrangementTranscript(steps, events)[0].entries.map(entry => entry.text), [
+      '模型请求并发已达上限，等待自动重试', '正在自动重试', '正在自动重试',
+    ])
+  })
+
   it('retains only the current attempt diagnostic marker, not error data', () => {
     const failed = { ...event(1, 'a', ''), type: 'arrangement_node_failed', data: { nodeId: 'a', nodeRunId: 'run-a', diagnosticAvailable: true, diagnostic: 'PRIVATE' } }
     const projected = selectTranscriptEvent(failed)!

@@ -44,6 +44,23 @@ export const RUNTIME_FAILURE_MESSAGES = {
 export type RuntimeFailureCode = keyof typeof RUNTIME_FAILURE_MESSAGES
 export interface RuntimeFailure { code: RuntimeFailureCode; message: string }
 
+const runtimeRetryMessages = {
+  [RUNTIME_FAILURE_MESSAGES.RATE_LIMITED]: '模型请求已被限流，等待自动重试',
+  [RUNTIME_FAILURE_MESSAGES.MODEL_CONCURRENCY_LIMIT]: '模型请求并发已达上限，等待自动重试',
+  [RUNTIME_FAILURE_MESSAGES.NETWORK_ERROR]: '连接暂时中断，正在重试',
+  [RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED]: '模型响应暂时中断，正在重试',
+  [RUNTIME_FAILURE_MESSAGES.MODEL_TIMEOUT]: '模型请求超时，正在重试',
+  [RUNTIME_FAILURE_MESSAGES.SERVICE_UNAVAILABLE]: '模型服务暂时不可用，正在重试',
+} as const
+
+export function isRuntimeRetryReason(reason: unknown): reason is keyof typeof runtimeRetryMessages {
+  return typeof reason === 'string' && Object.hasOwn(runtimeRetryMessages, reason)
+}
+
+export function runtimeRetryMessage(reason: unknown): string {
+  return isRuntimeRetryReason(reason) ? runtimeRetryMessages[reason] : '正在自动重试'
+}
+
 export const runtimeFailureNoticeSchema = z.object({
   owner: z.object({ memberId: z.string().min(1), enterpriseId: z.string().min(1) }).strict(),
   code: z.enum(Object.keys(RUNTIME_FAILURE_MESSAGES) as [RuntimeFailureCode, ...RuntimeFailureCode[]]),

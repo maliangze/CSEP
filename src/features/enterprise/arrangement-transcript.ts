@@ -1,5 +1,5 @@
 import type { TaskExecutionEvent } from '../../shared/types'
-import { RUNTIME_FAILURE_MESSAGES } from '../../shared/runtime-feedback'
+import { isRuntimeRetryReason, RUNTIME_FAILURE_MESSAGES, runtimeRetryMessage } from '../../shared/runtime-feedback'
 import { LOCAL_MEDIA_TOOL, localMediaProgressSchema } from '../../shared/local-media-progress'
 import type { WorkStep } from './types'
 
@@ -86,6 +86,7 @@ export function selectTranscriptEvent(event: TaskExecutionEvent): TaskExecutionE
   const type = event.type === 'arrangement_node_progress' ? data.eventType : event.type
   if (typeof type !== 'string' || (!PROGRESS_TYPES.has(type) && !['message_end', 'arrangement_node_started', 'arrangement_node_completed', 'arrangement_node_failed'].includes(type))) return null
   const safe: Record<string, unknown> = {}
+  if (type === 'auto_retry_start' && isRuntimeRetryReason(data.error)) safe.error = data.error
   if (type === 'tool_execution_end' && data.failureReason === 'execution-uncertain') safe.failureReason = data.failureReason
   for (const key of ['nodeId', 'nodeRunId', 'eventType', 'text', 'toolId', 'toolName', 'requestId', 'success', 'approved', 'stopReason']) {
     const value = data[key]
@@ -189,7 +190,7 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
       }
     } else if (type === 'auto_retry_start' || type === 'approval_requested') {
       node.entries.push({ id: `${runId}:${event.sequence}:status`, kind: 'status',
-        text: type === 'auto_retry_start' ? '连接暂时中断，正在重试' : '等待你的操作确认', at })
+        text: type === 'auto_retry_start' ? runtimeRetryMessage(data.error) : '等待你的操作确认', at })
     }
   }
   return result.map(node => ({ ...node, entries: node.entries.flatMap(entry => {

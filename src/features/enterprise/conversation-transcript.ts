@@ -1,5 +1,5 @@
 import type { TaskExecutionEvent } from '../../shared/types'
-import { RUNTIME_FAILURE_MESSAGES } from '../../shared/runtime-feedback'
+import { RUNTIME_FAILURE_MESSAGES, runtimeRetryMessage } from '../../shared/runtime-feedback'
 import { LOCAL_MEDIA_TOOL, localMediaProgressSchema } from '../../shared/local-media-progress'
 import { CONVERSATION_SCHEDULE_EVENT, CREATE_SCHEDULED_TASK_TOOL, conversationScheduleReceiptSchema, type ConversationScheduleReceipt } from '../../shared/scheduled-creation'
 import { mergeTranscriptEvents, selectTranscriptEvent, type TranscriptEntry } from './arrangement-transcript'
@@ -139,7 +139,7 @@ export function buildConversationTranscript(source: readonly TaskExecutionEvent[
       entry.text = data.approved === true ? '已允许操作' : '操作未获允许'
     } else if (type === 'auto_retry_start') {
       lastThinking.delete(runId)
-      append({ id: `${runId}:${event.sequence}:status`, kind: 'status', at, text: '连接暂时中断，正在重试' })
+      append({ id: `${runId}:${event.sequence}:status`, kind: 'status', at, text: runtimeRetryMessage(data.error) })
     }
   }
   for (const run of runs.values()) {
