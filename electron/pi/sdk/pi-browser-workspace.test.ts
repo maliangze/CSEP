@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
 import { browserWorkspaceFixture } from './browser-workspace-fixture'
+import { SharedBrowserOwner } from './pi-browser-owner'
 import { browserWorkspaceAllowsPage } from '../../bootstrap/browser-workspace-network'
 import { buildExtensions } from './pi-coding-agent-adapter'
 import { BrowserWorkspacePolicyDenied } from '../../domain/browser-workspace'
@@ -10,6 +11,38 @@ import type { PiAgentSessionConfig } from './pi-agent-runtime'
 
 const name = (action: string) => `mcp__playwright__browser_${action}`
 const fixture = (capture?: () => Promise<Buffer>) => browserWorkspaceFixture(capture, browserWorkspaceAllowsPage)
+
+for (const reason of ['timeout', 'cancel'] as const) test(`embedded snapshot ${reason} preserves the lease and tab`, async t => {
+  const owner = new SharedBrowserOwner()
+  t.after(() => owner.dispose())
+  const f = fixture()
+  const lease = await owner.acquire('chat', async () => f.runtime)
+  const snapshot = lease.tools.find(tool => tool.name === name('snapshot'))!
+  const controller = new AbortController()
+  const workspace = f.workspace
+  const page = workspace.current()!
+  const inspect = page.inspect
+  const release = t.mock.method(workspace, 'release')
+  if (reason === 'timeout') t.mock.method(AbortSignal, 'timeout', () => controller.signal)
+  page.inspect = async input => {
+    controller.abort()
+    return inspect(input)
+  }
+  assert.equal(lease.prepareBrowserCall!(snapshot.name, 'first', {})?.kind, 'allow')
+  const call = snapshot.execute('first', {}, reason === 'cancel' ? controller.signal : undefined)
+  if (reason === 'cancel') await assert.rejects(call, { name: 'AbortError' })
+  else {
+    const result = await call
+    assert.equal(result.details.isError, true)
+    assert.equal(result.details.executionUncertain, undefined)
+    t.mock.restoreAll()
+  }
+  assert.equal(release.mock.callCount(), 0)
+  assert.equal(workspace.state().paused, false)
+  page.inspect = inspect
+  assert.equal(lease.prepareBrowserCall!(snapshot.name, 'retry', {})?.kind, 'allow')
+  assert.equal((await snapshot.execute('retry', {}, undefined)).details.isError, false)
+})
 
 test('browser workspace consumes one permit for the exact operation, arguments and current document', async () => {
   const f = fixture()

@@ -57,6 +57,8 @@ try {
         import { ToolApprovals } from './electron/runtime/run-approvals'
         import { INVOKE_CHANNELS, SEND_CHANNELS } from './electron/controller/channels'
         import { createEmbeddedBrowserRuntime } from './electron/pi/sdk/pi-browser-workspace'
+        import { openWorkspaceMcp } from './electron/pi/sdk/pi-workspace-mcp'
+        import { SharedBrowserOwner } from './electron/pi/sdk/pi-browser-owner'
         import { conversationQueueInputSchema } from './src/shared/conversation-queue'
         import { attachmentImportTargetSchema } from './src/shared/attachment-contracts'
         const owner = { memberId: 'a', enterpriseId: 'company' }
@@ -69,7 +71,7 @@ try {
             workType: { state: 'resolved', kind: id === 'flow' ? 'flow' : 'conversation' } })
         }, () => 0)
         app.setPath('userData', join(__dirname, 'profile'))
-        app.whenReady().then(() => {
+        app.whenReady().then(async () => {
           const ui = new BrowserWindow({ width: 1080, height: 760, webPreferences: {
             preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: false,
           } })
@@ -95,10 +97,22 @@ try {
           ]
           registerRoutes({ window: () => ui, rendererDocument, browserWorkspace: service, backend },
             { routes: [...browserWorkspaceRoutes, ...fixtureRoutes], listeners: [...browserWorkspaceListeners, approve] })
-          const runtime = createEmbeddedBrowserRuntime(host.agent(owner, 'chat'), detection => approvals.request({
+          const browserOwner = new SharedBrowserOwner()
+          let failAfterType = false
+          const runtime = await browserOwner.acquire('chat', async () => createEmbeddedBrowserRuntime(host.agent(owner, 'chat'), detection => approvals.request({
             taskId: 'chat', runId: 'test', subscriptionId: 'test', toolName: 'mcp__playwright__browser_set_mode',
             input: { operation: 'manual-handoff', embedded: true },
-          }, detection), { path: join(__dirname, 'outputs'), taskId: 'chat' })
+          }, detection), { path: join(__dirname, 'outputs'), taskId: 'chat' }, async (page, signal) => {
+            const mcp = await openWorkspaceMcp(page, signal)
+            return { ...mcp, async call(action, input) {
+              const result = await mcp.call(action, input)
+              if (action === 'type' && failAfterType) {
+                failAfterType = false
+                throw new Error('Lost input acknowledgement')
+              }
+              return result
+            } }
+          }))
           const other = createEmbeddedBrowserRuntime(host.agent(owner, 'other'))
           let call = 0
           const nativeView = () => ui.contentView.children.find(view => view.webContents && view.webContents !== ui.webContents
@@ -110,6 +124,7 @@ try {
             return decision?.kind
           }
           globalThis.browserTest = {
+            failNextType: () => { failAfterType = true },
             async visual() {
               const id = String(++call)
               const name = toolName('visual_snapshot')
@@ -349,7 +364,17 @@ try {
   assert.equal(JSON.parse((await tool('scroll', { container: 'body' })).content[0].text).found, true)
   assert.equal((await tool('select_option', { target: controls.find(c => c.label === 'City').ref, values: ['B'] })).details.isError, false)
   assert.equal((await tool('fill_form', { fields: [{ target: name, type: 'textbox', name: 'Name', value: 'Test' }] })).details.isError, false)
-  assert.equal((await tool('type', { target: name, text: 'Yuanji' })).details.isError, false)
+  await electron.evaluate(() => globalThis.browserTest.failNextType())
+  const uncertain = await tool('type', { target: name, text: 'Yuanji' })
+  assert.equal(uncertain.details.executionUncertain, true)
+  assert.equal(uncertain.details.browserWorkspacePaused, true)
+  const reviewed = panel.getByRole('button', { name: '已核对，继续 AI' })
+  await reviewed.waitFor()
+  assert.equal((await tool('snapshot')).details.notExecuted, true)
+  await reviewed.click()
+  await reviewed.waitFor({ state: 'hidden' })
+  assert.equal((await tool('press_key', { key: 'Enter' })).details.notExecuted, true)
+  assert.equal((await tool('snapshot')).details.isError, false)
   assert.equal((await tool('click', { target: button })).details.isError, false)
   assert.equal((await page()).text, 'Confirmed Yuanji', 'AI input changes the page presented to the user')
   assert.equal(await electron.evaluate(() => globalThis.browserTest.approvalCount()), 0, 'browser tools never request modal approval')
@@ -438,7 +463,7 @@ try {
   const clicked = await tool('click', { target: ref('Confirm') })
   assert.equal(clicked.details.isError, false, clicked.content[0].text)
   assert.equal((await page()).text, 'Confirmed Background')
-  assert.equal(await composer.evaluate(input => input === document.activeElement), true)
+  assert.equal(await composer.evaluate(input => input === input.ownerDocument.activeElement), true)
   assert.equal(await composer.inputValue(), '新对话草稿')
   assert.equal(await electron.evaluate(() => globalThis.browserTest.mountedCount()), 1)
   assert.equal(await electron.evaluate(() => globalThis.browserTest.visibleTitle()), 'Next page')
