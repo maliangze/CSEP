@@ -15,7 +15,7 @@ let entry
 before(async () => {
   const executablePath = [process.env.SEP_PREVIEW_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(path => path && existsSync(path))
   assert.ok(executablePath, 'Set SEP_PREVIEW_BROWSER to an installed Chromium executable')
-  server = await createServer({ configFile: resolve('vite.preview.config.ts'), cacheDir: process.env.SEP_PREVIEW_CACHE_DIR,
+  server = await createServer({ configFile: process.env.SEP_PREVIEW_CONFIG_FILE ?? resolve('vite.preview.config.ts'), cacheDir: process.env.SEP_PREVIEW_CACHE_DIR,
     server: { port: 0, strictPort: false } })
   await server.listen()
   base = server.resolvedUrls.local[0]
@@ -220,7 +220,7 @@ test('all attachment composers show a file-only drop hint across the editor and 
       const demo = params.has('demo');
       const shared = { employees, busy, settings: defaultRunSettings(), models: [], onSettingsChange() {}, onChooseFolder() {} };
       const skillSession = new SkillRewriteSession();
-      const skill = { content: '# Skill', revision: 1, disabled: busy, session: skillSession, manualEdits: [], onCancel() {}, onApply() {}, onUndo() {},
+      const skill = { content: '# Skill', revision: 1, disabled: busy, models: ['test-model'], session: skillSession, manualEdits: [], onCancel() {}, onApply() {}, onUndo() {},
         onRewrite: async input => { window.fixtureRewrites.push(input); throw new Error('生成失败'); } };
       function Composer() {
         const [value, onChange] = React.useState('');

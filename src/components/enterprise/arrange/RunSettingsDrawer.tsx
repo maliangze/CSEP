@@ -14,6 +14,7 @@ interface SharedProps {
   settings: RunSettings;
   models: string[];
   conversation?: boolean;
+  allowEmptyModel?: boolean;
   portalWithinControl?: boolean;
   onChange: (patch: Partial<RunSettings>) => void;
 }
@@ -130,7 +131,7 @@ export function RunSettingsDirectory({ settings, onChange, onChooseFolder, allow
   );
 }
 
-export function RunSettingsBar({ settings, models, conversation = false, portalWithinControl = false, onChange }: SharedProps) {
+export function RunSettingsBar({ settings, models, conversation = false, allowEmptyModel = false, portalWithinControl = false, onChange }: SharedProps) {
   const modelLabel = settings.modelId || (conversation ? models[0] : '') || '模型';
 
   return (
@@ -140,7 +141,7 @@ export function RunSettingsBar({ settings, models, conversation = false, portalW
         models={models}
         value={models.includes(settings.modelId) ? settings.modelId : conversation ? models[0] ?? '' : ''}
         title={modelLabel}
-        allowEmpty={!conversation}
+        allowEmpty={allowEmptyModel}
         onChange={modelId => onChange({ modelId })}
       />
     </div>
@@ -152,7 +153,7 @@ export function RunSettingsDrawer(props: Props) {
   return (
     <div className="ent-rs-legacy">
       <RunSettingsDirectory settings={props.settings} onChange={props.onChange} onChooseFolder={props.onChooseFolder} />
-      <RunSettingsBar settings={props.settings} models={props.models} conversation={props.conversation} onChange={props.onChange} />
+      <RunSettingsBar settings={props.settings} models={props.models} conversation={props.conversation} allowEmptyModel={props.allowEmptyModel} onChange={props.onChange} />
     </div>
   );
 }

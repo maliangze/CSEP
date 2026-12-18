@@ -10,6 +10,7 @@ import type { SkillVersionEntry } from '../../../features/enterprise/skill-versi
 import { uniqueSkillBindings } from '../../../features/enterprise/skill-list-model';
 import type { SkillLibraryItem } from '../../../shared/skill-library';
 import { hasPersonalSkillVersionName, SKILL_VERSION_NAME_TAKEN } from '../../../shared/skill-library';
+import { employeeModelOptions } from '../../../shared/model-preferences';
 import { SkillRewriteComposer } from './SkillRewriteComposer';
 import { useFeedback } from '../../feedback/FeedbackProvider';
 import { changeSkillDraft, createSkillDraftHistory, resetSkillDraft, undoSkillDraft } from '../../../features/enterprise/skill-draft-history';
@@ -248,6 +249,7 @@ export function SkillDetail({ workspace, skill, sourceEmployeeId, returnTo }: Pr
       <div className="skill-content-toolbar"><div className="skill-inline-actions"><span className="skill-viewing-version">{entry ? entry.label : viewingVersionId ? '查看版本已不可用，草稿已保留' : '暂无版本'}</span>{editing ? <span className="skill-badge">个人版本草稿</span> : null}</div><div className="skill-inline-actions">{editing ? <button ref={sourceTrigger} type="button" className="skill-text-button" disabled={loading || Boolean(sourceError) || !viewingVersionId || busy} onClick={() => { setMode('read'); setSourceOpen(true); }}><PanelRightOpen size={15} aria-hidden />查看原文</button> : <><div className="ent-segment"><button type="button" aria-pressed={mode === 'read'} className={mode === 'read' ? 'active' : undefined} onClick={() => setMode('read')}>阅读</button><button type="button" aria-pressed={mode === 'raw'} className={mode === 'raw' ? 'active' : undefined} onClick={() => setMode('raw')}>原文</button></div>{deleteButton(entry)}<button type="button" className="ent-btn" disabled={!entry || !validParent || loading || busy || Boolean(sourceError)} onClick={() => { setMode('read'); setEditing(true); setActionError(null); }}><Pencil size={14} aria-hidden />创建个人版本</button></>}</div></div>
       {sourceError ? <div className="ent-banner danger skill-state-banner" role="alert"><span>{sourceError}</span><button type="button" className="ent-btn sm" disabled={busy} onClick={() => { sourceCache.current.delete(viewingVersionId); setReload(value => value + 1); }}>重新读取</button></div> : null}
       {loading ? <p className="skill-loading" role="status">正在读取原文…</p> : !viewingVersionId ? <div className="skill-document-empty">当前技能暂无可查看的版本。</div> : !sourceError ? editing ? <SkillRewriteComposer key={`${viewingVersionId}-${chatRevision}`} content={content} revision={draft.current.revision} disabled={busy || !validParent || saveOpen}
+        models={employeeModelOptions(workspace.myEmployees)}
         onRewrite={input => workspace.rewriteSkillSource({ ...input, capabilityId: skill.capability.id, versionId: viewingVersionId })}
         session={rewriteSession}
         onCancel={workspace.cancelSkillRewrite}

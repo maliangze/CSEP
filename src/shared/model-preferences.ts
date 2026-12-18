@@ -26,6 +26,11 @@ export function saveDefaultModel(storage: StoragePort | null, key: string | null
   try { storage.setItem(key, JSON.stringify(result.data)); return true } catch { return false }
 }
 
+// The platform catalog describes models; employee grants determine which ones can be selected.
+export function employeeModelOptions(employees: readonly { allowedModels: readonly string[] }[]): string[] {
+  return [...new Set(employees.flatMap(employee => employee.allowedModels))]
+}
+
 export function resolveTaskModel(models: readonly string[], preferredModelId: string, selectedModelId?: string | null): string {
   if (selectedModelId && models.includes(selectedModelId)) return selectedModelId
   return models.includes(preferredModelId) ? preferredModelId : models[0] ?? ''

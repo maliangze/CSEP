@@ -1,6 +1,6 @@
 /* global window */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { after, before, test } from 'node:test'
 import { chromium } from 'playwright-core'
@@ -10,7 +10,8 @@ let server, browser, base, entry
 before(async () => {
   const executablePath = [process.env.SEP_PREVIEW_BROWSER, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(path => path && existsSync(path))
   assert.ok(executablePath, 'Set SEP_PREVIEW_BROWSER to an installed Chromium executable')
-  server = await createServer({ configFile: resolve('vite.preview.config.ts'), server: { port: 0, strictPort: false } })
+  server = await createServer({ configFile: process.env.SEP_PREVIEW_CONFIG_FILE ?? resolve('vite.preview.config.ts'), cacheDir: process.env.SEP_PREVIEW_CACHE_DIR,
+    server: { port: 0, strictPort: false } })
   await server.listen()
   base = server.resolvedUrls.local[0]
   const original = await (await fetch(new URL('main.tsx', base))).text()
@@ -19,7 +20,7 @@ before(async () => {
 })
 after(async () => { await browser?.close(); await server?.close() })
 
-async function openPage(t, { models = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra'], modelId = 'gpt-5.6-luna', conversation = true, dark = false, width = 1100, catalog = [] } = {}) {
+async function openPage(t, { models = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra'], modelId = 'gpt-5.6-luna', conversation = true, allowEmptyModel = false, dark = false, width = 1100, catalog = [] } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 850 } })
   t.after(() => page.close())
   await page.route(/\/main\.tsx(?:\?.*)?$/, route => route.fulfill({ contentType: 'text/javascript', body: `${entry}
@@ -31,7 +32,7 @@ async function openPage(t, { models = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-t
     function Fixture() {
       const [settings, setSettings] = React.useState({ modelId: ${JSON.stringify(modelId)} });
       return React.createElement(ModelCatalogProvider, { models: ${JSON.stringify(catalog)} }, React.createElement('main', { className: ${JSON.stringify(dark ? 'ent-shell dark' : '')}, style: { position: 'absolute', left: 32, right: 32, bottom: 32, height: 80, display: 'flex', alignItems: 'flex-end', transform: 'translateZ(0)', overflow: 'hidden' } },
-        React.createElement(RunSettingsBar, { settings, models: ${JSON.stringify(models)}, conversation: ${conversation}, onChange: patch => setSettings(current => ({ ...current, ...patch })) }),
+        React.createElement(RunSettingsBar, { settings, models: ${JSON.stringify(models)}, conversation: ${conversation}, allowEmptyModel: ${allowEmptyModel}, onChange: patch => setSettings(current => ({ ...current, ...patch })) }),
         React.createElement('output', { id: 'selected-model' }, settings.modelId)));
     }
     ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(Fixture));` }))
@@ -83,13 +84,16 @@ test('skill adjustments and scheduled creation submit the saved default until ex
     import { DefaultModelSettings } from '/components/enterprise/DefaultModelSettings.tsx';
     import { ModelCatalogProvider } from '/components/enterprise/ModelCatalogContext.tsx';
     import { ModelPreferenceProvider } from '/components/workspace/model-preference-scope.tsx';
+    import { ScheduledTaskEditor } from '/components/enterprise/scheduled/ScheduledTaskEditor.tsx';
     import { ScheduledTaskHome } from '/components/enterprise/scheduled/ScheduledTaskHome.tsx';
     import { FeedbackProvider } from '/components/feedback/FeedbackProvider.tsx';
     import { SkillRewriteComposer } from '/components/enterprise/skills/SkillRewriteComposer.tsx';
     import { SkillRewriteSession } from '/features/enterprise/skill-rewrite-session.ts';
-    const models = ['first', 'preferred', 'next-default', 'manual'];
-    const catalog = models.map(modelId => ({ modelId, displayName: modelId, billingMultiplier: '1', discountLabel: '', isFree: false }));
-    const employees = [{ id: 'employee', assignedToMe: true, availability: 'ready', allowedModels: models }];
+    import { employeeModelOptions } from '/shared/model-preferences.ts';
+    const employee = { id: 'employee', name: 'Researcher', roleName: 'Research', intro: '', assignedToMe: true, availability: 'ready', allowedModels: ['first', 'preferred'] };
+    const employees = [employee, { ...employee, id: 'writer', name: 'Writer', allowedModels: ['preferred', 'next-default', 'manual'] }];
+    const models = employeeModelOptions(employees);
+    const catalog = ['first', 'preferred', 'next-default', 'catalog-only'].map(modelId => ({ modelId, displayName: modelId, billingMultiplier: '1', discountLabel: '', isFree: false }));
     const session = new SkillRewriteSession();
     const noop = () => {};
     window.electronAPI = { getDefaultWorkspaceDirectory: async () => ({ success: false }) };
@@ -98,14 +102,16 @@ test('skill adjustments and scheduled creation submit the saved default until ex
       const [route, setRoute] = React.useState({ name: 'scheduled' });
       const [creations, setCreations] = React.useState([]);
       const workspace = { myEmployees: employees, route, replaceRoute: setRoute, chooseFolder: async () => 'D:/reports' };
-      const model = { data: { definitions: [], occurrences: [], creations }, submitCreation: async input => {
+      const model = { taskCommands: new Map(), data: { definitions: [], occurrences: [], creations }, submitCreation: async input => {
         window.testModels.scheduled.push(input.modelId);
         const { requestId, ...request } = input;
         setCreations(current => [...current, { id: requestId, revision: 1, request, stage: 'completed', messages: [{ content: request.message }] }]);
       } };
-      return h(FeedbackProvider, null, h(ScheduledTaskHome, { workspace, model, onCreate: noop }));
+      return h(FeedbackProvider, null,
+        h(ScheduledTaskHome, { workspace, model, onCreate: () => setRoute({ name: 'scheduled', view: 'new' }) }),
+        route.view === 'new' ? h(ScheduledTaskEditor, { workspace, model }) : null);
     }
-    const skill = { content: '# Skill', revision: 1, disabled: false, session, manualEdits: [], onCancel: noop, onApply: noop, onUndo: noop,
+    const skill = { content: '# Skill', revision: 1, disabled: false, models, session, manualEdits: [], onCancel: noop, onApply: noop, onUndo: noop,
       onRewrite: async input => { window.testModels.skill.push(input.modelId); return { requestId: input.requestId, content: '# Updated', summary: 'Updated', changes: [] }; } };
     const h = React.createElement;
     ReactDOM.createRoot(document.getElementById('root')).render(h(ModelPreferenceProvider, { scope: { enterpriseId: 'test', memberId: 'member' } },
@@ -118,7 +124,23 @@ test('skill adjustments and scheduled creation submit the saved default until ex
   const schedule = page.locator('#schedule'), skill = page.locator('#skill')
   const scheduleModel = schedule.getByRole('combobox', { name: '模型', exact: true })
   const skillModel = skill.getByRole('combobox', { name: '模型', exact: true })
+  const settingsModels = await settings.locator('option:not([value=""])').evaluateAll(items => items.map(item => item.value))
   await settings.selectOption('preferred')
+  const assertModelChoices = async (trigger) => {
+    await trigger.click()
+    const options = page.getByRole('dialog', { name: '选择模型' }).getByRole('option')
+    assert.deepEqual(await options.evaluateAll(items => items.map(item => item.getAttribute('aria-label'))), settingsModels)
+    await page.keyboard.press('Escape')
+  }
+  await assertModelChoices(skillModel)
+  await assertModelChoices(scheduleModel)
+  await schedule.getByRole('button', { name: '手动设置', exact: true }).click()
+  const editor = page.getByRole('dialog', { name: '新建定时任务' })
+  const editorModel = editor.getByRole('combobox', { name: '模型', exact: true })
+  assert.match(await editorModel.textContent(), /preferred/)
+  await assertModelChoices(editorModel)
+  await editor.getByRole('button', { name: '取消' }).click()
+  await editor.waitFor({ state: 'hidden' })
   assert.match(await scheduleModel.textContent(), /preferred/)
   assert.match(await skillModel.textContent(), /preferred/)
   for (const width of [1200, 420]) {
@@ -197,8 +219,7 @@ test('model selection opens a searchable popover above the trigger with the know
   assert.equal(await trigger.textContent(), 'gpt-5.6-sol')
   await trigger.click()
   assert.equal(await page.getByRole('textbox', { name: '搜索模型', exact: true }).inputValue(), '')
-  mkdirSync('output/playwright', { recursive: true })
-  await page.screenshot({ path: 'output/playwright/model-selector.png' })
+  if (process.env.SEP_MODEL_SELECTOR_PREVIEW_DIR) await page.screenshot({ path: resolve(process.env.SEP_MODEL_SELECTOR_PREVIEW_DIR, 'model-selector.png') })
 })
 
 test('scheduled creation keeps sidebar details collapsed by default while showing live progress', async t => {
@@ -453,6 +474,14 @@ test('empty and unavailable model catalogs preserve the existing selection rules
   await trigger.click()
   await arrangement.getByRole('option', { name: 'available', exact: true }).click()
   await trigger.click()
-  await arrangement.getByRole('option', { name: '暂不选择', exact: true }).click()
-  assert.equal(await arrangement.locator('#selected-model').textContent(), '')
+  assert.equal(await arrangement.getByRole('option', { name: '暂不选择', exact: true }).count(), 0)
+  assert.equal(await arrangement.getByRole('option').count(), 1)
+  await arrangement.keyboard.press('Escape')
+  const manual = await openPage(t, { models: ['available'], modelId: '', conversation: false, allowEmptyModel: true })
+  const manualTrigger = manual.getByRole('combobox', { name: '模型', exact: true })
+  await manualTrigger.click()
+  await manual.getByRole('option', { name: 'available', exact: true }).click()
+  await manualTrigger.click()
+  await manual.getByRole('option', { name: '暂不选择', exact: true }).click()
+  assert.equal(await manual.locator('#selected-model').textContent(), '')
 })

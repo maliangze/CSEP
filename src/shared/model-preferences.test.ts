@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { modelPreferenceKey, readDefaultModel, resolveTaskModel, saveDefaultModel } from './model-preferences'
+import { employeeModelOptions, modelPreferenceKey, readDefaultModel, resolveTaskModel, saveDefaultModel } from './model-preferences'
 
 const scope = { enterpriseId: 'enterprise-a', memberId: 'member-a' }
 function storagePort(rows = new Map<string, string>()) {
@@ -53,6 +53,11 @@ test('storage denial falls back on read and reports unsuccessful saves', () => {
   assert.equal(readDefaultModel(null, 'key'), '')
   assert.equal(saveDefaultModel(denied, 'key', 'gpt'), false)
   assert.equal(saveDefaultModel(null, 'key', 'gpt'), false)
+})
+
+test('employee model options combine grants in order without duplicates', () => {
+  assert.deepEqual(employeeModelOptions([{ allowedModels: ['first', 'shared'] }, { allowedModels: [] }, { allowedModels: ['shared', 'last'] }]), ['first', 'shared', 'last'])
+  assert.deepEqual(employeeModelOptions([]), [])
 })
 
 test('explicit task selection wins over the default and model ordering changes', () => {

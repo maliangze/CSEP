@@ -22,6 +22,7 @@ interface Props {
   content: string;
   revision: number;
   disabled: boolean;
+  models: string[];
   onRewrite(input: Omit<SkillRewriteInput, 'capabilityId' | 'versionId'>): Promise<SkillRewriteResult>;
   onCancel(requestId: string): Promise<void>;
   onApply(expectedRevision: number, content: string, roundId: string): boolean;
@@ -41,7 +42,7 @@ const statusLabels = {
   undone: '已撤销本轮采纳', stale: '草稿已更新，请基于当前内容重新生成', cancelled: '已停止生成',
 };
 const changeLabels = { add: '新增', change: '调整', remove: '删除' };
-export function SkillRewriteComposer({ content, revision, disabled, onRewrite, onCancel, onApply, undoHead, manualEdits, onUndo, session }: Props): React.JSX.Element {
+export function SkillRewriteComposer({ content, revision, disabled, models, onRewrite, onCancel, onApply, undoHead, manualEdits, onUndo, session }: Props): React.JSX.Element {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const { prompt, rounds, modelId, cancelError } = state;
   const generating = Boolean(state.activeRequestId);
@@ -54,7 +55,6 @@ export function SkillRewriteComposer({ content, revision, disabled, onRewrite, o
   const history = useRef<HTMLDivElement>(null);
   const catalog = useModelCatalog();
   const { defaultModelId } = useModelPreference();
-  const models = catalog.models.map(model => model.modelId);
   const selectedModel = resolveTaskModel(models, defaultModelId, modelId);
   const latestRound = rounds.at(-1);
   const rewriteNumbers = new Map(rounds.filter(round => round.kind === 'rewrite').map((round, index) => [round.id, index + 1]));

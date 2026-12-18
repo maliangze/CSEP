@@ -36,6 +36,7 @@ import type { EmployeeLoadState, UnsubscribedEmployeeStat } from '../features/en
 import type { AppRoute } from '../features/enterprise/types';
 import type { UpdateModel } from '../features/update/use-update';
 import type { EmployeeAvatarSource, EmployeeStatus, Subscription } from '../shared/types';
+import { employeeModelOptions } from '../shared/model-preferences';
 import { WorkHubPage } from './enterprise/WorkHubPage';
 import { EmployeeDetailDrawer } from '../components/enterprise/EmployeeDetailDrawer';
 import { EmployeesPage } from './enterprise/EmployeesPage';
@@ -255,7 +256,7 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
           userName={displayUserName}
           onProfile={profileWorkspace.setAccount}
           onLogout={onLogout}
-          models={[...new Set(workspace.myEmployees.flatMap(employee => employee.allowedModels))]}
+          models={employeeModelOptions(workspace.myEmployees)}
           canManage={canManage}
           uploading={profileWorkspace.uploading}
           error={profileWorkspace.error}
