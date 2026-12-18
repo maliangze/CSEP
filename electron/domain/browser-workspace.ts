@@ -28,6 +28,13 @@ export type BrowserPageAction =
   | { action: 'extract'; container: string; item?: string; limit?: number; offset?: number;
       fields: Array<{ key: string; selector?: string; kind: 'text' | 'link' | 'media' }> }
 
+export interface BrowserPageTransport {
+  send(message: object): void
+  close(): void
+  onmessage?: (message: object) => void
+  onclose?: (reason?: string) => void
+}
+
 export interface BrowserWorkspacePage {
   readonly id: number
   readonly revision: number
