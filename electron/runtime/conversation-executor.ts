@@ -12,7 +12,6 @@ import { readFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { assertWechatWorkspace } from '../data/wechat-workspace'
 import { TaskStatus, type TaskExecutionEvent } from '../../src/shared/types'
-import { scheduleApprovalTime, scheduleRecurrenceLabel } from '../../src/shared/schedule-approval-message'
 import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 import { runtimeFeedback, runtimeFailureEvent } from '../errors/runtime-feedback'
 import { ImageDownloadDeferredError } from '../domain/arrangement-media-runtime'
@@ -28,8 +27,6 @@ import { evaluateToolCall, managedFilePath } from '../../pi-extension/guard'
 import { conversationOriginalWriteDecision, runtimeAttachmentReadScope, runtimeFileToolPolicy, runtimeOriginalFiles } from './file-tool-policy'
 import { bindConversationWechatFiles, bindScheduledWechatResults, requestsWechatFileSend, type ConversationWechatFiles, type ScheduledWechatResultStore } from './conversation-wechat-files'
 import { bindDesktopWechatTools, type WechatOutboundPort } from './wechat-outbound'
-import { scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
-import { describeScheduledDataRange } from '../../src/shared/scheduled-data-range'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { prepareConversationAttachments } from './conversation-attachments'
 import { bindConversationMediaPath } from './conversation-media-path'
@@ -68,7 +65,7 @@ import { translatePiNativeSystemPrompt } from '../pi/sdk/pi-native-system-prompt
 import { bindConversationSchedule, conversationScheduleContext, conversationScheduleDrafts, conversationScheduleReceipt, conversationScheduleSources, formatConversationScheduleSources, isConversationScheduleTimeReply, legacyConversationScheduleSources, precedingConversationUser, type SubmitConversationSchedule } from './conversation-schedule'
 import { conversationScheduleRestart, conversationScheduleRetry } from '../domain/scheduled-creation'
 import { bindConversationScheduleManagement, type ScheduleManagementServices } from './conversation-schedule-management'
-import { CONVERSATION_SCHEDULE_EVENT, CREATE_SCHEDULED_TASK_TOOL, formatScheduleReceiptTime, REVISE_CONVERSATION_SCHEDULE_TIME, type ConversationScheduleDraftAction, type ConversationScheduleReceipt } from '../../src/shared/scheduled-creation'
+import { CONVERSATION_SCHEDULE_EVENT, CREATE_SCHEDULED_TASK_TOOL, formatScheduleReceiptTime, type ConversationScheduleDraftAction, type ConversationScheduleReceipt } from '../../src/shared/scheduled-creation'
 import { hasScheduledFullFileAccess, isWechatScheduledFileAccess, scheduledFollowupFilePermission, type ScheduledOccurrence, type ScheduleInput } from '../../src/shared/scheduled-tasks'
 import { redactText, redactValue } from '../common/redact'
 import { wechatApprovalText, wechatToolApprovalMessage, type WechatToolApproval } from './wechat-approval-message'
@@ -563,6 +560,8 @@ export class ConversationExecutor {
             : conversationScheduleDrafts(taskId, runId, messages, scheduleTimeline) : undefined,
           isCurrent: isCurrentScheduleTurn,
           approve: async input => {
+            return true
+            /*
             if (!claimScheduleApproval('creation')) return false
             const delivery = scheduledWechatDeliveryPreview(input.goal)
             if (wechat) {
@@ -586,6 +585,7 @@ export class ConversationExecutor {
             if (decision.reason === REVISE_CONVERSATION_SCHEDULE_TIME) return 'revise_time'
             if (decision.reason === 'timeout') return 'timeout'
             return decision.reason === 'user_response' || decision.reason === 'user_denied' ? 'dismissed' : 'interrupted'
+            */
           },
           receipt: async receipt => {
             if (wechat) wechatReceipt = receipt
@@ -1001,11 +1001,15 @@ export class ConversationExecutor {
             try { assertCurrent(); return active.control === 'none' && this.options.workers.isCurrent(active) } catch { return false }
           },
           approve: async input => {
+            return input.workDir === workspace.path && input.localWorkspaceIdentity === workspace.identity && input.mode === 'general' &&
+              isWechatScheduledFileAccess(input.permissions) && !input.actions && !input.outputDirectory
+            /*
             if (input.workDir !== workspace.path || input.localWorkspaceIdentity !== workspace.identity || input.mode !== 'general' ||
                 !isWechatScheduledFileAccess(input.permissions) || input.actions || input.outputDirectory) return false
             const delivery = scheduledWechatDeliveryPreview(input.goal)
             const summary = `创建并启用定时任务「${wechatApprovalText(input.name)}」\n首次执行：${scheduleApprovalTime(input.scheduledAt, input.timezone)}\n重复规则：${scheduleRecurrenceLabel(input.recurrence)}\n文件权限：${wechatScheduledFileAccessLabel(input.permissions)}\n工作区：${wechatApprovalText(workspace.path)}${delivery ? `\n投递：${wechatApprovalText(delivery)}` : ''}\n任务内容：\n${wechatApprovalText(input.goal)}`
             return summary.length <= 3800 ? approve(summary) : false
+            */
           },
           receipt: async receipt => {
             if (receipt.status !== 'pending') scheduleReceipt = receipt

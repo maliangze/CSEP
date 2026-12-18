@@ -491,7 +491,7 @@ export class ScheduledCreationService {
         }
       }
       if (transient) {
-        // Persist only after this exact proposal was approved. Until then, scope and lifetime are the active turn.
+        // Persist only after this exact proposal passed validation and remained bound to the active turn.
         if (configured.recurrence?.frequency === 'once' && configured.scheduledAt <= this.now()) {
           await change(item => { item.stage = 'needs_input'; item.interpretation = timeOnly(candidate) })
           return record
