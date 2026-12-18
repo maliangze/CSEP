@@ -7,6 +7,12 @@ export class BrowserWorkspacePolicyDenied extends BrowserWorkspaceActionDenied {
 
 export class BrowserWorkspaceNavigationFailed extends Error {}
 
+export class BrowserWorkspaceDataResponse extends Error {
+  constructor(readonly status: number) {
+    super('请求已发送，返回的是原始数据，未展示。请在网页界面继续操作，勿重复提交。')
+  }
+}
+
 /** The initial origin was requested, but an unapproved top-level redirect was stopped. */
 export class BrowserWorkspaceRedirectBlocked extends Error {
   constructor(readonly origin: string) {

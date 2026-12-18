@@ -58,7 +58,7 @@ export function browserWorkspaceAllowsFrame(raw: string, mainFrame: boolean, fix
 }
 
 export function installBrowserWorkspaceNetworkGuard(partition: Session, active: () => boolean, fixture?: string,
-  report?: (id: number, message: string) => void): void {
+  report?: (id: number, message: string, jsonStatus?: number) => void): void {
   const pending = new Map<string, Promise<string | undefined>>()
   const permittedDns = (hostname: string): Promise<string | undefined> => {
     const existing = pending.get(hostname)
@@ -100,5 +100,16 @@ export function installBrowserWorkspaceNetworkGuard(partition: Session, active: 
       if (reason) deny(reason)
       else callback({ cancel: !active() })
     })
+  })
+  partition.webRequest.onHeadersReceived((details, callback) => {
+    if (details.resourceType !== 'mainFrame' || [301, 302, 303, 307, 308].includes(details.statusCode)) {
+      callback({})
+      return
+    }
+    const json = Object.entries(details.responseHeaders ?? {}).some(([key, values]) =>
+      key.toLowerCase() === 'content-type' && values.some(value =>
+        /^(?:application\/(?:json|[^;\s]+\+json|x-ndjson)|text\/json)$/i.test(value.split(';')[0].trim())))
+    if (json && details.webContentsId !== undefined) report?.(details.webContentsId, '此地址返回原始数据，请使用网页界面。', details.statusCode)
+    callback({ cancel: json })
   })
 }

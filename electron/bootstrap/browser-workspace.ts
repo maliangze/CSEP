@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { app, session, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron'
 import { browserWorkspaceDisplayUrl, browserWorkspaceUrl, type BrowserWorkspaceHostCommand, type BrowserWorkspaceState, type BrowserWorkspaceViewport } from '../../src/shared/browser-workspace'
 import type { BrowserPageAction, BrowserWorkspaceAgent, BrowserWorkspaceOwner, BrowserWorkspacePage, BrowserWorkspaceRuntimePort } from '../domain/browser-workspace'
-import { BrowserWorkspaceActionDenied, BrowserWorkspaceNavigationFailed, BrowserWorkspacePolicyDenied, BrowserWorkspaceRedirectBlocked } from '../domain/browser-workspace'
+import { BrowserWorkspaceActionDenied, BrowserWorkspaceDataResponse, BrowserWorkspaceNavigationFailed, BrowserWorkspacePolicyDenied, BrowserWorkspaceRedirectBlocked } from '../domain/browser-workspace'
 import { browserWorkspaceAllowsRedirect, browserWorkspaceLoadError } from '../common/browser-workspace-navigation'
 import { redactText } from '../common/redact'
 import { appError } from '../errors/app-error'
@@ -22,7 +22,7 @@ interface Tab {
   status?: number
   error: string | null
   notice?: string
-  agentNavigation?: { origin: string; blockedOrigin?: string }
+  agentNavigation?: { origin: string; blockedOrigin?: string; jsonStatus?: number }
 }
 
 interface Workspace {
@@ -41,7 +41,7 @@ interface Workspace {
 }
 
 const partitions = new WeakMap<Session, Set<number>>()
-const notices = new Map<number, (message: string) => void>()
+const notices = new Map<number, (message: string, jsonStatus?: number) => void>()
 function workspaceSession(owner: BrowserWorkspaceOwner, fixtureOrigin?: string): Session {
   const hash = createHash('sha256').update(ownerKey(owner))
   // Test fixtures use a fresh memory-only partition; no session settings can
@@ -64,7 +64,7 @@ function workspaceSession(owner: BrowserWorkspaceOwner, fixtureOrigin?: string):
       notices.get(contents.id)?.('下载已拦截。浏览器工作区暂不支持直接下载文件。')
     })
     installBrowserWorkspaceNetworkGuard(isolated, () => tabs.size > 0, fixtureOrigin,
-      (id, message) => notices.get(id)?.(message))
+      (id, message, jsonStatus) => notices.get(id)?.(message, jsonStatus))
   }
   return isolated
 }
@@ -362,7 +362,11 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     const id = page.id
     const tab: Tab = { view, partition, revision: 0, error: null }
     const changed = () => this.update(work)
-    const notify = (message: string) => { tab.notice = message.slice(0, 240); changed() }
+    const notify = (message: string, jsonStatus?: number) => {
+      if (jsonStatus !== undefined && tab.agentNavigation) tab.agentNavigation.jsonStatus = jsonStatus
+      tab.notice = message.slice(0, 240)
+      changed()
+    }
     notices.set(id, notify)
     let lastInputAt = 0
     const activity = () => {
@@ -498,9 +502,10 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         signal.addEventListener('abort', stop, { once: true })
         try {
           try { await dispatch() } catch (error) {
-            if (!navigation.blockedOrigin) throw error
+            if (!navigation.blockedOrigin && navigation.jsonStatus === undefined) throw error
           }
           if (navigation.blockedOrigin) throw new BrowserWorkspaceRedirectBlocked(navigation.blockedOrigin)
+          if (navigation.jsonStatus !== undefined) throw new BrowserWorkspaceDataResponse(navigation.jsonStatus)
         } finally {
           if (tab.agentNavigation === navigation) tab.agentNavigation = undefined
           signal.removeEventListener('abort', stop)

@@ -6,7 +6,7 @@ import { browserWorkspaceDisplayUrl, browserWorkspaceUrl } from '../../../src/sh
 import { approvalBrowserOrigin, type WorkspaceBrowserAction } from '../../../src/shared/tool-approval'
 import { redactText } from '../../common/redact'
 import { browserWorkspaceAllowsRedirect } from '../../common/browser-workspace-navigation'
-import { BrowserWorkspaceActionDenied, BrowserWorkspaceNavigationFailed, BrowserWorkspacePolicyDenied, BrowserWorkspaceRedirectBlocked, type BrowserWorkspaceAgent, type BrowserWorkspacePage } from '../../domain/browser-workspace'
+import { BrowserWorkspaceActionDenied, BrowserWorkspaceDataResponse, BrowserWorkspaceNavigationFailed, BrowserWorkspacePolicyDenied, BrowserWorkspaceRedirectBlocked, type BrowserWorkspaceAgent, type BrowserWorkspacePage } from '../../domain/browser-workspace'
 import { BrowserAssetStore } from '../../data/browser-asset-store'
 import type { BrowserHandoff } from './pi-browser-owner'
 import type { BrowserRateLimit } from './pi-browser-access-guard'
@@ -240,6 +240,14 @@ export function createEmbeddedBrowserRuntime(
             }
             return result(output)
           } catch (error) {
+            if (error instanceof BrowserWorkspaceDataResponse && !combined.aborted) {
+              if (error.status === 429 && name === 'navigate') {
+                const failure = result({ error: '站点正在限制访问，请停止自动访问该站点。' }, true)
+                failure.details.browserRateLimit = limit(String(input.url), 'http-429')
+                return failure
+              }
+              return result({ error: error.message, status: error.status }, true)
+            }
             const failure = result({ error: combined.aborted ? '浏览器操作超时或已取消，请核实页面后再操作。'
               : error instanceof SiteLimited ? '站点正在限制访问，请停止自动访问该站点。'
               : error instanceof BrowserWorkspaceRedirectBlocked ? `已请求原网页，跨站跳转到 ${approvalBrowserOrigin(error.origin) ?? '另一站点'} 已拦截。请核对跳转目标后再打开。`

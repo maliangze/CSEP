@@ -5,7 +5,7 @@ import { browserWorkspaceFixture } from './browser-workspace-fixture'
 import { SharedBrowserOwner } from './pi-browser-owner'
 import { browserWorkspaceAllowsPage } from '../../bootstrap/browser-workspace-network'
 import { buildExtensions } from './pi-coding-agent-adapter'
-import { BrowserWorkspacePolicyDenied } from '../../domain/browser-workspace'
+import { BrowserWorkspaceDataResponse, BrowserWorkspacePolicyDenied } from '../../domain/browser-workspace'
 import { browserWorkspaceAllowsRedirect, browserWorkspaceLoadError } from '../../common/browser-workspace-navigation'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
 
@@ -125,6 +125,21 @@ test('rejects unsupported navigation before approval and preserves host policy e
   const result = await f.execute('navigate', 'denied', { url: 'https://example.com' })
   assert.equal(result.details.notExecuted, true)
   assert.match(result.content[0]!.text, /目标地址被网络策略拒绝/)
+})
+
+test('a JSON 429 response stops further requests without pausing the browser for review', async () => {
+  const f = fixture()
+  let requests = 0
+  f.workspace.current()!.navigate = async () => { requests++; throw new BrowserWorkspaceDataResponse(429) }
+  for (const id of ['limited', 'next']) {
+    const input = { url: 'https://example.com/' + id }
+    f.prepare('navigate', id, input)
+    const result = await f.execute('navigate', id, input)
+    assert.equal(result.details.browserRateLimit?.trigger, 'http-429')
+    assert.equal(result.details.browserWorkspacePaused, undefined)
+    assert.equal(result.browserImage, undefined)
+  }
+  assert.equal(requests, 1)
 })
 
 test('navigation returns one snapshot for same-origin and apex-www normalization', async () => {
