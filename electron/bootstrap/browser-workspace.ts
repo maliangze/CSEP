@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { setTimeout as delay } from 'node:timers/promises'
 import { app, session, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron'
 import { browserWorkspaceDisplayUrl, browserWorkspaceUrl, type BrowserWorkspaceHostCommand, type BrowserWorkspaceState, type BrowserWorkspaceViewport } from '../../src/shared/browser-workspace'
 import type { BrowserPageAction, BrowserWorkspaceAgent, BrowserWorkspaceOwner, BrowserWorkspacePage, BrowserWorkspaceRuntimePort } from '../domain/browser-workspace'
@@ -86,7 +85,7 @@ function usable(contents: WebContents): boolean {
 export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   private readonly workspaces = new Map<string, Workspace>()
   private presented?: { key: string; token: string; bounds: NonNullable<BrowserWorkspaceViewport['bounds']> }
-  private attached?: { window: BrowserWindow; view: WebContentsView }
+  private readonly attached = new Map<WebContentsView, BrowserWindow>()
   private revision = 0
   private epoch = 0
   private readonly fixtureOrigin?: string
@@ -147,9 +146,8 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     const key = workKey(owner, input.taskId)
     if (input.bounds) this.presented = { key, token: input.token, bounds: input.bounds }
     else if (this.presented?.token === input.token && this.presented.key === key) {
+      // The panel can unmount while its conversation keeps running.
       this.presented = undefined
-      const work = this.workspaces.get(key)
-      if (work?.operation) this.pause(work)
     }
     this.present()
   }
@@ -165,6 +163,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     const ensure = () => work = existing() ?? this.getOrCreate(owner, taskId)
     return {
       beginOperation: async signal => {
+        signal.throwIfAborted()
         const target = ensure()
         if (target.paused || target.handoff) throw new BrowserWorkspaceActionDenied('浏览器已暂停或由用户接管，请等待用户点击“继续 AI”。')
         if (target.operation) throw new BrowserWorkspaceActionDenied('上一项浏览器操作仍在结束，请稍后重试。')
@@ -179,17 +178,12 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
           target.operation = undefined
           this.update(target)
         }
-        target.reveal = Math.abs(target.reveal) + 1
-        this.keepAlive(target)
-        this.update(target)
         try {
-          for (let attempt = 0; attempt < 100; attempt++) {
-            combined.throwIfAborted()
-            assertCurrent()
-            if (this.presented?.key === key && this.window()?.isVisible()) return { signal: combined, finish }
-            await delay(50, undefined, { signal: combined })
-          }
-          throw new BrowserWorkspaceActionDenied('请打开此对话的浏览器工作区后继续，AI 操作需要页面可见。')
+          this.keepAlive(target)
+          this.update(target)
+          combined.throwIfAborted()
+          assertCurrent()
+          return { signal: combined, finish }
         } catch (error) { finish(); throw error }
       },
       navigationError: raw => browserWorkspaceAllowsPage(raw, this.fixtureOrigin)
@@ -211,8 +205,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         this.update(target)
       },
       conceal: () => {
-        const target = existing()
-        if (!target) return
+        const target = ensure()
         target.reveal = -(Math.abs(target.reveal) + 1)
         this.update(target)
       },
@@ -250,7 +243,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     const existing = this.workspaces.get(key)
     if (existing) return existing
     if (this.workspaces.size >= 24) {
-      const empty = [...this.workspaces.values()].find(work => work.tabs.size === 0 && !work.handoff)
+      const empty = [...this.workspaces.values()].find(work => work.tabs.size === 0 && !work.handoff && !work.operation)
       if (empty) this.close(empty.owner, empty.taskId)
       else throw appError('INVALID_STATE', { message: '打开的浏览器工作区过多，请先关闭不用的标签页。' })
     }
@@ -443,9 +436,8 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         throw new BrowserWorkspaceActionDenied('活动标签页已变化，请重新读取页面。')
       }
       if (work.handoff) throw new BrowserWorkspaceActionDenied('浏览器正在等待用户操作，请完成接管后继续。')
-      if (work.paused || !operation || work.operation !== operation || operation.signal.aborted ||
-        this.presented?.key !== workKey(work.owner, work.taskId) || !this.window()?.isVisible()) {
-        throw new BrowserWorkspaceActionDenied('浏览器已暂停或页面不可见，请等待用户继续 AI。')
+      if (work.paused || !operation || work.operation !== operation || operation.signal.aborted) {
+        throw new BrowserWorkspaceActionDenied('浏览器已暂停或本次操作已结束。')
       }
       if (!allowBlank && !browserWorkspaceAllowsPage(contents.getURL(), this.fixtureOrigin)) throw new BrowserWorkspaceActionDenied('请先打开受支持的网页。')
     }
@@ -510,15 +502,30 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       !tab.view.webContents.isDestroyed() ? { window, view: tab.view, bounds: {
         ...bounds, width: Math.min(bounds.width, width - bounds.x), height: Math.min(bounds.height, height - bounds.y),
       } } : undefined
-    if (this.attached && (this.attached.view !== visible?.view || this.attached.window !== visible?.window)) {
-      if (!this.attached.window.isDestroyed()) this.attached.window.contentView.removeChildView(this.attached.view)
-      this.attached = undefined
+    // Detached views stop producing animation frames. Keep only active operations
+    // mounted outside the client area so Playwright can check element stability.
+    const views = new Map<WebContentsView, Electron.Rectangle>()
+    if (window) {
+      for (const background of this.workspaces.values()) {
+        if (!background.operation || background.activeId === null) continue
+        const view = background.tabs.get(background.activeId)?.view
+        if (!view || view === visible?.view || view.webContents.isDestroyed()) continue
+        const { width, height } = view.getBounds()
+        views.set(view, { x: -width - 1, y: 0, width, height })
+      }
+      if (visible) views.set(visible.view, visible.bounds)
     }
-    if (!visible) return
-    visible.view.setBounds(visible.bounds)
-    if (!this.attached) {
-      visible.window.contentView.addChildView(visible.view)
-      this.attached = visible
+    for (const [view, parent] of this.attached) {
+      if (parent === window && views.has(view)) continue
+      if (!parent.isDestroyed()) parent.contentView.removeChildView(view)
+      this.attached.delete(view)
+    }
+    if (!window) return
+    for (const [view, rect] of views) {
+      view.setBounds(rect)
+      if (this.attached.has(view)) continue
+      window.contentView.addChildView(view)
+      this.attached.set(view, window)
     }
   }
 }
