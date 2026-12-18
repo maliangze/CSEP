@@ -26,6 +26,7 @@ import type { SpeechPermissionGate } from './bootstrap/speech-permissions';
 import { logger } from './common/logger';
 import { join } from 'node:path';
 import { installFileLogging } from './common/file-log';
+import { recordWechatShare, wechatShareLogScope } from './common/wechat-share-log';
 import { createRequestContext } from './controller/request-context';
 import { registerRoutes } from './controller/router';
 import { cleanExpiredMacWechatShares, discardMacWechatShare, receiveMacWechatShare } from './runtime/mac-wechat-share';
@@ -71,8 +72,12 @@ function presentFatalOnce(error: unknown): void {
 }
 
 if (deepLinks.primary) app.whenReady().then(async () => {
-  const stopFileLogging = installFileLogging(join(app.getPath('userData'), 'logs'));
+  const logs = join(app.getPath('userData'), 'logs');
+  const stopFileLogging = installFileLogging(logs);
   app.once('will-quit', stopFileLogging);
+  if (process.platform === 'win32') {
+    app.once('will-quit', installFileLogging(logs, 64 * 1024, { name: 'wechat-share.jsonl', accepts: record => record.scope === wechatShareLogScope }));
+  }
   // 报错模块的两件兜底：进程级异常有痕迹，致命错误用户看得见（第 4.3 节）。
   setFatalPresenter((title, message) => dialog.showErrorBox(title, message));
   installProcessHandlers({ onFatal: presentFatalOnce });
@@ -146,7 +151,10 @@ if (deepLinks.primary) app.whenReady().then(async () => {
     }
     deepLinks.attachWindowsShare((id, cold) => {
       void backend.attachments.wechatShares.receive(cold, consume => receiveWindowsWechatShare(id, consume)).then(accepted => {
-        if (accepted) showWechatShare();
+        if (accepted) {
+          showWechatShare();
+          recordWechatShare('share_available_triggered');
+        }
       });
     });
     if (process.platform === 'darwin' && app.isPackaged && !isIsolatedNativeCandidate) {

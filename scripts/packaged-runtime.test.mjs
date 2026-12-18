@@ -1,13 +1,39 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { test } from 'node:test'
 import { createPackageWithOptions } from '@electron/asar'
+import { resolveConfig } from 'electron-vite'
+import { build } from 'vite'
 import { verifyAfterPack, verifyPackagedRuntime } from './verify-packaged-runtime.mjs'
 
 const provider = '@earendil-works/pi-ai'
+const require = createRequire(import.meta.url)
+const workbookBundle = 'exceljs/dist/exceljs.min.js'
+const wangdiantongWorkspace = `
+import { createRequire } from 'node:module'
+const require = createRequire(import.meta.url)
+export class WangdiantongWorkspace {
+  constructor(options) { this.options = options }
+  async state(owner) { return { status: await this.options.store.read(owner) ? 'connected' : 'disconnected' } }
+  async connect(owner) {
+    await this.options.request('http://example.invalid/?method=setting.Warehouse.queryWarehouse', { method: 'POST' })
+    await this.options.store.write(owner, {})
+  }
+  async binding() {
+    return { commands: [{ execute: async (args, _workspace, _signal, _scheduled, output) => {
+      if (output) {
+        const workbook = new (require('${workbookBundle}').Workbook)()
+        workbook.addWorksheet('业务明细').getCell('A1').value = 'packaged-inventory-probe'
+        await output.publish(JSON.parse(args[1]).filename + '.xlsx', new Uint8Array(await workbook.xlsx.writeBuffer()))
+      }
+      return { text: JSON.stringify({ summary: { alerts: 1 } }), isError: false }
+    } }] }
+  }
+}`
 const preview = `{ kind: 'html', sections: [{ title: 'Probe', html: '<td>packaged-xlsx-probe</td>' }, { title: 'Empty', html: '<p>空工作表</p>' }] }`
 const documentWorker = `
 process.parentPort.on('message', ({ data }) => {
@@ -21,8 +47,9 @@ process.parentPort.on('message', ({ data }) => {
   process.parentPort.postMessage(valid ? { status: 'ready', text: 'A1: packaged-xlsx-probe' } : { error: 'INVALID_INPUT' })
 })`
 
-async function fixture(t, { nested = false, version = '0.83.0', source = 'export function streamSimple() {}', dependency = 'production',
-  documentSource = documentWorker, browser = 'ready', pdfSource = 'export function renderMarkdownPdf() {}', nestedPdfMessage = false } = {}) {
+async function fixture(t, { nested = false, version = '0.83.0', source = 'export function streamSimple() {}', dependency = 'production', taskWorker = true,
+  documentSource = documentWorker, browser = 'ready', pdfSource = 'export function renderMarkdownPdf() {}', nestedPdfMessage = false,
+  wangdiantongSource = wangdiantongWorkspace, reportWorkbook = true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'sep-packaged-runtime-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const app = join(directory, 'app')
@@ -33,8 +60,13 @@ async function fixture(t, { nested = false, version = '0.83.0', source = 'export
     name: 'runtime-fixture', version: '0.2.0', type: 'module',
     [dependency === 'production' ? 'dependencies' : 'devDependencies']: { [provider]: '0.83.0' },
   }))
-  await writeFile(join(app, 'out/main/chunks/pi-task-worker-fixture.js'), 'export {}')
+  if (taskWorker) await writeFile(join(app, 'out/main/chunks/pi-task-worker-fixture.js'), 'export {}')
   if (pdfSource !== null) await writeFile(join(app, 'out/main/chunks/pdf-export-fixture.js'), pdfSource)
+  if (wangdiantongSource !== null) await writeFile(join(app, 'out/main/chunks/wangdiantong-workspace-fixture.js'), wangdiantongSource)
+  if (reportWorkbook) {
+    await mkdir(join(app, 'node_modules/exceljs/dist'), { recursive: true })
+    await copyFile(require.resolve(workbookBundle), join(app, 'node_modules', workbookBundle))
+  }
   if (nestedPdfMessage) {
     for (const name of ['hast-util-to-jsx-runtime', 'vfile/node_modules/vfile-message']) {
       const root = join(app, 'node_modules', name)
@@ -48,7 +80,7 @@ async function fixture(t, { nested = false, version = '0.83.0', source = 'export
     name: provider, version, type: 'module',
     exports: { './api/*': { import: './dist/api/*.js' } },
   }))
-  await writeFile(join(providerRoot, 'dist/api/openai-completions.js'), source)
+  await writeFile(join(providerRoot, 'dist/api/openai-responses.js'), source)
   const mcpRoot = join(app, 'node_modules/@playwright/mcp')
   const browserCore = join(mcpRoot, 'node_modules/playwright-core')
   await mkdir(browserCore, { recursive: true })
@@ -64,6 +96,20 @@ async function fixture(t, { nested = false, version = '0.83.0', source = 'export
   return { archive, directory, resources }
 }
 
+test('the production main build names the actual Pi worker chunk for the ASAR probe', async () => {
+  const { config } = await resolveConfig({}, 'build', 'production')
+  const result = await build({ ...config.main, logLevel: 'error', build: { ...config.main.build, write: false } })
+  const chunks = [result].flat().flatMap(bundle => bundle.output).filter(file => file.type === 'chunk')
+  const workers = chunks.filter(chunk => chunk.moduleIds.some(id => id.replaceAll('\\', '/').endsWith('/electron/pi/sdk/pi-task-worker.ts')))
+  assert.equal(workers.length, 1)
+  assert.match(workers[0].fileName, /^chunks\/pi-task-worker-[^/]+\.js$/)
+})
+
+test('rejects an archive without the Pi worker chunk', async t => {
+  const { archive } = await fixture(t, { taskWorker: false })
+  await assert.rejects(verifyPackagedRuntime(archive), /Missing packaged Pi task worker/)
+})
+
 test('imports a packaged provider with Electron, including Chinese and spaced archive paths', async t => {
   const { archive, directory } = await fixture(t)
   const destination = join(directory, '\u5ba2\u6237\u7aef with spaces')
@@ -73,7 +119,8 @@ test('imports a packaged provider with Electron, including Chinese and spaced ar
   await rename(`${archive}.unpacked`, `${moved}.unpacked`)
   const result = await verifyPackagedRuntime(moved)
   assert.equal(result.version, '0.2.0')
-  assert.equal(result.module, `${provider}/api/openai-completions`)
+  assert.equal(result.module, `${provider}/api/openai-responses`)
+  assert.equal(result.wangdiantong, 'ready')
   assert.equal(result.browser, 'ready')
   assert.equal(result.xlsx, 'ready')
   assert.equal(result.xlsxAnalysis, 'ready')
@@ -107,6 +154,15 @@ test('rejects missing PDF chunks, exports and transitive dependencies', async t 
   const transitive = await fixture(t, { nestedPdfMessage: true,
     pdfSource: "import 'hast-util-to-jsx-runtime'; export function renderMarkdownPdf() {}" })
   await assert.rejects(verifyPackagedRuntime(transitive.archive), /Packaged runtime import failed[\s\S]*vfile-message/)
+})
+
+test('rejects missing Wangdiantong modules, eager ExcelJS loads and broken report exports', async t => {
+  const missing = await fixture(t, { wangdiantongSource: null })
+  await assert.rejects(verifyPackagedRuntime(missing.archive), /Missing packaged Wangdiantong module/)
+  const eager = await fixture(t, { wangdiantongSource: `${wangdiantongWorkspace}\nrequire('${workbookBundle}')` })
+  await assert.rejects(verifyPackagedRuntime(eager.archive), /Packaged Wangdiantong loaded ExcelJS before export/)
+  const broken = await fixture(t, { reportWorkbook: false })
+  await assert.rejects(verifyPackagedRuntime(broken.archive), /Cannot find module 'exceljs\/dist\/exceljs.min.js'/)
 })
 
 test('rejects a worker that reports XLSX extraction failure', async t => {

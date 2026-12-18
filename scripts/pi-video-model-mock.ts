@@ -1,3 +1,4 @@
+import { fixtureTranscript, mockResponse } from './responses-test-fixture'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { videoGenerationInputSchema, type VideoGenerationInput } from '../src/shared/video-host'
@@ -29,15 +30,6 @@ function json(value: string): unknown {
   try { return JSON.parse(value) as unknown } catch { return fail('INVALID_TOOL_HISTORY') }
 }
 
-function response(model: string, id: string, delta: RecordValue, finish: 'tool_calls' | 'stop'): Response {
-  const chunks = [[delta, null], [{}, finish]].map(([current, reason]) => `data: ${JSON.stringify({
-    id: `response-${id}`, object: 'chat.completion.chunk', created: 1, model,
-    choices: [{ index: 0, delta: current, finish_reason: reason }],
-  })}\n\n`)
-  return new Response(`${chunks.join('')}data: [DONE]\n\n`, {
-    status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' },
-  })
-}
 
 function failed(value: unknown): boolean {
   return record(value) && (value.ok === false || value.isError === true
@@ -66,6 +58,7 @@ export class PiVideoModelMock {
 
   respond(body: unknown): Response {
     this.counters.requests++
+    if (record(body) && Array.isArray(body.input)) body = fixtureTranscript(body)
     if (!record(body) || typeof body.model !== 'string' || !body.model.trim()
       || !Array.isArray(body.messages) || !body.messages.length || !Array.isArray(body.tools)
       || body.stream !== undefined && body.stream !== true) fail('INVALID_BODY')
@@ -135,16 +128,16 @@ export class PiVideoModelMock {
     if (businessError || stage === 2) {
       if (businessError) count('businessError')
       count('final')
-      return response(body.model, `${turn}-final`, {
+      return mockResponse(body.model, `${turn}-final`, {
         role: 'assistant', content: businessError ? '本地视频工具返回错误或拒绝，本轮已结束，未重试。' : '本地 mock 视频请求已提交，并已查询任务状态。',
-      }, 'stop')
+      })
     }
     const next = expected()
     count(next.name)
     const id = `sep-pi-video-${turn}-${stage}`
-    return response(body.model, id, { role: 'assistant', tool_calls: [{
+    return mockResponse(body.model, id, { role: 'assistant', tool_calls: [{
       index: 0, id, type: 'function', function: { name: next.name, arguments: JSON.stringify(next.input) },
-    }] }, 'tool_calls')
+    }] })
   }
 }
 

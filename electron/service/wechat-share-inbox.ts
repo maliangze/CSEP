@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { WechatShareOwner, WechatShareState } from '../../src/shared/attachment-contracts'
+import { recordWechatShare } from '../common/wechat-share-log'
 import { parseWechatTranscriptArchive, type ParsedWechatTranscript } from '../runtime/wechat-transcript-archive'
 
 const lifetime = 120_000
@@ -28,28 +29,44 @@ export class WechatShareInbox {
     this.firstLogin = false
     this.transitioning = false
     const owner = this.scope()
-    if (this.entry?.owner === null && owner) this.entry.owner = { ...owner }
+    if (this.entry?.owner === null && owner) {
+      this.entry.owner = { ...owner }
+      recordWechatShare('inbox_claimed')
+    }
   }
 
   async receive(cold: boolean, transfer: (consume: (bytes: Buffer, signal: AbortSignal) => Promise<boolean>) => Promise<boolean>): Promise<boolean> {
     const owner = this.scope()
-    if (this.receiving || this.transitioning || (!owner && !(cold && this.firstLogin))) return false
+    if (this.receiving || this.transitioning || (!owner && !(cold && this.firstLogin))) {
+      recordWechatShare(this.receiving ? 'inbox_busy' : this.transitioning ? 'workspace_transition' : 'no_active_workspace')
+      return false
+    }
     this.receiving = true
     const generation = this.generation
     try {
       return await transfer(async (bytes, signal) => {
         const hash = createHash('sha256').update(bytes).digest('hex')
-        const parsed = await parseWechatTranscriptArchive(bytes, '微信聊天记录.txt', signal)
+        let parsed: ParsedWechatTranscript
+        try { parsed = await parseWechatTranscriptArchive(bytes, '微信聊天记录.txt', signal) }
+        catch (error) {
+          recordWechatShare(signal.aborted ? 'archive_validation_aborted' : 'archive_invalid')
+          throw error
+        }
+        recordWechatShare('archive_valid')
         const current = this.scope()
-        if (signal.aborted || generation !== this.generation || (owner ? !sameOwner(owner, current) : current !== null)) return false
+        if (signal.aborted || generation !== this.generation || (owner ? !sameOwner(owner, current) : current !== null)) {
+          recordWechatShare(signal.aborted ? 'archive_validation_aborted' : 'workspace_changed')
+          return false
+        }
         const now = Date.now()
-        if (this.last?.hash === hash && this.last.expiresAt > now) return true
-        if (this.entry) return false
+        if (this.last?.hash === hash && this.last.expiresAt > now) { recordWechatShare('duplicate_archive'); return true }
+        if (this.entry) { recordWechatShare('inbox_occupied'); return false }
         const state = { shareId: randomUUID(), requiresOpen: !owner, expiresAt: now + lifetime }
         this.entry = { state, parsed, owner: owner ? { ...owner } : null }
         this.last = { hash, expiresAt: now + 15_000 }
         this.timer = setTimeout(() => this.clear(), lifetime)
         this.timer.unref()
+        recordWechatShare(owner ? 'inbox_received' : 'inbox_waiting_for_login')
         return true
       })
     } catch { return false }

@@ -1,3 +1,4 @@
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../../scripts/responses-test-fixture'
 import * as assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -13,11 +14,11 @@ export async function assertMediaToolsInModelRequest(
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []
     for await (const chunk of request) chunks.push(Buffer.from(chunk))
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { tools?: { function: { name: string } }[] }
+    const body = fixtureTranscript(JSON.parse(Buffer.concat(chunks).toString('utf8'))) as { tools?: { function: { name: string } }[] }
     names = body.tools?.map(tool => tool.function.name) ?? []
     response.writeHead(200, { 'Content-Type': 'text/event-stream' })
-    const choice = { index: 0, delta: { role: 'assistant', content: 'Done.' }, finish_reason: 'stop' }
-    response.end(`data: ${JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', created: 1, model: 'chat-http', choices: [choice] })}\n\ndata: [DONE]\n\n`)
+    writeResponseDelta(response, { content: 'Done.' }, 'stop')
+    endResponse(response)
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')

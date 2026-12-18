@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { attachmentImportLimits, attachmentImportTargetSchema, attachmentPreviewRequestSchema, pastedAttachmentFolderPath } from '../../../src/shared/attachment-contracts'
 import { wechatShareActionSchema, wechatShareFinishInputSchema, wechatShareOwnerSchema, wechatSharePreviewInputSchema } from '../../../src/shared/attachment-contracts'
 import { AppError } from '../../errors/app-error'
+import { recordWechatShare } from '../../common/wechat-share-log'
 import { INVOKE_CHANNELS } from '../channels'
 import { route } from '../router'
 
@@ -15,7 +16,17 @@ const trusted = { trustedMainFrame: true }
 
 export const attachmentRoutes = [
   route(INVOKE_CHANNELS.WECHAT_SHARE_STATE, wechatShareOwnerSchema, (ctx, input) => ({ success: true, data: ctx.attachments.wechatShares.state(input) }), trusted),
-  route(INVOKE_CHANNELS.WECHAT_SHARE_OPEN, wechatSharePreviewInputSchema, async (ctx, input) => ({ success: true, data: await ctx.attachments.openWechatShare(input) }), trusted),
+  route(INVOKE_CHANNELS.WECHAT_SHARE_OPEN, wechatSharePreviewInputSchema, async (ctx, input) => {
+    recordWechatShare('preview_requested')
+    try {
+      const data = await ctx.attachments.openWechatShare(input)
+      recordWechatShare('preview_prepared')
+      return { success: true, data }
+    } catch (error) {
+      recordWechatShare('preview_failed')
+      throw error
+    }
+  }, trusted),
   route(INVOKE_CHANNELS.WECHAT_SHARE_DISMISS, wechatShareActionSchema, (ctx, input) => {
     ctx.attachments.wechatShares.take(input, input.shareId)
     return { success: true }

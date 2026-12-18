@@ -5,10 +5,10 @@ import { scheduledTaskGroups } from './scheduled-task-state'
 
 export const UPDATE_SCHEDULED_TASK_TOOL = 'update_scheduled_task'
 export const DELETE_SCHEDULED_TASK_TOOL = 'delete_scheduled_task'
+export const RUN_SCHEDULED_TASK_NOW_TOOL = 'run_scheduled_task_now'
 export const SCHEDULE_QUERY_TOOL = 'query_scheduled_tasks'
 export const SCHEDULE_TIME_TOOL = 'interpret_schedule_time'
 export const SCHEDULE_SOURCE_TOOL = 'get_schedule_work_source'
-export const RERUN_SCHEDULED_RUN_TOOL = 'rerun_scheduled_run'
 
 const title = z.string().trim().min(1).max(160)
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
@@ -67,6 +67,12 @@ export const scheduleManagementSchemas = {
   [SCHEDULE_SOURCE_TOOL]: z.object({ taskId: id }).strict(),
   [UPDATE_SCHEDULED_TASK_TOOL]: updateScheduledTaskToolSchema,
   [DELETE_SCHEDULED_TASK_TOOL]: deleteScheduledTaskToolSchema,
+  [RUN_SCHEDULED_TASK_NOW_TOOL]: z.object({
+    taskId: id.describe('Scheduled task ID from query_scheduled_tasks (task id or run definitionId), not a work or execution ID.'),
+    sourceRunId: id.optional().describe('Use only to rerun a specific historical execution, using its id from the runs query.'),
+    inputStrategy: z.enum(['snapshot', 'current']).optional().describe('Only with sourceRunId. Defaults to snapshot; use current only when explicitly requested.'),
+  }).strict().refine(input => input.inputStrategy === undefined || input.sourceRunId !== undefined,
+    { path: ['inputStrategy'], message: 'Input strategy requires a source execution.' }),
   create_scheduled_task_definition: z.object({ configuration }).strict(),
   create_scheduled_task_from_work: workScheduleTimingSchema.extend({ taskId: id, expectedPlanHash: z.string().regex(/^[a-f0-9]{64}$/) }),
   edit_scheduled_task_from_work: workScheduleTimingSchema.extend({ target, expectedRevision: revision }),
@@ -77,7 +83,6 @@ export const scheduleManagementSchemas = {
   delete_scheduled_creation: creation,
   resume_scheduled_run: run,
   cancel_scheduled_run: run,
-  [RERUN_SCHEDULED_RUN_TOOL]: z.strictObject({ inputStrategy: z.enum(['snapshot', 'current']).optional() }),
   resume_scheduled_scheduler: z.strictObject({}),
 } as const
 
@@ -102,10 +107,6 @@ export const scheduleManagementParameterSchemas = {
 } satisfies Record<ScheduleManagementToolName, z.ZodObject>
 export const SCHEDULE_MANAGEMENT_TOOLS = Object.keys(scheduleManagementSchemas) as ScheduleManagementToolName[]
 export const SCHEDULE_READ_TOOLS: ReadonlySet<string> = new Set([SCHEDULE_QUERY_TOOL, SCHEDULE_TIME_TOOL, SCHEDULE_SOURCE_TOOL])
-
-export function availableScheduleManagementTools(readOnly: boolean, allowRerun = false): ScheduleManagementToolName[] {
-  return SCHEDULE_MANAGEMENT_TOOLS.filter(name => readOnly ? SCHEDULE_READ_TOOLS.has(name) : allowRerun || name !== RERUN_SCHEDULED_RUN_TOOL)
-}
 
 export const scheduleActionApprovalSchema = z.object({ label: z.string().trim().min(1).max(32), message: z.string().trim().min(1).max(24000) }).strict()
 export type ScheduleActionApproval = z.infer<typeof scheduleActionApprovalSchema>

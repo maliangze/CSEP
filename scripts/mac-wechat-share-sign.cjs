@@ -6,8 +6,10 @@ module.exports = async (options, { adhoc = false } = {}) => {
   if (extension) {
     await signMacWechatShareBundle(extension, { identity: options.identity, keychain: options.keychain, adhoc })
   }
-  await signAsync({ ...options, ignore: [file =>
-    (extension && (file === extension || file.startsWith(`${extension}/`))) || options.ignore?.(file) || false,
-  ] })
+  // osx-sign 1.3.1 wraps a single predicate itself, but drops an array of predicates.
+  await signAsync({
+    ...options,
+    ignore: file => (extension && (file === extension || file.startsWith(`${extension}/`))) || options.ignore?.(file) || false,
+  })
   if (extension) await verifyMacWechatShareSignatures(extension, options.app, { adhoc })
 }

@@ -1,10 +1,9 @@
-import { createRequire } from 'node:module'
 import { ConnectorInputError, type ConnectorWorkspaceOutput } from '../domain/connectors'
 import { collectWangdiantong, inventory, order, parseWangdiantongTime, purchase, shipping, stockin, type WangdiantongInvoke } from './wangdiantong-query'
+import { createXlsxWorkbook } from './xlsx-workbook'
 
 export const reportTypes = ['inventory-alert', 'shipping-daily', 'purchase-progress', 'fulfillment-alert'] as const
 type Row = Record<string, unknown>
-const ExcelJS = createRequire(import.meta.url)('exceljs') as typeof import('exceljs')
 type Report = { type: typeof reportTypes[number]; filter: Row; receiptWindow?: { start_time: string; end_time: string }; asOf?: string; overdueHours?: number; filename?: string; deliverableId?: string; maxPages: number }
 const unshipped = new Set([6, 16, 19, 20, 21, 23, 24, 25, 27, 30, 35, 40, 55])
 const number = (value: unknown): number | undefined => {
@@ -94,7 +93,7 @@ export async function buildWangdiantongReport(invoke: WangdiantongInvoke, report
   const resultInfo = { status: complete ? 'ok' : 'partial', report: type, filter: params, receiptWindow: report.receiptWindow, summary, coverage }
   if ((!report.filename && !report.deliverableId) || !output || !complete) return { ...resultInfo, rows: rows.slice(0, 30), receipts: receipts.slice(0, 30), previewOnly: rows.length > 30 || receipts.length > 30 }
   signal.throwIfAborted()
-  const workbook = new ExcelJS.Workbook()
+  const workbook = createXlsxWorkbook()
   const cell = (value: unknown) => typeof value === 'number' || typeof value === 'string' ? value : JSON.stringify(value) ?? ''
   const addSheet = (name: string, entries: Row[]) => {
     const sheet = workbook.addWorksheet(name)

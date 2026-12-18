@@ -329,9 +329,18 @@ export interface ScheduledAttempt {
   id: string; number: number; startedAt: number; finishedAt: number | null
   status: 'preparing' | 'admitted' | 'failed' | 'completed' | 'interrupted'; error: ScheduledIssue | null
 }
-export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdentity, definitionRevision: z.number().int().positive(),
-  kind: z.literal('rerun').optional(), inputStrategy: z.enum(['current', 'snapshot']).optional(), referenceAt: z.number().int().min(0).max(8640000000000000).optional() }).strict()
+const manualRunRevision = z.number().int().positive()
+const manualRunReferenceTime = z.number().int().min(0).max(8640000000000000)
+export const scheduledManualRetrySchema = z.union([
+  z.object({ sourceRunId: scheduleIdentity, definitionRevision: manualRunRevision, kind: z.literal('rerun').optional(),
+    inputStrategy: z.enum(['current', 'snapshot']).optional(), referenceAt: manualRunReferenceTime.optional() }).strict(),
+  z.object({ kind: z.literal('run-now'), definitionRevision: manualRunRevision, referenceAt: manualRunReferenceTime,
+    sourceRunId: z.never().optional(), inputStrategy: z.never().optional() }).strict(),
+])
 export const scheduledRetryResultSchema = z.object({ runId: scheduleIdentity }).strict()
+export const scheduledRunNowRequestSchema = z.object({ id: scheduleIdentity, requestId: z.string().uuid(),
+  expectedRevision: z.number().int().positive(), expectedRequirementsRevision: z.number().int().nonnegative() }).strict()
+export type ScheduledRunNowRequest = z.infer<typeof scheduledRunNowRequestSchema>
 export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {
   queryEvidence?: ScheduledQueryEvidence[]

@@ -27,6 +27,7 @@ function RunStatus({ run }: { run: ScheduledOccurrence }) {
 }
 
 function manualRunSuffix(run: ScheduledOccurrence): string {
+  if (run.manualRetry?.kind === 'run-now') return ' · 立即执行'
   return run.manualRetry?.kind === 'rerun' ? ' · 重新执行' : run.manualRetry ? ' · 手动重试' : ''
 }
 

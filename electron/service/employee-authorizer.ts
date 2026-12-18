@@ -78,6 +78,10 @@ export interface RuntimeProvider {
   getRuntime(subscriptionId: string, accessToken: string): Promise<unknown>
 }
 
+function generalModelGrants(instances: readonly Subscription[], modelId: string): Subscription[] {
+  return instances.filter(instance => instance.status === 'ACTIVE' && instance.allowedModels.includes(modelId))
+}
+
 /**
  * 从目录快照解析运行配置。纯函数：同样的入参永远得到同样的结果，不碰任何全局。
  * 解析只依赖传入快照，不读取进程级状态，避免授权结果依赖上一次登录或刷新顺序。
@@ -131,13 +135,47 @@ export class EmployeeAuthorizer {
     return this.readDirectory(false)
   }
 
+  /** Filter the enabled catalog using the grant that a new general conversation would select. */
+  async listAvailableGeneralModels(): Promise<ModelCatalogEntry[]> {
+    const scope = this.captureScope()
+    if (!scope) throw new AuthenticationRequiredError()
+    if (!this.modelCatalog) throw new AppError('INVALID_STATE')
+    const token = await this.session.getValidAccessToken()
+    if (!scope.isCurrent()) throw new AppError('AUTH_REQUIRED')
+    const [instances, models] = await Promise.all([
+      this.scopedDirectory(token, scope.isCurrent, true), this.modelCatalog.list(token),
+    ])
+    if (!scope.isCurrent()) throw new AppError('AUTH_REQUIRED')
+    const candidates = models.flatMap(model => {
+      const grant = generalModelGrants(instances, model.modelId)[0]
+      return grant ? [{ model, subscriptionId: grant.subscriptionId }] : []
+    })
+    if (!this.runtimeProvider) return candidates.map(({ model }) => model)
+
+    // Several models can select the same subscription; read its runtime only once.
+    const runtimes = new Map<string, ReturnType<EmployeeAuthorizer['readRuntime']>>()
+    const results = await Promise.all(candidates.map(async ({ model, subscriptionId }) => {
+      let runtime = runtimes.get(subscriptionId)
+      if (!runtime) {
+        runtime = this.readRuntime(subscriptionId).catch(error => {
+          if (error instanceof AuthApiError && error.isForbidden) return null
+          throw error
+        })
+        runtimes.set(subscriptionId, runtime)
+      }
+      return this.generalRuntimeForModel(await runtime, model.modelId) ? [model] : []
+    }))
+    if (!scope.isCurrent()) throw new AppError('AUTH_REQUIRED')
+    return results.flat()
+  }
+
   /** General assistant: reuse the grant's shared tools without employee behavior or skills. */
   async authorizeModel(modelId: string, preferredSubscriptionId?: string, scheduled = false): Promise<EmployeeRuntimeConfig | null> {
     const scope = this.captureScope()
     if (!scope) return null
     const instances = scheduled ? await this.refresh() : await this.list()
     if (!scope.isCurrent()) return null
-    const available = instances.filter(instance => instance.status === 'ACTIVE' && instance.allowedModels.includes(modelId))
+    const available = generalModelGrants(instances, modelId)
     const preferred = available.find(instance => instance.subscriptionId === preferredSubscriptionId)
     const selected = scheduled && preferredSubscriptionId ? preferred : preferred ?? available[0]
     if (!selected) return null
@@ -146,14 +184,19 @@ export class EmployeeAuthorizer {
     if (!scope.isCurrent()) return null
     const grant = { subscriptionId: selected.subscriptionId, modelId, gatewayUrl: this.gatewayUrl, ...capabilities }
     if (!this.runtimeProvider) return grant
-    const current = await this.readRuntime(selected.subscriptionId)
-    if (!scope.isCurrent() || !current?.scope.isCurrent() || !current.manifest
-      || !current.instance.allowedModels.includes(modelId) || !current.manifest.runtime.allowedModels.includes(modelId)) return null
+    const runtime = this.generalRuntimeForModel(await this.readRuntime(selected.subscriptionId), modelId)
+    if (!scope.isCurrent() || !runtime) return null
     return {
       ...grant,
-      ...(current.manifest.runtime.media !== undefined ? { media: current.manifest.runtime.media } : {}),
-      ...(current.manifest.runtime.video !== undefined ? { video: current.manifest.runtime.video } : {}),
+      ...(runtime.media !== undefined ? { media: runtime.media } : {}),
+      ...(runtime.video !== undefined ? { video: runtime.video } : {}),
     }
+  }
+
+  private generalRuntimeForModel(current: Awaited<ReturnType<EmployeeAuthorizer['readRuntime']>>, modelId: string) {
+    const runtime = current?.manifest?.runtime
+    return current?.scope.isCurrent() && current.instance.allowedModels.includes(modelId) && runtime?.allowedModels.includes(modelId)
+      ? runtime : undefined
   }
 
   async authorizeScheduledModel(modelId: string, subscriptionId?: string): Promise<EmployeeRuntimeConfig> {

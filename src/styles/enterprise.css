@@ -148,8 +148,8 @@
 
 /* Portal content mounted under body must inherit the same window typography. */
 :root[data-window-expanded] {
-  --ent-fs-body: 18px;
-  --ent-fs-composer: 18px;
+  --ent-fs-body: 16px;
+  --ent-fs-composer: 16px;
 }
 
 /* 深色主题只覆盖语义令牌，页面组件不需要分别维护两套颜色。 */

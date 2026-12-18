@@ -1,3 +1,4 @@
+import { fixtureTranscript, mockResponse } from './responses-test-fixture'
 import { createHash } from 'node:crypto'
 import { basename, isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -98,15 +99,6 @@ function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
 
-function response(model: string, id: string, delta: RecordValue, finish: 'tool_calls' | 'stop'): Response {
-  const chunks = [[delta, null], [{}, finish]].map(([current, reason]) => `data: ${JSON.stringify({
-    id: `response-${id}`, object: 'chat.completion.chunk', created: 1, model,
-    choices: [{ index: 0, delta: current, finish_reason: reason }],
-  })}\n\n`)
-  return new Response(`${chunks.join('')}data: [DONE]\n\n`, {
-    status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' },
-  })
-}
 
 /** One instance per integration run; audit snapshots contain only counts/flags. */
 export class PiMediaModelMock {
@@ -130,6 +122,7 @@ export class PiMediaModelMock {
 
   respond(body: unknown): Response {
     this.counters.requests++
+    if (record(body) && Array.isArray(body.input)) body = fixtureTranscript(body)
     const { model, messages, advertised } = messagesFrom(body)
     let userIndex = messages.length - 1
     while (userIndex >= 0 && messages[userIndex].role !== 'user') userIndex--
@@ -235,14 +228,14 @@ export class PiMediaModelMock {
         : scenario === 'SYNC' ? '本地 mock 图片编辑请求已提交，并已查询任务状态。'
           : scenario === 'GENERATE' || scenario === 'PARTIAL' ? '本地 mock 图片生成请求已提交，并已查询任务状态。'
           : '本地 mock 异步图片请求已提交，并已查询任务状态。'
-      return response(model, `${turn.slice(0, 20)}-final`, { role: 'assistant', content }, 'stop')
+      return mockResponse(model, `${turn.slice(0, 20)}-final`, { role: 'assistant', content })
     }
     const call = next()
     count(call.name)
     const id = `sep-pi-media-${turn.slice(0, 20)}-${stage}`
-    return response(model, id, { role: 'assistant', tool_calls: [{
+    return mockResponse(model, id, { role: 'assistant', tool_calls: [{
       index: 0, id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input) },
-    }] }, 'tool_calls')
+    }] })
   }
 }
 

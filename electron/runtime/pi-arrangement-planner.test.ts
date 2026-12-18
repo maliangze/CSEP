@@ -1,4 +1,5 @@
-import { createServer, type ServerResponse } from 'node:http'
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../scripts/responses-test-fixture'
+import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -559,9 +560,7 @@ describe('PiArrangementPlanner', () => {
   })
 })
 
-function sendChunk(response: ServerResponse, delta: Record<string, unknown>, finishReason: string | null = null): void {
-  response.write(`data: ${JSON.stringify({ id: 'planner-response', object: 'chat.completion.chunk', created: 1, model: 'model-research', choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`)
-}
+const sendChunk = writeResponseDelta
 
 for (const scenario of ['thinking-stop', 'thinking-length', 'long-final', 'network-retry'] as const) {
   it(`real SDK planner reads only the final assistant body: ${scenario}`, { timeout: 15000 }, async () => {
@@ -578,7 +577,7 @@ for (const scenario of ['thinking-stop', 'thinking-length', 'long-final', 'netwo
       let body = ''
       request.on('data', chunk => { body += String(chunk) })
       request.on('end', () => {
-        requests.push(JSON.parse(body))
+        requests.push(fixtureTranscript(JSON.parse(body)) as typeof requests[number])
         if (scenario === 'network-retry' && requests.length === 1) {
           response.writeHead(503, { 'Content-Type': 'application/json' })
           response.end(JSON.stringify({ error: { message: 'temporary unavailable' } }))
@@ -589,7 +588,7 @@ for (const scenario of ['thinking-stop', 'thinking-length', 'long-final', 'netwo
         if (valid) sendChunk(response, { role: 'assistant', content: output })
         else sendChunk(response, { role: 'assistant', reasoning_content: 'Considering the requested plan.' })
         sendChunk(response, {}, !valid && scenario === 'thinking-length' ? 'length' : 'stop')
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -640,7 +639,7 @@ for (const invalidTools of [false, true]) {
       let body = ''
       request.on('data', chunk => { body += String(chunk) })
       request.on('end', () => {
-        requests.push(JSON.parse(body))
+        requests.push(fixtureTranscript(JSON.parse(body)) as typeof requests[number])
         response.writeHead(200, { 'Content-Type': 'text/event-stream' })
         if (invalidTools && requests.length === 1) {
           // Reproduce the persisted failing session: empty bash arguments plus unknown "tool".
@@ -657,7 +656,7 @@ for (const invalidTools of [false, true]) {
           }] }) })
           sendChunk(response, {}, 'stop')
         }
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))

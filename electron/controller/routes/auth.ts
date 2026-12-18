@@ -236,9 +236,14 @@ export const authRoutes = [
     }
   }),
 
-  route(INVOKE_CHANNELS.AUTH_GET_ENABLED_MODELS, NO_INPUT, async ctx => {
+  route(INVOKE_CHANNELS.AUTH_GET_ENABLED_MODELS, z.literal('general').optional(), async (ctx, scope) => {
     const revision = ctx.backend.authSession.getSessionRevision()
     try {
+      if (scope === 'general') {
+        const data = await ctx.employees.listAvailableGeneralModels()
+        if (revision !== ctx.backend.authSession.getSessionRevision()) throw new AuthenticationRequiredError()
+        return { success: true, data }
+      }
       const accessToken = await ctx.backend.authSession.getValidAccessToken()
       return { success: true, data: await getEnabledModels(accessToken) }
     } catch (error) {

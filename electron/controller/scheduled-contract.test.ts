@@ -4,10 +4,10 @@ import { compileFunction } from 'node:vm'
 import { test } from 'node:test'
 import * as ts from 'typescript'
 import { z } from 'zod'
-import { scheduleInputSchema, scheduleTimeRequestSchema, createWorkScheduleSchema, editWorkScheduleSchema } from '../../src/shared/scheduled-tasks'
+import { scheduleInputSchema, scheduleTimeRequestSchema, createWorkScheduleSchema, editWorkScheduleSchema, scheduledRunNowRequestSchema } from '../../src/shared/scheduled-tasks'
 import { CREATE_SCHEDULED_TASK_TOOL, scheduledCreationRequestSchema } from '../../src/shared/scheduled-creation'
 import { applyScheduledOutputRequirementsSchema } from '../../src/shared/scheduled-output-requirements'
-import { RERUN_SCHEDULED_RUN_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS, type ScheduleManagementToolName } from '../../src/shared/scheduled-management'
+import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS, type ScheduleManagementToolName } from '../../src/shared/scheduled-management'
 import { conversationScheduleManagementTools } from '../pi/sdk/pi-conversation-schedule'
 import { INVOKE_CHANNELS } from './channels'
 import type { Route } from './router'
@@ -17,7 +17,7 @@ const source = readFileSync(new URL('./routes/scheduled.ts', import.meta.url), '
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
 const dependencies: Record<string, unknown> = {
   electron: { dialog: {} },
-  zod: { z }, '../../../src/shared/scheduled-tasks': { scheduleInputSchema, scheduleTimeRequestSchema, createWorkScheduleSchema, editWorkScheduleSchema }, '../channels': { INVOKE_CHANNELS },
+  zod: { z }, '../../../src/shared/scheduled-tasks': { scheduleInputSchema, scheduleTimeRequestSchema, createWorkScheduleSchema, editWorkScheduleSchema, scheduledRunNowRequestSchema }, '../channels': { INVOKE_CHANNELS },
   '../../../src/shared/scheduled-creation': { scheduledCreationRequestSchema },
   '../../../src/shared/scheduled-output-requirements': { applyScheduledOutputRequirementsSchema },
   '../router': { NO_INPUT: z.undefined(), route: (channel: string, schema: z.ZodType, handle: Route['handle'], options?: object) => ({ channel, schema, handle, ...options }) },
@@ -36,16 +36,15 @@ test('schedule routes map to registered conversation operations except renderer-
     SCHEDULE_CREATE: 'create_scheduled_task_definition', SCHEDULE_EDIT: 'update_scheduled_task', SCHEDULE_PLAN: 'plan_scheduled_task',
     SCHEDULE_CONFIRM: 'enable_scheduled_task', SCHEDULE_PAUSE: 'pause_scheduled_task', SCHEDULE_DELETE: 'delete_scheduled_task',
     SCHEDULE_CHECK: 'resume_scheduled_run',
+    SCHEDULE_RUN_NOW: 'run_scheduled_task_now',
     SCHEDULE_CANCEL: 'cancel_scheduled_run', SCHEDULE_RESUME_SCHEDULER: 'resume_scheduled_scheduler',
   } satisfies Record<Exclude<Extract<keyof typeof INVOKE_CHANNELS, `SCHEDULE_${string}`>, 'SCHEDULE_RETRY_FAILED' | 'SCHEDULE_APPLY_OUTPUT_REQUIREMENTS'>, ScheduleManagementToolName | typeof CREATE_SCHEDULED_TASK_TOOL>
   assert.deepEqual(new Set(routes.map(route => route.channel)), new Set([INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED,
     INVOKE_CHANNELS.SCHEDULE_APPLY_OUTPUT_REQUIREMENTS, ...Object.keys(tools).map(key => INVOKE_CHANNELS[key as keyof typeof tools])]))
   const manage = async () => ({ status: 'ok' as const, data: null })
-  assert.ok(!conversationScheduleManagementTools(manage).some(tool => tool.name === RERUN_SCHEDULED_RUN_TOOL))
-  assert.deepEqual(new Set(conversationScheduleManagementTools(manage, true, true).map(tool => tool.name)), SCHEDULE_READ_TOOLS)
-  const registered = conversationScheduleManagementTools(manage, false, true).map(tool => tool.name)
+  const registered = conversationScheduleManagementTools(manage).map(tool => tool.name)
   assert.equal(registered.length, SCHEDULE_MANAGEMENT_TOOLS.length)
-  assert.deepEqual(new Set([...registered, CREATE_SCHEDULED_TASK_TOOL]), new Set([...Object.values(tools), RERUN_SCHEDULED_RUN_TOOL]))
+  assert.deepEqual(new Set([...registered, CREATE_SCHEDULED_TASK_TOOL]), new Set(Object.values(tools)))
   assert.deepEqual(new Set(conversationScheduleManagementTools(manage, true).map(tool => tool.name)), SCHEDULE_READ_TOOLS)
 })
 
@@ -69,6 +68,19 @@ test('future output updates use the linked conversation and strictly scoped rule
   const ctx = { scheduledTasks: { async applyOutputRequirements(value: unknown) { calls.push(value); return saved } } } as unknown as RequestContext
   assert.deepEqual(await route.handle(ctx, route.schema.parse(input) as never), { success: true, data: saved })
   assert.deepEqual(calls, [input])
+})
+
+test('run-now uses the trusted frame and forwards only the confirmed definition and request identity', async () => {
+  const route = entry(INVOKE_CHANNELS.SCHEDULE_RUN_NOW)
+  const input = { id: 'definition', requestId: '11111111-1111-4111-8111-111111111111', expectedRevision: 3, expectedRequirementsRevision: 0 }
+  assert.equal(route.trustedMainFrame, true)
+  for (const extra of [{ id: '../outside' }, { requestId: 'bad' }, { expectedRevision: 0 }, { expectedRequirementsRevision: undefined }, { sourceRunId: 'execution' }]) {
+    assert.equal(route.schema.safeParse({ ...input, ...extra }).success, false)
+  }
+  const calls: unknown[][] = []
+  const context = { scheduledTasks: { async runScheduledTaskNow(...args: unknown[]) { calls.push(args); return 'new-run' } } } as unknown as RequestContext
+  assert.deepEqual(await route.handle(context, route.schema.parse(input) as never), { success: true, data: { runId: 'new-run' } })
+  assert.deepEqual(calls, [[input.requestId, { definitionId: input.id, expectedRevision: 3, expectedRequirementsRevision: 0 }]])
 })
 
 test('manual retry only accepts the source run ID and returns the independent run ID', async () => {

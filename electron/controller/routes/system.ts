@@ -13,6 +13,7 @@ import { externalWebLink } from '../../common/external-web-link'
 import { appError } from '../../errors/app-error'
 import { FORGOT_PASSWORD_OPEN_ERROR } from '../../../src/shared/login-feedback'
 import { windowCloseCommand } from '../../../src/shared/window-close'
+import { windowsWechatShareStatusSchema } from '../../../src/shared/windows-wechat-share-contracts'
 import { WINDOW_CHROME_HEIGHT, WINDOW_THEME_COLORS } from '../../common/window-layout'
 import { INVOKE_CHANNELS, SEND_CHANNELS } from '../channels'
 import { NO_INPUT, listener, route } from '../router'
@@ -39,7 +40,7 @@ export const systemRoutes = [
     logger.child('main-window').error('renderer component failed', { page: 'main', version: app.getVersion(), kind })
     return { success: true }
   }, { ...trusted, errorShape: 'ipc' }),
-  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_STATUS, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.status() }), trusted),
+  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_STATUS, NO_INPUT, async ctx => ({ success: true, data: windowsWechatShareStatusSchema.parse(await ctx.windowsWechatShare.status()) }), trusted),
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_ENABLE, z.boolean().optional(), async (ctx, finishLocalSigning) => ({ success: true, data: await ctx.windowsWechatShare.enable(finishLocalSigning) }), trusted),
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_DISABLE, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.disable() }), trusted),
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_OPEN_CERTIFICATE, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.openCertificate() }), trusted),

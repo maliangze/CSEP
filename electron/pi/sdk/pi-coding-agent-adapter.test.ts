@@ -1,3 +1,4 @@
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../../scripts/responses-test-fixture'
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -158,90 +159,13 @@ describe('provider thinking diagnostics', () => {
   })
 })
 
-describe('SEP gateway payload compatibility', () => {
-  it('preserves tool call IDs and tool roles across gateway turns', () => {
-    const result = normalizeGatewayPayload({
-      model: 'gpt-5.2',
-      messages: [
-        { role: 'user', content: 'list files' },
-        {
-          role: 'assistant',
-          content: null,
-          reasoning_content: 'Need to inspect the workspace.',
-          tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }],
-        },
-        { role: 'tool', content: 'file-a.txt', tool_call_id: 'call-1' },
-      ],
-    }) as { messages: Array<Record<string, unknown>> }
-
-    assert.deepEqual(result.messages, [
-      { role: 'user', content: 'list files' },
-      { role: 'assistant', content: null, reasoning_content: 'Need to inspect the workspace.', tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }] },
-      { role: 'tool', content: 'file-a.txt', tool_call_id: 'call-1' },
-    ])
-  })
-
-  it('omits SDK output budgets so the platform controls the output limit', () => {
-    const base = { model: 'deepseek', messages: [{ role: 'user', content: 'hello' }] }
-    for (const limit of [1, 4096, 16384, 32768, 0, -1, 1.5, '4096', NaN]) {
-      assert.deepEqual(normalizeGatewayPayload({ ...base, max_completion_tokens: limit }), base)
-      assert.deepEqual(normalizeGatewayPayload({ ...base, max_tokens: limit }), base)
-    }
-  })
-
-  it('leaves ordinary requests unchanged', () => {
-    const payload = { model: 'gpt-5.2', messages: [{ role: 'user', content: 'hello' }] }
-    assert.deepEqual(normalizeGatewayPayload(payload), {
-      model: 'gpt-5.2',
-      messages: [{ role: 'user', content: 'hello' }],
-    })
-  })
-
-  it('removes provider-only fields and converts content parts to strings', () => {
-    const result = normalizeGatewayPayload({
-      model: 'gpt-5.2',
-      messages: [{ role: 'assistant', content: [{ type: 'text', text: 'hello' }], extra: true }],
-      stream: true,
-      stream_options: { include_usage: true },
-      tool_choice: 'auto',
-    })
-    assert.deepEqual(result, {
-      model: 'gpt-5.2',
-      messages: [{ role: 'assistant', content: 'hello' }],
-      stream: true,
-      stream_options: { include_usage: true },
-    })
-  })
-
-  it('removes the SDK summary budget rather than imposing it on the gateway', () => {
-    assert.deepEqual(normalizeGatewayPayload({
-      model: 'model-a', messages: [], max_completion_tokens: 16384,
-    }), { model: 'model-a', messages: [] })
-  })
-
-  it('removes both budget fields even when both are present', () => {
-    const base = { model: 'model-a', messages: [] }
-    assert.deepEqual(normalizeGatewayPayload({ ...base, max_tokens: 128, max_completion_tokens: 4096 }),
-      base)
-    assert.deepEqual(normalizeGatewayPayload({ ...base, max_tokens: 0, max_completion_tokens: 16384 }),
-      base)
-  })
-
-  for (const includeUsage of [true, false]) {
-    it(`preserves valid usage option ${includeUsage} without unknown streaming fields`, () => {
-      assert.deepEqual(normalizeGatewayPayload({
-        model: 'model-a', messages: [], stream_options: { include_usage: includeUsage, unknown: true },
-      }), { model: 'model-a', messages: [], stream_options: { include_usage: includeUsage } })
-    })
-  }
-
-  it('does not forward invalid output limits or usage options', () => {
-    for (const limit of [0, -1, 1.5, '16384', null]) {
-      assert.deepEqual(normalizeGatewayPayload({
-        model: 'model-a', messages: [], max_completion_tokens: limit,
-        stream_options: { include_usage: 'true' },
-      }), { model: 'model-a', messages: [] })
-    }
+describe('SEP Responses request whitelist', () => {
+  it('preserves protocol items and lets the gateway own reasoning, caching and output limits', () => {
+    const base = { model: 'model', input: [{ role: 'user', content: 'Hello' }], stream: true, temperature: 0, tools: [] }
+    assert.deepEqual(normalizeGatewayPayload({ ...base, store: true, max_output_tokens: 2048, include: ['reasoning.encrypted_content'],
+      reasoning: { effort: 'none' }, prompt_cache_key: 'internal', text: { format: {} }, previous_response_id: 'other' }),
+    { ...base, store: false })
+    assert.throws(() => normalizeGatewayPayload({ model: 'model', messages: [] }), /Responses/)
   })
 })
 
@@ -413,23 +337,23 @@ async function mediaSession(
 ) {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'sep-pi-media-'))
   await prepare?.(root)
-  const bodies: Array<{ messages: Array<{ role: string; content: string | unknown[] | null }>; tools?: Array<{ function: { name: string; description: string; parameters: Record<string, unknown> } }> }> = []
+  const bodies: Array<{ input: Array<{ content?: unknown; output?: unknown }>; messages: Array<{ role: string; content: string | unknown[] | null }>; tools?: Array<{ function: { name: string; description: string; parameters: Record<string, unknown> } }> }> = []
   const executions: Array<{ name: MediaToolName; input: unknown; signal?: AbortSignal }> = []
   let approvals = 0
   const server = createServer((request, response) => {
     let body = ''
     request.on('data', chunk => { body += String(chunk) })
     request.on('end', () => {
-      bodies.push(JSON.parse(body))
+      bodies.push(fixtureTranscript(JSON.parse(body)) as typeof bodies[number])
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const toolCall = typeof call === 'function' ? call(bodies.length, String(bodies.at(-1)?.messages.filter(message => message.role === 'tool').at(-1)?.content ?? ''))
         : Array.isArray(call) ? call[bodies.length - 1] : bodies.length === 1 && call
       const delta = toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: Array.isArray(call) || typeof call === 'function' ? `call-${bodies.length}` : 'call-media', type: 'function', function: { name: toolCall.name, arguments: JSON.stringify(toolCall.input) } }] }
         : { role: 'assistant', content: 'done' }
       for (const [current, reason] of [[delta, null], [{}, toolCall ? 'tool_calls' : 'stop']] as const) {
-        response.write(`data: ${JSON.stringify({ id: 'response-a', object: 'chat.completion.chunk', created: 1, model: 'model-a', choices: [{ index: 0, delta: current, finish_reason: reason }] })}\n\n`)
+        writeResponseDelta(response, current, reason as string | null)
       }
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -807,17 +731,17 @@ describe('conversation attachments through the real Pi SDK', () => {
       } }, { name: 'conversation_attachment', input: { operation: 'read', attachmentId: receipt.attachmentId } },
       undefined, undefined, undefined, true)
       assert.equal(bodies.length, 2)
-      const images = (body: typeof bodies[number]) => body.messages.flatMap(message => Array.isArray(message.content)
-        ? message.content.flatMap(part => {
-          if (!part || typeof part !== 'object' || !('image_url' in part)) return []
-          const image = part.image_url
-          return image && typeof image === 'object' && 'url' in image ? [image.url] : []
-        }) : [])
+      const images = (body: typeof bodies[number]) => body.input.flatMap(item => {
+        const content = item.output ?? item.content
+        return Array.isArray(content) ? content.filter(part => part.type === 'input_image').map(part => part.image_url) : []
+      })
       const originalUrl = `data:image/png;base64,${original}`
       assert.deepEqual(images(bodies[0]!), [originalUrl])
       assert.deepEqual(images(bodies[1]!), sameImage ? [originalUrl] : [originalUrl, `data:image/png;base64,${data}`])
       const result = bodies[1]!.messages.find(message => message.role === 'tool')!
-      assert.deepEqual(JSON.parse(messageText(result.content)), receipt)
+      const content = Array.isArray(result.content) ? result.content.flatMap(part =>
+        part && typeof part === 'object' && 'text' in part ? [part.text] : [])[0] : result.content
+      assert.deepEqual(JSON.parse(messageText(content)), receipt)
     })
   }
 })
@@ -1462,7 +1386,7 @@ describe('trusted media host tools with the real Pi SDK', () => {
     assert.ok(Array.isArray(userContent))
     assert.deepEqual(userContent, [
       { type: 'text', text: 'Run the requested operation.' },
-      { type: 'image_url', image_url: { url: 'data:image/png;base64,aW1hZ2UtZGF0YQ==' } },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,aW1hZ2UtZGF0YQ==', detail: 'auto' } },
     ])
   })
 

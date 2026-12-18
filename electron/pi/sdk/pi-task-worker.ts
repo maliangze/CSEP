@@ -48,7 +48,6 @@ export interface PiTaskWorkerContext {
   workspaceXlsx?: PiAgentSessionConfig['workspaceXlsx']
   conversationSchedule?: PiAgentSessionConfig['conversationSchedule']
   conversationScheduleManagement?: PiAgentSessionConfig['conversationScheduleManagement']
-  scheduledRerunEnabled?: boolean
   localMedia?: PiAgentSessionConfig['localMedia']
   browserArtifactTaskId?: PiAgentSessionConfig['browserArtifactTaskId']
   browserProfileScopeDir?: PiAgentSessionConfig['browserProfileScopeDir']
@@ -210,7 +209,6 @@ export class PiTaskWorker {
         workspaceXlsx: this.context.workspaceXlsx,
         conversationSchedule: this.context.conversationSchedule,
         conversationScheduleManagement: this.context.conversationScheduleManagement,
-        scheduledRerunEnabled: this.context.scheduledRerunEnabled,
         localMedia: this.context.localMedia,
         browserArtifactTaskId: this.context.browserArtifactTaskId,
         browserProfileScopeDir: this.context.browserProfileScopeDir,

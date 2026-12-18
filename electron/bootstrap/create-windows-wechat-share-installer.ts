@@ -7,6 +7,7 @@ import type { App } from 'electron'
 import type { WindowsWechatShareInstallerPort } from '../service/windows-wechat-share-service'
 import type { WindowsWechatShareStatus } from '../../src/shared/windows-wechat-share-contracts'
 import { prepareLocallySignedShare, shareDigest, sharePackageName, sharePublisher, ShareSigningDownloadError, type PreparedShare, type SharePowerShell } from './windows-wechat-share-local-signing'
+import { isStableWindowsShareCommand } from './windows-share-protocol-client'
 
 const execFileAsync = promisify(execFile)
 const packageName = sharePackageName
@@ -24,7 +25,7 @@ function newerVersion(candidate: string, installed: string): boolean {
 }
 
 type ProtocolClient = Pick<App, 'isDefaultProtocolClient' | 'setAsDefaultProtocolClient' | 'removeAsDefaultProtocolClient'>
-type InstallerMode = 'manage' | 'inspect' | 'unsupported'
+type InstallerMode = 'manage' | 'develop' | 'inspect' | 'unsupported'
 const messages: Record<WindowsWechatShareStatus['status'], string> = {
   enabled: '微信分享入口已启用。', disabled: '微信分享入口尚未启用。', unavailable: '当前客户端未包含可选的微信分享组件。',
   external: 'Windows 已安装分享组件；此开发版仅查看安装状态，不管理分享入口。',
@@ -46,6 +47,7 @@ export const runWindowsSharePowerShell: SharePowerShell = async (script, msix, e
 }
 
 export function createWindowsWechatShareInstaller(application: ProtocolClient, resourcesRoot: string, mode: InstallerMode, openPath: (path: string) => Promise<string>, runPowerShell = runWindowsSharePowerShell, prepareShare = prepareLocallySignedShare): WindowsWechatShareInstallerPort {
+  const canManage = mode === 'manage' || mode === 'develop'
   const msix = join(resourcesRoot, 'windows-share-target', 'YuanjiAI.ShareTarget.msix')
   const certificate = join(resourcesRoot, 'windows-share-target', 'YuanjiAI.ShareTarget.cer')
   const unsigned = join(resourcesRoot, 'windows-share-target', 'YuanjiAI.ShareTarget.unsigned.msix')
@@ -99,12 +101,44 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
     return version
   }
   const userChoice = `Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\${protocol}\\UserChoice`
-  const hasForeignProtocol = async () => {
+  // Stable NSIS APP_GUID for cn.longdao.longsilicon. Do not match on executable name alone.
+  const stableInstallKey = 'Software\\9674c527-b151-55b6-923f-55e9ab4df769'
+  const readProtocol = async (): Promise<'missing' | 'own' | 'stable' | 'foreign'> => {
     const registration = await run(`
       if ([Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('${userChoice}')) { 'override' }
-      elseif ([Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey('${protocol}')) { 'present' }
+      elseif ($entry = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey('${protocol}')) {
+        ${mode !== 'develop' ? "'present'" : `
+          $commandKey = $entry.OpenSubKey('shell\\open\\command')
+          $command = if ($commandKey) { $commandKey.GetValue('', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
+          $locations = @(foreach ($hive in @([Microsoft.Win32.Registry]::CurrentUser, [Microsoft.Win32.Registry]::LocalMachine)) {
+            $key = $hive.OpenSubKey('${stableInstallKey}')
+            $directory = if ($key) { $key.GetValue('InstallLocation') }
+            if ($directory -is [string] -and [IO.Path]::IsPathRooted($directory) -and
+                [IO.File]::Exists([IO.Path]::Combine($directory, '元机AI.exe'))) { $directory }
+          })
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          @{ command = $command; locations = $locations } | ConvertTo-Json -Compress
+        `}
+      }
     `)
-    return registration === 'override' || (registration === 'present' && !application.isDefaultProtocolClient(protocol))
+    if (!registration) return 'missing'
+    if (registration === 'override') return 'foreign'
+    if (application.isDefaultProtocolClient(protocol)) return 'own'
+    if (mode === 'develop') {
+      const data: { command?: unknown; locations?: unknown } | null = JSON.parse(registration)
+      const { command, locations } = data ?? {}
+      if (typeof command === 'string' && Array.isArray(locations) && locations.some(location =>
+        typeof location === 'string' && isStableWindowsShareCommand(command, location))) return 'stable'
+    }
+    return 'foreign'
+  }
+  const blockedProtocol = async (version?: string): Promise<WindowsWechatShareStatus | undefined> => {
+    const owner = await readProtocol()
+    if (owner === 'foreign') return result('conflict', !!version, version)
+    if (owner === 'stable') return {
+      ...result('external', !!version, version),
+      message: version ? '微信分享入口由正式版管理，转发将打开正式版。' : '微信分享入口指向正式版，但组件未安装。请在正式版中管理。',
+    }
   }
   const inspect = async () => {
     if (mode === 'unsupported') return result('unavailable')
@@ -112,7 +146,8 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
       const version = await packageVersion()
       if (mode === 'inspect') return version ? result('external', true, version) : result('unavailable')
       const candidate = await bundledCandidate()
-      if ((version || candidate) && await hasForeignProtocol()) return result('conflict', !!version, version)
+      const blocked = (version || candidate || mode === 'develop') && await blockedProtocol(version)
+      if (blocked) return blocked
       if (candidate?.local && pending && (!version || newerVersion(candidate.version, version))) return trustStatus(version)
       if (version) {
         const status = candidate && newerVersion(candidate.version, version) ? 'update' : application.isDefaultProtocolClient(protocol) ? 'enabled' : 'repair'
@@ -123,8 +158,8 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
   }
   return {
     inspect,
-    async install(finishLocalSigning = false) {
-      if (mode !== 'manage') return inspect()
+    async install(finishLocalSigning = false, report) {
+      if (!canManage) return inspect()
       let installed = false
       let version: string | undefined
       let local = false
@@ -134,14 +169,15 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
         installed = !!version
         const candidate = await bundledCandidate()
         local = !!candidate?.local
+        const blocked = (version || candidate || mode === 'develop') && await blockedProtocol(version)
+        if (blocked) {
+          await discard()
+          return blocked
+        }
         if (finishLocalSigning && (!candidate?.local || !pending)) {
           return { ...localStatus(result('error', installed, version), local), message: '没有待安装的临时签名，请重新启用微信分享。' }
         }
         if (!version && !candidate) return result('unavailable')
-        if (await hasForeignProtocol()) {
-          await discard()
-          return result('conflict', installed, version)
-        }
         if (candidate && (!version || newerVersion(candidate.version, version))) {
           let installPath = msix
           if (local) {
@@ -156,13 +192,14 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
               if (!/^[0-9a-f]{64}$/.test(expected) || (await lstat(unsigned)).size > 2 * 1024 * 1024) throw new Error('Invalid unsigned share target metadata')
               const bytes = await readFile(unsigned)
               if (shareDigest(bytes) !== expected) throw new Error('Unsigned share target checksum mismatch')
-              pending = await prepareShare(bytes, candidate.version, runPowerShell)
+              pending = await prepareShare(bytes, candidate.version, runPowerShell, report)
               pendingTimeout = setTimeout(() => { void discard().catch(() => {}) }, 15 * 60_000)
               pendingTimeout.unref()
               return trustStatus(version)
             }
             if (!finishLocalSigning) return trustStatus(version)
             installingShare = prepared
+            report?.({ phase: 'checking-trust' })
             const trust = await runPowerShell(String.raw`
               $thumbprint = $env:YUANJI_WECHAT_SHARE_THUMBPRINT
               if (Test-Path -LiteralPath ('Cert:\LocalMachine\TrustedPeople\' + $thumbprint)) { 'trusted' }
@@ -173,19 +210,23 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
             if (trust !== 'trusted') return trustStatus(version, trust === 'user-only' ? 'user-only' : 'missing')
             clearTimeout(pendingTimeout)
             installPath = installingShare.msix
-            if (await hasForeignProtocol()) {
-              await discard(installingShare)
-              return result('conflict', installed, version)
-            }
           }
+          const blockedBeforeInstall = await blockedProtocol(version)
+          if (blockedBeforeInstall) {
+            await discard()
+            return blockedBeforeInstall
+          }
+          report?.({ phase: 'installing' })
           await runPowerShell('Add-AppxPackage -Path $env:YUANJI_WECHAT_SHARE_MSIX', installPath)
           if (installingShare) await discard(installingShare)
           version = await packageVersion()
           installed = !!version
           if (!version || newerVersion(candidate.version, version)) return localStatus(result('error', installed, version), local)
         }
-        if (await hasForeignProtocol()) return result('conflict', installed, version)
+        const blockedBeforeRegistration = await blockedProtocol(version)
+        if (blockedBeforeRegistration) return blockedBeforeRegistration
         if (!application.isDefaultProtocolClient(protocol)) {
+          report?.({ phase: 'registering' })
           if (!application.setAsDefaultProtocolClient(protocol) || !application.isDefaultProtocolClient(protocol)) return result('repair', true, version)
         }
         return result('enabled', true, version)
@@ -200,9 +241,13 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
       }
     },
     async uninstall() {
-      if (mode !== 'manage') return inspect()
+      if (!canManage) return inspect()
       try {
         await discard()
+        if (mode === 'develop') {
+          const blocked = await blockedProtocol(await packageVersion())
+          if (blocked) return blocked
+        }
         await run(`${getPackage}; foreach ($package in $p) { Remove-AppxPackage -Package $package.PackageFullName }`)
         const remaining = await packageVersion()
         if (remaining) return result('error', true, remaining)
@@ -214,13 +259,13 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
     async openCertificate() {
       try {
         const prepared = pending
-        if (mode === 'manage' && prepared) return await prepared.intact() && pending === prepared && (await openPath(prepared.certificate)) === ''
+        if (canManage && prepared) return await prepared.intact() && pending === prepared && (await openPath(prepared.certificate)) === ''
         return await certificateMatches() && (await openPath(certificate)) === ''
       }
       catch { return false }
     },
     async cancelSigning() {
-      if (mode === 'manage') await discard()
+      if (canManage) await discard()
       return inspect()
     },
   }

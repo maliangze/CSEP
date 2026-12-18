@@ -10,3 +10,12 @@
 .windows-wechat-share-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ent-ink-3); }
 .windows-wechat-share-dot.enabled { background: #2f8f61; }.windows-wechat-share-dot.error { background: #c34444; }.windows-wechat-share-dot.unavailable { background: #b08a35; }
 .windows-wechat-share-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.windows-wechat-share-status svg { flex: 0 0 auto; color: var(--ent-brand-ink); }
+.windows-wechat-share-progress { display: grid; gap: 5px; max-width: 420px; color: var(--ent-ink-3); font-size: var(--ent-fs-note); font-variant-numeric: tabular-nums; }
+.windows-wechat-share-progress > div { display: flex; justify-content: space-between; gap: 8px; }
+.windows-wechat-share-progress progress { display: block; width: 100%; height: 8px; overflow: hidden; border: 0; border-radius: 8px; background: var(--ent-track); accent-color: var(--ent-brand); }
+.windows-wechat-share-progress progress::-webkit-progress-bar { background: var(--ent-track); }
+.windows-wechat-share-progress progress::-webkit-progress-value { background: var(--ent-brand); }
+@media (prefers-reduced-motion: reduce) {
+  .windows-wechat-share-status .ent-spin { animation: none; }
+}

@@ -1,10 +1,10 @@
-import type { ScheduledDefinition, ScheduledOccurrence, ScheduledRunStatus } from '../../shared/scheduled-tasks'
+import type { ScheduledDefinition, ScheduledOccurrence, ScheduledRunStatus, ScheduledSnapshot } from '../../shared/scheduled-tasks'
 import { scheduledManualRetryQueuedCode } from '../../shared/scheduled-tasks'
 export { scheduledFollowupFilePermission } from '../../shared/scheduled-tasks'
 import { scheduledOperationSubmittedCode, scheduledVerifiedWithWarnings } from '../../shared/scheduled-assessment'
 import { scheduledWechatSubmittedCode } from '../../shared/scheduled-wechat-delivery'
 import { WECHAT_SEND_TOOL } from '../../shared/wechat-connector'
-import { scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
+import { scheduledRunNowRestriction, scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
 import type { ScheduledFollowup } from '../../shared/scheduled-output-requirements'
 import type { ScheduledTaskOperation } from './scheduled-task-client'
 import type { AppRoute, WorkItem } from './types'
@@ -82,7 +82,7 @@ export function definitionLabel(status: ScheduledTaskState): string {
   return status.state === 'executing' ? RUN_LABELS[status.runStatus] : scheduledTaskStateLabels[status.state]
 }
 
-type ScheduledTaskAction = 'edit' | 'pause' | 'resume' | 'history' | 'reschedule' | 'archive'
+type ScheduledTaskAction = 'run-now' | 'edit' | 'pause' | 'resume' | 'history' | 'reschedule' | 'archive'
 
 export function canResumeSchedule(definition: ScheduledDefinition, seenTime: boolean, now = Date.now()): boolean {
   if (definition.input.mode === 'empty-text') return false
@@ -96,14 +96,16 @@ export function scheduledTaskRestrictions(runs: readonly ScheduledOccurrence[], 
   return { busyReason, active, editReason: busyReason ?? (active ? '请先处理或停止当前执行。' : undefined) }
 }
 
-export function scheduledTaskActions(definition: ScheduledDefinition, runs: readonly ScheduledOccurrence[], { inHistory, operation, now }: {
-  inHistory: boolean; operation?: ScheduledTaskOperation; now?: number
+export function scheduledTaskActions(definition: ScheduledDefinition, runs: readonly ScheduledOccurrence[], { inHistory, operation, now, schedulerState }: {
+  inHistory: boolean; operation?: ScheduledTaskOperation; now?: number; schedulerState: ScheduledSnapshot['schedulerState']
 }): { id: ScheduledTaskAction; disabledReason?: string }[] {
   if (definition.deleted) return [{ id: 'history' }]
   const { busyReason, editReason } = scheduledTaskRestrictions(runs, operation)
   const actions: ReturnType<typeof scheduledTaskActions> = inHistory
     ? [{ id: 'history' }, { id: 'reschedule', disabledReason: editReason }]
     : [{ id: 'edit', disabledReason: editReason }]
+  actions.unshift({ id: 'run-now', disabledReason: busyReason ?? scheduledRunNowRestriction(definition, runs) ??
+    (schedulerState !== 'running' ? '请先恢复调度器。' : undefined) })
   if (definition.enabled) actions.push({ id: 'pause', disabledReason: busyReason })
   else if (definition.pausedAt != null && definition.input.mode !== 'empty-text') {
     const seenTime = runs.some(run => !run.manualRetry && run.scheduledAt === definition.input.scheduledAt)

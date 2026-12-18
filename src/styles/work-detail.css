@@ -42,7 +42,7 @@
   & .ent-wk-head h1 { font-family: var(--ent-font-readable); font-size: 19px; line-height: 1.4; font-weight: 600; }
   & .ent-chat-panel {
     font-family: var(--ent-font-readable);
-    & .ent-conversation-reply > .ent-markdown { max-width: calc(75ch * 13 / 18); line-height: 1.7; }
+    & .ent-conversation-reply > .ent-markdown { max-width: calc(75ch * 13 / 16); line-height: 1.7; }
     & .ent-say.user > p { line-height: 1.55; }
     & .ent-say-who { font-size: 16px; }
     & .ent-ask-input { line-height: 1.7; }
