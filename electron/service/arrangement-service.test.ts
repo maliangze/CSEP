@@ -546,6 +546,22 @@ function accessRequest(status: EmployeeAccessRequest['status'] = 'PENDING'): Emp
 }
 
 describe('ArrangementService', () => {
+  it('keeps the development submission probe scoped to one planning request and out of the saved draft', async () => {
+    const probes: boolean[] = []
+    const h = planningHarness(async input => {
+      probes.push(input.draft.probeSubmission === true)
+      return { title: 'Result', nodes: [plannedNode] }
+    })
+    h.setStored(null)
+    const { draft } = await h.service.createAndPlan(autoDraft(), 'probe-a', 'model-a', true)
+    await eventually(() => h.stored?.status === 'ready')
+    assert.equal(Object.hasOwn(h.stored!, 'probeSubmission'), false)
+    await h.service.startPlanning(draft.id, h.stored!.revision, 'model-a')
+    await eventually(() => h.stored?.status === 'ready')
+    assert.deepEqual(probes, [true, false])
+    assert.equal(h.taskCreates(), 0)
+  })
+
   it('records a single background plan for concurrent submission retries without creating an execution task', async () => {
     const result = deferred<ArrangementPlanningResult>()
     const h = planningHarness(() => result.promise)
@@ -1701,6 +1717,19 @@ describe('ArrangementService', () => {
     assert.deepEqual(harness.stored?.nodes, [])
     assert.equal(harness.events.some(event => event.type === 'arrangement_planning_cancelled'), true)
     assert.equal(harness.events.some(event => event.type === 'arrangement_planning_completed'), false)
+  })
+
+  it('keeps the user input and existing draft without creating a task after failed submission', async () => {
+    const harness = planningHarness(async () => { throw new AppError('PLANNING_FAILED', { details: { correctionStop: 'repeated-error' } }) })
+    const before = { ...harness.stored!, nodes: [plannedNode], confirmedInputs: ['Keep my brief'] }
+    harness.setStored(before)
+    await harness.service.startPlanning('draft-a', 1, 'model-a')
+    await eventually(() => harness.stored?.status === 'planning-failed')
+    assert.equal(harness.stored?.goal, before.goal)
+    assert.equal(harness.stored?.title, before.title)
+    assert.deepEqual(harness.stored?.confirmedInputs, before.confirmedInputs)
+    assert.deepEqual(harness.stored?.nodes, before.nodes)
+    assert.equal(harness.taskCreates(), 0)
   })
 
   it('marks the draft as planning-failed when the planner rejects', async () => {

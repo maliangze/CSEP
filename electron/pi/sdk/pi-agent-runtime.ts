@@ -3,6 +3,9 @@ import type { ModelRequestKind, ModelRequestProgress } from '../../domain/model-
 /** Maximum consecutive automatic retries; a successful SDK round resets the budget. */
 export const MAX_RUN_AUTO_RETRIES = 5
 
+export type PlanSubmission = { kind: 'submitted'; raw: string }
+  | { kind: 'missing' | 'multiple' | 'unexpected' | 'incomplete' | 'unsupported' }
+
 export interface PiAgentEvent {
   type: string
   data: unknown
@@ -53,6 +56,9 @@ export interface PiAgentSessionConfig {
   vision?: boolean | null
   /** This tool-free prompt expects a JSON object; the adapter still requires verified gateway/model support. */
   jsonObjectResponse?: boolean
+  /** Terminal wire-only submission. Never grant the agent an executable tool. */
+  onPlanSubmission?: (submission: PlanSubmission) => void
+  scheduledPlanSubmission?: boolean
   gatewayUrl: string
   workspaceDir: string
   agentDir: string

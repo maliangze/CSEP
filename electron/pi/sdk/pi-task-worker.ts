@@ -72,6 +72,8 @@ export interface PiTaskWorkerContext {
   pythonExportStateDir?: PiAgentSessionConfig['pythonExportStateDir']
   disableTools?: boolean
   jsonObjectResponse?: PiAgentSessionConfig['jsonObjectResponse']
+  onPlanSubmission?: PiAgentSessionConfig['onPlanSubmission']
+  scheduledPlanSubmission?: boolean
   disablePython?: boolean
   isolatedTextOnly?: PiAgentSessionConfig['isolatedTextOnly']
   isolatedImageInput?: PiAgentSessionConfig['isolatedImageInput']
@@ -243,6 +245,8 @@ export class PiTaskWorker {
         pythonExportStateDir: this.context.pythonExportStateDir,
         disableTools: this.context.disableTools,
         jsonObjectResponse: this.context.jsonObjectResponse,
+        onPlanSubmission: this.context.onPlanSubmission,
+        scheduledPlanSubmission: this.context.scheduledPlanSubmission,
         isolatedTextOnly: this.context.isolatedTextOnly,
         disablePython: this.context.disablePython,
         isolatedImageInput: this.context.isolatedImageInput,

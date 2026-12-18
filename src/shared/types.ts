@@ -761,6 +761,7 @@ export interface ClientState {
 
 export type ArrangementPlanningProgressType =
   | 'arrangement_planning_started'
+  | 'arrangement_submission_probe'
   | 'arrangement_plan_ready'
   | 'arrangement_employee_considering'
   | 'arrangement_employee_selected'

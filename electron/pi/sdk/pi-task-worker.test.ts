@@ -1203,6 +1203,8 @@ it('never opens a shared browser lease after cancellation during connector setup
 
 
 it('requests JSON object mode only on explicitly verified tool-free gateway/model combinations', async () => {
+  const prior = process.env['SEP_VERIFIED_JSON_OBJECT_MODELS']
+  const inputs: string[] = []
   const bodies: Array<Record<string, unknown>> = []
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []
@@ -1218,21 +1220,28 @@ it('requests JSON object mode only on explicitly verified tool-free gateway/mode
   assert.ok(address && typeof address !== 'string')
   const gatewayUrl = `http://127.0.0.1:${address.port}/v1`
   try {
+    process.env['SEP_VERIFIED_JSON_OBJECT_MODELS'] = JSON.stringify([{ modelId: 'model-a', gatewayUrl },
+      { modelId: 'other-gateway', gatewayUrl: gatewayUrl + '/other' }])
     for (const { modelId, disableTools, jsonObjectResponse } of [
       { modelId: 'model-a', disableTools: true, jsonObjectResponse: true },
+      { modelId: 'other-gateway', disableTools: true, jsonObjectResponse: true },
       { modelId: 'unlisted', disableTools: true, jsonObjectResponse: true },
       { modelId: 'model-a', disableTools: false, jsonObjectResponse: true },
       { modelId: 'model-a', disableTools: true, jsonObjectResponse: false },
     ]) {
       const worker = new PiTaskWorker({
-        context: { ...context(await makeDirectory()), modelId, gatewayUrl, disableTools, jsonObjectResponse, mcpServers: [] },
-        runtime: new PiCodingAgentAdapter([{ modelId: 'model-a', gatewayUrl }]), createTokenManager: () => new FakeTokenManager(),
+        context: { ...context(await makeDirectory()), modelId, gatewayUrl, disableTools, jsonObjectResponse, mcpServers: [],
+          modelTrace: async entry => { if (entry.kind === 'input') inputs.push(entry.text) } },
+        createTokenManager: () => new FakeTokenManager(),
         getRefreshToken: () => 'test-refresh', onAuthenticationRequired() {}, onApprovalRequest: async () => false, onEvent() {},
       })
       try { await worker.run('Return a JSON object.') } finally { await worker.dispose() }
     }
-    assert.deepEqual(bodies.map(body => body.response_format), [{ type: 'json_object' }, undefined, undefined, undefined])
+    assert.deepEqual(bodies.map(body => body.response_format), [{ type: 'json_object' }, undefined, undefined, undefined, undefined])
+    assert.deepEqual(inputs.map(text => text.includes('"json_object"')), [true, false, false, false, false])
   } finally {
+    if (prior === undefined) delete process.env['SEP_VERIFIED_JSON_OBJECT_MODELS']
+    else process.env['SEP_VERIFIED_JSON_OBJECT_MODELS'] = prior
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
   }

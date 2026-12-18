@@ -61,6 +61,7 @@ import {
   requiresToolApproval,
 } from '../../../pi-extension'
 import { logger } from '../../common/logger'
+import { resolveVerifiedJsonObjectModels } from '../../common/runtime-config'
 import { safeApiDiagnostic } from '../../common/platform/api-diagnostic'
 import type { McpRuntime, McpToolResult } from './pi-mcp-client'
 import { BROWSER_MODE_TOOL, createHostMcpRuntime } from './pi-browser-runtime'
@@ -101,6 +102,8 @@ import { scriptJobToolNames, scriptJobTools } from './pi-script-job-tools'
 import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-model-trace'
 import { fetchWithModelDiagnostics } from './model-transport-diagnostics'
 import { guardGatewayResponse } from './gateway-response'
+import { planSubmissionStream, toolsUnsupported } from './pi-plan-submission'
+import { scheduledSubmitPlanTool, submitPlanTool } from '../../domain/plan-submission'
 import { gatewayDisallowsRetry } from '../../errors/gateway-response-error'
 import { evaluateOfficeCommand, OFFICE_TOOL_NAME } from './pi-office-policy'
 
@@ -1389,7 +1392,8 @@ function isolatedResourceLoader(systemPrompt: string): ResourceLoader {
 }
 
 export class PiCodingAgentAdapter implements PiAgentRuntime {
-  constructor(private readonly verifiedJsonObjectModels: readonly Pick<PiAgentSessionConfig, 'gatewayUrl' | 'modelId'>[] = []) {}
+  constructor(private readonly verifiedJsonObjectModels: readonly Pick<PiAgentSessionConfig, 'gatewayUrl' | 'modelId'>[] =
+    resolveVerifiedJsonObjectModels(process.env['SEP_VERIFIED_JSON_OBJECT_MODELS'])) {}
 
   async createSession(config: PiAgentSessionConfig): Promise<PiAgentSession> {
     const isolated = config.isolatedTextOnly === true
@@ -1498,6 +1502,8 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         const number = ++requestNumber
         const purpose = requestsInPrompt++ === 0 ? requestPurpose : '工具执行后续轮'
         const requestKind = snapshot?.kind ?? observedKind
+        const submit = requestKind !== 'compaction' && config.disableTools && !context.tools?.length
+          ? config.onPlanSubmission : undefined
         const requestId = `${config.runId}-${traceSessionId}-${number}`
         let startedAt = Date.now()
         let headersMs: number | undefined
@@ -1516,13 +1522,15 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             const replacement = await options?.onPayload?.(payload, requestModel)
             // Standalone summaries omit the Agent hooks; normalize once after any caller hook.
             const normalized = normalizeGatewayPayload(replacement === undefined ? payload : replacement)
-            const wire = requestKind !== 'compaction' && config.jsonObjectResponse === true && config.disableTools === true &&
+            const wire = submit && normalized && typeof normalized === 'object'
+              ? { ...normalized, tools: [config.scheduledPlanSubmission ? scheduledSubmitPlanTool : submitPlanTool] }
+              : requestKind !== 'compaction' && config.jsonObjectResponse === true && config.disableTools === true &&
               !context.tools?.length && normalized && typeof normalized === 'object' &&
               this.verifiedJsonObjectModels.some(candidate => candidate.gatewayUrl === config.gatewayUrl && candidate.modelId === config.modelId)
               ? { ...normalized, response_format: { type: 'json_object' } } : normalized
-            if (requestKind !== 'compaction') requestOverhead = estimateRequestOverhead(normalized)
-            overview = buildGatewayRequestLogFields(normalized && typeof normalized === 'object' ? normalized as Record<string, unknown> : {}, number)
-            void requestRecord({ phase: '', kind: 'input', text: modelPayloadText(normalized) })
+            if (requestKind !== 'compaction') requestOverhead = estimateRequestOverhead(wire)
+            overview = buildGatewayRequestLogFields(wire && typeof wire === 'object' ? wire as Record<string, unknown> : {}, number)
+            void requestRecord({ phase: '', kind: 'input', text: modelPayloadText(wire) })
             return wire
           },
           fetch: async (input, init) => {
@@ -1562,6 +1570,10 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             return guardGatewayResponse(response, {
               signal: init?.signal, secrets: [accessToken],
               onFailure: ({ kind, diagnostic }) => {
+                if (submit && kind === 'http' && toolsUnsupported(diagnostic)) {
+                  settingsManager.setRetryEnabled(false)
+                  submit({ kind: 'unsupported' })
+                }
                 retryWait.inspectDiagnostic(diagnostic)
                 if (gatewayDisallowsRetry(diagnostic) || diagnostic.headers?.['x-should-retry'] === 'false'
                   || kind === 'sse' && diagnostic.retryable !== true) settingsManager.setRetryEnabled(false)
@@ -1580,7 +1592,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
           settingsManager.setRetryEnabled(false)
           return config.isolatedWorkspace ? source : isolatedTextStream(source)
         }
-        return traceModelStream(source, requestRecord, async (response, timings) => {
+        const traced = traceModelStream(source, requestRecord, async (response, timings) => {
           if (requestOverhead && response.stopReason !== 'error' && response.stopReason !== 'aborted') {
             latestOverhead = { timestamp: response.timestamp, value: requestOverhead }
           }
@@ -1602,6 +1614,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
           void requestRecord({ phase: '', kind: 'status', text: '模型流式响应进度（首个 SDK 事件不等同于网络首字节）',
             metrics: { 首个SDK流事件毫秒: timings.firstEventMs, 首次思考毫秒: timings.firstThinkingMs, 首次正文毫秒: timings.firstTextMs } })
         })
+        return submit ? planSubmissionStream(traced, submit) : traced
       }),
       models: [{
         id: config.modelId,

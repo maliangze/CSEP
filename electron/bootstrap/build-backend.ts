@@ -993,6 +993,7 @@ class BackendRuntime {
     const { PiArrangementPlanner } = await import('../runtime/pi-arrangement-planner')
     return new PiArrangementPlanner({
       createModelTrace: this.createModelTrace,
+      development: !app.isPackaged,
       gatewayUrl: config.SEP_GATEWAY_URL,
       workspaceRoot: join(this.userDataDir, 'arrangement-planning'),
       getRefreshToken: () => this.authSession.getRefreshToken(),

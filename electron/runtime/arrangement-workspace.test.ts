@@ -130,8 +130,11 @@ for (const { manual, invalidDelivery } of [{ manual: false, invalidDelivery: fal
             type: 'text_delta' as const, occurredAt: Date.now(),
             data: { text: JSON.stringify({
               title: 'Research report',
+              intentAnalysis: { summary: 'Research report', steps: ['research', 'report'].map((id, index) => ({
+                id, title: id, requiredCapabilities: [], dependsOn: index ? ['research'] : [],
+              })) }, unresolvedSteps: [], candidateMatches: [],
               nodes: ['research', 'report'].map((id, index) => ({
-                id, subscriptionId: employee.subscriptionId, modelId: 'model-a', title: id,
+                id, stepId: id, subscriptionId: employee.subscriptionId, modelId: 'model-a', title: id,
                 instruction: `Complete ${id}`, expectedOutput: `${id} result`,
                 knowledgeQuery: `Internal guidance for ${id}`,
                 objective: `Deliver ${id} results`,
@@ -141,8 +144,9 @@ for (const { manual, invalidDelivery } of [{ manual: false, invalidDelivery: fal
               })),
             }) },
           }
-          await options.onEvent(event)
-          await options.onResponseSettled?.({ text: event.data.text, stopReason: 'stop' })
+          assert.ok(options.context.onPlanSubmission)
+          options.context.onPlanSubmission({ kind: 'submitted', raw: event.data.text })
+          await options.onResponseSettled?.({ text: 'Research and then report.', stopReason: 'stop' })
         },
         async abort() {}, async dispose() {},
       }),

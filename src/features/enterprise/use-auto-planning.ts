@@ -12,6 +12,8 @@ export function useAutoPlanning(bindingKey = '', recordId?: string, onRecorded?:
   const [localId, setLocalId] = useState<string | null>(null)
   const id = recordId ?? localId
   const [submitting, setSubmitting] = useState(false)
+  const [probeSubmission, setProbeSubmission] = useState(false)
+  const probe = import.meta.env?.DEV && probeSubmission ? { probeSubmission: true } : {}
   const [cancelling, setCancelling] = useState<'requesting' | 'waiting' | null>(null)
   const submittingRef = useRef(false)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -52,7 +54,8 @@ export function useAutoPlanning(bindingKey = '', recordId?: string, onRecorded?:
     if (!goal.trim() || !modelId) { notice.show(!goal.trim() ? '请填写工作目标' : '请选择需要使用的模型', 'warning'); return }
     submittingRef.current = true; setSubmitting(true)
     try {
-      const result = await controller.start({ requestId: crypto.randomUUID(), modelId, document: {
+      setProbeSubmission(false)
+      const result = await controller.start({ requestId: crypto.randomUUID(), modelId, ...probe, document: {
         schemaVersion: 1, mode: 'auto', title: goal.trim().slice(0, 40), goal: goal.trim(), knowledge, confirmedInputs: [], sharedSkillIds: [], conversation: null, nodes: [],
         attachmentCandidates: attachmentRefs.map(attachment => ({ attachment, mustUse: mustUseAttachments })), attachmentSessionId,
         workspace: { mode: 'shared', path: workDir || null }, permissions, lastPlanning: null,
@@ -80,7 +83,8 @@ export function useAutoPlanning(bindingKey = '', recordId?: string, onRecorded?:
     const notice = capture()
     if (!modelId) { submittingRef.current = false; notice.show('请选择需要使用的模型', 'warning'); return }
     try {
-      const result = await window.electronAPI.planArrangementDraft({ draftId: target.id, expectedRevision: target.revision, modelId })
+      setProbeSubmission(false)
+      const result = await window.electronAPI.planArrangementDraft({ draftId: target.id, expectedRevision: target.revision, modelId, ...probe })
       if (!result.success) throw responseError(result, 'planning')
       await controller.load(target.id)
     } catch (error) {
@@ -102,7 +106,7 @@ export function useAutoPlanning(bindingKey = '', recordId?: string, onRecorded?:
       if (!await recoverDraftRevisionConflict(error, () => controller?.load(draft.id) ?? Promise.resolve(), cause => notice.fail(cause, 'read'))) notice.fail(error, 'request')
     }
   }
-  return { draft, setDraft, events, planning, cancellable, cancelling, start, cancel, loadFailed, reload,
+  return { draft, setDraft, events, planning, cancellable, cancelling, start, cancel, loadFailed, reload, probeSubmission, setProbeSubmission,
     requestEmployeeAccess: (stepId: string, employeeId: string) => access({ stepId, employeeId }),
     refreshEmployeeAccess: (requestId: string) => access({ requestId }),
     recheck: async () => { if (draft) await recheckDraft(draft, draft.planningModelId ?? snapshot?.progress?.modelId ?? '') },

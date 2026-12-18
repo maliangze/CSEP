@@ -279,6 +279,7 @@ export interface TaskMessagesResult {
 }
 
 export interface PlanArrangementDraftInput {
+  probeSubmission?: boolean
   draftId: string
   expectedRevision: number
   modelId: string
