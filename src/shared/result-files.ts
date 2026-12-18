@@ -12,6 +12,16 @@ import { documentPreviewRequestSchema } from './document-preview'
 import { attachmentPreviewRequestSchema } from './attachment-contracts'
 
 const localId = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/)
+export const localMediaReceiptSchema = z.object({
+  assetId: z.string().regex(/^local_[a-f0-9]{32}$/), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  size: z.number().int().positive().safe(), createdAt: z.number().int().nonnegative(),
+  sourceIds: z.array(localId).max(256),
+  runId: localId.optional(),
+  operation: z.string().regex(/^[a-z_]+$/).max(32).optional(),
+  durationSeconds: z.number().positive().optional(),
+  trimRange: z.tuple([z.number().nonnegative(), z.number().positive()]).optional(),
+}).strict()
+export type LocalMediaReceipt = z.infer<typeof localMediaReceiptSchema>
 export const resultFileRequestSchema = z.union([
   documentPreviewRequestSchema,
   z.object({ taskId: localId, assetId: localId }).strict(),

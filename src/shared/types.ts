@@ -131,6 +131,7 @@ export interface ClientTask {
   cloudDocuments?: import('./cloud-document-result').CloudDocumentResult[]
   externalFileReceipts?: Record<string, import('./result-files').ExternalResultReceipt>
   fileSaveIntents?: Record<string, ResultSaveIntent>
+  localMediaReceipts?: Record<string, import('./result-files').LocalMediaReceipt>
   logs: ClientTaskLog[]
   progress?: number
   ownerId: string

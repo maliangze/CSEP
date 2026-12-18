@@ -20,6 +20,7 @@ import { LocalMediaRuntime } from '../runtime/local-media-runtime'
 import { bindConversationMediaPath } from '../runtime/conversation-media-path'
 import { runtimeFileToolPolicy } from '../runtime/file-tool-policy'
 import { localMediaTarget } from '../domain/local-media-platform'
+import { videoOutputAssetId } from '../domain/video-media'
 import { VideoStore } from '../data/video-store'
 import { VideoReferenceStore } from '../data/video-reference-store'
 import { createVideoScopeAdapter } from '../data/video-scope-adapter'
@@ -311,6 +312,56 @@ test('native conversation can push in locally or trim, extract a frame, generate
     await assert.rejects(readFile(frameInput.readPath!), { code: 'ENOENT' })
   })
 
+test('a later turn can select an earlier cut instead of the newest cut after task reload',
+  { skip: !ffmpegBin || !localMediaTarget(process.platform, process.arch) }, async () => {
+    const f = await fixture(), clip = await f.attach(MOCK_VIDEO_BYTES, 'original.mp4')
+    const signal = new AbortController().signal, workspace = join(f.root, 'workspace')
+    await mkdir(workspace, { recursive: true })
+    const store = new ConversationArtifactStore(), dir = await store.prepare(workspace, f.task.id)
+    assert.equal(dir.status, 'ready')
+    await f.manager.admitTask(f.task.id, 'run-cuts')
+    const options = { assertActive: () => signal.throwIfAborted(), runSignal: signal, artifactPath: join(workspace, dir.relativePath),
+      artifactRelativePath: dir.relativePath, checkArtifact: async () => (await store.prepare(workspace, f.task.id)).status === 'ready', authorize: async () => true }
+    const runtime = new LocalMediaRuntime(ffmpegBin!, async () => f.root)
+    const first = runtime.bind({ ...options, runId: 'run-cuts', attachments: clip.resolved.attachments, resolveAttachment: async () => clip.resolved.attachments[0],
+      registerOutput: (file, localMedia) => f.manager.addTaskFile(f.task.id, file, undefined, { runId: 'run-cuts', signal, localMedia }) })
+    const cut = async (end: number, intermediate = false) => first.execute({ operation: 'trim', attachmentId: clip.item.attachmentId, start: 0, end, intermediate }) as Promise<{ assetId: string; file: string }>
+    const current = await f.service.prepareRun({ taskId: f.task.id, runId: 'run-cuts', signal,
+      attachments: clip.resolved.attachments, localMedia: first })
+    const ordinals = async () => {
+      const result = await current.localMedia!.execute({ operation: 'list' }) as { files: Array<{ attachmentId: string; ordinal?: number }> }
+      return result.files.map(file => [file.attachmentId, file.ordinal])
+    }
+    assert.deepEqual(await ordinals(), [[clip.item.attachmentId, 1]])
+    const older = await cut(1), newer = await cut(0.6), scratch = await cut(0.5, true)
+    assert.deepEqual(await ordinals(), [[clip.item.attachmentId, 1], [older.assetId, 2], [newer.assetId, 3], [scratch.assetId, undefined]])
+    await first.dispose()
+    await f.manager.clearTaskRun(f.task.id, 'run-cuts')
+    const manager = new TaskManager(f.root)
+    await manager.initialize()
+    await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+    const history = (await manager.getTask(f.task.id))!.localMediaReceipts
+    const next = runtime.bind({ ...options, attachments: [], resolveAttachment: async () => undefined, history })
+    cleanup.push(() => next.dispose())
+    const { localMedia } = await f.service.prepareRun({ taskId: f.task.id, runId: 'follow-up', signal, attachments: [], localMedia: next,
+      userMessages: new Map([['run-cuts', { id: 'cut-message', content: '剪两个版本' }]]) })
+    const { files } = await localMedia!.execute({ operation: 'list' }) as { files: Array<{ attachmentId: string; sourceIds: string[];
+      messageId: string; operation: string; trimRange: number[]; durationSeconds: number }> }
+    assert.equal(files[0]!.messageId, 'cut-message')
+    assert.equal(files[0]!.operation, 'trim')
+    assert.deepEqual(files.map(file => file.trimRange), [[0, 1], [0, 0.6]])
+    assert.ok(files[0]!.durationSeconds > files[1]!.durationSeconds)
+    assert.deepEqual(files.map(item => item.attachmentId), [older.assetId, newer.assetId])
+    assert.deepEqual(files[0]!.sourceIds, [clip.item.attachmentId])
+    assert.equal(await next.resolveInput(scratch.assetId, signal), undefined)
+    const result = await next.execute({ operation: 'trim', attachmentId: older.assetId, start: 0, end: 0.9 }) as { durationSeconds: number }
+    assert.ok(result.durationSeconds > 0.8)
+    const path = join(workspace, older.file)
+    await writeFile(path, Buffer.alloc((await readFile(path)).length))
+    assert.equal(await next.resolveInput(older.assetId, signal), undefined)
+    assert.ok(await next.resolveInput(newer.assetId, signal))
+  })
+
 test('video-to-video binds verified extensionless attachment snapshots by content and rejects foreign IDs', async () => {
   const f = await fixture()
   const { item, resolved } = await f.attach(MOCK_VIDEO_BYTES, 'product.mp4')
@@ -430,6 +481,114 @@ test('conversation history exposes verified prior outputs and attachments and re
   await rm(await f.videos.verifiedAssetPath(scope, f.task.id, old.jobId, outputId!))
   await assert.rejects(video!.execute('video_from_video', { ...request, localVideoAssetIds: [output.localAssetId] }))
   assert.equal(calls.length, 2)
+})
+
+test('a description retrieves a saved output beyond the latest sixteen without exposing raw message secrets', async () => {
+  const f = await fixture(), image = await f.generateImage()
+  const images = { getAsset: f.images.getAsset.bind(f.images), verifiedAssetPath: f.images.verifiedAssetPath.bind(f.images),
+    listJobs: f.images.listJobs.bind(f.images), async listAssets() {
+      return [image, ...Array.from({ length: 20 }, (_, i) => ({ ...image, localAssetId: `newer_${i}`, jobId: `job_${i}`, createdAt: image.createdAt + i + 1 }))]
+    } }
+  const service = new ConversationMediaService({ ...f.options, images })
+  const signal = new AbortController().signal
+  const binding = new LocalMediaRuntime(f.root, async () => f.root).bind({ attachments: [], resolveAttachment: async () => undefined,
+    assertActive: bounded => bounded?.throwIfAborted(), runSignal: signal, artifactPath: f.root, artifactRelativePath: 'results',
+    checkArtifact: async () => true, authorize: async () => assert.fail('no approval needed') })
+  cleanup.push(() => binding.dispose())
+  const { localMedia } = await service.prepareRun({ taskId: f.task.id, runId: 'later', signal, attachments: [], localMedia: binding,
+    prompt: '调整之前穿红色衣服的人物图片', userMessages: new Map([[f.runInput.runId, {
+      id: 'old-message', content: '生成穿红色衣服的人物 token=private-value C:\\private\\x.png' }]]) })
+  const result = await localMedia!.execute({ operation: 'list' }) as { truncated: boolean; files: Array<{ attachmentId: string; messageId: string; creativeBrief: string }> }
+  assert.equal(result.truncated, true)
+  assert.equal(result.files[0]!.attachmentId, image.localAssetId)
+  assert.equal(result.files[0]!.messageId, 'old-message')
+  assert.equal(result.files[0]!.creativeBrief, 'A product photograph')
+  assert.doesNotMatch(JSON.stringify(result), /private/)
+  assert.ok((await localMedia!.resolveInput(image.localAssetId, signal))?.readPath)
+})
+
+test('conversation ordinals interleave sent attachments, generated images and published edits without counting repeated uploads', async () => {
+  const f = await fixture(), image = await f.generateImage(), signal = new AbortController().signal
+  const upload = (attachmentId: string, video = false) => ({ attachmentId, displayName: attachmentId + (video ? '.mp4' : '.png'),
+    sha256: 'a'.repeat(64), byteLength: 1, readPath: f.root, mediaType: video ? 'video/mp4' : 'image/png', extractionStatus: 'not-required' })
+  const first = upload('z'), second = upload('a', true), last = upload('later')
+  const edit = `local_${'b'.repeat(32)}`
+  const binding = new LocalMediaRuntime(f.root, async () => f.root).bind({ attachments: [last, second, first],
+    history: { 'results/trim-12345678-abc.mp4': { assetId: edit, size: 1, sha256: 'b'.repeat(64), sourceIds: ['a'], createdAt: image.createdAt + 1 } },
+    resolveAttachment: async () => undefined, assertActive: bounded => bounded?.throwIfAborted(), runSignal: signal,
+    artifactPath: f.root, artifactRelativePath: 'results', checkArtifact: async () => true, authorize: async () => false })
+  cleanup.push(() => binding.dispose())
+  const { localMedia } = await f.service.prepareRun({ taskId: f.task.id, runId: 'later', signal, localMedia: binding,
+    attachments: [last, first], historicalAttachments: [first, second], userMessages: new Map([
+      ['initial', { id: 'before', content: '', createdAt: image.createdAt - 1, attachmentRefs: [first, second] }],
+      ['later', { id: 'after', content: '', createdAt: image.createdAt + 2, attachmentRefs: [last, first] }],
+    ]) })
+  const { files } = await localMedia!.execute({ operation: 'list' }) as { files: Array<{ attachmentId: string; ordinal: number;
+    origin: string; kindOrdinal: number; originOrdinal: number; originKindOrdinal: number }> }
+  assert.deepEqual(files.sort((a, b) => a.ordinal - b.ordinal).map(item => [item.attachmentId, item.ordinal, item.origin,
+    item.kindOrdinal, item.originOrdinal, item.originKindOrdinal]), [
+    ['z', 1, 'uploaded', 1, 1, 1], ['a', 2, 'uploaded', 1, 2, 1], [image.localAssetId, 3, 'generated', 2, 1, 1],
+    [edit, 4, 'processed', 2, 1, 1], ['later', 5, 'uploaded', 3, 3, 2],
+  ])
+})
+
+test('an explicit global ordinal includes its item even beyond the latest sixteen', async () => {
+  const f = await fixture(), image = await f.generateImage()
+  const images = { getAsset: f.images.getAsset.bind(f.images), verifiedAssetPath: f.images.verifiedAssetPath.bind(f.images),
+    listJobs: f.images.listJobs.bind(f.images), async listAssets() {
+      return [image, { ...image, localAssetId: 'missing', status: 'MISSING' as const, createdAt: image.createdAt - 1 },
+        ...Array.from({ length: 18 }, (_, i) => ({ ...image, localAssetId: `newer_${i}`, jobId: `job_${i}`, createdAt: image.createdAt + i + 1 }))]
+    } }
+  const service = new ConversationMediaService({ ...f.options, images }), signal = new AbortController().signal
+  const binding = new LocalMediaRuntime(f.root, async () => f.root).bind({ attachments: [], resolveAttachment: async () => undefined,
+    assertActive: bounded => bounded?.throwIfAborted(), runSignal: signal, artifactPath: f.root, artifactRelativePath: 'results',
+    checkArtifact: async () => true, authorize: async () => assert.fail('no approval needed') })
+  cleanup.push(() => binding.dispose())
+  const { localMedia } = await service.prepareRun({ taskId: f.task.id, runId: 'later', signal, attachments: [], localMedia: binding,
+    prompt: '修改第二个素材' })
+  const result = await localMedia!.execute({ operation: 'list' }) as { truncated: boolean; files: Array<{ attachmentId: string; generatedOrdinal: number; ordinal: number }> }
+  assert.equal(result.files.find(file => file.ordinal === 2)?.attachmentId, image.localAssetId)
+  assert.equal(result.truncated, true)
+  assert.equal(result.files.find(file => file.generatedOrdinal === 2)?.attachmentId, image.localAssetId)
+  assert.ok(!result.files.some(file => file.generatedOrdinal === 1))
+  assert.ok((await localMedia!.resolveInput(image.localAssetId, signal))?.readPath)
+})
+
+test('local media can discover and verify prior generated images and videos without resending them', async () => {
+  const f = await fixture(), image = await f.generateImage()
+  const scope = { ...owner, subscriptionId: f.employee.subscriptionId }
+  const foreignTask = await f.manager.createTask('Other', 'Other output', join(f.root, 'other'), f.employee.subscriptionId)
+  const foreign = await f.generateImage(foreignTask.id)
+  const path = join(f.root, 'saved-clip.mp4')
+  await writeFile(path, MOCK_VIDEO_BYTES)
+  const outputId = 'output-1', jobId = 'prior-video'
+  const output = { outputId, kind: 'video' as const, mimeType: 'video/mp4', byteLength: MOCK_VIDEO_BYTES.length,
+    sha256: createHash('sha256').update(MOCK_VIDEO_BYTES).digest('hex'), durationSeconds: 1, width: 320, height: 240,
+    frameRate: 30, thumbnailOutputId: null, expiresAt: null }
+  const clip = { scope, taskId: f.task.id, jobId, localAssetId: videoOutputAssetId(jobId, outputId),
+    output, status: 'SAVED' as const, version: 1 as const, receiptId: 'receipt-1', relativePath: 'saved-clip.mp4', createdAt: 1 }
+  const service = new ConversationMediaService({ ...f.options, videos: {
+    async listAssets(owner, taskId) { assert.deepEqual([owner, taskId], [scope, f.task.id]); return [clip] },
+    async getAsset(owner, taskId, job, id) {
+      assert.deepEqual([owner, taskId, job, id], [scope, f.task.id, jobId, outputId])
+      return { ...clip, status: await readFile(path).then(() => 'SAVED' as const, () => 'MISSING' as const) }
+    },
+    async verifiedAssetPath() { assert.deepEqual(await readFile(path), Buffer.from(MOCK_VIDEO_BYTES)); return path },
+  } })
+  const signal = new AbortController().signal
+  const binding = new LocalMediaRuntime(f.root, async () => f.root).bind({ attachments: [], resolveAttachment: async () => undefined,
+    assertActive: bounded => bounded?.throwIfAborted(), runSignal: signal, artifactPath: f.root, artifactRelativePath: 'results',
+    checkArtifact: async () => true, authorize: async () => assert.fail('discovery does not need approval') })
+  cleanup.push(() => binding.dispose())
+  const { localMedia } = await service.prepareRun({ taskId: f.task.id, runId: 'run-followup', attachments: [], localMedia: binding, signal })
+  const { files } = await localMedia!.execute({ operation: 'list' }) as { files: Array<{ attachmentId: string; kind: string }> }
+  assert.deepEqual(files.map(({ attachmentId, kind }) => [attachmentId, kind]), [[image.localAssetId, 'image'], [clip.localAssetId, 'video']])
+  assert.equal(Reflect.get(files[1]!, 'durationSeconds'), 1)
+  assert.ok((await localMedia!.resolveInput(image.localAssetId, signal))?.readPath)
+  assert.ok((await localMedia!.resolveInput(clip.localAssetId, signal))?.readPath)
+  assert.equal(await localMedia!.resolveInput(foreign.localAssetId, signal), undefined)
+  await rm(path)
+  assert.equal(await localMedia!.resolveInput(clip.localAssetId, signal), undefined)
 })
 
 test('each queued turn identifies its own named attachments and retry reuses the same saved reference', async () => {

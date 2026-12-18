@@ -68,6 +68,7 @@ function cloneTask(task: Task): Task {
     ...(task.wechatOrigin ? { wechatOrigin: { ...task.wechatOrigin } } : {}),
     ...(task.scheduledAdmission ? { scheduledAdmission: { ...task.scheduledAdmission } } : {}),
     ...(task.fileSaveIntents ? { fileSaveIntents: structuredClone(task.fileSaveIntents) } : {}),
+    ...(task.localMediaReceipts ? { localMediaReceipts: structuredClone(task.localMediaReceipts) } : {}),
     ...(task.conversationFileDeliveries ? { conversationFileDeliveries: structuredClone(task.conversationFileDeliveries) } : {}),
     ...(task.externalFileReceipts ? { externalFileReceipts: structuredClone(task.externalFileReceipts) } : {}),
     files: [...task.files], logs: task.logs.map(log => ({ ...log })) }
@@ -871,6 +872,7 @@ export class TaskManager {
 
   async addTaskFile(taskId: string, filePath: string, beforeSave?: (task: Readonly<Task>, path: string, index: number) => Promise<import('../../src/shared/result-files').ResultSaveIntent | undefined>,
     managed?: { runId: string; signal: AbortSignal; callId?: string; external?: import('../../src/shared/result-files').ExternalResultReceipt;
+      localMedia?: import('../../src/shared/result-files').LocalMediaReceipt
       scriptJob?: { assertCurrent: () => void; workDir: string | null; subscriptionId?: string | null } }): Promise<void> {
     let changed = false
     const generation = managed ? this.generation : undefined
@@ -902,6 +904,10 @@ export class TaskManager {
         }
         const position = index < 0 ? nextTask.files.length : index
         if (!row.fileIndexes.includes(position)) { row.fileIndexes.push(position); changed = true }
+      }
+      if (managed?.localMedia) {
+        nextTask.localMediaReceipts = { ...nextTask.localMediaReceipts, [path]: managed.localMedia }
+        changed = true
       }
       if (managed?.external) {
         nextTask.externalFileReceipts = { ...nextTask.externalFileReceipts, [path]: managed.external }
