@@ -126,7 +126,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
         browserWorkspace.clear();
         backend.attachments.wechatShares.clear();
         void skillImport.cancelActive();
-      } });
+      }, onRestored: () => browserWorkspace.refresh() });
       bridge.attach(window, rendererDocument);
       windowClose.attach(window);
     }

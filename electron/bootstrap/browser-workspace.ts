@@ -99,6 +99,16 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     this.fixtureOrigin = validateBrowserFixtureOrigin(testFixtureOrigin)
   }
 
+  /** Reconcile native views after the host window was hidden or restored. */
+  refresh(): void {
+    this.present()
+    const work = this.presented && this.workspaces.get(this.presented.key)
+    if (work?.activeId) {
+      const page = work.tabs.get(work.activeId)?.view.webContents
+      if (page && usable(page)) page.invalidate()
+    }
+  }
+
   command(owner: BrowserWorkspaceOwner, { taskId, command }: BrowserWorkspaceHostCommand): BrowserWorkspaceState {
     const key = workKey(owner, taskId)
     if (command.action === 'state') return this.state(this.workspaces.get(key))
@@ -529,7 +539,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       if (visible) views.set(visible.view, visible.bounds)
     }
     for (const [view, parent] of this.attached) {
-      if (parent === window && views.has(view)) continue
+      if (parent === window && views.has(view) && parent.contentView.children.includes(view)) continue
       if (!parent.isDestroyed()) parent.contentView.removeChildView(view)
       this.attached.delete(view)
     }

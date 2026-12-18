@@ -152,7 +152,18 @@ function useNativeViewport(taskId: string, show: boolean, obscured: boolean) {
         setShowing(!!bounds)
       }
     }
-    const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(render) }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; render() })
+    }
+    const resync = () => {
+      last = ''
+      if (document.visibilityState !== 'visible') render()
+      else schedule()
+    }
+    // Restore may leave the layout unchanged, or report a transient overlay without a resize.
+    const recovery = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && authorized) resync()
+    }, 2000)
     const size = new ResizeObserver(schedule)
     // The viewport can move without resizing when another column or an overlay opens.
     size.observe(element)
@@ -160,8 +171,10 @@ function useNativeViewport(taskId: string, show: boolean, obscured: boolean) {
     observer.observe(document.body, { subtree: true, childList: true, attributes: true,
       attributeFilter: ['open', 'hidden', 'inert', 'aria-hidden', 'aria-modal', 'class', 'style'] })
     window.addEventListener('resize', schedule)
+    window.addEventListener('focus', resync)
+    window.addEventListener('pageshow', resync)
     document.addEventListener('scroll', schedule, true)
-    document.addEventListener('visibilitychange', schedule)
+    document.addEventListener('visibilitychange', resync)
     void (async () => {
       try {
         const result = await command({ taskId, command: { action: 'attach', token } })
@@ -180,7 +193,10 @@ function useNativeViewport(taskId: string, show: boolean, obscured: boolean) {
       observer.disconnect()
       window.removeEventListener('resize', schedule)
       document.removeEventListener('scroll', schedule, true)
-      document.removeEventListener('visibilitychange', schedule)
+      window.clearInterval(recovery)
+      document.removeEventListener('visibilitychange', resync)
+      window.removeEventListener('focus', resync)
+      window.removeEventListener('pageshow', resync)
       update({ taskId, token, bounds: null, release: true })
     }
   }, [obscured, show, taskId])

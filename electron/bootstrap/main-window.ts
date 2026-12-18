@@ -22,6 +22,7 @@ export interface MainWindowOptions {
   showOnReady?: boolean
   /** 窗口关闭时通知调用方断开推送。 */
   onClosed: () => void
+  onRestored?: () => void
 }
 
 export function mainRendererDocument(packaged: boolean): RendererDocument {
@@ -29,7 +30,7 @@ export function mainRendererDocument(packaged: boolean): RendererDocument {
     packaged ? undefined : process.env['ELECTRON_RENDERER_URL'])
 }
 
-export function createMainWindow({ onClosed, speech, showOnReady = true, rendererDocument = mainRendererDocument(true) }: MainWindowOptions): BrowserWindow {
+export function createMainWindow({ onClosed, onRestored, speech, showOnReady = true, rendererDocument = mainRendererDocument(true) }: MainWindowOptions): BrowserWindow {
   Menu.setApplicationMenu(null)
 
   const windowChrome = getWindowChromeConfig(process.platform)
@@ -116,6 +117,9 @@ export function createMainWindow({ onClosed, speech, showOnReady = true, rendere
   }
   window.on('show', () => { void offerReload() })
   window.on('restore', () => { void offerReload() })
+  window.on('show', () => onRestored?.())
+  window.on('restore', () => onRestored?.())
+  window.on('resize', () => onRestored?.())
   window.webContents.on('did-fail-load', (_event, errorCode, _description, _url, mainFrame) => {
     if (mainFrame && errorCode !== -3) failure('load-failed', errorCode)
   })
