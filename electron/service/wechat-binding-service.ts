@@ -22,6 +22,7 @@ interface WechatMediaPort {
   send(kind: WechatMediaKind, path: string): Promise<boolean>
 }
 type ChannelHandle = { channel: Pick<WechatChannel, 'start' | 'stop'>; settled(runId: string): Promise<void>; media?: WechatMediaPort;
+  whenIdle?(operation: () => Promise<void>): Promise<void>
   sendConversationMedia?(load: (signal: AbortSignal) => Promise<WechatMediaFile>, signal: AbortSignal, runId?: string): Promise<boolean>
   sendText?(body: string, signal: AbortSignal): Promise<boolean>
   approve?(runId: string, summary: string, signal: AbortSignal): Promise<boolean>
@@ -101,6 +102,31 @@ export class WechatBindingService {
     const target = live?.binding.conversation
     const workspacePath = live && !live.workspace.signal.aborted ? (target?.workspace ?? live.binding.workspace)?.path : undefined
     return { ...session.state, ...(target ? { taskId: target.taskId, sharedConversation: true } : {}), ...(workspacePath ? { workspacePath } : {}) }
+  }
+
+  hasConversationFullFileAccess(owner: TaskOwnerScope, taskId: string, workspacePath: string): boolean {
+    const session = this.session, live = session?.live, target = live?.binding.conversation
+    if (!session || !this.isCurrent(session) || !sameOwner(owner, session.owner) || !live || live.workspace.signal.aborted ||
+        !['starting', 'online', 'retrying'].includes(session.state.status) || target?.fullFileAccess !== true ||
+        target.taskId !== taskId || target.workspace.path !== workspacePath) return false
+    try { assertWechatWorkspace(target.workspace); return true }
+    catch { return false }
+  }
+
+  whenLegacyConversationIdle(taskId: string, bindingId: string, operation: (assertCurrent: () => void) => Promise<void>): Promise<void> {
+    const session = this.requireSession(), live = session.live
+    const assertCurrent = () => {
+      if (!this.isCurrent(session) || !live || session.live !== live || live.taskId !== taskId || live.binding.bindingId !== bindingId ||
+          live.binding.conversation || !['online', 'retrying'].includes(session.state.status)) {
+        throw new AppError('INVALID_STATE', { message: '微信会话未连接，无法切换回复模型。' })
+      }
+    }
+    assertCurrent()
+    if (!live?.handle?.whenIdle) throw new AppError('INVALID_STATE')
+    return live.handle.whenIdle(async () => {
+      assertCurrent()
+      await operation(assertCurrent)
+    })
   }
 
   async conversationTurn(taskId: string, runId: string, inputId: string, source: WechatConversationInput, signal: AbortSignal): Promise<WechatConversationTurn> {

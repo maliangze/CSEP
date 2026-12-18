@@ -468,7 +468,8 @@ export class TaskManager {
     const id = typeof reserved === 'object' ? reserved.id : reserved ?? randomUUID()
     assertSafeId(id, 'taskId')
     const matchesReservation = (existing: Task) => wechat
-      ? existing.wechatOrigin?.bindingId === wechat.bindingId && existing.wechatOrigin.modelId === wechat.modelId && existing.subscriptionId === subscriptionId
+      // The binding owns the reservation; its original model is only a provisioning default.
+      ? existing.wechatOrigin?.bindingId === wechat.bindingId
       : followup ? existing.scheduledFollowup?.taskId === followup.taskId && existing.scheduledFollowup.occurrenceId === followup.occurrenceId
         && existing.scheduledFollowup.definitionId === followup.definitionId
       : !!reservation && existing.scheduledOrigin?.occurrenceId === reservation.origin.occurrenceId && existing.scheduledOrigin.definitionId === reservation.origin.definitionId
@@ -579,6 +580,21 @@ export class TaskManager {
     })
     this.notifyTaskUpdate(taskId)
     return (await this.getTask(taskId)) as Task
+  }
+
+  async setWechatModel(taskId: string, bindingId: string, model: { modelId: string; subscriptionId: string }, assertCurrent: () => void): Promise<void> {
+    const generation = this.generation
+    const origin = wechatTaskOrigin.parse({ bindingId, modelId: model.modelId })
+    await this.commit(tasks => {
+      assertCurrent()
+      const task = tasks.get(taskId)
+      if (!task || this.hiddenTaskIds.has(taskId) || task.wechatOrigin?.bindingId !== bindingId ||
+          task.activeRunId || isTaskExecutionStatus(task.status)) throw new TaskAdmissionError()
+      task.wechatOrigin = origin
+      task.subscriptionId = model.subscriptionId
+    }, generation)
+    assertCurrent()
+    this.notifyTaskUpdate(taskId)
   }
 
   async clearTaskRun(taskId: string, expectedRunId?: string): Promise<void> {

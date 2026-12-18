@@ -144,6 +144,7 @@ export interface ConversationExecutorOptions {
   onArtifact?: (owner: { memberId: string; enterpriseId: string }, taskId: string, index: number) => void
   knowledgeSearch?: KnowledgeSearchPort
   attachmentInputs?: AttachmentInputPort
+  wechatFullFileAccess?: (owner: TaskOwnerScope, taskId: string, workspacePath: string) => boolean
   wechatFiles?: (taskId: string, workspace: string, signal: AbortSignal, wechatRunId?: string) => ConversationWechatFiles | undefined
   wechatOutbound?: (scope: TaskOwnerScope, signal?: AbortSignal) => WechatOutboundPort
   wechatScheduledResults?: ScheduledWechatResultStore
@@ -311,10 +312,12 @@ export class ConversationExecutor {
         : null
       const workspaceDir = task.workDir ?? this.options.workspaceRoot()
       const allowOneTimeWrite = interactiveConversation && !(wechat && queued.arrangement?.permissions.preset === 'read-only')
+      const plan = queued.arrangement
+      const desktopFullFileAccess = interactiveConversation && !queued.scheduleDraftAction && plan?.mode === 'conversation' &&
+        !plan.scheduledOrigin && plan.permissions.preset === 'full-local' && (plan.conversationFullFileAccess === true ||
+          (!!scope && task.workDir === plan.workspace.path && !!task.workDir && this.options.wechatFullFileAccess?.(scope, taskId, task.workDir) === true))
       let toolPolicy = withApprovedSkillReadPaths(runtimeFileToolPolicy(queued.arrangement?.permissions, workspaceDir, {
-        fullFileAccess: wechat ? wechat.fullFileAccess : queued.fullFileAccess ||
-          (interactiveConversation && !queued.scheduleDraftAction && queued.arrangement?.mode === 'conversation' &&
-            !queued.arrangement.scheduledOrigin && queued.arrangement.conversationFullFileAccess === true),
+        fullFileAccess: wechat ? wechat.fullFileAccess : queued.fullFileAccess || desktopFullFileAccess,
         unattended: !!task.scheduledOrigin, desktopConversation: allowOneTimeWrite, applicationDataRoot: this.options.taskRunStore?.userDataDir,
       }), employee)
       if (toolPolicy && allowOneTimeWrite) {

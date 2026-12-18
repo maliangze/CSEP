@@ -51,6 +51,23 @@ const document = {
 }
 
 describe('arrangement work contract IPC', () => {
+  it('reports inherited WeChat access separately from persisted desktop consent', async () => {
+    const route = loadRoutes().find(entry => entry.channel === INVOKE_CHANNELS.ARRANGE_GET_PLAN)!
+    const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+    const plan = { mode: 'conversation', owner, permissions: { preset: 'full-local' }, workspace: { path: 'workspace' } }
+    let bound = true
+    const context = { arrangements: { async getPlan() { return plan } }, wechat: {
+      hasConversationFullFileAccess(...args: unknown[]) { assert.deepEqual(args, [owner, 'chat', 'workspace']); return bound },
+    } }
+    const get = () => route.handle(context as never, 'chat' as never)
+    assert.deepEqual(await get(), { success: true, plan, wechatFullFileAccess: true })
+    bound = false
+    assert.deepEqual(await get(), { success: true, plan })
+    bound = true
+    plan.permissions.preset = 'workspace-edit'
+    assert.deepEqual(await get(), { success: true, plan })
+  })
+
   it('accepts 128 imported attachments and node bindings, rejecting 129', () => {
     const routes = loadRoutes()
     const create = routes.find(entry => entry.channel === INVOKE_CHANNELS.ARRANGE_CREATE_DRAFT)!

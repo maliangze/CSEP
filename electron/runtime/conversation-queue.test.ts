@@ -327,14 +327,18 @@ test('WeChat uses its own queue, persists only settled text, and cannot become a
   let handle: Awaited<ReturnType<typeof openWechatConversation>> | undefined
   let channelHandle: Awaited<ReturnType<typeof createWechatChannel>> | undefined
   const workerCalls: string[] = []
+  const workerModels: string[] = []
   const images: unknown[] = []
   const grant = { subscriptionId: 'grant', modelId: 'model', gatewayUrl: 'http://unused', systemPrompt: 'do not inherit', vision: true }
+  const authorizeModel = async (modelId: string) => modelId === grant.modelId ? grant
+    : modelId === 'new-model' ? { ...grant, subscriptionId: 'new-grant', modelId } : null
   const runtime = new TaskRuntime({ taskManager: manager, taskRunStore: runs,
-    resolveEmployee: () => null, authorizeModel: async () => grant,
+    resolveEmployee: () => null, authorizeModel,
     getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
     onConversationSettled: async (_id, runId) => (channelHandle ?? handle)?.settled(runId),
     createWorker: options => ({ async run(text) {
       workerCalls.push(text)
+      workerModels.push(options.context.modelId)
       images.push(options.context.inputImages)
       assert.equal(options.context.isolatedTextOnly, true)
       assert.equal(options.context.disableTools, true)
@@ -343,7 +347,7 @@ test('WeChat uses its own queue, persists only settled text, and cannot become a
       assert.equal(options.context.resumeSessionFile, undefined)
       assert.equal(options.sessionAdapter, undefined)
       assert.notEqual(options.context.systemPrompt, grant.systemPrompt)
-      await options.onEvent({ taskId, runId: options.context.runId, subscriptionId: 'grant', type: 'text_delta', sequence: 1, occurredAt: 1, data: { text: 'not settled' } })
+      await options.onEvent({ taskId, runId: options.context.runId, subscriptionId: options.context.subscriptionId, type: 'text_delta', sequence: 1, occurredAt: 1, data: { text: 'not settled' } })
       await options.onResponseSettled?.({ text: `reply: ${text}`, stopReason: text === 'truncated' ? 'length' : 'stop' })
     }, async abort() {}, async dispose() {} }),
   })
@@ -383,10 +387,24 @@ test('WeChat uses its own queue, persists only settled text, and cannot become a
     await waitFor(async () => (await runs.get(owner, taskId, image.runId))?.outcome === 'completed' && !runtime.hasConversationRun(taskId))
     assert.deepEqual(images, [undefined, undefined, undefined, [{ data: bytes.toString('base64'), mimeType: 'image/png' }]])
     assert.doesNotMatch(JSON.stringify(await context.listMessages()), new RegExp(bytes.toString('base64')))
+    await waitFor(async () => (await queueStore.get(owner, taskId))?.entries.find(entry => entry.runId === image.runId)?.status === 'completed')
+    const tasks = new TaskService({ scope, taskManager: manager, taskRunStore: runs, taskMetadataStore: new TaskMetadataStore(root),
+      employees: {} as EmployeeAuthorizer, execution: async () => runtime })
+    const conversations = new ConversationService({ scope, taskManager: manager, taskMetadataStore: new TaskMetadataStore(root), tasks,
+      employees: { authorizeModel } as EmployeeAuthorizer, execution: async () => runtime,
+      wechat: { whenLegacyConversationIdle: (id, binding, operation) => {
+        assert.equal(id, taskId); assert.equal(binding, bindingId)
+        return handle!.whenIdle(() => operation(() => assert.ok(bound)))
+      } } })
+    await assert.rejects(conversations.switchModel(taskId, 'unavailable'), { code: 'MODEL_NOT_ALLOWED' })
+    assert.equal((await manager.getTask(taskId))?.wechatOrigin?.modelId, 'model')
+    await conversations.switchModel(taskId, 'new-model')
+    assert.equal((await manager.getTask(taskId))?.subscriptionId, 'new-grant')
     bound = false
     await assert.rejects(handle.enqueueTextOnly(key('d'), 'blocked', signal))
     assert.deepEqual(workerCalls, ['first', 'truncated', 'next', 'recognize image'])
-    handle.stop()
+    await handle.stop()
+    await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
     bound = true
     let journal: WechatJournal | undefined
     let needsRebind = false
@@ -415,8 +433,8 @@ test('WeChat uses its own queue, persists only settled text, and cannot become a
     assert.match(JSON.stringify(sends[0]), /reply: via WeChat/)
     assert.match(JSON.stringify(sends[0]), /mock-context/)
     assert.equal((await context.listMessages()).at(-1)?.content, 'reply: via WeChat')
-    const tasks = new TaskService({ scope, taskManager: manager, taskRunStore: runs, taskMetadataStore: new TaskMetadataStore(root),
-      employees: {} as EmployeeAuthorizer, execution: async () => runtime })
+    assert.deepEqual(workerModels, ['model', 'model', 'model', 'model', 'new-model'])
+    assert.equal((await manager.getTask(taskId))?.wechatOrigin?.modelId, 'new-model')
     assert.deepEqual((await tasks.get(taskId)).workType, { state: 'resolved', kind: 'conversation' })
     assert.equal((await tasks.messages(taskId)).at(-1)?.content, 'reply: via WeChat')
     assert.equal(journal?.status, 'rebind')
@@ -691,7 +709,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
 
 for (const [first, permissionPreset, fullFileAccess] of [
   ['wechat', 'workspace-edit', undefined], ['desktop', 'workspace-edit', undefined], ['wechat', 'read-only', undefined],
-  ['wechat', 'full-local', true], ['wechat', 'full-local', undefined],
+  ['desktop', 'full-local', true], ['wechat', 'full-local', true], ['wechat', 'full-local', undefined],
 ] as const) {
   test(`a newly bound ${permissionPreset} conversation (full access: ${!!fullFileAccess}) starts from ${first} and serializes the other input`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'wechat-empty-conversation-'))
@@ -705,6 +723,7 @@ for (const [first, permissionPreset, fullFileAccess] of [
     const model = { modelId: 'model', subscriptionId: 'employee', gatewayUrl: 'http://unused' }
     const incoming = { desktop: '把 existing.md 发到微信', wechat: '把 existing.md 发给我，再在工作区创建 wechat-check.md，写入「微信联调成功」' }
     const seen: string[] = []
+    const usedModels: string[] = []
     const sent: { from: string; bytes: string }[] = []
     let sessionFile: string | undefined
     let active = 0
@@ -712,8 +731,12 @@ for (const [first, permissionPreset, fullFileAccess] of [
     const firstInput = new Promise<void>(resolve => { release = resolve })
     const external = join(await realpath(root), 'outside.md')
     await writeFile(external, 'initial')
+    let inheritedGrant = fullFileAccess === true
+    const authorizeModel = async (modelId: string) => ['model', 'next-model'].includes(modelId) ? { ...model, modelId } : null
     const runtime = new TaskRuntime({ taskManager: manager, taskRunStore: runs, workPlanStore: plans,
-      resolveEmployee: () => model, authorizeModel: async () => model,
+      resolveEmployee: () => model, authorizeModel,
+      wechatFullFileAccess: (scope, taskId, path): boolean => inheritedGrant && scope.enterpriseId === owner.enterpriseId &&
+        scope.memberId === owner.memberId && taskId === id && path === workspace.path,
       wechatFiles: (taskId, workspace, signal, wechatRunId) => {
         assert.equal(taskId, id)
         return { fullFileAccess, async send(load) {
@@ -737,19 +760,32 @@ for (const [first, permissionPreset, fullFileAccess] of [
         try {
           const input = prompt.split('\n', 1)[0]!
           seen.push(input)
+          usedModels.push(options.context.modelId)
+          if (input === 'after disconnect') {
+            assert.equal(options.context.toolPolicy?.fileAccess, 'workspace')
+            assert.equal(managedFilePath(external, options.context.toolPolicy!), null)
+            return
+          }
+          if (input === 'after model switch') {
+            assert.equal(options.context.resumeSessionFile, sessionFile)
+            await options.onEvent({ taskId: id, runId: options.context.runId, subscriptionId: model.subscriptionId, type: 'text_delta',
+              sequence: 1, occurredAt: 1, data: { text: 'switched reply' } })
+            return
+          }
           const send = input === incoming.wechat ? options.context.sendWechatFile : options.context.sendWechat
           assert.deepEqual(await send?.({ path: 'existing.md' }), { sent: true, name: 'existing.md' })
           const policy = options.context.toolPolicy!
-          const local = input === incoming.wechat && fullFileAccess === true
+          const local = fullFileAccess === true
           assert.equal(policy.preset, permissionPreset === 'read-only' ? 'read-only' : 'workspace-edit')
           assert.equal(policy.fileAccess, local ? 'local' : 'workspace')
+          assert.equal(policy.approvalMode, 'confirm-each')
           assert.equal(managedFilePath(external, policy), local ? external : null)
           const target = managedFilePath(external, policy, true)
           assert.equal(target, local ? external : null)
           assert.equal(evaluateToolCall('bash', { command: 'echo test' }, policy).allowed, false)
           if (target) {
-            assert.equal(await readFile(target, 'utf8'), 'initial')
-            await writeFile(target, 'updated by WeChat')
+            assert.equal(await readFile(target, 'utf8'), seen.length === 1 ? 'initial' : `updated by ${first}`)
+            await writeFile(target, `updated by ${input === incoming.wechat ? 'wechat' : 'desktop'}`)
           }
           if (input === incoming.wechat) {
             options.context.assertToolCurrent!()
@@ -791,6 +827,8 @@ for (const [first, permissionPreset, fullFileAccess] of [
         wechatTurn: entry.wechat ? { workspace, fullFileAccess, assertCurrent: () => controller.signal.throwIfAborted(), async approve() { return false } } : undefined }) })
     const key = { owner, bindingId: 'binding', taskId: 'transport', runId: `wechat-${'a'.repeat(64)}` }
     const conversation = openSharedWechatConversation({ ...key, scope, isCurrent: () => !controller.signal.aborted, runs, queueStore, shared: { taskId: id, revision, queue } })
+    const conversations = new ConversationService({ scope, taskManager: manager, taskMetadataStore: metadata, tasks, workPlans: plans, queue,
+      employees: { authorizeModel } as EmployeeAuthorizer, execution: async () => runtime })
     const send = { desktop: () => queue.enqueue(id, { id: 'desktop-first', prompt: incoming.desktop }, async () => ({})),
       wechat: () => conversation.enqueueTextOnly(key, incoming.wechat, controller.signal, undefined, revision) }
     try {
@@ -808,14 +846,27 @@ for (const [first, permissionPreset, fullFileAccess] of [
       await Promise.all([send[first](), send[second]()])
       await waitFor(() => seen.length === 1)
       assert.deepEqual(seen, [incoming[first]])
+      await assert.rejects(conversations.switchModel(id, 'next-model'), { code: 'INVALID_STATE' })
       release()
       await waitFor(async () => (await runs.get(owner, id, 'desktop-first'))?.outcome === 'completed' &&
         (await conversation.readResult(key, controller.signal)).state === 'completed' && !runtime.hasConversationRun(id))
       assert.deepEqual(seen, [incoming[first], incoming[second]])
       assert.deepEqual(sent, [first, second].map(input => ({ from: input === 'wechat' ? key.runId : 'desktop', bytes: 'existing workspace content' })))
-      assert.equal(await readFile(external, 'utf8'), fullFileAccess ? 'updated by WeChat' : 'initial')
+      assert.equal(await readFile(external, 'utf8'), fullFileAccess ? `updated by ${second}` : 'initial')
       assert.deepEqual((await tasks.messages(id)).filter(message => message.role === 'user').map(message => message.content), seen)
       assert.deepEqual(await conversation.readResult({ ...key, runId: 'desktop-first' }, controller.signal), { state: 'pending' })
+      await conversations.switchModel(id, 'next-model')
+      const followup = { ...key, runId: `wechat-${'b'.repeat(64)}` }
+      await conversation.enqueueTextOnly(followup, 'after model switch', controller.signal, undefined, revision)
+      await waitFor(async () => (await conversation.readResult(followup, controller.signal)).state === 'completed')
+      assert.deepEqual(usedModels, ['model', 'model', 'next-model'])
+      assert.equal((await plans.get(owner, id))?.conversation?.modelId, 'next-model')
+      if (fullFileAccess) {
+        assert.equal((await plans.get(owner, id))?.conversationFullFileAccess, undefined)
+        inheritedGrant = false
+        await conversations.continue({ taskId: id, messageId: 'after-disconnect', prompt: 'after disconnect' })
+        await waitFor(async () => (await runs.get(owner, id, 'after-disconnect'))?.outcome === 'completed')
+      }
     } finally { release(); controller.abort(); queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
   })
 }

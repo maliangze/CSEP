@@ -599,7 +599,7 @@ class BackendRuntime {
         await runtime?.stopScriptJobs(taskId, scope)
       },
       media: this.media, runSnapshots: mediaStore, conversationQueue: this.conversationQueue })
-    this.conversations = new ConversationService({ ...shared, tasks: this.tasks, workPlans: this.workPlans, queue: this.conversationQueue })
+    this.conversations = new ConversationService({ ...shared, tasks: this.tasks, workPlans: this.workPlans, queue: this.conversationQueue, wechat: this.wechat })
     const previewFiles = this.previewFiles = new DocumentPreviewStore(userDataDir, this.workPlans, this.arrangementCheckpoints)
     this.resultArchive = new ResultArchiveService(archiveStore, this, () => app.getPath('documents'), () => this.authSession.getSessionRevision())
     this.localMediaSettings = new LocalMediaSettingsService(new LocalMediaSettingsStore(userDataDir), join(userDataDir, 'local-media', 'scratch'), undefined, async () => {
@@ -1064,6 +1064,7 @@ class BackendRuntime {
       conversationPowerShellBackend: devBackends?.conversation.powershell ?? scriptBackends?.conversation.powershell,
       scheduledScriptBackends: devBackends?.scheduled ?? scriptBackends?.scheduled,
       wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),
+      wechatFullFileAccess: (owner, taskId, workspace) => this.wechat.hasConversationFullFileAccess(owner, taskId, workspace),
       wechatOutbound: (scope, signal) => this.wechat.outbound(scope, signal),
       wechatScheduledResults: this.previewFiles,
       localMedia,

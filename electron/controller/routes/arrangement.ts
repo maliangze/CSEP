@@ -147,10 +147,12 @@ export const arrangementRoutes = [
     success: true,
     context: await ctx.arrangements.context(),
   })),
-  route(INVOKE_CHANNELS.ARRANGE_GET_PLAN, taskId, async (ctx, id) => ({
-    success: true,
-    plan: await ctx.arrangements.getPlan(id),
-  })),
+  route(INVOKE_CHANNELS.ARRANGE_GET_PLAN, taskId, async (ctx, id) => {
+    const plan = await ctx.arrangements.getPlan(id)
+    const wechatFullFileAccess = plan?.mode === 'conversation' && plan.permissions.preset === 'full-local' &&
+      !plan.scheduledOrigin && !!plan.workspace.path && ctx.wechat.hasConversationFullFileAccess(plan.owner, id, plan.workspace.path)
+    return { success: true, plan, ...(wechatFullFileAccess ? { wechatFullFileAccess: true as const } : {}) }
+  }),
   route(INVOKE_CHANNELS.ARRANGE_GET_EXECUTION, taskId, async (ctx, id) => ({
     success: true,
     execution: await ctx.arrangements.getExecution(id),

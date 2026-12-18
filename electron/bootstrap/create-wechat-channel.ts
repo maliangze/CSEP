@@ -26,7 +26,7 @@ export async function createWechatChannel(options: Options) {
     if (controller.signal.aborted || !options.isCurrent()) throw new AppError('INVALID_STATE')
   }
   const transport = new WechatIlink(options.credentials, options.fetch)
-  const conversation = options.shared ? openSharedWechatConversation({ ...options, shared: options.shared })
+  const conversation = options.shared ? { ...openSharedWechatConversation({ ...options, shared: options.shared }), whenIdle: undefined }
     : await openWechatConversation({ ...options, approve: (runId, summary, signal) => inbox.approveRun(runId, summary, signal) })
   const inbox: WechatInboxService = new WechatInboxService({ scope: options.scope, owner: options.owner, bindingId: options.bindingId, taskId: options.taskId,
     isBindingCurrent: options.isCurrent, sharedConversation: !!options.shared,
@@ -34,6 +34,7 @@ export async function createWechatChannel(options: Options) {
   return {
     channel: new WechatChannel({ inbox, stopConversation: () => { controller.abort(); return conversation.stop() }, onStatus: options.onStatus }),
     settled: conversation.settled,
+    whenIdle: conversation.whenIdle,
     approve: (runId: string, summary: string, signal: AbortSignal) => inbox.approveRun(runId, summary, signal),
     sendConversationMedia: inbox.sendMedia.bind(inbox),
     sendText: inbox.sendText.bind(inbox),

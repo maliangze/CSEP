@@ -92,6 +92,7 @@ function filePathFromInput(input: unknown): string | null {
 }
 
 export interface TaskRuntimeOptions {
+  wechatFullFileAccess?: ConversationExecutorOptions['wechatFullFileAccess']
   wechatFiles?: ConversationExecutorOptions['wechatFiles']
   wechatOutbound?: ConversationExecutorOptions['wechatOutbound']
   wechatScheduledResults?: ConversationExecutorOptions['wechatScheduledResults']
@@ -343,6 +344,7 @@ export class TaskRuntime {
       createModelTrace: this.createModelTrace,
       knowledgeSearch: this.knowledgeSearch,
       attachmentInputs: this.attachmentInputs,
+      wechatFullFileAccess: options.wechatFullFileAccess,
       wechatFiles: options.wechatFiles,
       wechatOutbound: options.wechatOutbound,
       wechatScheduledResults: options.wechatScheduledResults,

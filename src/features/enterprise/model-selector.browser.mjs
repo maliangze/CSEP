@@ -1,4 +1,4 @@
-/* global window */
+/* global document, window */
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -19,6 +19,91 @@ before(async () => {
   browser = await chromium.launch({ executablePath, headless: true })
 })
 after(async () => { await browser?.close(); await server?.close() })
+
+for (const outcome of ['success', 'pin', 'failed', 'cancelled', 'expired'] ) {
+  test(`WeChat starts at the QR and only shows first-message guidance after binding (${outcome})`, async t => {
+    const page = await browser.newPage({ viewport: { width: outcome === 'pin' ? 400 : 1200, height: 800 } })
+    t.after(() => page.close())
+    await page.route(/\/main\.tsx(?:\?.*)?$/, route => route.fulfill({ contentType: 'text/javascript', body: `${entry}
+      import '/index.css';
+      import '/styles/enterprise.css';
+      import { WechatConnectorCard } from '/components/enterprise/WechatConnectorCard.tsx';
+      import { ModelPreferenceProvider, useModelPreference } from '/components/workspace/model-preference-scope.tsx';
+      const outcome = ${JSON.stringify(outcome)};
+      const calls = window.wechatFixture = { begin: [], confirm: [], cancel: [] };
+      let connected = false;
+      window.electronAPI = {
+        getWechatState: async () => ({ success: true, data: connected ? { status: 'online', sharedConversation: true, taskId: 'chat' } : { status: 'unbound' } }),
+        beginWechatScan: async scanId => { calls.begin.push(scanId); return { success: true, data: { scanId, expiresAt: Date.now() + 60_000, qrPayload: 'wechat-fixture-only', hasBackupLink: true } }; },
+        cancelWechatScan: async scanId => { calls.cancel.push(scanId); return { success: true }; },
+        pollWechatScan: async (id, pin) => ({ success: true, data: { state: outcome === 'cancelled' ? 'waiting' : outcome === 'expired' && calls.begin.length === 1 ? 'expired' : outcome === 'pin' && !pin ? 'need_pin' : 'awaiting_consent' } }),
+        getEnabledModels: async () => ({ success: true, data: [{ modelId: 'first' }, { modelId: 'preferred' }] }),
+        confirmWechatBinding: async (...args) => { calls.confirm.push(args); await new Promise(resolve => { window.finishWechatBinding = resolve; });
+          if (outcome === 'failed') return { success: false, error: { message: '模拟绑定失败' } };
+          connected = true; return { success: true, data: { status: 'online', sharedConversation: true, taskId: 'chat' } }; },
+      };
+      const h = React.createElement;
+      function Fixture() {
+        const { save } = useModelPreference();
+        React.useEffect(() => { save('preferred'); }, []);
+        return h('main', { className: outcome === 'pin' ? 'ent-shell dark' : 'ent-shell' }, h(WechatConnectorCard));
+      }
+      ReactDOM.createRoot(document.getElementById('root')).render(h(React.StrictMode, null,
+        h(ModelPreferenceProvider, { scope: { enterpriseId: 'wechat', memberId: 'fixture' } }, h(Fixture))));` }))
+    await page.goto(base)
+    const bind = page.getByRole('button', { name: '绑定微信', exact: true })
+    await bind.click()
+    const scan = page.getByRole('dialog', { name: '连接个人微信 ClawBot' })
+    const guidance = page.getByRole('dialog', { name: '微信绑定成功' })
+    await scan.getByRole('img', { name: '微信绑定二维码' }).waitFor()
+    assert.equal(await scan.getByText(/文件权限|完全访问|工作区内修改/).count(), 0)
+    assert.equal(await scan.getByRole('button', { name: '打开备用链接' }).isVisible(), true)
+    assert.equal(await scan.getByRole('button', { name: '生成绑定二维码', exact: true }).count(), 0)
+    assert.equal(await page.evaluate(() => window.wechatFixture.begin.length), 1)
+    if (outcome === 'cancelled') {
+      await page.keyboard.press('Escape')
+      await scan.waitFor({ state: 'hidden' })
+      await page.waitForFunction(() => window.wechatFixture.cancel[0] === window.wechatFixture.begin[0])
+      assert.equal(await page.evaluate(() => window.wechatFixture.confirm.length), 0)
+      assert.equal(await guidance.count(), 0)
+      return
+    }
+    if (outcome === 'expired') {
+      await scan.getByText('绑定已过期，请重新生成二维码。').waitFor()
+      assert.equal(await page.evaluate(() => window.wechatFixture.confirm.length), 0)
+      await scan.getByRole('button', { name: '重新生成二维码' }).click()
+      await scan.getByRole('img', { name: '微信绑定二维码' }).waitFor()
+    }
+    if (outcome === 'pin') {
+      const pin = scan.getByLabel('微信验证码')
+      await pin.waitFor()
+      await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'pin')
+      await pin.fill('012345')
+      await pin.press('Enter')
+    }
+    await page.waitForFunction(() => window.wechatFixture.confirm.length === 1)
+    assert.equal(await guidance.count(), 0)
+    assert.equal(await scan.getByRole('button', { name: '取消' }).isDisabled(), true)
+    await page.keyboard.press('Escape')
+    assert.equal(await scan.isVisible(), true)
+    assert.equal(await scan.getByRole('checkbox').count(), 0)
+    assert.equal(await scan.getByRole('combobox').count(), 0)
+    assert.deepEqual(await page.evaluate(() => window.wechatFixture.confirm), [[await page.evaluate(() => window.wechatFixture.begin.at(-1)), 'preferred', true, 'full-local', true]])
+    await page.evaluate(() => window.finishWechatBinding())
+    if (outcome === 'failed') {
+      await scan.getByRole('alert').filter({ hasText: '模拟绑定失败' }).waitFor()
+      assert.equal(await guidance.count(), 0)
+      assert.equal(await page.evaluate(() => window.wechatFixture.confirm.length), 1)
+      return
+    }
+    await guidance.getByText(/首次连接后/).waitFor()
+    assert.equal(await scan.count(), 0)
+    const confirm = guidance.getByRole('button', { name: '确认', exact: true })
+    assert.equal(await guidance.getByRole('button').count(), 1)
+    await confirm.click()
+    await guidance.waitFor({ state: 'hidden' })
+  })
+}
 
 async function openPage(t, { models = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra'], modelId = 'gpt-5.6-luna', conversation = true, allowEmptyModel = false, dark = false, width = 1100, catalog = [] } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 850 } })

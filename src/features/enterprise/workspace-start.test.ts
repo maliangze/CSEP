@@ -118,6 +118,24 @@ test('legacy conversations prompt once on approval, continue without a flag and 
   assert.equal(ui.confirmations.length, 3)
 })
 
+test('desktop messages reuse a current WeChat grant without saving desktop consent', async () => {
+  const plan = { mode: 'conversation', permissions: { preset: 'full-local' } } as ArrangementPlanSnapshot
+  const calls: Parameters<ElectronAPI['continueTask']>[0][] = []
+  let bound = true
+  const ui = mountWorkspace(undefined, {
+    async getArrangementPlan() { return { success: true, plan, wechatFullFileAccess: bound ? true : undefined } },
+    async continueTask(input) { calls.push(input); return { success: true } },
+  }, '', { preset: 'workspace-edit', async confirm() { return false } })
+  const send = (id: string) => ui.render().sendMessage('chat', '发送消息', [], undefined, undefined, id)
+  assert.equal(await send('first'), true)
+  assert.deepEqual(ui.confirmations, [])
+  assert.equal(calls[0]?.approveConversationFullFileAccess, undefined)
+  bound = false
+  assert.equal(await send('after-disconnect'), false)
+  assert.equal(ui.confirmations.length, 1)
+  assert.equal(calls.length, 1)
+})
+
 test('authenticated workspace starts on the personal home and navigation can return to it', () => {
   const { render } = mountWorkspace()
   assert.equal(render().route.name, 'home')

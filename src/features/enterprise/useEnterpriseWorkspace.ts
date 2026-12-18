@@ -903,13 +903,16 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     try {
       if (!scheduleDraftAction) {
         let plan: (typeof conversationPlans)[string] | undefined = conversationPlans[workId];
+        let wechatFullFileAccess = false;
         if (!plan || (plan.permissions.preset === 'full-local' && plan.conversationFullFileAccess !== true)) {
           const result = await api.getArrangementPlan(workId);
           if (!notice.isCurrent()) return false;
           if (!result.success) throw responseError(result, 'workPlan');
           plan = result.plan ?? undefined;
+          wechatFullFileAccess = result.wechatFullFileAccess === true;
         }
-        if (plan?.mode === 'conversation' && plan.permissions.preset === 'full-local' && !plan.scheduledOrigin && plan.conversationFullFileAccess !== true) {
+        if (plan?.mode === 'conversation' && plan.permissions.preset === 'full-local' && !plan.scheduledOrigin &&
+            plan.conversationFullFileAccess !== true && !wechatFullFileAccess) {
           return await feedback.confirm({
             key: `continue-file-access:${JSON.stringify([scopeKey, workId, messageId])}`,
             title: '此会话的文件访问权限',

@@ -30,7 +30,7 @@ import { ConversationEmployeePicker } from './ConversationEmployeePicker';
 import { mediaRetryNotice, type MediaRetryState } from '../../shared/media-retry';
 import { FileAttachmentTarget, type AddFileToConversation } from '../workspace/file-menu-actions';
 import { conversationScheduleDraftActionText, type ConversationScheduleDraftAction } from '../../shared/scheduled-creation';
-import { WECHAT_CONNECTOR_NAME } from '../../shared/wechat-connector';
+import { WECHAT_CONNECTOR_NAME, type WechatConnectorState } from '../../shared/wechat-connector';
 import { useWechatState } from '../../features/enterprise/use-wechat-state';
 import { WechatMediaButton } from './WechatMediaButton';
 import '../../styles/video-artifacts.css';
@@ -69,12 +69,39 @@ interface ConversationProps {
 }
 
 export function WorkConversation(props: ConversationProps): React.JSX.Element {
-  return props.work.fromWechat ? <WechatConversationRecord {...props} /> : <EditableConversation {...props} />;
+  const { state } = useWechatState();
+  const linked = state.taskId === props.work.id;
+  const generalWechat = linked && (props.work.fromWechat || props.work.currentEmployeeId === GENERAL_ASSISTANT_ID);
+  const modelScope = generalWechat ? `${props.workspace.attachmentScopeKey}:${props.work.id}` : null;
+  const [options, setOptions] = useState<{ scope: string; models: string[] }>();
+  const [modelError, setModelError] = useState<string>();
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    setModelError(undefined);
+    setOptions(undefined);
+    if (!modelScope) return;
+    let active = true;
+    const fallback = '微信可用模型加载失败，请重试。';
+    void window.electronAPI.getEnabledModels('general').then(result => {
+      if (!active) return;
+      if (result.success && result.data) setOptions({ scope: modelScope, models: result.data.map(model => model.modelId) });
+      else setModelError(result.error?.message || fallback);
+    }).catch(() => { if (active) setModelError(fallback); });
+    return () => { active = false; };
+  }, [modelScope, retry]);
+  const wechatModels = modelScope ? options?.scope === modelScope ? options.models : [] : undefined;
+  const modelFeedback = modelScope && modelError ? <span role="status">{modelError} <button type="button" className="ent-btn ghost" onClick={() => setRetry(value => value + 1)}>重试</button></span> : null;
+  return props.work.fromWechat
+    ? <WechatConversationRecord {...props} state={state} models={wechatModels ?? []} modelFeedback={modelFeedback} />
+    : <EditableConversation {...props} wechatModels={wechatModels} modelFeedback={modelFeedback} />;
 }
 
-function WechatConversationRecord({ work, workspace, onClose }: ConversationProps): React.JSX.Element {
-  const { state } = useWechatState();
+function WechatConversationRecord({ work, workspace, onClose, state, models, modelFeedback }: ConversationProps & {
+  state: WechatConnectorState; models: string[]; modelFeedback: ReactNode;
+}): React.JSX.Element {
   const currentChat = state.taskId === work.id;
+  const connected = currentChat && (state.status === 'online' || state.status === 'retrying');
+  const modelLocked = workspace.busy || work.isActive;
   const canSendMedia = currentChat && state.status === 'online' && typeof window.electronAPI?.sendWechatMedia === 'function';
   const status = work.isActive ? '正在处理微信消息' : canSendMedia ? '微信已连接'
     : currentChat && state.status === 'rebind' ? '微信需要重新扫码' : '微信会话记录 · 只读';
@@ -91,12 +118,17 @@ function WechatConversationRecord({ work, workspace, onClose }: ConversationProp
       preparing={false} loading={false} error={null} runs={[]} onReload={() => undefined} /></div></div>
     <div className="ent-drawer-foot ent-wechat-conversation-foot">
       <p className="ent-conversation-status" role="status">{status}</p>
+      {modelFeedback}
+      {connected ? <ModelSelector models={models} value={work.modelId ?? ''} title={modelLocked ? '请等待当前回复结束后切换模型' : '微信回复模型'}
+        allowEmpty={false} disabled={modelLocked} onChange={modelId => { if (modelId !== work.modelId) void workspace.switchModel(work.id, modelId); }} /> : null}
       {canSendMedia ? <WechatMediaButton key={work.id} taskId={work.id} label="发送附件到微信" /> : null}
     </div>
   </>;
 }
 
-function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef, beforeMessages, openScriptPanel, beforeComposer }: ConversationProps): React.JSX.Element {
+function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef, beforeMessages, openScriptPanel, beforeComposer, wechatModels, modelFeedback }: ConversationProps & {
+  wechatModels?: string[]; modelFeedback: ReactNode;
+}): React.JSX.Element {
   const queued = useConversationQueue(work.id, workspace.attachmentScopeKey);
   const skipped = queued.queue.skipped === true;
   useEffect(() => { onSkippedChange?.(skipped); }, [onSkippedChange, skipped]);
@@ -174,7 +206,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
   const unstarted = queued.queue.preparing === false && hasInitialInput && work.status === 'arranging' && !work.isActive && !work.lastRunId;
   const isReplying = work.isActive === true || preparing;
   const models = work.currentEmployeeId === GENERAL_ASSISTANT_ID
-    ? generalAssistant(workspace.myEmployees.filter(item => item.availability !== 'unavailable')).allowedModels
+    ? wechatModels ?? generalAssistant(workspace.myEmployees.filter(item => item.availability !== 'unavailable')).allowedModels
     : workspace.myEmployees.find(item => item.id === work.currentEmployeeId)?.allowedModels ?? [];
   const modelLocked = workspace.busy || sending || queued.busy || isReplying || queued.queue.items.length > 0 || !!queued.queue.failed;
   const hasStreamingReply = work.messages.some(message => message.id === `${work.id}-streaming`);
@@ -343,6 +375,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
                   ) : null}
                   <KnowledgeSelector value={knowledge} onChange={setKnowledge} disabled={workspace.busy || sending} scopeKey={workspace.attachmentScopeKey} />
                   {work.kind === 'conversation' ? <ModelSelector models={models} value={work.modelId ?? ''} title={modelLocked ? '请等待当前回复和排队消息处理完毕后切换模型' : work.modelId || '选择模型'} allowEmpty={false} disabled={modelLocked || !!work.scheduledOrigin} onChange={modelId => { if (modelId !== work.modelId) void workspace.switchModel(work.id, modelId); }} /> : null}
+                  {modelFeedback}
                 </div>
                 <div className="ent-ask-actions">
                   {over || (!hasInitialInput && !work.lastRunId && !isReplying && queued.queue.items.length === 0) ? null : (

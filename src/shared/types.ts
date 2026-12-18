@@ -515,6 +515,7 @@ export interface ArrangementDraftPreflightResult {
 export interface ArrangementPlanResult {
   success: boolean
   plan?: ArrangementPlanSnapshot | null
+  wechatFullFileAccess?: true
   error?: TaskError
 }
 
