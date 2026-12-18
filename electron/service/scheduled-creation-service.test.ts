@@ -291,6 +291,62 @@ test('a revoked parser subscription is not replaced by another employee with the
   } finally { h.stop() }
 })
 
+test('explicit homepage execution overrides inferred execution without rewriting the description', async t => {
+  for (const execution of [{ mode: 'employee', subscriptionId: 'sub' }, { mode: 'auto' }, { mode: 'general' }] as const) {
+    const h = harness()
+    t.after(h.stop)
+    const message = 'Create a report every morning'
+    h.setInterpret(async input => {
+      assert.deepEqual(input.execution, execution)
+      assert.deepEqual(input.messages.map(item => item.content), [message])
+      return { ...interpretation, task: { ...interpretation.task,
+        execution: execution.mode === 'employee' ? { mode: 'employee', subscriptionId: 'invented' } : interpretation.task.execution } }
+    })
+    const result = await h.creation.submit({ ...request, message, execution })
+    assert.equal(result.stage, 'completed', result.error ?? undefined)
+    assert.deepEqual(scheduledCreationSchema.parse(result).request.execution, execution)
+    const saved = h.data.definitions[0]
+    assert.equal(saved.enabled, true)
+    assert.equal(saved.input.mode, execution.mode)
+    assert.equal(saved.input.subscriptionId, execution.mode === 'general' ? undefined : 'sub')
+    assert.equal(saved.plan?.kind === 'arrangement', execution.mode === 'auto')
+  }
+})
+
+test('explicit employee selection fails before interpretation if the employee or model is not authorized', async t => {
+  for (const [subscriptionId, modelId] of [['revoked', 'model'], ['sub', 'unsupported']]) {
+    const h = harness()
+    t.after(h.stop)
+    const result = await h.creation.submit({ ...request, modelId, execution: { mode: 'employee', subscriptionId } })
+    assert.equal(result.stage, 'failed')
+    assert.equal(h.interpretations, 0)
+    assert.equal(h.data.definitions.length, 0)
+  }
+})
+
+test('homepage supplementation and checkpoint retry keep the explicitly selected executor', async t => {
+  const h = harness()
+  t.after(h.stop)
+  const execution = { mode: 'auto' } as const
+  h.setInterpret(async () => ({ ...interpretation, status: 'needs_input', questions: [{ field: 'schedule', question: 'What time?' }] }))
+  const initial = await h.creation.submit({ ...request, execution, message: 'Write a daily report' })
+  assert.equal(initial.stage, 'needs_input')
+  assert.equal(initial.interpretation?.task.execution.mode, 'auto')
+  h.setInterpret(async input => { assert.deepEqual(input.execution, execution); return interpretation })
+  h.failEnable('before-enable')
+  const failed = await h.creation.submit({ ...initial.request, requestId: initial.id, expectedRevision: initial.revision,
+    resumeFromProgress: 'supplement', message: 'Nine every morning' })
+  assert.equal(failed.stage, 'failed')
+  const recovered = h.make()
+  t.after(() => recovered.stop())
+  const result = await recovered.submit({ ...failed.request, requestId: failed.id, expectedRevision: failed.revision, resumeFromProgress: 'retry' })
+  assert.equal(result.stage, 'completed', result.error ?? undefined)
+  assert.equal(result.messages.length, 2)
+  assert.equal(h.interpretations, 2)
+  assert.equal(h.data.definitions[0].plan?.kind, 'arrangement')
+  assert.equal(h.data.definitions[0].enabled, true)
+})
+
 test('an invented assignee or collaboration quotation does not enable work', async () => {
   for (const execution of [interpretation.task.execution, { mode: 'auto', subscriptionId: null, collaborationRequest: 'Use two employees' } as const]) {
     const h = harness()

@@ -10,6 +10,7 @@ import { chromium } from 'playwright-core'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const creationNavigationOnly = process.argv.includes('--creation-navigation')
+const executionSelectionOnly = process.argv.includes('--execution-selection')
 const wechatPreviewOnly = process.argv.includes('--wechat-preview')
 const creationDeletionOnly = process.argv.includes('--creation-deletion')
 const historyLabelsOnly = process.argv.includes('--history-labels')
@@ -19,6 +20,44 @@ const outputDirectoryOnly = process.argv.includes('--output-directory')
 const dataRangeOnly = process.argv.includes('--data-range')
 const permissionTiersOnly = process.argv.includes('--permission-tiers')
 const resultFollowupOnly = process.argv.includes('--result-followup')
+const executionFocusStyle = control => control.evaluate(element => {
+  const outer = getComputedStyle(element.closest('.ent-rs-compact, .ent-rs-model, .ent-chat-who'))
+  const inner = getComputedStyle(element)
+  return { outer: outer.outlineStyle, outerShadow: outer.boxShadow, inner: inner.outlineStyle,
+    width: inner.outlineWidth, offset: inner.outlineOffset, shadow: inner.boxShadow, decoration: inner.textDecorationLine,
+    outerBackground: outer.backgroundColor, outerBorder: outer.borderColor, innerBorder: inner.borderWidth }
+})
+const checkModeChrome = ({ outer, outerShadow, inner, shadow, decoration, outerBorder, innerBorder }) => {
+  assert.deepEqual({ outer, outerShadow, inner, shadow, decoration, outerBorder, innerBorder }, {
+    outer: 'none', outerShadow: 'none', inner: 'none', shadow: 'none', decoration: 'none',
+    outerBorder: 'rgba(0, 0, 0, 0)', innerBorder: '0px',
+  })
+}
+const checkPointerMode = async (page, control) => {
+  await control.hover()
+  checkModeChrome(await executionFocusStyle(control))
+  await control.click()
+  assert.equal(await control.evaluate(element => element === document.activeElement), true)
+  checkModeChrome(await executionFocusStyle(control))
+  await page.keyboard.press('Escape')
+}
+const checkKeyboardExecutionFocus = async (page, control) => {
+  await control.focus()
+  await page.keyboard.press('Tab')
+  const restingBackground = (await executionFocusStyle(control)).outerBackground
+  await page.keyboard.press('Shift+Tab')
+  assert.equal(await control.evaluate(element => element.matches(':focus-visible')), true)
+  const style = await executionFocusStyle(control)
+  if (await control.evaluate(element => element instanceof HTMLSelectElement)) {
+    checkModeChrome(style)
+    assert.notEqual(style.outerBackground, restingBackground)
+  } else {
+    const { outer, outerShadow, inner, width, offset, shadow } = style
+    assert.deepEqual({ outer, outerShadow, inner, width, offset, shadow }, {
+      outer: 'none', outerShadow: 'none', inner: 'solid', width: '1px', offset: '-2px', shadow: 'none',
+    })
+  }
+}
 const fixture = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -40,7 +79,7 @@ const copy = value => structuredClone(value);
 const followupMode = new URLSearchParams(window.location.search).has('result-followup');
 const followupCalls = { attachments: [], start: [], continue: [] };
 window.followupCalls = followupCalls;
-const employee = { id: 'employee', name: '行业研究员', roleName: '行业研究', avatar: null, avatarAsset: null, assignedToMe: true, availability: 'ready', allowedModels: ['test-model'] };
+const employee = { id: 'employee', name: '行业研究员', roleName: '行业研究', intro: '', avatar: null, avatarAsset: null, assignedToMe: true, availability: 'ready', allowedModels: ['test-model'] };
 const employees = [employee, { ...employee, id: 'employee-alt', name: '数据分析师', allowedModels: ['alternate-model'] }, { ...employee, id: 'employee-blocked', assignedToMe: false, allowedModels: ['restricted-model'] }];
 const find = id => data.definitions.find(item => item.id === id);
 const change = (value, mutate) => {
@@ -253,6 +292,85 @@ try {
     const retryAttachment = resultFollowupOnly && viewport.width === 1280
     if (retryAttachment) await page.addInitScript(() => { window.failFollowupAttachment = true })
     await page.goto(`http://127.0.0.1:${server.address().port}/?${flags}`)
+    if (executionSelectionOnly) {
+      const composer = page.locator('.ent-sch-home-compose')
+      const execution = composer.getByLabel('执行方式', { exact: true })
+      const employee = composer.getByRole('button', { name: '执行员工', exact: true })
+      const goal = composer.getByLabel('定时任务工作内容', { exact: true })
+      const send = composer.getByRole('button', { name: '创建并启用定时任务', exact: true })
+      const proceed = composer.getByRole('button', { name: '提交补充并继续创建', exact: true })
+      await execution.waitFor()
+      assert.deepEqual(await execution.locator('option').allTextContents(), ['指定员工', '多员工编排'])
+      assert.equal(await execution.inputValue(), 'employee')
+      assert.equal(await employee.getAttribute('title'), '通用助手')
+      await checkPointerMode(page, execution)
+      const model = composer.getByRole('combobox', { name: '模型', exact: true })
+      for (const control of [execution, employee, model]) await checkKeyboardExecutionFocus(page, control)
+      await composer.getByRole('button', { name: '手动设置', exact: true }).click()
+      const manual = page.getByRole('dialog', { name: '新建定时任务', exact: true })
+      const manualMode = manual.getByLabel('任务模式', { exact: true })
+      assert.equal(await manualMode.inputValue(), 'employee')
+      await checkPointerMode(page, manualMode)
+      await checkKeyboardExecutionFocus(page, manualMode)
+      await manualMode.selectOption('auto')
+      assert.equal(await manual.getByRole('button', { name: '执行员工', exact: true }).count(), 0)
+      checkModeChrome(await executionFocusStyle(manualMode))
+      await manual.getByRole('button', { name: '关闭定时任务弹窗', exact: true }).click()
+      await manual.waitFor({ state: 'detached' })
+      const message = '问题：定期整理工作资料'
+      await goal.fill(message)
+      await composer.getByRole('button', { name: '选择目录', exact: true }).click()
+      assert.equal(await send.isEnabled(), true)
+      await employee.click()
+      assert.equal(await page.getByRole('option', { name: /通用助手/ }).getAttribute('aria-selected'), 'true')
+      const search = page.getByRole('textbox', { name: '搜索员工', exact: true })
+      await search.fill('数据')
+      await search.press('ArrowDown')
+      await page.getByRole('option', { name: /数据分析师/ }).press('Enter')
+      assert.equal(await employee.getAttribute('title'), '数据分析师')
+      assert.equal(await employee.evaluate(element => element === document.activeElement), true)
+      assert.match(await model.textContent(), /alternate-model/)
+      assert.ok(await composer.evaluate(element => element.scrollWidth <= element.clientWidth + 1))
+      await composer.screenshot({ path: resolve(screenshots, `execution-employee-${viewport.width}.png`) })
+      await send.click()
+      await page.getByRole('button', { name: '继续创建', exact: true }).click()
+      assert.equal(await execution.inputValue(), 'employee')
+      assert.equal(await employee.getAttribute('title'), '数据分析师')
+      assert.match(await model.textContent(), /alternate-model/)
+      await goal.fill('每天早上九点')
+      await proceed.click()
+      await page.getByText('已创建并启用', { exact: true }).first().waitFor()
+      await page.getByRole('button', { name: '新建任务', exact: true }).first().click()
+      await execution.selectOption('auto')
+      assert.equal(await employee.count(), 0)
+      await goal.fill('每天汇总资料')
+      await composer.getByRole('button', { name: '选择目录', exact: true }).click()
+      await composer.screenshot({ path: resolve(screenshots, `execution-auto-${viewport.width}.png`) })
+      await send.click()
+      await page.waitForFunction(() => window.testData.creations.filter(item => item.stage === 'completed').length === 2)
+      await page.getByRole('button', { name: '新建任务', exact: true }).first().click()
+      await execution.selectOption('employee')
+      await employee.click()
+      await page.getByRole('option', { name: /数据分析师/ }).click()
+      await employee.click()
+      await page.getByRole('option', { name: /通用助手/ }).click()
+      assert.equal(await employee.getAttribute('title'), '通用助手')
+      await goal.fill('每天汇总并发给数据分析师')
+      assert.equal(await send.isEnabled(), true)
+      await composer.screenshot({ path: resolve(screenshots, `execution-general-${viewport.width}.png`) })
+      await send.click()
+      const calls = await page.evaluate(() => window.creationCalls)
+      assert.equal(calls.length, 4)
+      assert.equal(calls[0].message, message)
+      assert.equal(calls[0].modelId, 'alternate-model')
+      assert.deepEqual(calls.map(call => call.execution), [
+        { mode: 'employee', subscriptionId: 'employee-alt' }, { mode: 'employee', subscriptionId: 'employee-alt' }, { mode: 'auto' }, { mode: 'general' },
+      ])
+      assert.equal(calls[1].requestId, calls[0].requestId)
+      assert.deepEqual(errors, [])
+      await page.close()
+      continue
+    }
     if (resultFollowupOnly) {
       const oldFollowupButton = page.getByRole('button', { name: '继续对话', exact: true })
       const newChat = page.getByRole('region', { name: '新建工作', exact: true })
@@ -880,7 +998,7 @@ try {
     await homeGoal.clear()
     if (wechatPreviewOnly) { await page.close(); continue }
     const checkControls = async (container, automatic, natural = false) => {
-      assert.equal(await container.getByLabel('执行员工', { exact: true }).count(), automatic || natural ? 0 : 1)
+      assert.equal(await container.getByLabel('执行员工', { exact: true }).count(), automatic ? 0 : 1)
       assert.equal(await container.getByLabel('任务模式', { exact: true }).count(), natural ? 0 : 1)
       assert.equal(await container.getByLabel('规划员工', { exact: true }).count(), 0)
       const model = modelControl(container)
@@ -896,32 +1014,14 @@ try {
     }
     const checkControlFocus = async (container, automatic, natural = false) => {
       const controls = [
-        ...(natural ? [] : [{ name: '任务模式', control: container.getByLabel('任务模式', { exact: true }) }]),
-        ...(automatic || natural ? [] : [{ name: '执行员工', control: container.getByLabel('执行员工', { exact: true }) }]),
-        { name: '模型', control: modelControl(container) },
+        container.getByLabel(natural ? '执行方式' : '任务模式', { exact: true }),
+        ...(automatic ? [] : [container.getByLabel('执行员工', { exact: true })]),
+        modelControl(container),
       ]
-      for (const { name, control } of controls) {
-        if (await control.isDisabled()) continue
-        const before = await control.evaluate(element => {
-          const box = (element.closest('label') ?? element.closest('.ent-model-picker')).getBoundingClientRect()
-          return { width: box.width, height: box.height }
-        })
-        await control.focus()
-        const focused = await control.evaluate(element => {
-          const label = element.closest('label') ?? element.closest('.ent-model-picker')
-          const box = label.getBoundingClientRect()
-          const outer = getComputedStyle(label), inner = getComputedStyle(element)
-          return { width: box.width, height: box.height, outerOutline: outer.outlineStyle, outerWidth: outer.outlineWidth, innerOutline: inner.outlineStyle, innerShadow: inner.boxShadow }
-        })
-        assert.deepEqual({ width: focused.width, height: focused.height }, before)
-        assert.equal(focused.outerOutline, 'solid', name)
-        assert.equal(focused.outerWidth, '2px', name)
-        assert.equal(focused.innerOutline, 'none', name)
-        assert.equal(focused.innerShadow, 'none', name)
-      }
+      for (const control of controls) if (await control.isEnabled()) await checkKeyboardExecutionFocus(page, control)
     }
-    await checkControls(page.locator('.ent-sch-home-compose'), true, true)
-    await checkControlFocus(page.locator('.ent-sch-home-compose'), true, true)
+    await checkControls(page.locator('.ent-sch-home-compose'), false, true)
+    await checkControlFocus(page.locator('.ent-sch-home-compose'), false, true)
     await page.screenshot({ path: resolve(screenshots, `controls-home-${viewport.width}.png`), fullPage: true })
     assert.equal(await page.getByRole('heading', { name: '安排任务', exact: true }).count(), 1)
     assert.equal(await page.getByRole('button', { name: '全部任务', exact: true }).count(), 0)
@@ -980,6 +1080,7 @@ try {
     assert.equal(firstRequest.workDir, 'D:/客户资料/报告成果/包含较长路径的目录/项目资料')
     assert.deepEqual(firstRequest.permissions, { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true })
     assert.equal('mode' in firstRequest || 'subscriptionId' in firstRequest, false)
+    assert.deepEqual(firstRequest.execution, { mode: 'general' })
     assert.equal('knowledge' in firstRequest, false)
     const openCreations = async () => {
       await page.getByRole('button', { name: '创建进度', exact: true }).click()
@@ -1256,5 +1357,5 @@ try {
     assert.deepEqual(errors, [])
     await page.close()
   }
-  console.log(resultFollowupOnly ? 'Scheduled result follow-up and task editing passed at all viewport sizes' : permissionTiersOnly ? 'Scheduled permission tiers preserved through save, retiming, planning, and enable at all viewport sizes' : dataRangeOnly ? 'Scheduled data range passed at all viewport sizes' : wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
+  console.log(executionSelectionOnly ? 'Scheduled composer execution selection passed at all viewport sizes' : resultFollowupOnly ? 'Scheduled result follow-up and task editing passed at all viewport sizes' : permissionTiersOnly ? 'Scheduled permission tiers preserved through save, retiming, planning, and enable at all viewport sizes' : dataRangeOnly ? 'Scheduled data range passed at all viewport sizes' : wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
 } finally { await browser?.close(); await new Promise(done => server.close(done)) }

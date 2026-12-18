@@ -373,7 +373,12 @@ test('a matching message cannot resolve a settings-only change against an old re
     { ...request, modelId: 'other' }, { ...request, workDir: 'D:/private' }, { ...request, timezone: 'Asia/Shanghai' },
     { ...request, permissions: { ...request.permissions, preset: 'full-local' as const } },
     { ...request, permissions: { ...request.permissions, approvalMode: 'auto-approve' as const } },
+    { ...request, execution: { mode: 'auto' as const } },
   ]) assert.equal(creationAccepted(current, changed), false)
+  const execution = { mode: 'employee', subscriptionId: 'selected' } as const
+  const selected = { ...current, request: { ...current.request, execution } }
+  assert.equal(creationAccepted(selected, { ...request, execution }), true)
+  assert.equal(creationAccepted(selected, { ...request, execution: { ...execution, subscriptionId: 'other' } }), false)
 })
 
 test('persisted cancellation wins over a late submit reply and a late submit failure', async () => {

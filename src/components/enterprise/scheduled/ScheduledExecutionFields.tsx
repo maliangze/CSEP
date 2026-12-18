@@ -1,7 +1,7 @@
 import { Users, UserRound } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { SiliconEmployee } from '../../../features/enterprise/types'
-import { authorizedScheduledModels, automaticPlanningSelection, type ScheduledTaskDraft } from '../../../features/enterprise/scheduled-task-home'
+import { authorizedScheduledModels, automaticPlanningSelection, isScheduledEmployeeAvailable, type ScheduledTaskDraft } from '../../../features/enterprise/scheduled-task-home'
 import { RunSettingsBar, RunSettingsDirectory } from '../arrange/RunSettingsDrawer'
 import { useModelPreference } from '../../workspace/model-preference-scope'
 import { resolveTaskModel } from '../../../shared/model-preferences'
@@ -20,11 +20,11 @@ interface Props {
 
 export function ScheduledExecutionFields({ value, employees, onChange, onChooseFolder, leadingAction, action, naturalLanguage = false }: Props) {
   const { defaultModelId } = useModelPreference()
-  const available = employees.filter(item => item.assignedToMe && !['unavailable', 'needs-auth'].includes(item.availability))
+  const available = employees.filter(isScheduledEmployeeAvailable)
   const employee = available.find(item => item.id === value.subscriptionId)
   const automatic = value.mode === 'auto'
   const general = value.mode === 'general'
-  const models = naturalLanguage || automatic || general ? authorizedScheduledModels(employees) : employee?.allowedModels ?? []
+  const models = automatic || general ? authorizedScheduledModels(employees) : employee?.allowedModels ?? []
   const onSettings = (patch: Partial<ScheduledTaskDraft['settings']>) => {
     if (!naturalLanguage && automatic && patch.modelId !== undefined) {
       const selection = automaticPlanningSelection(available, patch.modelId, value.subscriptionId)

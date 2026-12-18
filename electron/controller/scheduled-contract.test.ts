@@ -48,6 +48,23 @@ test('schedule routes map to registered conversation operations except renderer-
   assert.deepEqual(new Set(conversationScheduleManagementTools(manage, true).map(tool => tool.name)), SCHEDULE_READ_TOOLS)
 })
 
+test('schedule composer accepts a strict execution selection separately from the user text and forwards it', async () => {
+  const route = entry(INVOKE_CHANNELS.SCHEDULE_SUBMIT_CREATION)
+  const base = { requestId: '11111111-1111-4111-8111-111111111111', message: 'Daily report', modelId: 'model',
+    workDir: 'D:/reports', timezone: 'UTC', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
+  const calls: unknown[] = []
+  const context = { scheduledCreations: { async submit(value: unknown) { calls.push(value) } } } as unknown as RequestContext
+  for (const execution of [undefined, { mode: 'general' }, { mode: 'employee', subscriptionId: 'employee-1' }, { mode: 'auto' }]) {
+    const request = { ...base, execution }
+    await route.handle(context, route.schema.parse(request) as never)
+    assert.deepEqual(calls.at(-1), request)
+  }
+  for (const execution of [{ mode: 'employee' }, { mode: 'employee', subscriptionId: '../outside' },
+    { mode: 'auto', subscriptionId: 'employee-1' }, { mode: 'general', modelId: 'other-model' }, { mode: 'empty-text' }]) {
+    assert.equal(route.schema.safeParse({ ...base, execution }).success, false)
+  }
+})
+
 test('future output updates use the linked conversation and strictly scoped rule fields', async () => {
   const route = entry(INVOKE_CHANNELS.SCHEDULE_APPLY_OUTPUT_REQUIREMENTS)
   const requirement = { kind: 'xlsx-header', nodeId: 'employee-work', deliverableId: 'report', sheet: '华东', value: '同比' }

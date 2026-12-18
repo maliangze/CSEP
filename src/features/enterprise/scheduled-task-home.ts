@@ -26,7 +26,11 @@ export function scheduledPermissionsForPreset(preset: RunSettings['permissions']
 }
 
 export function authorizedScheduledModels(employees: ReadonlyArray<Pick<SiliconEmployee, 'assignedToMe' | 'availability' | 'allowedModels'>>): string[] {
-  return [...new Set(employees.filter(item => item.assignedToMe && !['unavailable', 'needs-auth'].includes(item.availability)).flatMap(item => item.allowedModels))]
+  return [...new Set(employees.filter(isScheduledEmployeeAvailable).flatMap(item => item.allowedModels))]
+}
+
+export function isScheduledEmployeeAvailable(employee: Pick<SiliconEmployee, 'assignedToMe' | 'availability'>): boolean {
+  return employee.assignedToMe && !['unavailable', 'needs-auth'].includes(employee.availability)
 }
 
 export function automaticPlanningSelection(
@@ -35,7 +39,7 @@ export function automaticPlanningSelection(
   preferredSubscriptionId: string,
   defaultModelId = '',
 ): { subscriptionId: string; modelId: string } {
-  const available = employees.filter(item => item.assignedToMe && !['unavailable', 'needs-auth'].includes(item.availability) && item.allowedModels.length > 0)
+  const available = employees.filter(item => isScheduledEmployeeAvailable(item) && item.allowedModels.length > 0)
   const preferred = available.find(item => item.id === preferredSubscriptionId)
   const selectedEmployee = preferred?.allowedModels.includes(modelId) ? preferred : available.find(item => item.allowedModels.includes(modelId))
   const defaultEmployee = preferred?.allowedModels.includes(defaultModelId) ? preferred : available.find(item => item.allowedModels.includes(defaultModelId))

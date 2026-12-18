@@ -189,7 +189,7 @@ export class ScheduledCreationService {
   private start(raw: ScheduledCreationRequest, review?: CreationReview): Promise<ScheduledCreation> {
     const request = scheduledCreationRequestSchema.parse(raw), scope = this.scope(), generation = this.generation
     const { requestId, expectedRevision, resumeFromProgress, ...input } = request
-    if (review && resumeFromProgress) throw new AppError('INVALID_ARGUMENT')
+    if (review && (resumeFromProgress || input.execution)) throw new AppError('INVALID_ARGUMENT')
     const submission = resumeFromProgress ? ['creation-progress', resumeFromProgress, expectedRevision, input]
       : review ? ['conversation', input, ...(expectedRevision === undefined ? [] : [expectedRevision])] : input
     const submissionKey = createHash('sha256').update(JSON.stringify(review?.contextSources?.length
@@ -342,8 +342,11 @@ export class ScheduledCreationService {
       const previousDraft = stored.success ? stored.data : null
       const catalog = z.array(employeeSchema).max(1000).parse(await withTimeout(this.options.catalog(), 30000, 'scheduled-creation-catalog'))
       guard()
-      const planningEmployee = catalog.find(item => (!input.parserSubscriptionId || item.subscriptionId === input.parserSubscriptionId) && item.allowedModels.includes(input.modelId))
-      if (!planningEmployee) throw new AppError('MODEL_NOT_ALLOWED')
+      const selection = input.execution
+      const selectedEmployee = selection?.mode === 'employee' ? catalog.find(item => item.subscriptionId === selection.subscriptionId) : undefined
+      if (selection?.mode === 'employee' && !selectedEmployee) throw new AppError('EMPLOYEE_UNAVAILABLE')
+      const planningEmployee = selectedEmployee ?? catalog.find(item => (!input.parserSubscriptionId || item.subscriptionId === input.parserSubscriptionId) && item.allowedModels.includes(input.modelId))
+      if (!planningEmployee?.allowedModels.includes(input.modelId)) throw new AppError('MODEL_NOT_ALLOWED')
       await withTimeout(this.options.authorize(planningEmployee.subscriptionId, input.modelId), 30000, 'scheduled-creation-authorization')
       guard()
       await this.validateWorkspace(input.workDir, 'scheduled-creation-workspace')
@@ -364,6 +367,7 @@ export class ScheduledCreationService {
           try {
             const result = await withTimeout(this.options.interpret({ subscriptionId: planningEmployee.subscriptionId, modelId: input.modelId,
               ...(record.fromConversation ? { fromConversation: true } : {}),
+              ...(selection ? { execution: selection } : {}),
               referenceNow: record.referenceNow, timezone: input.timezone, employeeCatalog: catalog,
               currentDraft: previousDraft, messages: record.messages }, signal, (attempt, reason) => progress('interpreting', attempt, reason)), 45000, 'scheduled-creation-interpretation')
             guard()
@@ -393,6 +397,11 @@ export class ScheduledCreationService {
         }
         if (clock && !previousDraft && proposal && review?.continuation === 'contextual' && parsed.status !== 'blocked') {
           parsed = reviseConversationScheduleClock(parsed, clock) ?? parsed
+        }
+        if (selection) {
+          // Only the validated composer selection can override model-inferred execution.
+          const execution = selection.mode === 'employee' ? selection : { mode: selection.mode, subscriptionId: null } as const
+          parsed = { ...parsed, task: { ...parsed.task, execution } }
         }
         if (parsed.status === 'ready' && parsed.task.goal) {
           const requested = scheduledGoalDestination(record.messages.at(-1)?.content ?? input.message)
@@ -424,7 +433,7 @@ export class ScheduledCreationService {
         return record
       }
       const execution = candidate.task.execution
-      if (execution.mode === 'auto' && !(execution.collaborationRequest && record.messages.some(message => message.content.includes(execution.collaborationRequest!)))) {
+      if (execution.mode === 'auto' && selection?.mode !== 'auto' && !(execution.collaborationRequest && record.messages.some(message => message.content.includes(execution.collaborationRequest!)))) {
         await change(item => {
           item.stage = 'needs_input'; item.error = null
           item.interpretation = { ...candidate, status: 'needs_input', reasons: [], questions: [{ field: 'execution', question: '请确认这项任务是否需要多员工协作或独立复核。' }] }
@@ -434,7 +443,7 @@ export class ScheduledCreationService {
       const selected = execution.mode === 'employee' ? catalog.find(item => item.subscriptionId === execution.subscriptionId) : planningEmployee
       if (!selected) throw new AppError('EMPLOYEE_UNAVAILABLE')
       if (!selected.allowedModels.includes(input.modelId)) throw new AppError('MODEL_NOT_ALLOWED')
-      if (execution.mode === 'employee' && !record.messages.some(message =>
+      if (execution.mode === 'employee' && selection?.mode !== 'employee' && !record.messages.some(message =>
         [selected.name, selected.subscriptionId].some(value => value && message.content.toLowerCase().includes(value.toLowerCase())))) {
         await change(item => {
           item.stage = 'needs_input'; item.error = null
