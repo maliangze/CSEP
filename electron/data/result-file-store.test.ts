@@ -1,12 +1,13 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { mkdtemp, writeFile, mkdir, symlink, realpath, rm, readFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, writeFile, mkdir, symlink, realpath, rm, readFile, truncate } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { describeConversationResult, ResultFileStore } from './result-file-store'
 import type { DocumentPreviewStore } from './document-preview-store'
 import type { TaskReadView } from '../../src/shared/types'
+import { stepPreviewMaxBytes } from '../../src/shared/result-files'
 import type { FinalDeliveryFile } from '../domain/arrangement-delivery'
 import { materializeArrangementMedia } from './arrangement-media-files'
 import { ScopePath } from './scope-path'
@@ -42,6 +43,45 @@ test('streams verified delivery files and reveals the workspace final file', asy
   assert.equal(await new Response(file.stream(5, 9, new AbortController().signal, () => undefined)).text(), 'video')
   await file.close()
   await assert.rejects(file.validate())
+})
+
+test('streams a conversation video beyond the old size limit and revokes preview on edit', async t => {
+  const f = await fixture()
+  const service = new ResultFileService({ scope: { currentScope: () => scope }, store: f.store, reveal() {} })
+  t.after(async () => { service.clear(); await rm(f.root, { recursive: true, force: true }) })
+  const tailOffset = 256 * 1024 * 1024 + 1
+  const tail = 'final video bytes'
+  await truncate(f.path, tailOffset)
+  await appendFile(f.path, tail)
+  const preview = await service.preview({ taskId: 'task', fileId: 'task-file-0' })
+  assert.equal(preview.kind, 'video')
+  const range = new Request(preview.url, { headers: { Range: `bytes=${tailOffset}-` } })
+  const response = await service.handle(range)
+  assert.equal(response.status, 206)
+  assert.equal(response.headers.get('content-range'), `bytes ${tailOffset}-${tailOffset + tail.length - 1}/${tailOffset + tail.length}`)
+  assert.equal(await response.text(), tail)
+
+  await appendFile(f.path, '!')
+  assert.equal((await service.handle(range)).status, 403)
+})
+
+test('preserves image and STEP size limits and distinguishes empty and missing files', async t => {
+  const f = await fixture()
+  t.after(() => rm(f.root, { recursive: true, force: true }))
+  const request = { taskId: 'task', fileId: 'task-file-0' }
+  for (const [name, limit, limitMiB] of [['image.png', 256 * 1024 * 1024, 256], ['model.stp', stepPreviewMaxBytes, 24]] as const) {
+    const path = join(f.workspace, name)
+    f.task.files[0] = path
+    await writeFile(path, '')
+    await truncate(path, limit + 1)
+    await assert.rejects(f.store.open(scope, request), { code: 'INVALID_ARGUMENT', message: new RegExp(`超过 ${limitMiB} MiB`) })
+    await rm(path)
+  }
+  f.task.files[0] = f.path
+  await truncate(f.path, 0)
+  await assert.rejects(f.store.open(scope, request), { code: 'INVALID_ARGUMENT', message: /文件为空/ })
+  await rm(f.path)
+  await assert.rejects(f.store.open(scope, request), { code: 'NOT_FOUND', reason: 'missing' })
 })
 
 test('streams only the owned attachment bytes and revokes access when its import session or owner changes', async t => {
@@ -94,7 +134,7 @@ test('rejects cross-owner, incomplete, changed and symlink delivery files', asyn
   await assert.rejects(f.store.open({ ...scope, memberId: 'other' }, input))
   const opened = await f.store.open(scope, input)
   await writeFile(f.path, 'changed video')
-  await assert.rejects(opened.validate()); await opened.close()
+  await assert.rejects(opened.validate(), { code: 'INVALID_STATE', reason: 'changed' }); await opened.close()
   await assert.rejects(f.store.open(scope, input)); await assert.rejects(f.store.revealPath(scope, input))
   f.pending(); await assert.rejects(f.store.open(scope, input))
   const linked = await fixture()

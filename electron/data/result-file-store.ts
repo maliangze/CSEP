@@ -26,6 +26,7 @@ type VerifiedVideoStore = VideoStorePort & {
 
 const types: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm',
   step: stepPreviewMime, stp: stepPreviewMime }
+const mediaPreviewMaxBytes = 256 * 1024 * 1024
 export interface OpenResultFile {
   name?: string
   mime: string
@@ -246,7 +247,16 @@ export class ResultFileStore implements ResultFileStorePort {
       const opened = handle
       const before = await opened.stat()
       const cad = mime === stepPreviewMime
-      if (!before.isFile() || before.size <= 0 || before.size > (cad ? stepPreviewMaxBytes : 256 * 1024 * 1024)) throw new Error('INVALID_FILE')
+      const localVideo = ('fileId' in input || 'nodeId' in input) && (mime === 'video/mp4' || mime === 'video/webm')
+      const maxBytes = cad ? stepPreviewMaxBytes : mediaPreviewMaxBytes
+      if (!before.isFile()) throw new ResultFilePathError('notFile')
+      if (file.expected && before.size !== file.expected.size) throw new ResultFilePathError('changed')
+      if (before.size <= 0) throw new AppError('INVALID_ARGUMENT', { message: '文件为空，无法预览。' })
+      // Workspace videos are streamed by byte range; other preview size limits still apply.
+      if (!Number.isSafeInteger(before.size) || (!localVideo && before.size > maxBytes)) {
+        throw new AppError('INVALID_ARGUMENT', { message: localVideo ? '文件过大，无法预览，请使用本地播放器打开。'
+          : `文件大小超过 ${maxBytes / (1024 * 1024)} MiB 的预览上限，请使用本地应用打开。` })
+      }
       if (cad) {
         const header = Buffer.alloc(32)
         const { bytesRead } = await opened.read(header, 0, header.length, 0)
@@ -254,20 +264,21 @@ export class ResultFileStore implements ResultFileStorePort {
           throw new AppError('INVALID_ARGUMENT', { message: '此文件缺少有效的 STEP 文件头。' })
         }
       }
-      if (file.expected && before.size !== file.expected.size) throw new Error('FILE_CHANGED')
-      const hash = createHash('sha256')
-      for (let offset = 0; offset < before.size;) {
-        const chunk = Buffer.allocUnsafe(Math.min(1024 * 1024, before.size - offset))
-        const read = await opened.read(chunk, 0, chunk.length, offset)
-        if (!read.bytesRead) throw new Error('FILE_CHANGED')
-        hash.update(chunk.subarray(0, read.bytesRead)); offset += read.bytesRead
+      if (file.expected) {
+        const hash = createHash('sha256')
+        for (let offset = 0; offset < before.size;) {
+          const chunk = Buffer.allocUnsafe(Math.min(1024 * 1024, before.size - offset))
+          const read = await opened.read(chunk, 0, chunk.length, offset)
+          if (!read.bytesRead) throw new ResultFilePathError('changed')
+          hash.update(chunk.subarray(0, read.bytesRead)); offset += read.bytesRead
+        }
+        if (hash.digest('hex') !== file.expected.sha256) throw new ResultFilePathError('changed')
       }
-      if (file.expected && hash.digest('hex') !== file.expected.sha256) throw new Error('FILE_CHANGED')
       let closed = false
       const validate = async () => {
         if (closed) throw new Error('PREVIEW_CLOSED')
         const after = await opened.stat()
-        if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) throw new Error('FILE_CHANGED')
+        if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) throw new ResultFilePathError('changed')
       }
       await validate()
       return {
@@ -287,7 +298,7 @@ export class ResultFileStore implements ResultFileStorePort {
                 const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, end - offset + 1))
                 const { bytesRead } = await opened.read(buffer, 0, buffer.length, offset)
                 signal.throwIfAborted(); check(); await validate()
-                if (!bytesRead) throw new Error('FILE_CHANGED')
+                if (!bytesRead) throw new ResultFilePathError('changed')
                 offset += bytesRead; controller.enqueue(new Uint8Array(buffer.subarray(0, bytesRead)))
                 if (offset > end) controller.close()
               } catch (error) { controller.error(error) }
@@ -298,7 +309,7 @@ export class ResultFileStore implements ResultFileStorePort {
     } catch (error) {
       await handle?.close().catch(() => undefined)
       if (error instanceof AppError) throw error
-      throw resultFileSystemError(error) ?? new AppError('NOT_FOUND', { message: '媒体文件无法读取，可能已被删除或修改，请检查原文件。', cause: error })
+      throw resultFileSystemError(error) ?? new AppError('INTERNAL_ERROR', { message: '暂时无法读取媒体，请重试或使用本地应用打开。', cause: error })
     }
   }
 }
