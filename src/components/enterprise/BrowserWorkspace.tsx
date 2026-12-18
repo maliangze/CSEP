@@ -325,11 +325,12 @@ export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed }: {
         disabled={browser.waiting} onClick={() => { browser.close(); onClosed?.() }}><X size={16} aria-hidden /></button>
     </header>
     {(state?.aiRunning || state?.paused || state?.handoff || !!handoff) && <div className="ent-browser-run-status" aria-label="浏览器运行状态">
-      <span role="status">{state?.paused ? '已暂停，您可操作此网页' : state?.handoff || handoff ? '等待您完成登录或验证'
+      <span role="status">{state?.reviewRevision ? 'AI 已暂停，请核对上次操作结果'
+        : state?.paused ? '已暂停，您可操作此网页' : state?.handoff || handoff ? '等待您完成登录或验证'
         : 'AI 正在操作此网页'}</span>
       {!handoff && <button type="button" className="ent-btn ghost sm" disabled={busy}
-        onClick={() => { void command({ action: state?.paused ? 'resume' : 'pause' }) }}>
-        {state?.paused ? '继续 AI' : '暂停并接管'}
+        onClick={() => { void command(state?.paused ? { action: 'resume', reviewRevision: state.reviewRevision } : { action: 'pause' }) }}>
+        {state?.reviewRevision ? '已核对，继续 AI' : state?.paused ? '继续 AI' : '暂停并接管'}
       </button>}
     </div>}
     <div className="ent-browser-tabs" aria-label="浏览器标签页">
