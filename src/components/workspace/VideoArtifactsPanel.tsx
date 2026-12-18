@@ -47,7 +47,7 @@ const jobSchema = z.object({
   parameters: videoRequestedSpecSchema, generationStatus: z.string().max(80),
   protocolVersion: z.literal(3).optional(), specRevision: mediaSpecMetadataSchema.shape.specRevision.optional(),
   requestedSpec: videoRequestedSpecSchema.optional(), effectiveSpec: videoRequestedSpecSchema.optional(), actualSpec: videoActualSpecSchema.optional(),
-  parameterSources: mediaSpecMetadataSchema.shape.parameterSources.optional(), acceptance: z.enum(['matched', 'mismatched', 'unknown']).optional(),
+  parameterSources: mediaSpecMetadataSchema.shape.parameterSources.optional(),
   trackingStatus: z.enum(['ACTIVE', 'INTERRUPTED', 'AUTH_REQUIRED', 'STOPPED']),
   saveStatus: z.enum(['PENDING', 'SAVING', 'SAVED', 'SAVE_FAILED', 'MISSING']),
   billingStatus: z.union([videoBillingStatusSchema, z.literal('UNKNOWN')]), amountCny: z.string().optional(), actualCostCny: z.string().optional(), amountUsd: z.string().optional(), createdAt: z.number().finite(), updatedAt: z.number().finite(),
@@ -73,6 +73,10 @@ function failure(result: IpcCommandResult, operation: FeedbackOperation): string
   return result.error?.code ? mediaSpecFailureMessage({ ...result.error, code: result.error.code }) ?? responseError(result, operation).message : responseError(result, operation).message
 }
 
+function videoJobSpecIssue(job: VideoJobView): string | null {
+  return job.specFailure && job.specFailure.code !== 'OUTPUT_SPEC_MISMATCH' ? mediaSpecFailureMessage(job.specFailure) : null
+}
+
 export function videoTaskIssue(jobs: VideoJobView[], context: 'summary' | 'notice' = 'summary'): string | null {
   for (const job of jobs) {
     if (job.rateLimitRetryAt !== undefined) continue
@@ -80,8 +84,7 @@ export function videoTaskIssue(jobs: VideoJobView[], context: 'summary' | 'notic
     const hasUnsavedOutput = job.outputs.some(output => !videoOutputIsSaved(job, output.outputId))
     const issue = mediaIssueMessage({ ...job, error: job.error === 'OUTPUT_SPEC_MISMATCH' ? null : job.error,
       ...(hasUnsavedOutput ? { canRetrySave: videoJobCanRetrySave(job) } : {}) }, 'video')
-    const spec = job.specFailure ? mediaSpecFailureMessage(job.specFailure) : null
-    const message = [issue, spec].filter(Boolean).join('；')
+    const message = [issue, videoJobSpecIssue(job)].filter(Boolean).join('；')
     if (message) return message
   }
   return null
@@ -137,11 +140,6 @@ export function VideoJobList({ jobs, busy, onAction, onPreview, onExport, compac
     const generation = explicitlyRejected ? { label: '提交被拒绝', tone: 'error' }
       : mediaJobGenerationLabel(job)
     const generated = ['SUCCEEDED', 'PARTIAL_SUCCEEDED'].includes(job.generationStatus)
-    const acceptance = generated ? (job.acceptance ?? (job.error === 'OUTPUT_SPEC_MISMATCH' ? 'mismatched' : undefined)) : undefined
-    const missingAudio = generated && job.outputs.length > 0 &&
-      (job.requestedSpec?.audio ?? job.parameters.audio) === true && job.actualSpec?.audio === false
-    const acceptanceLabel = missingAudio ? '要求生成音频，但成片没有音轨'
-      : acceptance && { matched: '规格匹配', mismatched: '实际产物与约定规格不一致', unknown: '规格验收尚未确认' }[acceptance]
     const unfinished = ['SUBMITTING', 'QUEUED', 'RUNNING', 'SUBMISSION_UNKNOWN'].includes(job.generationStatus)
     const downloadable = videoJobCanRetrySave(job)
     const retry = generated && downloadable && ['SAVE_FAILED', 'MISSING'].includes(job.saveStatus)
@@ -152,11 +150,10 @@ export function VideoJobList({ jobs, busy, onAction, onPreview, onExport, compac
           : videoBillingPending(job.billingStatus) ? `${generation.label}，费用核对中`
             : savedOutputs.length === 0 ? mediaJobSaveLabel(job).label : null)
       const notice = mediaUnconfirmedNotice(job, 'video')
-      const specIssue = notice && job.specFailure ? mediaSpecFailureMessage(job.specFailure) : null
+      const specIssue = notice ? videoJobSpecIssue(job) : null
       return <article className="media-result-job" key={job.jobId}>
         {notice ? <MediaSubmissionNotice notice={{ ...notice, detail: [notice.detail, specIssue].filter(Boolean).join('；') }} />
           : status && <p className="media-result-status" role={issue && job.rateLimitRetryAt === undefined ? 'alert' : 'status'}>{status}</p>}
-        {acceptanceLabel && <p className="media-result-status" role="status">{acceptanceLabel}</p>}
         {(resume || retry) && <div className="media-job-actions">
           {resume && <button type="button" className="media-command" disabled={busy} onClick={() => onAction(job, 'resume')}><Play size={13} />继续</button>}
           {retry && <button type="button" className="media-command" disabled={busy} onClick={() => onAction(job, 'retry')}><Download size={13} />重新保存</button>}
@@ -173,7 +170,6 @@ export function VideoJobList({ jobs, busy, onAction, onPreview, onExport, compac
       <small className="media-job-id">配置 {job.profileId} · {job.parameters.resolution ?? '分辨率未指定'} · {job.parameters.frameRate === undefined ? '帧率未指定' : `${job.parameters.frameRate} fps`} · {job.parameters.audio === undefined ? '音频未指定' : job.parameters.audio ? '含音频' : '无音频'}</small>
       {job.protocolVersion === 3 && <small>规格来源：{Object.entries(job.parameterSources ?? {}).map(([field, source]) => `${field}（${source === 'user' ? '用户要求' : source === 'model' ? '模型建议' : '上游决定'}）`).join('、') || '未指定字段由上游决定'} · 需求版本 {job.specRevision}</small>}
       {job.actualSpec && <small>实际生成：{job.actualSpec.durationSeconds === undefined ? '时长待核验' : `${job.actualSpec.durationSeconds} 秒`} · {job.actualSpec.width && job.actualSpec.height ? `${job.actualSpec.width}×${job.actualSpec.height}` : job.actualSpec.resolution ?? '尺寸待核验'} · {job.actualSpec.frameRate === undefined ? '帧率待核验' : `${job.actualSpec.frameRate} fps`}</small>}
-      {acceptanceLabel && <small>{acceptanceLabel}</small>}
       <small className="media-job-id">任务 {job.jobId}</small>
       <div className="media-job-states" aria-live="polite">{[generation, mediaTrackingLabels[job.trackingStatus], mediaJobSaveLabel(job)].map((status, index) => <span className={`media-tone-${status.tone}`} key={index}>{status.label}</span>)}</div>
       <small>{videoBillingLabel(job)}</small>
