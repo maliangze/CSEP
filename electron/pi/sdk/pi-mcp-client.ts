@@ -31,6 +31,8 @@ export type BrowserToolFailure = 'browser-launch-failed' | 'browser-session-time
 
 export interface McpToolResult {
   content: Array<{ type: 'text'; text: string }>
+  /** Host-only, removed before the result reaches Pi session events and storage. */
+  browserImage?: { type: 'image'; mimeType: 'image/jpeg'; data: string }
   details: { serverName: string; toolName: string; isError: boolean; executionUncertain?: true; notExecuted?: true; browserSessionClosed?: true; scheduledReadOnly?: true; scheduledAttachmentSha256?: string;
     browserRateLimit?: { origin: string; trigger: 'http-429' | 'page-message' }; browserHttpStatus?: number; browserFailure?: BrowserToolFailure;
     connectorFailure?: import('../../domain/connectors').ScheduledConnectorFailure }

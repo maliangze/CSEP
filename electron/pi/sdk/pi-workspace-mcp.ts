@@ -18,6 +18,7 @@ type Action = 'navigate' | 'navigate_back' | 'snapshot' | 'click' | 'type' | 'fi
   'select_option' | 'press_key' | 'wait_for' | 'take_screenshot'
 
 export interface WorkspaceMcp {
+  visualSnapshot(): Promise<Buffer>
   extension(input: Extract<BrowserPageAction, { action: 'scroll' | 'extract' }>): Promise<unknown>
   references(content: z.output<typeof response>['content'], paths: string[]): Promise<Map<string, number>>
   call(action: Action, input?: Record<string, unknown>): Promise<z.output<typeof response>['content']>
@@ -53,6 +54,15 @@ export async function openWorkspaceMcp(host: BrowserWorkspacePage, signal: Abort
     await client.connect(local)
     return {
       close,
+      async visualSnapshot() {
+        signal.throwIfAborted()
+        // Fixed viewport only. Keep pixels in memory and mask editable and embedded content.
+        return page.screenshot({
+          type: 'jpeg', quality: 85, scale: 'css', fullPage: false, timeout: 5_000,
+          mask: [page.locator('input, textarea, select, [contenteditable], [role=textbox], iframe, frame, object, embed')],
+          maskColor: '#303030',
+        })
+      },
       async extension(input) {
         signal.throwIfAborted()
         const result = response.parse(await client.callTool({ name: 'browser_evaluate',

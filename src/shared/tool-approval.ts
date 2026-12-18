@@ -43,6 +43,7 @@ const workspaceBrowserActions = {
   navigate: '打开指定网页并让 AI 读取内容',
   navigate_back: '返回上一页',
   snapshot: '读取当前网页并让 AI 分析',
+  visual_snapshot: '将当前网页视口截图发送给 AI 模型分析（可能包含个人信息）',
   click: '点击网页元素，可能触发表单提交',
   type: '向网页输入内容，网站可能立即读取',
   fill_form: '填写网页表单，网站可能立即读取',
