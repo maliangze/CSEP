@@ -11,6 +11,7 @@ export function browserWorkspaceFixture(visualSnapshot: () => Promise<Buffer> = 
   let clicks = 0
   let handoff = false
   let paused = false
+  let reviewRevision: number | undefined
   let controlRevision = 0
   const page: BrowserWorkspacePage = {
     get id() { return activeId },
@@ -26,9 +27,15 @@ export function browserWorkspaceFixture(visualSnapshot: () => Promise<Buffer> = 
   }
   const tab = (id: number) => ({ id, title: 'Example', url, loading: false, error: null, canGoBack: false, canGoForward: false, zoomPercent: 100 })
   const workspace: BrowserWorkspaceAgent = {
-    async beginOperation(signal) { return { signal, finish() {} } },
+    async beginOperation(signal) {
+      return { signal, finish() {}, pauseForReview() {
+        paused = true
+        reviewRevision = ++controlRevision
+        return true
+      } }
+    },
     navigationError: raw => allowsPage(raw) ? undefined : '浏览器工作区只允许打开公网 HTTPS 网页。',
-    state: () => ({ revision: 0, activeId, reveal: 0, handoff, paused, controlRevision, tabs: [tab(1), tab(2)] }),
+    state: () => ({ revision: 0, activeId, reveal: 0, handoff, paused, reviewRevision, controlRevision, tabs: [tab(1), tab(2)] }),
     current: () => page,
     open: () => page,
     select: id => { activeId = id },
@@ -52,5 +59,5 @@ export function browserWorkspaceFixture(visualSnapshot: () => Promise<Buffer> = 
     changeAddress: (next: string) => { url = next },
     advanceDocument: () => { revision++ },
     pause: () => { paused = true; controlRevision++ },
-    resume: () => { paused = false; controlRevision++ } }
+    resume: () => { paused = false; reviewRevision = undefined; controlRevision++ } }
 }

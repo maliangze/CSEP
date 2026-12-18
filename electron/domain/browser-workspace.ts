@@ -46,7 +46,7 @@ export interface BrowserWorkspacePage {
 }
 
 export interface BrowserWorkspaceAgent {
-  beginOperation(signal: AbortSignal): Promise<{ signal: AbortSignal; finish(): void }>
+  beginOperation(signal: AbortSignal): Promise<{ signal: AbortSignal; pauseForReview(): boolean; finish(): void }>
   navigationError(url: string): string | undefined
   state(): BrowserWorkspaceState
   current(): BrowserWorkspacePage | undefined

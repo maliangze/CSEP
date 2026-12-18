@@ -34,6 +34,7 @@ interface Workspace {
   reveal: number
   handoff: boolean
   paused: boolean
+  reviewRevision?: number
   controlRevision: number
   operation?: AbortController
   idle?: ReturnType<typeof setTimeout>
@@ -106,6 +107,10 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     switch (command.action) {
       case 'pause': this.pause(work); break
       case 'resume':
+        if (work.reviewRevision !== command.reviewRevision) {
+          throw appError('INVALID_STATE', { message: '浏览器状态已变化，请重新核对。' })
+        }
+        work.reviewRevision = undefined
         work.paused = false
         work.controlRevision++
         this.update(work)
@@ -183,7 +188,14 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
           this.update(target)
           combined.throwIfAborted()
           assertCurrent()
-          return { signal: combined, finish }
+          const pauseForReview = () => {
+            if (this.workspaces.get(key) !== target || target.operation !== operation) return false
+            target.reviewRevision = this.revision + 1
+            target.reveal = Math.abs(target.reveal) + 1
+            this.pause(target)
+            return true
+          }
+          return { signal: combined, pauseForReview, finish }
         } catch (error) { finish(); throw error }
       },
       navigationError: raw => browserWorkspaceAllowsPage(raw, this.fixtureOrigin)
@@ -257,7 +269,8 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   private state(work?: Workspace): BrowserWorkspaceState {
     return {
       revision: work?.revision ?? this.revision, activeId: work?.activeId ?? null, reveal: work?.reveal ?? 0, handoff: work?.handoff ?? false,
-      paused: work?.paused ?? false, aiRunning: !!work?.operation, controlRevision: work?.controlRevision ?? 0,
+      paused: work?.paused ?? false, reviewRevision: work?.reviewRevision,
+      aiRunning: !!work?.operation, controlRevision: work?.controlRevision ?? 0,
       tabs: work ? [...work.tabs].flatMap(([id, tab]) => {
         const page = tab.view.webContents
         if (page.isDestroyed()) return []
