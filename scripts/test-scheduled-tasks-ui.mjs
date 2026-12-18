@@ -525,7 +525,7 @@ try {
         const created = await saved()
         assert.equal(created.input.mode, 'general')
         assert.deepEqual(created.input.permissions, permissions)
-        const displayedPermission = permissions.preset === 'full-local' ? '完全访问（本机文件）' : '在工作目录内创建文件，不修改已有文件'
+        const displayedPermission = permissions.preset === 'full-local' ? '完全访问' : '在工作目录内创建文件，不修改已有文件'
         await page.getByRole('tabpanel', { name: '任务配置', exact: true }).getByText(displayedPermission, { exact: true }).waitFor()
         await editButton.click()
         const editor = page.getByRole('dialog', { name: '编辑定时任务', exact: true })
