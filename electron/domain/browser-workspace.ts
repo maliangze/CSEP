@@ -21,9 +21,8 @@ export interface BrowserWorkspaceOwner {
 
 export type BrowserPageAction =
   | { action: 'snapshot'; generation: string }
-  | { action: 'probe' }
-  | { action: 'resolve' | 'focus'; generation: string; index: number }
-  | { action: 'select' | 'check'; generation: string; index: number; values: string[] }
+  | { action: 'verify'; generation: string; index: number; submit?: boolean }
+  | { action: 'verifyKey'; key: string }
   | { action: 'scroll'; container: string; direction?: 'up' | 'down' }
   | { action: 'extract'; container: string; item?: string; limit?: number; offset?: number;
       fields: Array<{ key: string; selector?: string; kind: 'text' | 'link' | 'media' }> }
@@ -41,13 +40,9 @@ export interface BrowserWorkspacePage {
   readonly url: string
   readonly status: number | undefined
   readonly error: string | null
-  navigate(url: string, signal: AbortSignal): Promise<void>
-  back(): void
+  connect(signal: AbortSignal): BrowserPageTransport
+  navigate(url: string, signal: AbortSignal, dispatch: () => Promise<void>): Promise<void>
   inspect(action: BrowserPageAction): Promise<unknown>
-  click(x: number, y: number, clickCount: number, button: 'left' | 'middle' | 'right'): Promise<void>
-  type(text: string): Promise<void>
-  key(key: string): Promise<void>
-  screenshot(): Promise<Uint8Array>
 }
 
 export interface BrowserWorkspaceAgent {

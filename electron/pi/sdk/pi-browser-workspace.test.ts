@@ -25,15 +25,11 @@ function fixture() {
     get revision() { return revision },
     status: 200, error: null,
     async navigate(next) { url = next; revision++ },
-    back() {},
+    connect() { throw new Error('Mock connection only') },
     async inspect(input) {
-      if (input.action === 'resolve') return { x: 10, y: 10 }
-      return { text: 'Example data', limited: false, controls: [{ ref: 'e1', role: 'button', label: 'Next' }] }
+      if (input.action === 'verify') return 'button'
+      return { text: 'Example data', limited: false, controls: [{ ref: 'e1', path: 'button', role: 'button', label: 'Next' }] }
     },
-    async click() { clicks++ },
-    async type() {},
-    async key() {},
-    async screenshot() { return new Uint8Array() },
   }
   const tab = (id: number) => ({ id, title: 'Example', url, loading: false, error: null, canGoBack: false, canGoForward: false, zoomPercent: 100 })
   const workspace: BrowserWorkspaceAgent = {
@@ -49,7 +45,12 @@ function fixture() {
     finishHandoff: () => { handoff = false },
     release() {},
   }
-  const runtime = createEmbeddedBrowserRuntime(workspace, async () => true, { path: 'C:/fixture', taskId: 'task' })
+  const runtime = createEmbeddedBrowserRuntime(workspace, async () => true, { path: 'C:/fixture', taskId: 'task' }, async () => ({
+    async call(action) { if (action === 'click') clicks++; return [] },
+    async extension() { return {} },
+    async references() { return new Map([['e1', 0]]) },
+    async close() {},
+  }))
   const prepare = (action: string, id: string, input: Record<string, unknown> = {}) => runtime.prepareBrowserCall!(name(action), id, input)
   const execute = (action: string, id: string, input: Record<string, unknown> = {}) =>
     runtime.tools.find(tool => tool.name === name(action))!.execute(id, input, undefined)

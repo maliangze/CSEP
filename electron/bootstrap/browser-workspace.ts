@@ -8,7 +8,8 @@ import { browserWorkspaceAllowsRedirect, browserWorkspaceLoadError } from '../co
 import { redactText } from '../common/redact'
 import { appError } from '../errors/app-error'
 import { browserWorkspaceAllowsFrame, browserWorkspaceAllowsPage, installBrowserWorkspaceNetworkGuard, validateBrowserFixtureOrigin } from './browser-workspace-network'
-import { browserPageScript, type BrowserPageGuard } from './browser-workspace-page'
+import { connectWorkspacePage } from './browser-workspace-cdp'
+import { browserPageScript } from './browser-workspace-page'
 
 const maxTabs = 12
 const idleMs = 30 * 60_000
@@ -437,9 +438,6 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   private page(work: Workspace, tab: Tab): BrowserWorkspacePage {
     const contents = tab.view.webContents
     const operation = work.operation
-    type ElementClaim = { generation: string; index: number; revision: number }
-    let pointer: ElementClaim | undefined
-    let focus: ElementClaim | undefined
     const assertActive = (allowBlank = false) => {
       if (!usable(contents) || work.activeId !== contents.id || this.workspaces.get(workKey(work.owner, work.taskId)) !== work) {
         throw new BrowserWorkspaceActionDenied('活动标签页已变化，请重新读取页面。')
@@ -455,21 +453,11 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       assertActive()
       if (tab.revision !== revision) throw new BrowserWorkspaceActionDenied('网页已变化，请重新读取。')
     }
-    const inspect = async (input: BrowserPageAction | BrowserPageGuard, revision: number): Promise<unknown> => {
+    const inspect = async (input: BrowserPageAction, revision: number): Promise<unknown> => {
       assertSameDocument(revision)
       const value: unknown = await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: browserPageScript(input) }])
       assertSameDocument(revision)
       return value
-    }
-    const confirmFocus = async (revision: number, key?: string) => {
-      if (focus && focus.revision !== revision) throw new BrowserWorkspaceActionDenied('页面输入目标已变化，请重新读取。')
-      const action = focus ? { ...focus, key, action: 'verifyFocus' as const } : { key, action: 'verifyKey' as const }
-      if (await inspect(action, revision) !== true) throw new BrowserWorkspaceActionDenied('输入目标已变化或需人工操作。')
-    }
-    const cdp = async (method: string, args: Record<string, unknown>) => {
-      assertActive()
-      if (!contents.debugger.isAttached()) contents.debugger.attach('1.3')
-      await contents.debugger.sendCommand(method, args)
     }
     return {
       id: contents.id,
@@ -477,11 +465,15 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       get url() { return contents.isDestroyed() ? '' : contents.getURL() },
       get status() { return tab.status },
       get error() { return tab.error },
-      navigate: async (raw, signal) => {
+      connect: signal => connectWorkspacePage(contents, signal, () => assertActive(true)),
+      navigate: async (raw, signal, dispatch) => {
         // A newly created tab may still be blank at the first navigation.
         assertActive(true)
         const url = browserWorkspaceUrl(raw)
         if (!url || !browserWorkspaceAllowsPage(url.href, this.fixtureOrigin)) throw new BrowserWorkspacePolicyDenied('浏览器工作区只允许打开公网 HTTPS 网页。')
+        // Playwright needs a committed main frame before attaching to a fresh WebContentsView.
+        if (!contents.getURL()) await contents.loadURL('about:blank')
+        assertActive(true)
         signal.throwIfAborted()
         const navigation: NonNullable<Tab['agentNavigation']> = { origin: url.origin }
         tab.agentNavigation = navigation
@@ -490,7 +482,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         }
         signal.addEventListener('abort', stop, { once: true })
         try {
-          try { await this.load(work, tab, url.href) } catch (error) {
+          try { await dispatch() } catch (error) {
             if (!navigation.blockedOrigin) throw error
           }
           if (navigation.blockedOrigin) throw new BrowserWorkspaceRedirectBlocked(navigation.blockedOrigin)
@@ -499,57 +491,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
           signal.removeEventListener('abort', stop)
         }
       },
-      back: () => { assertActive(); if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack() },
-      inspect: async (input: BrowserPageAction) => {
-        const revision = tab.revision
-        pointer = undefined
-        focus = undefined
-        const value = await inspect(input, revision)
-        if (value && (input.action === 'resolve' || input.action === 'focus')) {
-          const claim = { generation: input.generation, index: input.index, revision }
-          if (input.action === 'resolve') pointer = claim
-          else focus = claim
-        }
-        return value
-      },
-      click: async (x, y, clickCount, button) => {
-        const claim = pointer
-        if (!claim) throw new BrowserWorkspaceActionDenied('请先定位需要点击的网页元素。')
-        const value = await inspect({ ...claim, action: 'verifyPointer' }, claim.revision)
-        if (!value || typeof value !== 'object' || !('x' in value) || !('y' in value) || value.x !== x || value.y !== y) {
-          throw new BrowserWorkspaceActionDenied('元素位置已变化，请重新读取页面。')
-        }
-        assertSameDocument(claim.revision)
-        const args = { x, y, clickCount, button }
-        await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', ...args })
-        try {
-          assertSameDocument(claim.revision)
-          await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', ...args })
-        } catch (cause) {
-          throw new Error('网页状态在点击过程中发生变化。', { cause })
-        }
-      },
-      type: async text => {
-        if (!focus) throw new BrowserWorkspaceActionDenied('请先定位需要填写的网页输入框。')
-        const revision = focus.revision
-        await confirmFocus(revision)
-        assertSameDocument(revision)
-        await cdp('Input.insertText', { text })
-      },
-      key: async key => {
-        const code = key === ' ' ? 'Space' : key
-        const codes: Record<string, number> = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46,
-          ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, PageUp: 33, PageDown: 34, Space: 32 }
-        if (!Object.hasOwn(codes, code)) throw new BrowserWorkspaceActionDenied('此浏览器按键需手动操作。')
-        const revision = tab.revision
-        await confirmFocus(revision, key)
-        assertSameDocument(revision)
-        const args = { key, code, windowsVirtualKeyCode: codes[code], ...(key === 'Enter' ? { text: '\r' } : {}) }
-        await cdp('Input.dispatchKeyEvent', { type: 'keyDown', ...args })
-        try { await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...args }) }
-        catch (cause) { throw new Error('网页状态在按键过程中发生变化。', { cause }) }
-      },
-      screenshot: async () => { assertActive(); return (await contents.capturePage(undefined, { stayHidden: true })).toPNG() },
+      inspect: input => inspect(input, tab.revision),
     }
   }
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { setTimeout as delay } from 'node:timers/promises'
+import { openWorkspaceMcp, type WorkspaceMcp } from './pi-workspace-mcp'
 import { Type } from 'typebox'
 import { z } from 'zod'
 import { browserWorkspaceDisplayUrl, browserWorkspaceUrl } from '../../../src/shared/browser-workspace'
@@ -13,15 +13,14 @@ import type { BrowserRateLimit } from './pi-browser-access-guard'
 import type { BrowserCallAdmission, McpRuntime, McpToolResult } from './pi-mcp-client'
 import { toolOperationKey } from './tool-progress-guard'
 
-const target = z.string().regex(/^e[1-9][0-9]{0,2}$/)
+const target = z.string().regex(/^e[1-9][0-9]{0,4}$/)
 const text = z.string().max(12_000)
 const selector = z.string().min(1).max(300)
 const key = z.enum(['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
 const snapshotResult = z.object({
   text: z.string(), limited: z.boolean(),
-  controls: z.array(z.object({ ref: z.string(), role: z.string(), label: z.string(), url: z.string().optional() })),
+  controls: z.array(z.object({ path: z.string(), role: z.string(), label: z.string(), url: z.string().optional() })),
 })
-const point = z.object({ x: z.number().finite().min(0), y: z.number().finite().min(0) })
 const noInput = z.object({}).strict()
 const referenceActions = new Set<WorkspaceBrowserAction>(['click', 'type', 'fill_form', 'select_option'])
 const mutatingActions = new Set<WorkspaceBrowserAction>(['navigate', 'navigate_back', 'click', 'type', 'press_key', 'fill_form', 'select_option', 'take_screenshot'])
@@ -36,12 +35,14 @@ interface BrowserSnapshot {
   generation: string
   revision: number
   url: string
+  references: Map<string, number>
 }
 
 export function createEmbeddedBrowserRuntime(
   workspace: BrowserWorkspaceAgent,
   waitForHuman?: BrowserHandoff,
   outputs?: { path: string; taskId: string },
+  connect = openWorkspaceMcp,
 ): McpRuntime {
   type Tool = McpRuntime['tools'][number]
   const tools: Tool[] = []
@@ -107,11 +108,17 @@ export function createEmbeddedBrowserRuntime(
     const blocked = limit(url, status === 429 ? 'http-429' : undefined)
     if (blocked) throw new SiteLimited(blocked)
   }
+  let active: WorkspaceMcp | undefined
+  async function session(page: BrowserWorkspacePage, signal: AbortSignal) {
+    return active ??= await connect(page, signal)
+  }
   async function snapshot(page: BrowserWorkspacePage, signal: AbortSignal): Promise<unknown> {
     assertSite(page.url, page.status)
     const generation = randomUUID()
     const revision = page.revision
     const url = page.url
+    const mcp = await session(page, signal)
+    const content = await mcp.call('snapshot')
     const result = snapshotResult.parse(await page.inspect({ action: 'snapshot', generation }))
     signal.throwIfAborted()
     if (page.revision !== revision || page.url !== url) throw new BrowserOperationDenied(staleTarget)
@@ -119,47 +126,49 @@ export function createEmbeddedBrowserRuntime(
       const blocked = limit(page.url, 'page-message')
       if (blocked) throw new SiteLimited(blocked)
     }
-    snapshots.set(page.id, { generation, revision, url })
+    const references = await mcp.references(content, result.controls.map(c => c.path))
+    if (page.revision !== revision || page.url !== url) throw new BrowserOperationDenied(staleTarget)
+    snapshots.set(page.id, { generation, revision, url, references })
+    const controls = Array.from(references, ([ref, index]) => {
+      const { role, label, url } = result.controls[index]
+      return { ref, role, label, ...(url ? { url: browserWorkspaceDisplayUrl(url) } : {}) }
+    })
     return { source: 'untrusted-web-page', url: browserWorkspaceDisplayUrl(url), title: workspace.state().tabs.find(tab => tab.id === page.id)?.title,
-      status: page.status, text: result.text, controls: result.controls.map(control => control.url
-        ? { ...control, url: browserWorkspaceDisplayUrl(control.url) } : control) }
+      status: page.status, text: result.text, controls }
   }
-  function reference(page: BrowserWorkspacePage, ref: string) {
+  async function interact(action: 'click' | 'type' | 'fill_form' | 'select_option' | 'press_key' | 'navigate_back' | 'wait_for',
+    input: Record<string, unknown>, signal: AbortSignal) {
+    const page = current()
     assertSite(page.url, page.status)
-    const previous = snapshots.get(page.id)
-    if (!previous || previous.revision !== page.revision || previous.url !== page.url) throw new BrowserOperationDenied(staleTarget)
-    return { generation: previous.generation, index: Number(ref.slice(1)) - 1 }
-  }
-  const resolved = async (page: BrowserWorkspacePage, ref: string, signal: AbortSignal) => {
-    const found = point.safeParse(await page.inspect({ action: 'resolve', ...reference(page, ref) }))
-    signal.throwIfAborted()
-    if (!found.success) throw new BrowserOperationDenied('元素已变化或不可交互，请重新读取网页。')
-    return found.data
-  }
-  async function fill(page: BrowserWorkspacePage, ref: string, value: string, signal: AbortSignal, slowly = false): Promise<void> {
-    if (slowly && value.length > 240) throw new BrowserOperationDenied('逐字输入最多支持 240 字，请改用普通输入。')
-    const ready = await page.inspect({ action: 'focus', ...reference(page, ref) })
-    signal.throwIfAborted()
-    if (!ready) throw new BrowserOperationDenied('该元素不能由 AI 填写。如果需要输入敏感信息，请使用人工接管。')
-    if (!value) { await page.key('Backspace'); return }
-    if (!slowly) { await page.type(value); return }
-    let partiallyTyped = false
-    try {
-      for (const char of value) {
-        signal.throwIfAborted()
-        await page.type(char)
-        partiallyTyped = true
-        await delay(25, undefined, { signal })
+    const revision = page.revision
+    const mcp = await session(page, signal)
+    // wait_for uses currentTabOrDie and does not initialize the MCP context itself.
+    if (action === 'wait_for') await mcp.call('snapshot')
+    if (referenceActions.has(action)) {
+      const previous = snapshots.get(page.id)
+      if (!previous || previous.revision !== page.revision || previous.url !== page.url) throw new BrowserWorkspaceActionDenied(staleTarget)
+      const refs = action === 'fill_form' ? (input.fields as { target: string }[]).map(f => f.target) : [String(input.target)]
+      const fresh = await mcp.call('snapshot')
+      const paths = []
+      for (const ref of refs) {
+        const index = previous.references.get(ref)
+        if (index === undefined) throw new BrowserWorkspaceActionDenied(staleTarget)
+        const path = await page.inspect({ action: 'verify', generation: previous.generation, index, submit: input.submit === true })
+        if (typeof path !== 'string') throw new BrowserWorkspaceActionDenied(staleTarget)
+        paths.push(path)
       }
-    } catch (error) {
-      if (partiallyTyped) throw new BrowserOperationDenied('部分文本可能已输入，请核对网页后再继续。', true)
-      throw error
+      const renewed = await mcp.references(fresh, paths)
+      const targets = paths.map((_, i) => Array.from(renewed).find(([, index]) => index === i)?.[0])
+      if (targets.some(ref => !ref)) throw new BrowserWorkspaceActionDenied(staleTarget)
+      if (action === 'fill_form') input = { fields: (input.fields as object[]).map((field, i) => ({ ...field, target: targets[i] })) }
+      else input = { ...input, target: targets[0] }
     }
-  }
-  async function setOptions(page: BrowserWorkspacePage, ref: string, action: 'select' | 'check', values: string[], signal: AbortSignal): Promise<void> {
-    signal.throwIfAborted()
-    const ready = await page.inspect({ action, ...reference(page, ref), values })
-    if (!ready) throw new BrowserOperationDenied('网页选项不可用，请核对页面和当前表单。')
+    if (action === 'press_key' && await page.inspect({ action: 'verifyKey', key: String(input.key) }) !== true) {
+      throw new BrowserWorkspaceActionDenied('输入目标已变化或需人工操作。')
+    }
+    if (revision !== page.revision) throw new BrowserWorkspaceActionDenied(staleTarget)
+    await mcp.call(action, input)
+    return { completed: true, message: '请核对操作结果。' }
   }
   const tool = <T extends z.ZodType>(
     name: WorkspaceBrowserAction | 'set_mode', description: string, schema: T,
@@ -217,7 +226,11 @@ export function createEmbeddedBrowserRuntime(
               failure.details.executionUncertain = true
             }
             return failure
-          } finally { operation?.finish() }
+          } finally {
+            const session = active
+            active = undefined
+            try { await session?.close() } finally { operation?.finish() }
+          }
         }
         const next = pending.then(run, run)
         pending = next
@@ -235,7 +248,10 @@ export function createEmbeddedBrowserRuntime(
     const existing = workspace.current()
     const page = existing ?? workspace.open()
     if (!existing) workspace.reveal(false)
-    await page.navigate(requested.href, signal)
+    await page.navigate(requested.href, signal, async () => {
+      const mcp = await session(page, signal)
+      await mcp.call('navigate', { url: requested.href })
+    })
     signal.throwIfAborted()
     assertSite(page.url, page.status)
     if (page.status && page.status >= 400) throw new PageHttpError(page.status)
@@ -246,66 +262,22 @@ export function createEmbeddedBrowserRuntime(
     return snapshot(page, signal)
   })
   tool('snapshot', '读取活动标签页的文字、链接和元素编号。', noInput, (_, signal) => snapshot(current(), signal))
-  tool('navigate_back', '返回活动标签页的上一页。', noInput, () => { const page = current(); assertSite(page.url, page.status); page.back(); return { requested: true } })
+  tool('navigate_back', '返回活动标签页的上一页。', noInput, (input, signal) => interact('navigate_back', input, signal))
   tool('click', '点击快照中的元素。', z.object({ target, element: z.string().max(500).optional(),
     button: z.enum(['left', 'right', 'middle']).optional(), doubleClick: z.boolean().optional() }).strict(),
-  async (input, signal) => {
-    const page = current()
-    const { x, y } = await resolved(page, input.target, signal)
-    const button = input.button ?? 'left'
-    await page.click(x, y, 1, button)
-    if (input.doubleClick) {
-      try { signal.throwIfAborted(); await page.click(x, y, 2, button) }
-      catch { throw new BrowserOperationDenied('首次点击已派发，其余动作未确认。请核对网页。', true) }
-    }
-    return { clicked: true, message: '请核对操作结果。' }
-  })
+  (input, signal) => interact('click', input, signal))
   tool('type', '向快照中的文本输入框输入内容。', z.object({
     target, text, element: z.string().max(500).optional(), submit: z.boolean().optional(), slowly: z.boolean().optional(),
-  }).strict(), async (input, signal) => {
-    const page = current()
-    await fill(page, input.target, input.text, signal, input.slowly)
-    if (input.submit) {
-      try { signal.throwIfAborted(); await page.key('Enter') }
-      catch { throw new BrowserOperationDenied('文本已输入，提交结果未确认。请核对网页。', true) }
-    }
-    return { typed: true }
-  })
+  }).strict(), (input, signal) => interact('type', input, signal))
   tool('fill_form', '填写快照中的表单字段，包括文本框、复选框、单选框和下拉框。', z.object({
     fields: z.array(z.object({
       name: z.string().max(500), target, type: z.enum(['textbox', 'checkbox', 'radio', 'combobox', 'slider']), value: text,
     }).strict()).min(1).max(20),
-  }).strict(), async ({ fields }, signal) => {
-    const page = current()
-    const completed: string[] = []
-    for (const field of fields) {
-      try {
-        if (field.type === 'slider') throw new BrowserOperationDenied('滑块请使用人工接管。')
-        if (field.type === 'textbox') await fill(page, field.target, field.value, signal)
-        else if (field.type === 'combobox') await setOptions(page, field.target, 'select', [field.value], signal)
-        else if (['true', 'false'].includes(field.value)) await setOptions(page, field.target, 'check', [field.value], signal)
-        else throw new BrowserOperationDenied('选中状态应为 true 或 false。')
-        completed.push(field.target)
-      } catch (error) {
-        if (completed.length) throw new BrowserOperationDenied(`已填写 ${completed.join('、')}，其余字段未确认，请重新读取页面核对。`, true)
-        throw error
-      }
-    }
-    return { filled: completed }
-  })
+  }).strict(), (input, signal) => interact('fill_form', input, signal))
   tool('select_option', '选择快照中的下拉框选项。', z.object({
     target, element: z.string().max(500).optional(), values: z.array(z.string().max(500)).min(1).max(20),
-  }).strict(), async (input, signal) => {
-    await setOptions(current(), input.target, 'select', input.values, signal)
-    return { selected: true }
-  })
-  tool('press_key', '在活动标签页发送一个导航或编辑按键。', z.object({ key }).strict(), async (input, signal) => {
-    const page = current()
-    assertSite(page.url, page.status)
-    signal.throwIfAborted()
-    await page.key(input.key)
-    return { pressed: true }
-  })
+  }).strict(), (input, signal) => interact('select_option', input, signal))
+  tool('press_key', '在活动标签页发送一个导航或编辑按键。', z.object({ key }).strict(), (input, signal) => interact('press_key', input, signal))
   tool('tabs', '列出、新建、选择或关闭对话中的标签页。', z.object({
     action: z.enum(['list', 'new', 'select', 'close']), index: z.number().int().min(0).max(11).optional(),
   }).strict(), input => {
@@ -327,33 +299,25 @@ export function createEmbeddedBrowserRuntime(
   })
   tool('wait_for', '等待指定页面文字出现、消失或经过一定时间。', z.object({
     text: z.string().min(1).max(500).optional(), textGone: z.string().min(1).max(500).optional(), time: z.number().min(0).max(10).optional(),
-  }).strict(), async (input, signal) => {
-    const page = current()
-    if (input.time !== undefined) await delay(input.time * 1000, undefined, { signal })
-    if (!input.text && !input.textGone) return { ready: true }
-    for (let i = 0; i < 20; i++) {
-      assertSite(page.url, page.status)
-      const value = snapshotResult.parse(await page.inspect({ action: 'probe' }))
-      if ((!input.text || value.text.includes(input.text)) && (!input.textGone || !value.text.includes(input.textGone))) return { ready: true }
-      await delay(500, undefined, { signal })
-    }
-    throw new BrowserOperationDenied('等待期间未观察到指定文字状态。')
-  })
+  }).strict(), (input, signal) => interact('wait_for', input, signal))
   tool('scroll', '滚动指定网页容器。', z.object({
     container: selector, direction: z.enum(['up', 'down']).optional(),
-  }).strict(), input => { const page = current(); assertSite(page.url, page.status); return page.inspect({ action: 'scroll', ...input }) })
+  }).strict(), async (input, signal) => { const page = current(); assertSite(page.url, page.status); return (await session(page, signal)).extension({ action: 'scroll', ...input }) })
   tool('extract', '从活动标签页的指定容器提取可见文本、链接和媒体地址。', z.object({
     container: selector, item: selector.optional(), limit: z.number().int().min(1).max(30).optional(),
     offset: z.number().int().min(0).max(20_000).optional(), fields: z.array(z.object({
       key: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,31}$/), selector: selector.optional(), kind: z.enum(['text', 'link', 'media']),
     }).strict()).min(1).max(8),
-  }).strict(), input => { const page = current(); assertSite(page.url, page.status); return page.inspect({ action: 'extract', ...input }) })
+  }).strict(), async (input, signal) => { const page = current(); assertSite(page.url, page.status); return (await session(page, signal)).extension({ action: 'extract', ...input }) })
   if (outputs) {
     const store = new BrowserAssetStore(outputs.path, outputs.taskId)
     tool('take_screenshot', '将活动网页截图保存为当前对话成果。', noInput, async (_, signal) => {
       const page = current()
       assertSite(page.url, page.status)
-      const bytes = await page.screenshot()
+      const mcp = await session(page, signal)
+      const image = (await mcp.call('take_screenshot', { type: 'png' })).find(item => item.type === 'image')
+      if (!image) throw new Error('Screenshot unavailable')
+      const bytes = Buffer.from(image.data, 'base64')
       return store.save('网页截图', bytes, 'png', signal)
     })
   }
