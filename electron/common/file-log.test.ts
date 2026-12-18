@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { installFileLogging } from './file-log'
 import { logger, setLogSink } from './logger'
+import { recordWechatShare, wechatShareLogScope } from './wechat-share-log'
 
 test('persists bounded, redacted warning/error diagnostics and rotates old files', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sep-error-log-'))
@@ -38,5 +39,21 @@ test('an unwritable log destination cannot fail or recurse into a business opera
   try {
     assert.doesNotThrow(() => { logger.child('test').error('first'); logger.child('test').error('second') })
     assert.equal(records.filter(message => message === 'diagnostic file logging unavailable').length, 1)
+  } finally { stop(); restore(); await rm(directory, { recursive: true, force: true }) }
+})
+
+test('WeChat journal persists only its own stage records', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sep-wechat-log-'))
+  const name = 'wechat-share.jsonl'
+  const restore = setLogSink(() => {})
+  const stop = installFileLogging(directory, 8192, { name, accepts: record => record.scope === wechatShareLogScope })
+  try {
+    logger.child('test').warn('unrelated warning', { file: 'private filename' })
+    recordWechatShare('archive_valid')
+    recordWechatShare('preview_prepared')
+    const lines = (await readFile(join(directory, name), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(lines.map(line => [line.scope, line.message, line.fields]), [
+      ['wechat-share', 'archive_valid', {}], ['wechat-share', 'preview_prepared', {}],
+    ])
   } finally { stop(); restore(); await rm(directory, { recursive: true, force: true }) }
 })

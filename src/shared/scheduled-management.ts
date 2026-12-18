@@ -5,6 +5,7 @@ import { scheduledTaskGroups } from './scheduled-task-state'
 
 export const UPDATE_SCHEDULED_TASK_TOOL = 'update_scheduled_task'
 export const DELETE_SCHEDULED_TASK_TOOL = 'delete_scheduled_task'
+export const RUN_SCHEDULED_TASK_NOW_TOOL = 'run_scheduled_task_now'
 export const SCHEDULE_QUERY_TOOL = 'query_scheduled_tasks'
 export const SCHEDULE_TIME_TOOL = 'interpret_schedule_time'
 export const SCHEDULE_SOURCE_TOOL = 'get_schedule_work_source'
@@ -66,6 +67,12 @@ export const scheduleManagementSchemas = {
   [SCHEDULE_SOURCE_TOOL]: z.object({ taskId: id }).strict(),
   [UPDATE_SCHEDULED_TASK_TOOL]: updateScheduledTaskToolSchema,
   [DELETE_SCHEDULED_TASK_TOOL]: deleteScheduledTaskToolSchema,
+  [RUN_SCHEDULED_TASK_NOW_TOOL]: z.object({
+    taskId: id.describe('Scheduled task ID from query_scheduled_tasks (task id or run definitionId), not a work or execution ID.'),
+    sourceRunId: id.optional().describe('Use only to rerun a specific historical execution, using its id from the runs query.'),
+    inputStrategy: z.enum(['snapshot', 'current']).optional().describe('Only with sourceRunId. Defaults to snapshot; use current only when explicitly requested.'),
+  }).strict().refine(input => input.inputStrategy === undefined || input.sourceRunId !== undefined,
+    { path: ['inputStrategy'], message: 'Input strategy requires a source execution.' }),
   create_scheduled_task_definition: z.object({ configuration }).strict(),
   create_scheduled_task_from_work: workScheduleTimingSchema.extend({ taskId: id, expectedPlanHash: z.string().regex(/^[a-f0-9]{64}$/) }),
   edit_scheduled_task_from_work: workScheduleTimingSchema.extend({ target, expectedRevision: revision }),

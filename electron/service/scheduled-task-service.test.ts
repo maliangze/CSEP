@@ -13,7 +13,7 @@ import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bindConversationScheduleManagement } from '../runtime/conversation-schedule-management'
-import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementApproval } from '../../src/shared/scheduled-management'
+import { DELETE_SCHEDULED_TASK_TOOL, RUN_SCHEDULED_TASK_NOW_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementApproval } from '../../src/shared/scheduled-management'
 import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
 import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import type { ScheduledFollowup, ScheduledOutputRequirement } from '../../src/shared/scheduled-output-requirements'
@@ -531,6 +531,100 @@ test('run tools requeue blocked runs and report terminal failure when cancellati
   assert.equal(h.data.definitions.find(item => item.id === definition.id)?.enabled, true)
   assert.equal(h.starts, 1)
 })
+test('a conversation can query and immediately run a schedule before its first trigger', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const draft = await h.service.create('run-now', input)
+  const planned = await h.service.plan(draft.id, draft.revision)
+  const task = await h.service.confirm(draft.id, planned.revision)
+  await h.service.resume()
+  let approved = false
+  const manage = bindConversationScheduleManagement({ service: h.service, signal: new AbortController().signal,
+    context: { key: 'run-now-turn', modelId: 'model', subscriptionId: 'sub' }, isCurrent: () => true,
+    conversationIds: async () => new Set(), approve: async () => false, approveAction: async (_tool, approval) => {
+      assert.match(approval.message, /Report.*当前已确认/)
+      assert.match(approval.message, /发送或写入操作可能发生/)
+      return approved
+    } })
+  const query = await manage({ tool: 'query_scheduled_tasks', input: { view: 'tasks', search: task.input.name } })
+  assert.equal(query.status, 'ok')
+  const { items: [{ id: taskId }] } = query.data as { items: [{ id: string }] }
+  const request = { tool: RUN_SCHEDULED_TASK_NOW_TOOL, input: { taskId } } as const
+  assert.equal((await manage(request)).status, 'cancelled')
+  assert.equal(h.data.occurrences.length, 0)
+  approved = true
+  const receipt = await manage(request)
+  assert.equal(receipt.status, 'applied')
+  const run = h.data.occurrences[0]!
+  assert.deepEqual(receipt.data, { taskId, runId: run.id, submission: 'queued' })
+  assert.deepEqual(await manage(request), receipt)
+  await h.service.scan()
+  assert.equal(h.starts, 1)
+  assert.deepEqual(h.data.definitions, [task])
+  assert.deepEqual(run.manualRetry, { kind: 'run-now', definitionRevision: task.revision, referenceAt: 1000 })
+  assert.equal(h.data.occurrences.length, 1)
+  assert.notEqual(run.id, run.taskId)
+  h.data.occurrences[0]!.status = 'completed'
+  h.advance(task.input.scheduledAt)
+  await h.service.scan()
+  assert.equal(h.data.occurrences.length, 2)
+  assert.equal(h.data.occurrences[1]?.manualRetry, undefined)
+})
+
+test('conversation manual execution fails closed for invalid, stale, or unauthorized requests', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const draft = await h.service.create('invalid-run-now', input)
+  const { id: taskId } = await h.service.plan(draft.id, draft.revision)
+  await h.service.resume()
+  let approved = 0
+  const controller = new AbortController()
+  let decision = async () => true
+  const bind = (readOnly = false) => bindConversationScheduleManagement({ service: h.service, signal: controller.signal,
+    context: { key: 'invalid-run-now-turn', modelId: 'model', subscriptionId: 'sub' }, readOnly, isCurrent: () => true,
+    conversationIds: async () => new Set(), approve: async () => false, approveAction: async () => { approved++; return decision() } })
+  const manage = bind()
+  const request = { tool: RUN_SCHEDULED_TASK_NOW_TOOL, input: { taskId } } as const
+  assert.equal((await bind(true)(request)).status, 'failed')
+  assert.equal((await manage({ ...request, input: { taskId, inputStrategy: 'current' } })).status, 'failed')
+  assert.equal((await manage({ ...request, input: { taskId: 'wrong-task' } })).status, 'needs_input')
+  assert.equal((await manage({ ...request, input: { taskId, sourceRunId: 'wrong-run' } })).status, 'needs_input')
+  assert.equal(approved, 0)
+  assert.equal((await manage(request)).status, 'failed', 'A generated but unconfirmed plan cannot execute')
+  const task = await h.service.confirm(taskId, h.data.definitions[0]!.revision)
+  decision = async () => { h.data.definitions[0]!.outputRequirementsRevision = 1; return true }
+  assert.match(JSON.stringify(await manage(request)), /状态已变化/)
+  decision = async () => { await h.service.pause(taskId, task.revision); return true }
+  assert.match(JSON.stringify(await manage(request)), /状态已变化/)
+  decision = async () => { controller.abort(); return true }
+  await assert.rejects(manage(request), { name: 'AbortError' })
+  assert.deepEqual(h.data.occurrences, [])
+})
+
+test('conversation rerun resolves a historical execution and preserves its input strategy', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const task = await enable(h, 'conversation-rerun', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+  await h.service.scan()
+  h.data.occurrences[0]!.status = 'completed'
+  const original = structuredClone(h.data.occurrences[0]!)
+  await h.service.resume()
+  for (const strategy of ['snapshot', 'current'] as const) {
+    const manage = bindConversationScheduleManagement({ service: h.service, signal: new AbortController().signal,
+      context: { key: strategy, modelId: 'model', subscriptionId: 'sub' }, isCurrent: () => true,
+      conversationIds: async () => new Set(), approve: async () => false, approveAction: async () => true })
+    const result = await manage({ tool: RUN_SCHEDULED_TASK_NOW_TOOL, input: { taskId: task.id, sourceRunId: original.id, inputStrategy: strategy } })
+    assert.equal(result.status, 'applied')
+    const run = h.data.occurrences.at(-1)!
+    assert.deepEqual(result.data, { taskId: task.id, runId: run.id, sourceRunId: original.id, submission: 'queued' })
+    assert.equal(run.manualRetry?.kind, 'rerun')
+    assert.equal(run.manualRetry.inputStrategy ?? 'snapshot', strategy)
+    await h.service.scan()
+    h.data.occurrences.at(-1)!.status = 'completed'
+  }
+  assert.deepEqual(h.data.occurrences[0], original)
+})
+
 test('only the native selection can authorize a scheduled output directory', async t => {
   const first = await realpath(await mkdtemp(join(tmpdir(), 'csep-output-auth-')))
   const other = await realpath(await mkdtemp(join(tmpdir(), 'csep-output-other-')))

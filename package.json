@@ -1,6 +1,6 @@
 {
   "name": "longsilicon",
-  "version": "0.5.14",
+  "version": "0.5.22",
   "description": "元机AI客户端",
   "type": "module",
   "main": "out/main/index.js",

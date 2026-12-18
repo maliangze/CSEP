@@ -1,6 +1,7 @@
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../scripts/responses-test-fixture'
 /** Real Pi + pinned Playwright MCP + local Edge; no SEP or external website. */
 import * as assert from 'node:assert/strict'
-import { createServer, type ServerResponse } from 'node:http'
+import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,10 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { PiCodingAgentAdapter } from '../electron/pi/sdk/pi-coding-agent-adapter'
 import type { PiAgentEvent, PiAgentSession } from '../electron/pi/sdk/pi-agent-runtime'
 
-function chunk(response: ServerResponse, delta: unknown, finishReason: string | null = null): void {
-  response.write(`data: ${JSON.stringify({ id: 'browser-smoke', object: 'chat.completion.chunk', created: 1,
-    model: 'test', choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`)
-}
+const chunk = writeResponseDelta
 
 const root = await mkdtemp(join(tmpdir(), 'sep-browser-smoke-'))
 const events: PiAgentEvent[] = []
@@ -30,7 +28,7 @@ const server = createServer(async (request, response) => {
     }
     let body = ''
     for await (const part of request) body += String(part)
-    const payload = JSON.parse(body) as { tools: Array<{ function: { name: string } }>; messages: Array<Record<string, unknown>> }
+    const payload = fixtureTranscript(JSON.parse(body)) as { tools: Array<{ function: { name: string } }>; messages: Array<Record<string, unknown>> }
     requests++
     assert.ok(payload.tools.some(tool => tool.function.name === 'mcp__playwright__browser_navigate'))
     assert.ok(payload.messages.some(message => message.role === 'user'))
@@ -67,7 +65,7 @@ const server = createServer(async (request, response) => {
       chunk(response, { role: 'assistant', content: 'Browser workflow verified.' })
       chunk(response, {}, 'stop')
     }
-    response.end('data: [DONE]\n\n')
+    endResponse(response)
   } catch (error) {
     failure = error
     response.writeHead(400).end('Local smoke assertion failed')

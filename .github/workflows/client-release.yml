@@ -161,6 +161,10 @@ jobs:
           key: officecli-v2-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('resources/office/manifest.json') }}
       - name: Prepare pinned target OfficeCLI asset
         run: npm run office:prepare -- darwin ${{ matrix.arch }}
+      - name: Verify macOS signing preserves the pinned OfficeCLI binary
+        run: |
+          test -x "resources/office/officecli-mac-${{ matrix.arch }}"
+          node --test --test-name-pattern="macOS ${{ matrix.arch }} signing preserves Office integrity" scripts/office-assets.test.mjs
       - name: Build pinned FFmpeg for macOS
         env:
           TARGET_ARCH: ${{ matrix.arch }}

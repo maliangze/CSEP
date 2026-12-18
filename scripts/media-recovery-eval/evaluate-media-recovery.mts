@@ -117,13 +117,14 @@ async function localGateway(row: Row, names: readonly MediaToolName[]) {
       assert.equal(request.method, 'POST')
       assert.equal(request.url, '/responses')
       assert.equal(request.headers.authorization, 'Bearer offline-fixture')
-      const { model, input, tools, instructions: system, stream, store, include } = await readJson(request) as {
-        model: string; input: Array<{ role?: string; type?: string; call_id?: string; encrypted_content?: string; output?: string }>;
-        tools: Array<{ name: string; type: string }>; instructions: string; stream: boolean; store: boolean; include: string[] }
+      const { model, input, tools, stream, store, include } = await readJson(request) as {
+        model: string; input: Array<{ role?: string; type?: string; content?: string; call_id?: string; encrypted_content?: string; output?: string }>;
+        tools: Array<{ name: string; type: string }>; stream: boolean; store: boolean; include: string[] }
       assert.equal(model, modelId)
       assert.equal(stream, true)
       assert.equal(store, false)
-      assert.deepEqual(include, ['reasoning.encrypted_content'])
+      assert.equal(include, undefined)
+      const system = input.find(item => item.role === 'system')?.content ?? ''
       assert.ok(tools.every(tool => tool.type === 'function'))
       assert.deepEqual(tools.map(tool => tool.name).filter(name => name !== 'get_current_time').sort(), [...names].sort())
       assert.equal(system.split('【图片生成与交付】').length, 2)
@@ -166,6 +167,7 @@ async function localGateway(row: Row, names: readonly MediaToolName[]) {
         }
       }
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      for (const [output_index, item] of output.entries()) response.write(`data: ${JSON.stringify({ type: 'response.output_item.done', output_index, item })}\n\n`)
       response.end(`event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', sequence_number: 1,
         response: { id: `resp_${steps}`, status: 'completed', output } })}\n\n`)
     } catch (error) {

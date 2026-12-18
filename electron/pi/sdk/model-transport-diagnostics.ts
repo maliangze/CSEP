@@ -74,7 +74,7 @@ export async function fetchWithModelDiagnostics(
         transportPhase, errorName: detail.name, errorMessage: detail.message,
         ...(detail.code ? { errorCode: detail.code } : {}), causes,
         ...(response ? { providerStatus: response.status, platformRequestId: safeIdentifier(response.headers.get('x-request-id'), dependencies.secrets),
-          diagnostic: safeApiDiagnostic({ operation: 'gateway.chat', httpStatus: response.status,
+          diagnostic: safeApiDiagnostic({ operation: 'gateway.responses', httpStatus: response.status,
             headers: Object.fromEntries(response.headers), sepRequestId: response.headers.get('x-request-id') ?? undefined,
             computeRequestId: response.headers.get('x-compute-request-id') ?? undefined,
             clientRequestId: response.headers.get('x-client-request-id') ?? undefined,

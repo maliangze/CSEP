@@ -136,8 +136,8 @@ export class ScheduledDispatcher {
         if (!['pending', 'waiting_retry'].includes(item.status)) return
         if (item.manualRetry && !scheduledEffectsAuthorized(item, current.definitions.find(definition => definition.id === item.definitionId))) {
           item.status = 'cancelled'; item.finishedAt = this.now(); item.nextRetryAt = null
-          item.error = { code: 'SCHEDULE_CHANGED', message: item.manualRetry.kind === 'rerun'
-            ? '定时任务配置已变化，本次重新执行已取消。' : '定时任务配置已变化，本次手动重试已取消。', action: 'blocked' }
+          const action = item.manualRetry.kind === 'run-now' ? '立即执行' : item.manualRetry.kind === 'rerun' ? '重新执行' : '手动重试'
+          item.error = { code: 'SCHEDULE_CHANGED', message: `定时任务配置已变化，本次${action}已取消。`, action: 'blocked' }
           return
         }
         item.status = 'preparing'; item.error = null; item.nextRetryAt = null

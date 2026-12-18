@@ -8,7 +8,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 
 const require = createRequire(import.meta.url)
 const provider = '@earendil-works/pi-ai'
-const providerModule = `${provider}/api/openai-completions`
+const providerModule = `${provider}/api/openai-responses`
 const expectedVersion = '0.83.0'
 const documentWorker = 'out/main/document-preview-worker.js'
 const xlsxMarker = 'packaged-xlsx-probe'
@@ -20,7 +20,7 @@ import { readFileSync } from 'node:fs'
 import Module from 'node:module'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-const [archive, parent, specifier, worker, marker, pdf] = process.argv.slice(1)
+const [archive, parent, specifier, worker, marker, pdf, wangdiantong] = process.argv.slice(1)
 assert.ok(process.versions.electron, 'The packaged runtime probe must run under Electron')
 const inArchive = file => {
   const location = relative(archive, file)
@@ -34,8 +34,12 @@ assert.equal(typeof streamSimple, 'function', 'Missing provider streamSimple exp
 // An archive under the checkout can otherwise pick up missing dependencies from disk.
 const resolveFilename = Module._resolveFilename
 let externalDependency
-let dependencyKind = 'browser'
+let dependencyKind = 'Wangdiantong connection and preview'
+let earlyXlsxLoad = false
 Module._resolveFilename = function (...args) {
+  if (dependencyKind === 'Wangdiantong connection and preview' && (args[0] === 'exceljs' || args[0].startsWith('exceljs/'))) {
+    earlyXlsxLoad = true
+  }
   const resolved = Reflect.apply(resolveFilename, this, args)
   if (isAbsolute(resolved) && args[1]?.filename && inArchive(args[1].filename) && !inArchive(resolved)) {
     externalDependency = args[0]
@@ -44,6 +48,50 @@ Module._resolveFilename = function (...args) {
   return resolved
 }
 const taskRequire = Module.createRequire(parent)
+const { WangdiantongWorkspace } = await import(pathToFileURL(wangdiantong).href)
+const owner = { enterpriseId: 'packaged-probe', memberId: 'packaged-probe' }
+let record
+const methods = []
+const runtime = new WangdiantongWorkspace({ currentScope: () => owner,
+  store: { read: async () => record, write: async (_owner, next) => { record = next } },
+  request: async (url, init) => {
+    const method = new URL(url).searchParams.get('method')
+    assert.equal(init.method, 'POST')
+    methods.push(method)
+    if (method === 'setting.Warehouse.queryWarehouse') return Response.json({ status: 0, data: {} })
+    assert.equal(method, 'wms.StockSpec.search2')
+    return Response.json({ status: 0, data: { total_count: 1, detail_list: [
+      { rec_id: 1, spec_no: 'packaged-inventory-probe', available_send_stock: '2', safe_stock: '3' },
+    ] } })
+  },
+})
+assert.equal((await runtime.state(owner)).status, 'disconnected')
+await runtime.connect(owner, { environment: 'test', sid: 'probe-sid', appKey: 'probe-key', appSecret: 'probe-secret:probe-salt' })
+assert.equal((await runtime.state(owner)).status, 'connected', 'Packaged Wangdiantong connection failed')
+assert.deepEqual(methods, ['setting.Warehouse.queryWarehouse'])
+const { commands: [command] } = await runtime.binding(owner)
+const inventoryReport = { type: 'inventory-alert', filter: {} }
+const reportPreview = await command.execute(['report', JSON.stringify(inventoryReport)], '.')
+assert.equal(reportPreview.isError, false, 'Packaged Wangdiantong preview failed')
+assert.equal(JSON.parse(reportPreview.text).summary.alerts, 1)
+assert.equal(earlyXlsxLoad, false, 'Packaged Wangdiantong loaded ExcelJS before export')
+dependencyKind = 'Wangdiantong Excel export'
+let exportedBytes
+const report = await command.execute(['report', JSON.stringify({ ...inventoryReport, filename: 'packaged-inventory' })], '.', undefined, undefined, {
+  publish: async (name, contents) => {
+    assert.equal(name, 'packaged-inventory.xlsx')
+    exportedBytes = contents
+    return { path: name, registered: true }
+  },
+})
+assert.equal(report.isError, false, 'Packaged Wangdiantong Excel export failed')
+assert.ok(exportedBytes instanceof Uint8Array, 'Packaged Wangdiantong did not publish an Excel file')
+const reportWorkbook = new (taskRequire('exceljs/dist/exceljs.min.js').Workbook)()
+await reportWorkbook.xlsx.load(Buffer.from(exportedBytes))
+assert.ok(reportWorkbook.getWorksheet('业务明细')?.getSheetValues().flat().includes('packaged-inventory-probe'), 'Packaged Wangdiantong Excel export lost the inventory row')
+assert.equal(externalDependency, undefined, 'Packaged Wangdiantong dependency resolved outside app.asar: ' + externalDependency)
+
+dependencyKind = 'browser'
 const browserPackage = taskRequire.resolve('@playwright/mcp/package.json')
 const browserRequire = Module.createRequire(browserPackage)
 assert.equal(typeof taskRequire('@playwright/mcp').createConnection, 'function', 'Missing packaged browser MCP createConnection export')
@@ -79,7 +127,7 @@ dependencyKind = 'PDF export'
 const pdfModule = await import(pathToFileURL(pdf).href)
 assert.equal(typeof pdfModule.renderMarkdownPdf, 'function', 'Missing packaged PDF export function')
 assert.equal(externalDependency, undefined, 'Packaged PDF export dependency resolved outside app.asar: ' + externalDependency)
-console.log(JSON.stringify({ module: specifier, browser: 'ready', xlsx: extraction.status, xlsxAnalysis: 'ready', pdf: 'ready', electron: process.versions.electron, node: process.versions.node }))
+console.log(JSON.stringify({ module: specifier, wangdiantong: 'ready', browser: 'ready', xlsx: extraction.status, xlsxAnalysis: 'ready', pdf: 'ready', electron: process.versions.electron, node: process.versions.node }))
 `
 
 export async function verifyPackagedRuntime(archivePath) {
@@ -97,9 +145,11 @@ export async function verifyPackagedRuntime(archivePath) {
   if (!worker) throw new Error('Missing packaged Pi task worker')
   const pdf = [...entries].find(entry => /^\/out\/main\/chunks\/pdf-export-[^/]+\.js$/.test(entry))
   if (!pdf) throw new Error('Missing packaged PDF export module')
+  const wangdiantong = [...entries].find(entry => /^\/out\/main\/chunks\/wangdiantong-workspace-[^/]+\.js$/.test(entry))
+  if (!wangdiantong) throw new Error('Missing packaged Wangdiantong module')
   if (!entries.has(`/${documentWorker}`)) throw new Error('Missing packaged document preview worker')
   const parent = join(archive, dirname(worker.slice(1)), '__runtime_probe__.mjs')
-  const workbook = new (require('exceljs').Workbook)()
+  const workbook = new (require('exceljs/dist/exceljs.min.js').Workbook)()
   const sheet = workbook.addWorksheet('Probe')
   sheet.getCell('A1').value = xlsxMarker
   sheet.getRow(2).values = ['001', 2]
@@ -119,7 +169,7 @@ export async function verifyPackagedRuntime(archivePath) {
   const output = await new Promise((resolveOutput, reject) => {
     const child = spawn(require('electron'), [
       '--experimental-import-meta-resolve', '--input-type=module', '--eval', probe,
-      archive, parent, providerModule, join(archive, documentWorker), xlsxMarker, join(archive, pdf.slice(1)),
+      archive, parent, providerModule, join(archive, documentWorker), xlsxMarker, join(archive, pdf.slice(1)), join(archive, wangdiantong.slice(1)),
     ], { cwd: dirname(archive), env, timeout: 30_000, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
@@ -142,7 +192,7 @@ export async function verifyAfterPack(context) {
     ? join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
     : join(context.appOutDir, 'resources')
   const result = await verifyPackagedRuntime(join(resources, 'app.asar'))
-  console.log(`Verified packaged task provider imports, browser runtime, XLSX preview, extraction and analysis, and PDF export imports: ${result.version}, target ${context.electronPlatformName}, host Electron ${result.electron}/${process.arch}`)
+  console.log(`Verified packaged task provider imports, browser runtime, XLSX preview, extraction and analysis, PDF export imports, and Wangdiantong connection and Excel export: ${result.version}, target ${context.electronPlatformName}, host Electron ${result.electron}/${process.arch}`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

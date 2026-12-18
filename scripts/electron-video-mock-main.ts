@@ -36,7 +36,7 @@ const nativeFetch = globalThis.fetch
 let blocked = 0, rendererBlocked = 0, revision = 1, granted = true
 let disconnected = false
 const requests: Record<string, number> = {}
-const mockCompletion = 'http://127.0.0.1:1/video-pi-mock/chat/completions'
+const mockCompletion = 'http://127.0.0.1:1/video-pi-mock/responses'
 let piModel: PiVideoModelMock | undefined
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const requestUrl = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)

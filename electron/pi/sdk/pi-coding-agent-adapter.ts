@@ -275,7 +275,7 @@ function videoToolDefinitions(config: PiAgentSessionConfig, names: readonly Vide
     return {
       name, label: name, executionMode: 'sequential',
       description: (name === 'video_get_job' ? '' : 'Use only when the requested change needs new visual content. Do not generate for trimming, joining, reframing, or camera-only zoom/pan on a still image; use local_media_process for those. ') + (name === 'video_from_video'
-        ? 'Edit videos using video-to-video, V3 only. First call video_get_job({}) to discover authorized profiles, videoReferenceSupport and SAVED referenceVideos. Supply saved reference IDs, conversation video attachment IDs, or local video assetIds from this turn as localVideoAssetIds in the user-requested order. Do not mix image references, remote URLs or paths. Respect profile limits and preserve user requirements, including audio:false. Send protocolVersion:3, positive integer requestedSpec.durationSeconds, specRevision and parameterSources. Choose ordinary unspecified specifications from context and record model sources; clarify consequential ambiguity. The host uploads only authorized selected references, validates the quote and permissions, submits once and waits for local save. Use chainAssetIds to assemble a final video with local_media_process. Report actual generation, file and billing states. Never retry a paid submission automatically.'
+        ? 'Edit videos using video-to-video, V3 only. First call video_get_job({}) to discover authorized profiles, videoReferenceSupport and SAVED referenceVideos. Supply saved reference IDs, conversation video attachment IDs, or local video assetIds from this turn as localVideoAssetIds in the user-requested order. Do not mix image references, remote URLs or paths. Respect profile limits and preserve user requirements, including audio:false. Send protocolVersion:3, positive integer requestedSpec.durationSeconds, specRevision and parameterSources. Choose ordinary unspecified specifications from context and record model sources; clarify consequential ambiguity. The host uploads only authorized selected references, validates the quote and permissions, submits once and waits for local save. Use chainAssetIds to assemble a final video with local_media_process. Report actual generation and local save states and chosen specifications. Never retry a paid submission automatically.'
         : name === 'video_get_job'
         ? 'Read cached task-local video status by jobId, or call with {} to list VIDEO profiles, specifications, jobs, image referenceAssets and video referenceVideos. Only discover profiles after determining that new visual content is needed. referenceSources maps conversation image attachment names and generated image sourceArtifactIds to usable image localAssetIds. Select user-requested assets in order and clarify ambiguous inputs. Use video_from_video for video references, never video_from_image. The host tracks and saves submitted jobs; generation tools wait for terminal status and local save. Never poll or sleep to wait. Image capabilities do not describe video availability.'
         : `Generate a video using ${operation}. Inspect video_get_job({}) for actual authorization, profiles and protocol version. Preserve user specifications. When the user has not specified resolution or pixel dimensions, prefer the lowest resolution confirmed to be supported by the current model for the selected operation, duration and reference assets, while preserving the intended aspect ratio. Compare actual pixel specifications, using total pixel count when explicit width and height are available; never assume the first capability entry is the lowest resolution. If support or ordering is uncertain, do not invent or claim a minimum. Submit the selected resolution or width/height as structured specifications with model sources; preserve any explicit user resolution or pixel dimensions. Infer other ordinary unspecified specifications from purpose, context and reference assets, record them as model sources and execute in the current turn without requesting confirmation of routine specifications. Ask only about consequential ambiguity or conflicting requirements. For protocol 3 send requestedSpec, parameterSources, specRevision and protocolVersion:3. Capability hints are advisory, not specification whitelists. Legacy parameters require explicit complete decisions; missing fields are never filled by the host. Never silently change specifications, switch model or substitute script animation. ${name === 'video_from_image' ? 'Supply SAVED task-local referenceAssets IDs or the assetId of a local frame from this turn; never invent IDs or file paths.' : 'No reference assets are needed.'} The host uploads only the selected references with the required authorization and validates the quote and permissions before submitting. Report the actual generation and local save states and chosen specifications; distinguish submitted, generated and saved. Report tool error codes and their source, never invent a missing-profile diagnosis, and never automatically retry a paid submission.`
@@ -490,7 +490,7 @@ function mediaToolDefinitions(config: PiAgentSessionConfig, names: readonly Medi
     },
   }))
 }
-const OPENAI_COMPLETIONS_API_MODULE = '@earendil-works/pi-ai/api/openai-completions'
+const OPENAI_RESPONSES_API_MODULE = '@earendil-works/pi-ai/api/openai-responses'
 const HAN_CHARACTER = /\p{Script=Han}/u
 const scheduleManagementNames: ReadonlySet<string> = new Set(SCHEDULE_MANAGEMENT_TOOLS)
 
@@ -558,41 +558,6 @@ function getFailure(messages: unknown): string | undefined {
   return undefined
 }
 
-function gatewayContent(value: unknown): unknown {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) {
-    const imageParts = value.filter(part => part && typeof part === 'object' &&
-      (part as { type?: unknown }).type === 'image_url' &&
-      (part as { image_url?: unknown }).image_url && typeof (part as { image_url: { url?: unknown } }).image_url.url === 'string')
-    if (imageParts.length) {
-      const normalized: Array<Record<string, unknown>> = []
-      for (const part of value) {
-        if (!part || typeof part !== 'object') continue
-        const current = part as Record<string, unknown>
-        if (current.type === 'text' && typeof current.text === 'string') {
-          normalized.push({ type: 'text', text: current.text })
-          continue
-        }
-        if (current.type === 'image_url' && current.image_url && typeof current.image_url === 'object' &&
-          typeof (current.image_url as { url?: unknown }).url === 'string') {
-          const imageUrl = current.image_url as { url: string; detail?: unknown }
-          normalized.push({ type: 'image_url', image_url: { url: imageUrl.url,
-            ...(imageUrl.detail === 'auto' || imageUrl.detail === 'low' || imageUrl.detail === 'high' ? { detail: imageUrl.detail } : {}) } })
-          continue
-        }
-      }
-      return normalized
-    }
-    return value.map(part => {
-      if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
-        return (part as { text: string }).text
-      }
-      return ''
-    }).filter(Boolean).join('\n')
-  }
-  return value == null ? null : String(value)
-}
-
 function toolResultText(value: unknown): string {
   if (typeof value === 'string') return value
   if (Array.isArray(value)) return value.map(toolResultText).filter(Boolean).join('\n')
@@ -628,14 +593,14 @@ export function buildGatewayRequestLogFields(context: Record<string, unknown>, r
   const tools = Array.isArray(context.tools) ? context.tools as unknown[] : []
   const toolNames = tools.flatMap(tool => {
     if (!tool || typeof tool !== 'object') return []
-    const definition = (tool as Record<string, unknown>).function
+    const definition = (tool as Record<string, unknown>).function ?? tool
     const name = definition && typeof definition === 'object' ? (definition as Record<string, unknown>).name : undefined
     return typeof name === 'string' ? [name] : []
   })
   return {
     requestId,
     model: context.model,
-    messageCount: Array.isArray(context.messages) ? context.messages.length : 0,
+    messageCount: Array.isArray(context.input) ? context.input.length : Array.isArray(context.messages) ? context.messages.length : 0,
     outputBudgetSource: 'platform',
     temperature: context.temperature,
     stream: context.stream,
@@ -700,40 +665,12 @@ function safeToolValidationText(text: string): string {
 
 /** Serialize each provider request into the SEP gateway message shape. */
 export function normalizeGatewayPayload(payload: unknown): unknown {
-  if (!payload || typeof payload !== 'object' || !Array.isArray((payload as { messages?: unknown }).messages)) {
-    return payload
-  }
-
-  const messages = (payload as { messages: unknown[] }).messages.flatMap(message => {
-    if (!message || typeof message !== 'object') return []
-    const current = message as Record<string, unknown>
-    const role = current.role === 'system' || current.role === 'assistant' || current.role === 'tool' || current.role === 'user'
-      ? current.role
-      : 'user'
-
-    return [{
-      role,
-      content: gatewayContent(current.content),
-      ...(role === 'assistant' && current.reasoning_content !== undefined
-        ? { reasoning_content: current.reasoning_content }
-        : {}),
-      ...(role === 'assistant' && Array.isArray(current.tool_calls) ? { tool_calls: current.tool_calls } : {}),
-      ...(role === 'tool' && typeof current.tool_call_id === 'string' ? { tool_call_id: current.tool_call_id } : {}),
-      ...(typeof current.name === 'string' ? { name: current.name } : {}),
-    }]
-  })
-
+  if (!payload || typeof payload !== 'object' || !('input' in payload)) throw new Error('Invalid Responses request')
   const source = payload as Record<string, unknown>
-  const streamOptions = source.stream_options && typeof source.stream_options === 'object'
-    ? source.stream_options as Record<string, unknown> : undefined
   return {
-    model: typeof source.model === 'string' ? source.model : '',
-    messages,
+    model: source.model, input: source.input, store: false,
     ...(typeof source.temperature === 'number' ? { temperature: source.temperature } : {}),
-    // Omit SDK-generated budgets for execution and compaction; the platform owns the limit.
     ...(typeof source.stream === 'boolean' ? { stream: source.stream } : {}),
-    ...(typeof streamOptions?.include_usage === 'boolean'
-      ? { stream_options: { include_usage: streamOptions.include_usage } } : {}),
     ...(Array.isArray(source.tools) ? { tools: source.tools } : {}),
   }
 }
@@ -1455,13 +1392,13 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
     const requestTracker = config.onModelRequest ? new ModelRequestTracker(config.onModelRequest) : null
     let latestOverhead: { timestamp: number; value: ReturnType<typeof estimateRequestOverhead> } | undefined
     // The exported subpath is loaded dynamically under the project's legacy Node resolution.
-    const { streamSimple }: { streamSimple: StreamFunction<'openai-completions', SimpleStreamOptions> } =
-      await import(OPENAI_COMPLETIONS_API_MODULE)
+    const { streamSimple }: { streamSimple: StreamFunction<'openai-responses', SimpleStreamOptions> } =
+      await import(OPENAI_RESPONSES_API_MODULE)
     modelRuntime.registerProvider('sep-gateway', {
       name: 'SEP Gateway',
       baseUrl: config.gatewayUrl,
       apiKey: 'placeholder',
-      api: 'openai-completions',
+      api: 'openai-responses',
       streamSimple: (model, context, options) => lazyStream(model, async () => {
         if (config.vision === false && context.messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === 'image'))) {
           settingsManager.setRetryEnabled(false)
@@ -1488,8 +1425,13 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
           ? config.transformSystemPrompt(context.systemPrompt) : context.systemPrompt
         const requestContext = {
           ...context,
-          // The SDK serializes tool-result images as user messages, losing their source.
           messages: omitDuplicateAttachmentImages(context.messages).map(message => {
+            // Pi truncates cross-model call IDs to 64 characters and replays thinking as text.
+            // Adapt only the request copy of legacy SEP turns, even after a model switch.
+            if (message.role === 'assistant' && message.api === 'openai-completions' && message.provider === model.provider) {
+              return { ...message, api: 'openai-responses' as const, model: model.id,
+                content: message.content.filter(part => part.type !== 'thinking') }
+            }
             if (message.role !== 'toolResult' || !message.isError || classifyToolFailure(message.toolName, message) !== 'invalid-arguments') return message
             return { ...message, content: [{ type: 'text' as const, text: safeToolValidationText(toolResultText(message)) }] }
           }),
@@ -1511,8 +1453,9 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         const fields = { runId: config.runId, taskTitle: config.taskTitle, nodeTitle: config.nodeTitle, phase: config.tracePhase, requestNumber: number, model: config.modelId }
         const requestRecord: typeof record = entry => record({ ...entry, requestId, requestNumber: number })
         void requestRecord({ phase: '', kind: 'status', text: `第 ${number} 次请求；用途：${purpose}；类型：${requestKind}；运行标识：${config.runId}`, metrics: { 模型: config.modelId, 请求用途: purpose, 请求类型: requestKind } })
-        const source = streamSimple({ ...model, api: 'openai-completions' }, requestContext, {
+        const source = streamSimple({ ...model, api: 'openai-responses' }, requestContext, {
           ...options,
+          cacheRetention: 'none',
           maxRetries: 0,
           onPayload: async (payload, requestModel) => {
             const replacement = await options?.onPayload?.(payload, requestModel)
@@ -1521,10 +1464,10 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             const wire = requestKind !== 'compaction' && config.jsonObjectResponse === true && config.disableTools === true &&
               !context.tools?.length && normalized && typeof normalized === 'object' &&
               this.verifiedJsonObjectModels.some(candidate => candidate.gatewayUrl === config.gatewayUrl && candidate.modelId === config.modelId)
-              ? { ...normalized, response_format: { type: 'json_object' } } : normalized
+              ? { ...normalized, text: { format: { type: 'json_object' } } } : normalized
             if (requestKind !== 'compaction') requestOverhead = estimateRequestOverhead(normalized)
             overview = buildGatewayRequestLogFields(normalized && typeof normalized === 'object' ? normalized as Record<string, unknown> : {}, number)
-            void requestRecord({ phase: '', kind: 'input', text: modelPayloadText(normalized) })
+            void requestRecord({ phase: '', kind: 'input', text: modelPayloadText(wire) })
             return wire
           },
           fetch: async (input, init) => {
@@ -1609,6 +1552,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         id: config.modelId,
         name: config.modelId,
         reasoning: false,
+        compat: { supportsStrictMode: true },
         input: config.vision === false ? ['text'] : ['text', 'image'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: GATEWAY_CONTEXT_WINDOW,

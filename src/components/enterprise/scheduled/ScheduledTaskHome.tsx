@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowLeft, ArrowUp, CalendarClock, ChevronDown, History, LoaderCircle, MoreHorizontal, Pause, Pencil, Play, Plus, Search, Trash2, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, CalendarClock, ChevronDown, History, LoaderCircle, MoreHorizontal, Pause, Pencil, Play, Plus, Search, Trash2, X, Zap } from 'lucide-react'
 import scheduledClock from '../../../assets/scheduled-clock.png'
 import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
 import { hasScheduledFullFileAccess } from '../../../shared/scheduled-tasks'
@@ -29,6 +29,7 @@ import { useOperationFeedback } from '../../feedback/use-operation-feedback'
 interface Props { workspace: EnterpriseWorkspace; model: ScheduledTasksModel; selectedDefinition?: ScheduledDefinition; defaultDirectory?: string; onCreate(): void }
 type Example = typeof SCHEDULE_EXAMPLES[number]
 const taskMenuItems = {
+  'run-now': { label: '立即执行', icon: Zap },
   edit: { label: '编辑任务', icon: Pencil },
   pause: { label: '暂停后续调度', icon: Pause },
   resume: { label: '恢复调度', icon: Play },
@@ -129,6 +130,28 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     focusComposer()
   }
   const open = (id: string) => workspace.navigate({ name: 'scheduled', taskId: id, view: 'history' })
+  const runTaskNow = (item: ScheduledDefinition) => {
+    const binding = capture()
+    const requestId = crypto.randomUUID()
+    void feedback.confirm({
+      key: `run-scheduled-task-now:${item.id}`,
+      title: '立即执行定时任务',
+      message: `立即执行「${item.input.name}」一次？本次使用已确认的计划，原定时安排不变，计划里的发送或写入操作仍会执行。`,
+      actionLabel: '立即执行',
+      busyLabel: '正在提交…',
+      onConfirm: async () => {
+        const scopeChanged = { success: false as const, message: '当前工作区已切换，请关闭弹窗后重试。' }
+        if (!binding.isCurrent()) return scopeChanged
+        const result = await model.runNow(item, requestId)
+        if (!binding.isCurrent()) return scopeChanged
+        if (!result?.success || !result.data) {
+          return { success: false, message: result?.error?.message || '提交结果未确认，请查看执行记录后再操作。' }
+        }
+        workspace.navigate({ name: 'scheduled', taskId: item.id, view: 'history', runId: result.data.runId })
+        return { success: true }
+      },
+    })
+  }
   const deleteTask = (item: ScheduledDefinition) => {
     const binding = capture()
     void feedback.confirm({
@@ -172,9 +195,10 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     return <ContentActionMenu key={item.id} className="ent-sch-nav-row"
         label="定时任务操作" triggerLabel={`更多操作：${item.input.name}`} triggerClassName="ent-sch-nav-menu"
         triggerIcon={<MoreHorizontal size={16} aria-hidden />}
-        items={scheduledTaskActions(item, runsByDefinition.get(item.id) ?? [], { inHistory, operation }).map(action => ({ ...taskMenuItems[action.id], ...action }))}
+        items={scheduledTaskActions(item, runsByDefinition.get(item.id) ?? [], { inHistory, operation, schedulerState: data?.schedulerState }).map(action => ({ ...taskMenuItems[action.id], ...action }))}
         onSelect={({ id }) => {
           switch (id) {
+            case 'run-now': runTaskNow(item); break
             case 'edit': case 'reschedule': workspace.navigate({ name: 'scheduled', taskId: item.id, view: 'edit' }); break
             case 'history': open(item.id); break
             case 'pause': void model.pause(item); break

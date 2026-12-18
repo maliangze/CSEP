@@ -8,6 +8,7 @@ import { RUN_PERMISSIONS } from '../../features/enterprise/run-settings'
 import '../feedback/feedback.css'
 
 const failure = '微信授权操作失败，请重试。'
+const modelLoadFailure = '回复模型加载失败，请重试。'
 const progressText = {
   waiting: '等待微信扫码', scanned: '请在手机上确认授权', need_pin: '等待微信验证码', expired: '绑定已过期，请重新生成二维码。',
   unsupported_region: '暂不支持该微信登录区域。', already_bound: '微信已绑定其他客户端，请先在微信中处理原绑定。', awaiting_consent: '确认放行的微信账号',
@@ -32,12 +33,14 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
   const [busy, setBusy] = useState(false)
   const [issue, setIssue] = useState<string>()
   const [models, setModels] = useState<ModelCatalogEntry[]>()
+  const [modelIssue, setModelIssue] = useState<string>()
+  const [modelRetry, setModelRetry] = useState(0)
   const [modelId, setModelId] = useState('')
   const [permissionPreset, setPermissionPreset] = useState(DEFAULT_WECHAT_PERMISSION)
   const [allowed, setAllowed] = useState(false)
   const [fullFileAccessAllowed, setFullFileAccessAllowed] = useState(false)
   const requiresFullFileAccessConsent = permissionPreset === 'full-local'
-  const canConfirm = !!modelId && allowed && (!requiresFullFileAccessConsent || fullFileAccessAllowed)
+  const canConfirm = models?.some(model => model.modelId === modelId) && allowed && (!requiresFullFileAccessConsent || fullFileAccessAllowed)
 
   useEffect(() => () => {
     const id = active.current
@@ -87,13 +90,18 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
   useEffect(() => {
     if (step !== 'awaiting_consent') return
     let closed = false
-    void window.electronAPI.getEnabledModels().then(result => {
+    void window.electronAPI.getEnabledModels('general').then(result => {
       if (closed) return
-      setModels(result.success && result.data ? result.data : [])
-      if (!result.success) setIssue(result.error?.message || failure)
-    }).catch(() => { if (!closed) { setModels([]); setIssue(failure) } })
+      if (result.success && result.data) setModels(result.data)
+      else setModelIssue(result.error?.message || modelLoadFailure)
+    }).catch(() => { if (!closed) setModelIssue(modelLoadFailure) })
     return () => { closed = true }
-  }, [step])
+  }, [step, modelRetry])
+
+  function retryModels(): void {
+    setModelIssue(undefined)
+    setModelRetry(current => current + 1)
+  }
 
   async function begin(): Promise<void> {
     if (busy) return
@@ -101,7 +109,7 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
     const id = crypto.randomUUID()
     active.current = id
     setBusy(true); setIssue(undefined); setProgress(undefined); setDisplay(undefined); setQrImage(undefined); setDeadline(undefined)
-    setModels(undefined); setModelId(''); setPermissionPreset(DEFAULT_WECHAT_PERMISSION); setAllowed(false)
+    setModels(undefined); setModelIssue(undefined); setModelId(''); setPermissionPreset(DEFAULT_WECHAT_PERMISSION); setAllowed(false)
     setFullFileAccessAllowed(false)
     try {
       if (previous) await window.electronAPI.cancelWechatScan(previous)
@@ -177,7 +185,7 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
             <p>请在手机微信上核对刚才授权的账号。</p>
             <p className="feedback-description"><strong>首次发送：</strong>绑定成功后，请在手机微信的 ClawBot 聊天里发一条消息（例如「你好」）。CSEP 收到后才能向该聊天发送消息和附件，无需每次都先发。</p>
             <label className="feedback-field">回复模型<select disabled={busy || !models?.length} value={modelId} onChange={event => setModelId(event.target.value)}>
-              <option value="">{!models ? '正在加载模型…' : models.length ? '请选择模型' : '没有可选模型'}</option>
+              <option value="">{modelIssue ? '模型加载失败' : !models ? '正在加载模型…' : models.length ? '请选择模型' : '当前账号没有可用的回复模型'}</option>
               {models?.map(model => <option key={model.modelId} value={model.modelId}>{model.displayName}{model.vision === true ? '（支持识图）' : ''}</option>)}
             </select></label>
             <label className="feedback-field">文件权限<select disabled={busy} value={permissionPreset} onChange={event => {
@@ -192,13 +200,16 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
             <label className="feedback-checkbox"><input type="checkbox" checked={allowed} disabled={busy} onChange={event => setAllowed(event.target.checked)} />允许该账号发任务并接收回复</label>
             {requiresFullFileAccessConsent ? <label className="feedback-checkbox"><input type="checkbox" checked={fullFileAccessAllowed} disabled={busy} onChange={event => setFullFileAccessAllowed(event.target.checked)} />允许该微信账号读取和修改工作区外可访问的本机文件，授权持续到解绑。</label> : null}
           </> : null}
+          {step === 'awaiting_consent' && modelIssue ? <p className="feedback-validation" role="alert">{modelIssue}</p> : null}
           {issue ? <p className="feedback-validation" role="alert">{issue}</p> : null}
         </div>
         <div className="feedback-actions">
           <Dialog.Close asChild><button type="button" disabled={committing}>取消</button></Dialog.Close>
           {canGenerate ? <button type="button" className="feedback-primary" disabled={busy} onClick={() => { void begin() }}>{busy ? '生成中' : '生成绑定二维码'}</button> : null}
           {step === 'need_pin' ? <button type="submit" form="wechat-pin-form" className="feedback-primary" disabled={busy}>{busy ? '验证中' : '验证'}</button> : null}
-          {step === 'awaiting_consent' ? <button type="button" className="feedback-primary" disabled={busy || !canConfirm} onClick={() => { void confirm() }}>{busy ? '绑定中' : '确认绑定'}</button> : null}
+          {step === 'awaiting_consent' && (modelIssue
+            ? <button type="button" className="feedback-primary" onClick={retryModels}>重试加载模型</button>
+            : <button type="button" className="feedback-primary" disabled={busy || !canConfirm} onClick={() => { void confirm() }}>{busy ? '绑定中' : '确认绑定'}</button>)}
         </div>
       </Dialog.Content>
     </Dialog.Portal>

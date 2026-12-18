@@ -1,4 +1,5 @@
-import { createServer, type ServerResponse } from 'node:http'
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../../scripts/responses-test-fixture'
+import { createServer } from 'node:http'
 import { PiCodingAgentAdapter } from './pi-coding-agent-adapter'
 import { afterEach, describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
@@ -13,7 +14,7 @@ import { advanceModelRequestProgress, type ModelRequestProgress } from '../../do
 import { GatewayRetryWait } from './gateway-retry-wait'
 import { conversationScheduleToolInput, CREATE_SCHEDULED_TASK_TOOL } from '../../../src/shared/scheduled-creation'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
-import { DELETE_SCHEDULED_TASK_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_QUERY_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
+import { DELETE_SCHEDULED_TASK_TOOL, RUN_SCHEDULED_TASK_NOW_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_QUERY_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
 import { conversationScheduleManagementTools } from './pi-conversation-schedule'
 
 const temporaryDirectories: string[] = []
@@ -201,7 +202,7 @@ describe('PiTaskWorker', () => {
         writeChunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'read-job', type: 'function',
           function: { name: 'read', arguments: JSON.stringify({ path }) } }] })
         writeChunk(response, {}, 'tool_calls')
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -263,19 +264,19 @@ describe('PiTaskWorker', () => {
     const server = createServer(async (request, response) => {
       let body = ''
       for await (const part of request) body += String(part)
-      requests.push(JSON.parse(body))
+      requests.push(fixtureTranscript(JSON.parse(body)) as typeof requests[number])
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       if (nextAction !== 'reply') {
         const action = nextAction
         nextAction = 'reply'
         const args = action === 'schedule' ? proposal : action === UPDATE_SCHEDULED_TASK_TOOL
           ? { target: { fromConversation: true }, time: { kind: 'cron', expression: '40,43,45 15 * * *' } }
-          : { target: { id: 'schedule-id' } }
+          : action === RUN_SCHEDULED_TASK_NOW_TOOL ? { taskId: 'schedule-id' } : { target: { id: 'schedule-id' } }
         writeChunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'schedule-1', type: 'function',
           function: { name: action === 'schedule' ? CREATE_SCHEDULED_TASK_TOOL : action, arguments: JSON.stringify(args) } }] })
         writeChunk(response, {}, 'tool_calls')
       } else writeChunk(response, { role: 'assistant', content: 'Normal answer' }, 'stop')
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const address = server.address()
@@ -296,7 +297,7 @@ describe('PiTaskWorker', () => {
       createTokenManager: () => new FakeTokenManager(), onEvent() {},
       shouldYieldAfterToolTurn: results => !!results?.every(result => result.toolName === CREATE_SCHEDULED_TASK_TOOL),
     })
-    const ordinary = create(true), planned = create(false), creating = create(true), updating = create(true), deleting = create(true)
+    const ordinary = create(true), planned = create(false), creating = create(true), updating = create(true), deleting = create(true), running = create(true)
     try {
       await ordinary.run('你好')
       assert.equal(requests.length, 1)
@@ -328,6 +329,15 @@ describe('PiTaskWorker', () => {
       assert.deepEqual(Object.keys(updateSchema.properties).sort(), [
         'configuration', 'expectedRevision', 'goal', 'inspect', 'target', 'time', 'timezone', 'title',
       ])
+      const runSchema = schemas.get(RUN_SCHEDULED_TASK_NOW_TOOL) as typeof querySchema
+      assert.deepEqual(Object.keys(runSchema).sort(), ['additionalProperties', 'properties', 'required', 'type'])
+      assert.equal(runSchema.additionalProperties, false)
+      assert.deepEqual(runSchema.required, ['taskId'])
+      assert.deepEqual(Object.keys(runSchema.properties).sort(), ['inputStrategy', 'sourceRunId', 'taskId'])
+      for (const name of ['taskId', 'sourceRunId', 'inputStrategy']) {
+        assert.equal((runSchema.properties[name] as { type: string }).type, 'string')
+      }
+      assert.deepEqual((runSchema.properties.inputStrategy as { enum: string[] }).enum, ['snapshot', 'current'])
       await planned.run('Run a previously scheduled job')
       assert.equal(requests.length, 2)
       assert.ok(!requests[1].tools?.some(tool => tool.function.name === CREATE_SCHEDULED_TASK_TOOL))
@@ -340,12 +350,15 @@ describe('PiTaskWorker', () => {
       await updating.run('把这个定时任务改到每天的 15:40、15:43、15:45')
       nextAction = DELETE_SCHEDULED_TASK_TOOL
       await deleting.run('删除定时任务 schedule-id')
+      nextAction = RUN_SCHEDULED_TASK_NOW_TOOL
+      await running.run('现在立刻执行一次')
       assert.deepEqual(mutations, [
         { tool: UPDATE_SCHEDULED_TASK_TOOL, input: { target: { fromConversation: true }, time: { kind: 'cron', expression: '40,43,45 15 * * *' } } },
         { tool: DELETE_SCHEDULED_TASK_TOOL, input: { target: { id: 'schedule-id' } } },
+        { tool: RUN_SCHEDULED_TASK_NOW_TOOL, input: { taskId: 'schedule-id' } },
       ])
     } finally {
-      await Promise.all([ordinary.dispose(), planned.dispose(), creating.dispose(), updating.dispose(), deleting.dispose()])
+      await Promise.all([ordinary.dispose(), planned.dispose(), creating.dispose(), updating.dispose(), deleting.dispose(), running.dispose()])
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
@@ -484,7 +497,7 @@ describe('PiTaskWorker', () => {
         let body = ''
         request.on('data', chunk => { body += String(chunk) })
         request.on('end', () => {
-          requests.push(JSON.parse(body) as Record<string, unknown>)
+          requests.push(fixtureTranscript(JSON.parse(body)) as Record<string, unknown>)
           response.writeHead(200, { 'Content-Type': 'text/event-stream' })
           if (requests.length === 1) {
             writeChunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'read-skill', type: 'function',
@@ -494,7 +507,7 @@ describe('PiTaskWorker', () => {
             writeChunk(response, { role: 'assistant', content: 'ok' })
             writeChunk(response, {}, 'stop')
           }
-          response.end('data: [DONE]\n\n')
+          endResponse(response)
         })
       })
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -601,7 +614,7 @@ describe('PiTaskWorker', () => {
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       writeChunk(response, { role: 'assistant', content: submission })
       writeChunk(response, {}, 'stop')
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const address = server.address()
@@ -643,7 +656,7 @@ describe('PiTaskWorker', () => {
         if (requests === 1) writeChunk(response, { role: 'assistant', content: 'previous assistant reply' })
         else writeChunk(response, { role: 'assistant', reasoning_content: 'Still considering the task.' })
         writeChunk(response, {}, requests === 1 ? 'stop' : stopReason)
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       const address = server.address()
@@ -755,11 +768,11 @@ describe('PiTaskWorker', () => {
       let body = ''
       request.on('data', chunk => { body += String(chunk) })
       request.on('end', () => {
-        requestBody = JSON.parse(body) as Record<string, unknown>
+        requestBody = fixtureTranscript(JSON.parse(body)) as Record<string, unknown>
         response.writeHead(200, { 'Content-Type': 'text/event-stream' })
         writeChunk(response, { role: 'assistant', content: 'ok' })
         writeChunk(response, {}, 'stop')
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -951,9 +964,7 @@ it('aborts a session that exceeds five consecutive automatic retries', async () 
 })
 
 
-function writeChunk(response: ServerResponse, delta: Record<string, unknown>, finishReason: string | null = null): void {
-  response.write(`data: ${JSON.stringify({ id: 'chat-test', object: 'chat.completion.chunk', created: 1, model: 'model-a', choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`)
-}
+const writeChunk = writeResponseDelta
 
 it('forwards successful ls results in the next model context', { timeout: 20000 }, async () => {
   const requests: Array<{ messages: Array<Record<string, unknown>> }> = []
@@ -961,7 +972,7 @@ it('forwards successful ls results in the next model context', { timeout: 20000 
     let body = ''
     request.on('data', chunk => { body += String(chunk) })
     request.on('end', () => {
-      requests.push(JSON.parse(body) as { messages: Array<Record<string, unknown>> })
+      requests.push(fixtureTranscript(JSON.parse(body)) as { messages: Array<Record<string, unknown>> })
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       if (requests.length === 1) {
         writeChunk(response, {
@@ -973,7 +984,7 @@ it('forwards successful ls results in the next model context', { timeout: 20000 
         writeChunk(response, { role: 'assistant', content: 'The directory contains known.txt.' })
         writeChunk(response, {}, 'stop')
       }
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -1023,18 +1034,18 @@ it('streams real SDK deltas before completion and returns denied tool results wi
     let body = ''
     request.on('data', chunk => { body += String(chunk) })
     request.on('end', () => {
-      requests.push(JSON.parse(body))
+      requests.push(fixtureTranscript(JSON.parse(body)) as typeof requests[number])
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       if (requests.length === 1) {
         writeChunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'call-denied', type: 'function', function: { name: 'bash', arguments: '{"command":"echo must-not-execute"}' } }] })
         writeChunk(response, {}, 'tool_calls')
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       } else {
         writeChunk(response, { role: 'assistant', content: 'Hello' })
         void gate.then(() => {
           writeChunk(response, { content: ' world' })
           writeChunk(response, {}, 'stop')
-          response.end('data: [DONE]\n\n')
+          endResponse(response)
         })
       }
     })
@@ -1093,7 +1104,7 @@ for (const { status, cancel, recover } of [
       if (recover && requests === 6) {
         response.writeHead(200, { 'Content-Type': 'text/event-stream' })
         writeChunk(response, { role: 'assistant', content: 'Recovered' }, 'stop')
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
         return
       }
       response.writeHead(status, { 'Content-Type': 'application/json', 'Retry-After': cancel ? '30' : '0' })
@@ -1195,11 +1206,11 @@ it('requests JSON object mode only on explicitly verified tool-free gateway/mode
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []
     for await (const chunk of request) chunks.push(Buffer.from(chunk))
-    bodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+    bodies.push(fixtureTranscript(JSON.parse(Buffer.concat(chunks).toString('utf8')) as typeof bodies[number]))
     response.writeHead(200, { 'Content-Type': 'text/event-stream' })
     writeChunk(response, { role: 'assistant', content: '{}' })
     writeChunk(response, {}, 'stop')
-    response.end('data: [DONE]\n\n')
+    endResponse(response)
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
@@ -1219,7 +1230,7 @@ it('requests JSON object mode only on explicitly verified tool-free gateway/mode
       })
       try { await worker.run('Return a JSON object.') } finally { await worker.dispose() }
     }
-    assert.deepEqual(bodies.map(body => body.response_format), [{ type: 'json_object' }, undefined, undefined, undefined])
+    assert.deepEqual(bodies.map(body => body.text), [{ format: { type: 'json_object' } }, undefined, undefined, undefined])
   } finally {
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
@@ -1236,7 +1247,7 @@ for (const scenario of ['recover', 'mixed-progress', 'repeated-only-failure'] as
       let body = ''
       request.on('data', chunk => { body += String(chunk) })
       request.on('end', () => {
-        requests.push(JSON.parse(body))
+        requests.push(fixtureTranscript(JSON.parse(body)) as typeof requests[number])
         response.writeHead(200, { 'Content-Type': 'text/event-stream' })
         const round = requests.length
         if ((scenario === 'recover' && round === 2) || round > 4) {
@@ -1254,7 +1265,7 @@ for (const scenario of ['recover', 'mixed-progress', 'repeated-only-failure'] as
           ] })
           writeChunk(response, {}, 'tool_calls')
         }
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -1309,7 +1320,7 @@ for (const corrected of [true, false]) {
       let body = ''
       request.on('data', chunk => { body += String(chunk) })
       request.on('end', () => {
-        requests.push(JSON.parse(body))
+        requests.push(fixtureTranscript(JSON.parse(body)) as typeof requests[number])
         const round = requests.length
         response.writeHead(200, { 'Content-Type': 'text/event-stream' })
         if (round <= 2) {
@@ -1321,7 +1332,7 @@ for (const corrected of [true, false]) {
           writeChunk(response, { role: 'assistant', content: 'Done' })
           writeChunk(response, {}, 'stop')
         }
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -1436,7 +1447,7 @@ it('resumes the real SDK session with previous goal and successful tool results 
     let body = ''
     request.on('data', chunk => { body += String(chunk) })
     request.on('end', () => {
-      requests.push(JSON.parse(body))
+      requests.push(fixtureTranscript(JSON.parse(body)) as typeof requests[number])
       const index = requests.length
       if (index === 2 || index === 4) {
         response.writeHead(400, { 'Content-Type': 'application/json' })
@@ -1452,7 +1463,7 @@ it('resumes the real SDK session with previous goal and successful tool results 
         writeChunk(response, { role: 'assistant', content: 'Done with the saved results.' })
         writeChunk(response, {}, 'stop')
       }
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -1509,7 +1520,7 @@ it('surfaces missing finish_reason and manually resumes the saved tool result', 
     let body = ''
     request.on('data', chunk => { body += String(chunk) })
     request.on('end', () => {
-      requests.push(JSON.parse(body))
+      requests.push(fixtureTranscript(JSON.parse(body)) as typeof requests[number])
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       if (requests.length === 1) {
         writeChunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'saved-before-stream-error', type: 'function',
@@ -1517,12 +1528,12 @@ it('surfaces missing finish_reason and manually resumes the saved tool result', 
         writeChunk(response, {}, 'tool_calls')
       } else if (requests.length <= 7) {
         writeChunk(response, { role: 'assistant', content: 'incomplete streamed answer' })
-        // DONE without a terminal finish_reason reproduces the observed failure.
+        response.write('data: [DONE]\n\n')
       } else {
         writeChunk(response, { role: 'assistant', content: 'recovered answer' })
         writeChunk(response, {}, 'stop')
       }
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -1544,7 +1555,7 @@ it('surfaces missing finish_reason and manually resumes the saved tool result', 
       })
       workers.push(worker)
       const promise = worker.run(attempt ? 'Continue saved progress.' : 'Unique original stream goal.')
-      if (!attempt) await assert.rejects(promise, /Stream ended without finish_reason/)
+      if (!attempt) await assert.rejects(promise, /stream ended before a terminal response event/i)
       else await promise
       await worker.dispose()
     }

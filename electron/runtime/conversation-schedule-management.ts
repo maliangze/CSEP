@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { cronPreview } from '../../src/shared/cron-schedule'
 import { scheduledInstant } from '../../src/shared/zoned-time'
-import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
-import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, SCHEDULE_QUERY_TOOL, SCHEDULE_READ_TOOLS, SCHEDULE_SOURCE_TOOL, SCHEDULE_TIME_TOOL, scheduleManagementSchemas, type ConversationScheduleManagement, type ScheduleActionApproval, type ScheduleManagementApproval, type ScheduleManagementReceipt, type ScheduleManagementRequest } from '../../src/shared/scheduled-management'
+import { groupScheduledTasks, indexScheduledRuns, scheduledRunRecordedAt, scheduledTaskState, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
+import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, RUN_SCHEDULED_TASK_NOW_TOOL, SCHEDULE_QUERY_TOOL, SCHEDULE_READ_TOOLS, SCHEDULE_SOURCE_TOOL, SCHEDULE_TIME_TOOL, scheduleManagementSchemas, type ConversationScheduleManagement, type ScheduleActionApproval, type ScheduleManagementApproval, type ScheduleManagementReceipt, type ScheduleManagementRequest } from '../../src/shared/scheduled-management'
 import { formatScheduleReceiptTime } from '../../src/shared/scheduled-creation'
 import { scheduleApprovalTime, scheduleRecurrenceLabel } from '../../src/shared/schedule-approval-message'
 import { describeScheduledWechatDelivery, scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
@@ -14,7 +14,7 @@ import type { ScheduledTaskService } from '../service/scheduled-task-service'
 import type { ScheduledCreationService } from '../service/scheduled-creation-service'
 
 export interface ScheduleManagementServices {
-  service: Pick<ScheduledTaskService, 'list' | 'updateConversationSchedule' | 'pause' | 'plan' | 'confirm' | 'interpretTime' | 'workSource' | 'create' | 'edit' | 'createFromWork' | 'editFromWork' | 'check' | 'cancel' | 'resume'>
+  service: Pick<ScheduledTaskService, 'list' | 'updateConversationSchedule' | 'pause' | 'plan' | 'confirm' | 'interpretTime' | 'workSource' | 'create' | 'edit' | 'createFromWork' | 'editFromWork' | 'check' | 'cancel' | 'resume' | 'runScheduledTaskNow' | 'rerunScheduledRun'>
   creations?: Pick<ScheduledCreationService, 'cancel' | 'deleteRecord'>
   selectOutputDirectory?: (path: string) => Promise<string | null>
 }
@@ -264,6 +264,24 @@ async function executeAction(options: Options, request: ScheduleManagementReques
     const subject = item.definitionInput ? `「${safeText(item.definitionInput.name)}」` : '这条创建记录'
     if (!await approve(label, `${label}${subject}？不会删除已创建的定时任务或执行记录。`)) return denied
     return applied(creationView(await (remove ? options.creations.deleteRecord(item.id, item.revision, guard) : options.creations.cancel(item.id, item.revision, guard))))
+  }
+  if (request.tool === RUN_SCHEDULED_TASK_NOW_TOOL) {
+    const { taskId, sourceRunId, inputStrategy = 'snapshot' } = request.input
+    const snapshot = await list()
+    const item = await lookup({ id: taskId }, snapshot)
+    if ('status' in item) return item
+    const source = sourceRunId ? snapshot.occurrences.find(run => run.id === sourceRunId && run.definitionId === item.id) : undefined
+    if (sourceRunId && !source) return { status: 'needs_input', message: '未找到属于该定时任务的执行记录，请重新查询。' }
+    const id = requestId()
+    const label = source ? '重新执行定时任务' : '立即执行定时任务'
+    const detail = source ? `\n来源：${scheduleApprovalTime(scheduledRunRecordedAt(source), source.input.timezone)} 的执行记录。${inputStrategy === 'current'
+      ? '重新读取当前工作文件夹，不沿用原输入附件快照。' : '沿用原输入附件快照。'}` : ''
+    const delivery = item.wechatIntent ? describeScheduledWechatDelivery({ intent: item.wechatIntent }) : undefined
+    if (!await approve(label, `${label}「${safeText(item.input.name)}」？使用当前已确认的配置和计划。${detail}\n原历史记录和后续定时安排不变。发送或写入操作可能${source ? '再次' : ''}发生。${delivery ? `\n投递：${delivery}` : ''}\n\n工作目标：\n${safeText(item.input.goal, 16000)}`)) return denied
+    const approval = { definitionId: item.id, expectedRevision: item.revision, expectedRequirementsRevision: item.outputRequirementsRevision ?? 0, guard }
+    const runId = source ? await service.rerunScheduledRun(source.id, id, inputStrategy, { ...approval, expectedSourceStatus: source.status })
+      : await service.runScheduledTaskNow(id, approval)
+    return applied({ taskId: item.id, runId, ...(source ? { sourceRunId: source.id } : {}), submission: 'queued' })
   }
   if (request.tool === 'resume_scheduled_run' || request.tool === 'cancel_scheduled_run') {
     const run = (await list()).occurrences.find(value => value.id === request.input.runId)

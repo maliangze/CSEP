@@ -98,9 +98,9 @@ async function main(): Promise<void> {
 
   modelRuntime.registerProvider('fail-gateway', {
     name: 'Fail Gateway (401)',
-    baseUrl: `http://localhost:${PORT}`,
+    baseUrl: `http://localhost:${PORT}/v1`,
     apiKey: 'fake-key',
-    api: 'openai-completions',
+    api: 'openai-responses',
     models: [{
       id: 'fail-model',
       name: 'Fail Model',

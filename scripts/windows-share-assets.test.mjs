@@ -11,6 +11,8 @@ import { buildWindowsWechatShareTarget } from './build-windows-wechat-share-targ
 
 const publisher = 'CN=YuanjiAI Share Target Local Integration'
 const manifest = await readFile(new URL('./windows-share-target/AppxManifest.xml', import.meta.url), 'utf8')
+const manifestVersion = manifest.match(/<Identity\b[^>]*\bVersion="([\d.]+)"/)?.[1]
+assert.ok(manifestVersion)
 const msixName = 'YuanjiAI.ShareTarget.msix'
 const signedFixture = (xml = manifest) => zipSync({ 'AppxManifest.xml': strToU8(xml), 'AppxSignature.p7x': strToU8('signature placeholder') })
 const signer = { manifest, status: 'Valid', code: '', subject: publisher, thumbprint: 'A'.repeat(40) }
@@ -52,7 +54,7 @@ test('copies exact signed bytes without a certificate for a trusted package', as
   assert.equal((await verifyBundledWindowsShareTarget(join(output, 'resources'), options)).signed, true)
   const dest = join(output, 'resources', 'windows-share-target')
   assert.deepEqual(await readFile(join(dest, msixName)), Buffer.from(bytes))
-  assert.equal(await readFile(join(dest, 'version.txt'), 'utf8'), '1.0.0.0\n')
+  assert.equal(await readFile(join(dest, 'version.txt'), 'utf8'), `${manifestVersion}\n`)
   await assert.rejects(readFile(join(dest, 'YuanjiAI.ShareTarget.cer')), { code: 'ENOENT' })
 })
 
@@ -99,14 +101,14 @@ test('default Windows x64 build stages only the local signing inputs and verifie
   const dest = join(resources, 'windows-share-target')
   assert.deepEqual((await readdir(dest)).sort(), ['YuanjiAI.ShareTarget.unsigned.msix', 'unsigned-sha256.txt', 'version.txt'])
   assert.deepEqual(await verifyBundledWindowsShareTarget(resources, options), {
-    signed: false, version: '1.0.0.0', bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+    signed: false, version: manifestVersion, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
   })
   await writeFile(join(dest, msixName), signedFixture())
   await assert.rejects(verifyBundledWindowsShareTarget(resources, options), /Unexpected Windows share target resource/)
   await unlink(join(dest, msixName))
-  await writeFile(join(dest, 'version.txt'), '1.0.0.1')
+  await writeFile(join(dest, 'version.txt'), '0.0.0.0')
   await assert.rejects(verifyBundledWindowsShareTarget(resources, options), /version mismatch/)
-  await writeFile(join(dest, 'version.txt'), '1.0.0.0')
+  await writeFile(join(dest, 'version.txt'), manifestVersion)
   await writeFile(join(dest, 'unsigned-sha256.txt'), 'a'.repeat(64))
   await assert.rejects(verifyBundledWindowsShareTarget(resources, options), /SHA-256 mismatch/)
   await unlink(join(dest, 'YuanjiAI.ShareTarget.unsigned.msix'))
@@ -161,6 +163,7 @@ test('Electron Builder stages the real Windows receiver without an MSIX override
   } })
   const result = await verifyBundledWindowsShareTarget(join(output, 'win-unpacked', 'resources'))
   assert.equal(result.signed, false)
+  assert.equal(result.version, manifestVersion)
   assert.ok(result.bytes > 0)
 })
 
@@ -170,7 +173,7 @@ test('explicit local signing mode copies the unsigned candidate and its digest, 
   const dest = join(output, 'resources', 'windows-share-target')
   assert.deepEqual(await readFile(join(dest, 'YuanjiAI.ShareTarget.unsigned.msix')), Buffer.from(bytes))
   assert.equal((await readFile(join(dest, 'unsigned-sha256.txt'), 'utf8')).trim(), createHash('sha256').update(bytes).digest('hex'))
-  assert.equal((await readFile(join(dest, 'version.txt'), 'utf8')).trim(), '1.0.0.0')
+  assert.equal((await readFile(join(dest, 'version.txt'), 'utf8')).trim(), manifestVersion)
   await assert.rejects(readFile(join(dest, msixName)), { code: 'ENOENT' })
   await assert.rejects(readFile(join(dest, 'YuanjiAI.ShareTarget.cer')), { code: 'ENOENT' })
 })

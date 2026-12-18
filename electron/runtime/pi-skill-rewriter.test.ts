@@ -1,3 +1,4 @@
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../scripts/responses-test-fixture'
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { PiSkillRewriter } from './pi-skill-rewriter'
@@ -13,7 +14,8 @@ const input: SkillRewriteRuntimeInput = { requestId: '00000000-0000-4000-8000-00
   history: [{ prompt: 'Earlier', content: '---\nname: report\n---\n# Suggestion', status: 'ignored' }] }
 const output = { body: '# Body\nSources required.', summary: 'Sources', changes: [{ kind: 'add', title: 'Sources', detail: 'Require sources.' }] }
 
-test('model editing disables tools and skills, receives body/history, and repairs invalid responses', async () => {
+test('model editing disables tools and skills, receives body/history, and repairs invalid responses beyond 30 seconds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let disposed = 0
   const runtime = new PiSkillRewriter({ gatewayUrl: 'http://invalid', workspaceRoot: 'rewrites', getRefreshToken: () => 'test', onAuthenticationRequired() {},
     createWorker: options => ({
@@ -23,6 +25,7 @@ test('model editing disables tools and skills, receives body/history, and repair
         assert.equal(await options.onApprovalRequest({} as never), false)
         assert.deepEqual(JSON.parse(prompt), { skillName: 'Report', body: '# Body', prompt: 'Add sources', history: [{ prompt: 'Earlier', content: '# Suggestion', status: 'ignored' }] })
         assert.ok((await options.onResponseSettled?.({ text: 'invalid', stopReason: 'stop' }))?.continueWith)
+        t.mock.timers.tick(60_000)
         assert.ok((await options.onResponseSettled?.({ text: JSON.stringify({ ...output, body: '---\nname: changed\n---\nBody' }), stopReason: 'stop' }))?.continueWith)
         await options.onResponseSettled?.({ text: JSON.stringify(output), stopReason: 'stop' })
       }, async abort() {}, async dispose() { disposed++ },
@@ -63,12 +66,12 @@ test('real SDK sends a tool-free request to the gateway and returns the validate
     request.setEncoding('utf8')
     request.on('data', chunk => { text += String(chunk) })
     request.on('end', () => {
-      requests.push(JSON.parse(text) as typeof requests[number])
+      requests.push(fixtureTranscript(JSON.parse(text)) as typeof requests[number])
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       for (const [delta, finishReason] of [[{ role: 'assistant', content: JSON.stringify(output) }, null], [{}, 'stop']]) {
-        response.write(`data: ${JSON.stringify({ id: 'rewrite', object: 'chat.completion.chunk', model: 'model', choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`)
+        writeResponseDelta(response, delta, finishReason as string | null)
       }
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))

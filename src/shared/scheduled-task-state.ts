@@ -47,9 +47,19 @@ export function manualRetryRestriction(run: ScheduledOccurrence): string | undef
   return manualExecutionConfigRestriction(run)
 }
 
-export function manualExecutionConfigRestriction(run: ScheduledOccurrence): string | undefined {
+export function manualExecutionConfigRestriction(run: Pick<ScheduledOccurrence, 'input'>): string | undefined {
   if (run.input.mode === 'empty-text' || run.input.actions?.length ||
       (run.input.permissions.preset === 'full-local' && !hasScheduledFullFileAccess(run.input.permissions))) return scheduledRetryMessages.retiredConfig
+}
+
+export function scheduledRunNowRestriction(definition: ScheduledDefinition, runs: readonly (StateRun & Pick<ScheduledOccurrence, 'revision'>)[]): string | undefined {
+  if (definition.deleted) return scheduledRetryMessages.notFound
+  const configRestriction = manualExecutionConfigRestriction(definition)
+  if (configRestriction) return configRestriction
+  const ended = (definition.input.recurrence?.frequency ?? 'once') === 'once' && runs.some(run =>
+    !run.manualRetry && run.revision === definition.revision && run.scheduledAt === definition.input.scheduledAt)
+  if (!definition.plan || (!definition.enabled && definition.pausedAt == null && !ended)) return '请先生成并确认工作计划。'
+  if (runs.some(run => !terminalScheduledRuns.has(run.status))) return '此任务已有未结束的执行，请处理后再试。'
 }
 
 export function scheduledRunRecordedAt(run: Pick<ScheduledOccurrence, 'scheduledAt' | 'firstEligibleAt' | 'manualRetry'>): number {

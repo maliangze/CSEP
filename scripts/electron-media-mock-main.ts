@@ -41,7 +41,7 @@ if (process.env.SEP_MCP_CONFIG || process.env.ELECTRON_RENDERER_URL || process.e
   throw new Error('Isolated mock environment and shutdown identity required')
 }
 let rendererBlockedRequests = 0
-const mockCompletion = 'http://127.0.0.1:1/pi-media-model-mock/chat/completions'
+const mockCompletion = 'http://127.0.0.1:1/pi-media-model-mock/responses'
 let piModel: PiMediaModelMock | undefined
 const piErrors: string[] = []
 const nativeFetch = globalThis.fetch

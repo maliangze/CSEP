@@ -104,16 +104,28 @@ test('uncertain failures and legacy review records are terminal and only offer i
   assert.deepEqual(runActions({ status: 'running' }), ['inspect', 'cancel'])
 })
 
-const task = { input: { scheduledAt: 200 }, enabled: false, deleted: false, plan: {}, pausedAt: null } as ScheduledDefinition
-const menuOptions = { inHistory: false, now: 100 }
+const task = { input: { scheduledAt: 200, permissions: { preset: 'workspace-edit' } }, revision: 3, enabled: false, deleted: false, plan: {}, pausedAt: null } as ScheduledDefinition
+const menuOptions = { inHistory: false, now: 100, schedulerState: 'running' as const }
 
 test('task list menu matches the definition state and keeps deletion last', () => {
   const actions = (definition: ScheduledDefinition, inHistory = false) => scheduledTaskActions(definition, [], { ...menuOptions, inHistory }).map(action => action.id)
-  assert.deepEqual(actions({ ...task, plan: null }), ['edit', 'archive'])
-  assert.deepEqual(actions({ ...task, enabled: true }), ['edit', 'pause', 'archive'])
-  assert.deepEqual(actions({ ...task, pausedAt: 10 }), ['edit', 'resume', 'archive'])
-  assert.deepEqual(actions(task, true), ['history', 'reschedule', 'archive'])
+  assert.deepEqual(actions({ ...task, plan: null }), ['run-now', 'edit', 'archive'])
+  assert.deepEqual(actions({ ...task, enabled: true }), ['run-now', 'edit', 'pause', 'archive'])
+  assert.deepEqual(actions({ ...task, pausedAt: 10 }), ['run-now', 'edit', 'resume', 'archive'])
+  assert.deepEqual(actions(task, true), ['run-now', 'history', 'reschedule', 'archive'])
   assert.deepEqual(actions({ ...task, deleted: true }, true), ['history'])
+})
+
+test('run-now requires a confirmed plan but does not require a future trigger', () => {
+  const runNow = (definition: ScheduledDefinition, runs: ScheduledOccurrence[] = [], schedulerState: 'running' | 'stopped' = 'running') =>
+    scheduledTaskActions(definition, runs, { ...menuOptions, now: 300, schedulerState }).find(action => action.id === 'run-now')?.disabledReason
+  assert.match(runNow(task) ?? '', /确认工作计划/)
+  assert.match(runNow({ ...task, enabled: true, plan: null }) ?? '', /确认工作计划/)
+  assert.equal(runNow({ ...task, pausedAt: 10 }), undefined)
+  const previous = { status: 'completed', revision: task.revision, scheduledAt: 200 } as ScheduledOccurrence
+  assert.equal(runNow(task, [previous]), undefined)
+  assert.match(runNow(task, [{ ...previous, revision: 1 }]) ?? '', /确认工作计划/)
+  assert.match(runNow({ ...task, enabled: true }, [], 'stopped') ?? '', /恢复调度器/)
 })
 
 test('only unfinished runs block mutations other than pausing future executions', () => {

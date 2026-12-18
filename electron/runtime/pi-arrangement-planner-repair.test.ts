@@ -78,6 +78,31 @@ describe('planning validation repair requests', () => {
     assert.equal(h.disposals, 1)
   })
 
+  it('accepts a corrected plan just before the 120-second deadline', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const h = harness([{ text: '{"title":' }, { text: valid }], index => {
+      if (index === 1) t.mock.timers.tick(119_999)
+    })
+    const result = await h.planner.plan({ planningId: 'p', draft, employees, onProgress() {} })
+    assert.equal(result.title, 'Report')
+    assert.equal(h.prompts.length, 2)
+    assert.equal(h.disposals, 1)
+  })
+
+  for (const scheduledDelivery of [false, true]) {
+    it(`shares a single 120-second deadline across both corrections (scheduled: ${scheduledDelivery})`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      const h = harness([{ text: 'not JSON' }, { text: '{' }, { text: valid }], index => {
+        if (index > 0) t.mock.timers.tick(60_000)
+      })
+      await assert.rejects(h.planner.plan({ planningId: 'p', draft, employees, scheduledDelivery, onProgress() {} }),
+        { code: 'PLANNING_FAILED', details: { correctionStop: 'correction-timeout' } })
+      assert.equal(h.prompts.length, 3)
+      assert.ok(h.aborts > 0)
+      assert.equal(h.disposals, 1)
+    })
+  }
+
   it('stops on a repeated syntax rejection, even at a different offset', async () => {
     const h = harness([{ text: valid + '"', stopReason: 'stop' }, { text: ' ' + valid + '"', stopReason: 'stop' }])
     const attempts: number[] = []
