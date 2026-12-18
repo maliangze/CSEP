@@ -512,6 +512,36 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         }
       },
       inspect: input => inspect(input, tab.revision),
+      download: async (raw, signal) => {
+        const revision = tab.revision
+        assertSameDocument(revision)
+        const url = browserWorkspaceUrl(raw)
+        if (!url || !browserWorkspaceAllowsPage(raw, this.fixtureOrigin) || url.origin !== new URL(contents.getURL()).origin) {
+          throw new BrowserWorkspacePolicyDenied('仅支持当前站点的文件链接。')
+        }
+        const response = await tab.partition.fetch(url.href, { redirect: 'error', signal })
+        const maxBytes = 32 * 1024 * 1024
+        if (response.status !== 200 || !response.body || Number(response.headers.get('content-length')) > maxBytes ||
+          /^(text\/html|application\/xhtml\+xml)/i.test(response.headers.get('content-type') ?? '')) {
+          await response.body?.cancel()
+          throw new BrowserWorkspaceNavigationFailed('未取得可保存的文件。')
+        }
+        const reader = response.body.getReader()
+        const chunks: Uint8Array[] = []
+        let size = 0
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            signal.throwIfAborted()
+            assertSameDocument(revision)
+            if (done) break
+            size += value.byteLength
+            if (size > maxBytes) throw new BrowserWorkspaceNavigationFailed('文件超过 32 MiB。')
+            chunks.push(value)
+          }
+        } finally { await reader.cancel().catch(() => undefined) }
+        return Buffer.concat(chunks, size)
+      },
     }
   }
 

@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { browserWorkspaceDisplayUrl, browserWorkspaceUrl } from '../../../src/shared/browser-workspace'
 import { approvalBrowserOrigin, type WorkspaceBrowserAction } from '../../../src/shared/tool-approval'
 import { redactText } from '../../common/redact'
+import { validOutputName } from '../../common/conversation-output-name'
 import { browserWorkspaceAllowsRedirect } from '../../common/browser-workspace-navigation'
 import { BrowserWorkspaceActionDenied, BrowserWorkspaceDataResponse, BrowserWorkspaceNavigationFailed, BrowserWorkspacePolicyDenied, BrowserWorkspaceRedirectBlocked, type BrowserWorkspaceAgent, type BrowserWorkspacePage } from '../../domain/browser-workspace'
 import { BrowserAssetStore } from '../../data/browser-asset-store'
@@ -23,6 +24,8 @@ const snapshotResult = z.object({
 })
 const noInput = z.object({}).strict()
 export const BROWSER_VISUAL_SNAPSHOT = 'mcp__playwright__browser_visual_snapshot'
+export const BROWSER_DOWNLOAD = 'mcp__playwright__browser_download'
+const downloadName = z.string().max(128).refine(name => validOutputName(name, 'browser'))
 const extraction = z.object({ found: z.boolean(), rows: z.array(z.record(z.string(), z.string().nullable())).optional() })
 function needsVisualRead(action: string, output: unknown): boolean {
   if (action === 'extract') {
@@ -34,7 +37,7 @@ function needsVisualRead(action: string, output: unknown): boolean {
     'text' in output && typeof output.text === 'string' && !output.text.trim() &&
     'controls' in output && Array.isArray(output.controls) && output.controls.length === 0
 }
-const referenceActions = new Set<WorkspaceBrowserAction>(['click', 'type', 'fill_form', 'select_option'])
+const referenceActions = new Set<WorkspaceBrowserAction>(['click', 'type', 'fill_form', 'select_option', 'download'])
 const mutatingActions = new Set<WorkspaceBrowserAction>(['navigate', 'navigate_back', 'click', 'type', 'press_key', 'fill_form', 'select_option', 'take_screenshot'])
 const staleTarget = '浏览器页面、标签页或元素已变化，本次操作未执行。请重新读取后再操作。'
 const reviewMessage = '上次网页操作可能已执行，AI 已暂停。请用户核对结果后点击“已核对，继续 AI”。恢复后先读取网页快照，勿重复提交。'
@@ -43,6 +46,7 @@ interface BrowserCallPermit {
   operation: string
   scope: string
   context: BrowserCallContext
+  approved: boolean
 }
 
 interface BrowserSnapshot {
@@ -50,6 +54,7 @@ interface BrowserSnapshot {
   revision: number
   url: string
   references: Map<string, number>
+  links: Map<string, string>
 }
 
 export function createEmbeddedBrowserRuntime(
@@ -106,8 +111,23 @@ export function createEmbeddedBrowserRuntime(
       const oldest = permits.keys().next().value
       if (oldest !== undefined) permits.delete(oldest)
     }
+    const permit = { operation: toolOperationKey(toolName, data), scope: scopeKey(action), context, approved: action !== 'download' }
     if (action === 'visual_snapshot' && !context.vision) return { kind: 'blocked', reason: '当前模型不支持视觉读取。' }
-    permits.set(id, { operation: toolOperationKey(toolName, data), scope: scopeKey(action), context })
+    if (action === 'download') {
+      const link = snapshot?.links.get(String(params.target))
+      const origin = page && approvalBrowserOrigin(page.url)
+      if (!context.output || !page?.download || !origin || !link || browserWorkspaceUrl(link)?.origin !== origin) {
+        return { kind: 'blocked', reason: '请使用当前页面的同站文件链接和可写成果目录。' }
+      }
+      permits.set(id, permit)
+      return { kind: 'confirm', summary: { kind: 'browser-workspace', action, origin, elementLabel: (data as { filename: string }).filename },
+        settle(approved) {
+          if (permits.get(id) !== permit) return
+          if (approved) permit.approved = true
+          else permits.delete(id)
+        } }
+    }
+    permits.set(id, permit)
     return { kind: 'allow' }
   }
   function limit(url: string, trigger?: BrowserRateLimit['trigger']): BrowserRateLimit | undefined {
@@ -146,10 +166,12 @@ export function createEmbeddedBrowserRuntime(
     }
     const references = await mcp.references(content, result.controls.map(c => c.path))
     if (page.revision !== revision || page.url !== url) throw new BrowserOperationDenied(staleTarget)
-    snapshots.set(page.id, { generation, revision, url, references })
+    const links = new Map<string, string>()
+    snapshots.set(page.id, { generation, revision, url, references, links })
     needsSnapshot = false
     const controls = Array.from(references, ([ref, index]) => {
       const { role, label, url } = result.controls[index]
+      if (url) links.set(ref, url)
       return { ref, role, label, ...(url ? { url: browserWorkspaceDisplayUrl(url) } : {}) }
     })
     return { source: 'untrusted-web-page', url: browserWorkspaceDisplayUrl(url), title: workspace.state().tabs.find(tab => tab.id === page.id)?.title,
@@ -217,7 +239,7 @@ export function createEmbeddedBrowserRuntime(
           if (!parsed.success || combined.aborted) return { ...result({ error: '浏览器参数无效或调用已取消。' }, true),
             details: { serverName: 'playwright', toolName, isError: true, notExecuted: true } }
           try {
-            if (!permit || permit.operation !== toolOperationKey(toolName, parsed.data) || permit.scope !== scopeKey(name)) {
+            if (!permit?.approved || permit.operation !== toolOperationKey(toolName, parsed.data) || permit.scope !== scopeKey(name)) {
               return { ...result({ error: staleTarget }, true),
                 details: { serverName: 'playwright', toolName, isError: true, notExecuted: true } }
             }
@@ -325,6 +347,24 @@ export function createEmbeddedBrowserRuntime(
   })
   tool('snapshot', '读取活动标签页的文字、链接和元素编号。', noInput, (_, signal) => snapshot(current(), signal))
   tool('visual_snapshot', '文字无法覆盖目标信息时直接识别当前视口，适用于图片、Canvas 和复杂布局。不可用于登录、验证码或敏感信息。', noInput, () => undefined)
+  tool('download', '将当前快照中的同站文件直链保存到对话成果目录，最大 32 MiB。使用原文件格式，不覆盖已有文件。', z.object({
+    target, filename: downloadName,
+  }).strict(), async ({ target, filename }, signal, context) => {
+    const page = current()
+    assertSite(page.url, page.status)
+    const snapshot = snapshots.get(page.id)
+    const index = snapshot?.references.get(target)
+    const url = snapshot?.links.get(target)
+    if (!snapshot || !url || index === undefined || !page.download || !context.output ||
+      typeof await page.inspect({ action: 'verify', generation: snapshot.generation, index }) !== 'string') {
+      throw new BrowserWorkspaceActionDenied(staleTarget)
+    }
+    const bytes = await page.download(url, signal)
+    signal.throwIfAborted()
+    if (snapshot.revision !== page.revision || snapshot.url !== page.url) throw new BrowserWorkspaceActionDenied(staleTarget)
+    try { return await context.output.publish(filename, bytes, signal) }
+    catch { throw new BrowserOperationDenied('无法保存文件，请检查成果目录权限和文件名是否重复。') }
+  })
   tool('navigate_back', '返回活动标签页的上一页。', noInput, (input, signal) => interact('navigate_back', input, signal))
   tool('click', '点击快照中的元素。', z.object({ target, element: z.string().max(500).optional(),
     button: z.enum(['left', 'right', 'middle']).optional(), doubleClick: z.boolean().optional() }).strict(),
@@ -424,7 +464,7 @@ export function createEmbeddedBrowserRuntime(
   return {
     builtinBrowser: true,
     tools,
-    permissions: new Map(tools.map(({ name }) => [name, 'auto-approve'])),
+    permissions: new Map(tools.map(({ name }) => [name, name === BROWSER_DOWNLOAD ? 'confirm-each' : 'auto-approve'])),
     prepareBrowserCall: (name, id, input, context) => calls.get(name)?.(id, input, context ?? { vision: false }),
     beginBrowserLease: () => {
       permits.clear()

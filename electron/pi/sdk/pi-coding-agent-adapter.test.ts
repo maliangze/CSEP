@@ -731,6 +731,7 @@ describe('browser instructions in real provider requests', () => {
           vision ? [snapshot, visual, snapshot] : undefined)
         assert.equal(approvals, 0)
         assert.equal(bodies[0].tools?.some(tool => tool.function.name === visual.name), vision === true)
+        assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_download'), false)
         if (vision) {
           assert.deepEqual(bodies.map(body => JSON.stringify(body.input).includes('data:image/jpeg;base64,/9j/2Q==')), [false, false, true, false],
             JSON.stringify(bodies[2].input.slice(-4)))

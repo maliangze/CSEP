@@ -49,6 +49,7 @@ export interface BrowserWorkspacePage {
   connect(signal: AbortSignal): BrowserPageTransport
   navigate(url: string, signal: AbortSignal, dispatch: () => Promise<void>): Promise<void>
   inspect(action: BrowserPageAction): Promise<unknown>
+  download?(url: string, signal: AbortSignal): Promise<Uint8Array>
 }
 
 export interface BrowserWorkspaceAgent {

@@ -16,6 +16,7 @@ const BROWSER_LABELS: Readonly<Record<string, string>> = {
   browser_set_mode: '切换浏览器显示',
   browser_take_screenshot: '截取网页画面', browser_evaluate: '执行网页操作',
   browser_visual_snapshot: '识别网页图表和图片数据',
+  browser_download: '保存网页文件',
 }
 
 /** 只改变用户界面的文案，不改写事件、后台日志或其他模块的活动投影。 */

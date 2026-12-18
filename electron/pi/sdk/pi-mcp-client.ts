@@ -148,6 +148,7 @@ export interface McpRuntime {
 
 export interface BrowserCallContext {
   vision: boolean
+  output?: import('../../domain/connectors').ConnectorWorkspaceOutput
 }
 
 export type BrowserCallAdmission =

@@ -64,7 +64,7 @@ import { logger } from '../../common/logger'
 import { safeApiDiagnostic } from '../../common/platform/api-diagnostic'
 import type { McpRuntime, McpToolResult } from './pi-mcp-client'
 import { BROWSER_MODE_TOOL, createHostMcpRuntime } from './pi-browser-runtime'
-import { BROWSER_VISUAL_SNAPSHOT } from './pi-browser-workspace'
+import { BROWSER_DOWNLOAD, BROWSER_VISUAL_SNAPSHOT } from './pi-browser-workspace'
 import { allowsScheduledRegisteredTool } from './pi-scheduled-tool-policy'
 import { BROWSER_EXTRACT, BROWSER_SAVE_ASSETS, BROWSER_SCROLL, browserSaveAssetsInput } from './pi-browser-page-tools'
 import { BROWSER_READ_PUBLIC_PAGES } from './pi-public-browser-tool'
@@ -1045,6 +1045,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
           }
           const admission = mcp.prepareBrowserCall(toolName, event.toolCallId, event.input, {
             vision: config.vision === true && !toolPolicy?.unattended && pi.getActiveTools().includes(BROWSER_VISUAL_SNAPSHOT),
+            output: toolName === BROWSER_DOWNLOAD && pi.getActiveTools().includes(toolName) ? connectorWorkspaceOutput(config) : undefined,
           })
           if (admission?.kind === 'blocked') return { block: true, reason: admission.reason }
           if (admission && toolPolicy && (!evaluateToolCall(toolName, event.input, toolPolicy, mcp.permissions).allowed || toolPolicy.unattended)) {
@@ -1666,6 +1667,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
       catch (error) { await discoveredMcp.dispose(); throw error }
     }
     const hidden = new Set([BROWSER_SCROLL, BROWSER_EXTRACT, BROWSER_SAVE_ASSETS].filter(name => !browserTools.has(name)))
+    if (config.scheduledTools || !config.browserWorkspace || !connectorWorkspaceOutput(config)) hidden.add(BROWSER_DOWNLOAD)
     if (config.vision !== true || config.scheduledTools || config.toolPolicy?.unattended || !config.browserWorkspace) {
       hidden.add(BROWSER_VISUAL_SNAPSHOT)
     }

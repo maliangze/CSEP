@@ -54,6 +54,7 @@ const workspaceBrowserActions = {
   wait_for: '让 AI 检查网页是否显示指定文字',
   scroll: '滚动当前网页',
   extract: '提取当前网页内容并让 AI 分析',
+  download: '下载当前网页链接的文件到本次工作成果',
   take_screenshot: '截取网页并保存到本次工作成果',
 } as const
 
