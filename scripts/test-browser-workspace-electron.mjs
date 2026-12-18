@@ -26,7 +26,10 @@ const server = createServer((request, response) => {
     <input aria-label="Code" autocomplete="one-time-code"><input aria-label="Upload" type="file">
     <input aria-label="Card" autocomplete="cc-number">
     <button onclick="document.querySelector('p').textContent = 'Confirmed ' + document.querySelector('input').value">Confirm</button>
-    <p>Ready</p><a target="_blank" href="/next">New page</a>`)
+    <p>Ready</p><a target="_blank" href="/next">New page</a>
+    <button onclick="document.querySelector('p').textContent='wrong'">Next</button>
+    <button onclick="document.querySelector('p').textContent='Page 2'">Next</button>
+    <select aria-label="City"><option>A</option><option>B</option></select>`)
 })
 const source = (contents, loader = 'ts') => ({ resolveDir: process.cwd(), contents, loader })
 const main = join(fixture, 'main.cjs')
@@ -127,9 +130,8 @@ try {
           ui.loadURL(rendererDocument.url)
           ui.on('close', () => host.clear())
         })
-      `), bundle: true, platform: 'node', format: 'cjs', external: ['electron'], outfile: main,
-      define: { 'import.meta.url': '__bundleUrl' },
-      banner: { js: "const __bundleUrl = require('node:url').pathToFileURL(__filename).href;" },
+      `), bundle: true, platform: 'node', format: 'cjs', external: ['electron', '@playwright/mcp'], outfile: main,
+      define: { 'import.meta.url': JSON.stringify(import.meta.url) },
     }),
     build({ entryPoints: ['electron/preload.ts'], bundle: true, platform: 'node', format: 'cjs',
       external: ['electron'], outfile: join(fixture, 'preload.cjs') }),
@@ -222,7 +224,7 @@ try {
     throw error
   })
   await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize())
-  await app.evaluate(() => document.documentElement.setAttribute('data-window-expanded', ''))
+  await app.evaluate(() => globalThis.document.documentElement.setAttribute('data-window-expanded', ''))
   await composer.fill('保留这条聊天草稿')
   const closedLayout = { chat: await chat.boundingBox(), composer: await composer.boundingBox(),
     header: await header.boundingBox(), workList: await workList.boundingBox() }
@@ -274,7 +276,7 @@ try {
   assert.ok(Math.abs((await electron.evaluate(() => globalThis.browserTest.pageZoom())) - 0.9) < 0.01)
   assert.ok(Math.abs((await panel.boundingBox()).width - adjustedWidth) < 2, 'page zoom leaves the chat split in place')
   const snapshot = await tool('snapshot')
-  assert.equal(snapshot.details.isError, false)
+  assert.equal(snapshot.details.isError, false, snapshot.content[0].text)
   assert.doesNotMatch(snapshot.content[0].text, /fixture-private-value/)
   const { controls } = JSON.parse(snapshot.content[0].text)
   for (const label of ['Password', 'Code', 'Upload', 'Card']) {
@@ -294,6 +296,17 @@ try {
   assert.equal((await tool('take_screenshot')).details.isError, false)
   assert.equal((await tool('click', { target: button }, false)).details.notExecuted, true)
   assert.equal((await page()).text, 'Ready', 'a call without authorization does not interact with the page')
+  const nextButtons = controls.filter(control => control.label === 'Next')
+  assert.equal(nextButtons.length, 2)
+  const second = nextButtons.sort((a, b) => Number(a.ref.slice(1)) - Number(b.ref.slice(1)))[1]
+  assert.equal((await tool('click', { target: second.ref })).details.isError, false)
+  assert.equal((await page()).text, 'Page 2')
+  assert.equal((await tool('wait_for', { text: 'Page 2' })).details.isError, false)
+  const extracted = await tool('extract', { container: 'body', item: 'p', fields: [{ key: 'page', kind: 'text' }] })
+  assert.deepEqual(JSON.parse(extracted.content[0].text).rows, [{ page: 'Page 2' }])
+  assert.equal(JSON.parse((await tool('scroll', { container: 'body' })).content[0].text).found, true)
+  assert.equal((await tool('select_option', { target: controls.find(c => c.label === 'City').ref, values: ['B'] })).details.isError, false)
+  assert.equal((await tool('fill_form', { fields: [{ target: name, type: 'textbox', name: 'Name', value: 'Test' }] })).details.isError, false)
   assert.equal((await tool('type', { target: name, text: 'Yuanji' })).details.isError, false)
   assert.equal((await tool('click', { target: button })).details.isError, false)
   assert.equal((await page()).text, 'Confirmed Yuanji', 'AI input changes the page presented to the user')
@@ -317,10 +330,12 @@ try {
   assert.equal(await electron.evaluate((_electron, target) => globalThis.browserTest.claim('click', { target }), button), 'allow')
   await panel.getByRole('button', { name: '新建标签页' }).click()
   assert.equal((await tool('click', { target: button }, false)).details.notExecuted, true, 'a changed tab invalidates a prepared call')
+  const firstNavigation = await tool('navigate', { url: base + '/next' })
+  assert.equal(firstNavigation.details.isError, false, firstNavigation.content[0].text)
   assert.deepEqual((await electron.evaluate(() => globalThis.browserTest.isolated())).tabs, [])
-  await panel.getByRole('button', { name: '关闭标签页 新标签页' }).click()
+  await panel.getByRole('button', { name: '关闭标签页 Next page' }).click()
   assert.equal((await page()).text, 'Confirmed Yuanji')
-  const unsupported = await app.evaluate(() => window.electronAPI.browserWorkspaceCommand({ taskId: 'flow', command: { action: 'state' } }))
+  const unsupported = await app.evaluate(() => globalThis.window.electronAPI.browserWorkspaceCommand({ taskId: 'flow', command: { action: 'state' } }))
   assert.equal(unsupported.success, false)
 
   await panel.getByRole('button', { name: '收起浏览器' }).click()
