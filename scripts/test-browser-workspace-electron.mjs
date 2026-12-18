@@ -17,7 +17,9 @@ const server = createServer((request, response) => {
   if (request.url === '/next') return response.end('<title>Next page</title><h1>Second page</h1>')
   if (request.url === '/cross-site') return response.writeHead(302, { Location: 'https://example.org/elsewhere' }).end()
   if (request.url === '/canonical') return response.writeHead(302, { Location: '/next?ref=canonical' }).end()
+  if (request.url === '/data') return response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"sample":42}')
   if (request.url === '/download') {
+    response.setHeader('Content-Type', 'text/plain; charset=utf-8')
     response.setHeader('Content-Disposition', 'attachment; filename="fixture.txt"')
     return response.end('fixture download')
   }
@@ -30,7 +32,7 @@ const server = createServer((request, response) => {
     <button onclick="document.querySelector('p').textContent='wrong'">Next</button>
     <button onclick="document.querySelector('p').textContent='Page 2'">Next</button>
     <select aria-label="City"><option>A</option><option>B</option></select>
-    <canvas width="80" height="40"></canvas>
+    <canvas width="80" height="40"></canvas><a href="/download">Download</a>
     <script>const chart = document.querySelector('canvas').getContext('2d')
       chart.fillStyle = '#00cc00'
       chart.fillRect(0, 0, 80, 40)</script>`)
@@ -75,6 +77,7 @@ try {
           const ui = new BrowserWindow({ width: 1080, height: 760, webPreferences: {
             preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: false,
           } })
+          ui.on('restore', () => host.refresh())
           bridge.attach(ui, rendererDocument)
           let approvalCount = 0
           const approvals = new ToolApprovals({ onRequest: request => { approvalCount++; bridge.approvalRequest(request) } })
@@ -119,24 +122,43 @@ try {
             && view.getBounds().x + view.getBounds().width > 0)
           const toolName = name => 'mcp__playwright__browser_' + name
           const prepare = (name, id, input, browser = runtime) => {
-            const decision = browser.prepareBrowserCall(toolName(name), id, input)
+            const decision = browser.prepareBrowserCall(toolName(name), id, input, { vision: true })
             if (decision?.kind === 'confirm') throw new Error('Unexpected browser approval request')
             return decision?.kind
           }
           globalThis.browserTest = {
-            failNextType: () => { failAfterType = true },
-            async visual() {
+            async download(target, approved) {
+              const name = toolName('download')
               const id = String(++call)
-              const name = toolName('visual_snapshot')
-              const decision = runtime.prepareBrowserCall(name, id, {})
-              if (decision?.kind !== 'confirm') throw new Error('Expected visual consent')
-              decision.settle(true)
-              const result = await runtime.tools.find(tool => tool.name === name).execute(id, {})
+              const input = { target, filename: 'fixture.txt' }
+              const output = { publish: async (filename, bytes) => {
+                if (filename !== input.filename || !approved) throw new Error('Invalid publication')
+                return { saved: Buffer.from(bytes).toString() }
+              } }
+              const admission = runtime.prepareBrowserCall(name, id, input, { vision: false, output })
+              if (admission?.kind !== 'confirm') throw new Error('Download approval missing')
+              admission.settle(approved)
+              return runtime.tools.find(tool => tool.name === name).execute(id, input)
+            },
+            failNextType: () => { failAfterType = true },
+            async restoreView() {
+              const view = nativeView()
+              ui.contentView.removeChildView(view)
+              host.refresh()
+              if (nativeView() !== view) throw new Error('View failed to reattach')
+              await new Promise(resolve => { ui.once('minimize', resolve); ui.minimize() })
+              await new Promise(resolve => { ui.once('restore', resolve); ui.restore() })
+            },
+            async visual() {
+              const contents = nativeView().webContents
+              await contents.executeJavaScript("document.querySelectorAll('input:not(:first-of-type)').forEach(el => el.hidden = true)")
+              const result = await this.run('extract', { container: 'canvas', fields: [{ key: 'text', kind: 'text' }] })
               if (!result.browserImage) throw new Error(result.content[0].text)
-              const points = await nativeView().webContents.executeJavaScript(\`['input[type=password]', 'canvas'].map(selector => {
+              const points = await contents.executeJavaScript(\`['input', 'canvas'].map(selector => {
                 const r = document.querySelector(selector).getBoundingClientRect()
                 return [(r.x + r.width / 2) / innerWidth, (r.y + r.height / 2) / innerHeight]
               })\`)
+              await contents.executeJavaScript("document.querySelectorAll('input').forEach(el => el.hidden = false)")
               const image = require('electron').nativeImage.createFromBuffer(Buffer.from(result.browserImage.data, 'base64'))
               const { width, height } = image.getSize()
               const pixels = image.toBitmap()
@@ -349,8 +371,23 @@ try {
   const screenshot = await tool('take_screenshot')
   assert.equal(screenshot.details.isError, false, screenshot.content[0].text)
   assert.equal(screenshot.browserImage, undefined)
+  const protectedView = await tool('visual_snapshot')
+  const downloadTarget = controls.find(control => control.label === 'Download').ref
+  const download = approved => electron.evaluate((_electron, args) => globalThis.browserTest.download(...args), [downloadTarget, approved])
+  assert.equal((await download(false)).details.notExecuted, true)
+  const downloaded = await download(true)
+  assert.equal(JSON.parse(downloaded.content[0].text).saved, 'fixture download', downloaded.content[0].text)
+  const htmlTarget = controls.find(control => control.label === 'New page').ref
+  const html = await electron.evaluate((_electron, target) => globalThis.browserTest.download(target, true), htmlTarget)
+  assert.match(html.content[0].text, /未取得可保存的文件/)
+  assert.equal(protectedView.details.isError, true)
+  assert.equal(protectedView.browserImage, undefined)
+  assert.match(protectedView.content[0].text, /未附图/)
+  await electron.evaluate(() => globalThis.browserTest.restoreView())
+  await waitAttached(true)
+  assert.equal((await page()).text, 'Ready')
   const [mask] = await electron.evaluate(() => globalThis.browserTest.visual())
-  assert.ok(mask.length === 3 && mask.every(value => Math.abs(value - 48) < 10), 'password masked: ' + mask)
+  assert.ok(mask.length === 3 && mask.every(value => Math.abs(value - 48) < 10), 'input masked: ' + mask)
   assert.equal((await tool('click', { target: button }, false)).details.notExecuted, true)
   assert.equal((await page()).text, 'Ready', 'a call without authorization does not interact with the page')
   const nextButtons = controls.filter(control => control.label === 'Next')
@@ -392,6 +429,7 @@ try {
   await app.getByRole('dialog').waitFor()
   await waitAttached(false)
   await app.keyboard.press('Escape')
+  await app.getByRole('dialog').waitFor({ state: 'hidden' })
   await waitAttached(true)
 
   assert.equal(await electron.evaluate((_electron, target) => globalThis.browserTest.claim('click', { target }), button), 'allow')
@@ -485,6 +523,10 @@ try {
   assert.equal(redirect.details.isError, true)
   assert.match(redirect.content[0].text, /跨站跳转到 https:\/\/example\.org 已拦截/)
   assert.doesNotMatch(redirect.content[0].text, /elsewhere/)
+  const data = await tool('navigate', { url: base + '/data' })
+  assert.equal(data.details.isError, true, data.content[0].text)
+  assert.equal(data.details.browserWorkspacePaused, undefined, data.content[0].text)
+  assert.match(data.content[0].text, /原始数据/)
   const canonical = await tool('navigate', { url: base + '/canonical' })
   assert.equal(canonical.details.isError, false)
   assert.equal(JSON.parse(canonical.content[0].text).source, 'untrusted-web-page')
