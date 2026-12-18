@@ -54,10 +54,10 @@ export class SharedBrowserOwner {
       const routineAccess = active.browserRoutineAccess
       snapshotApproval?.reset()
       routineAccess?.reset()
-      return { ...active, prepareBrowserCall: active.prepareBrowserCall && ((name, id, input) => {
+      return { ...active, prepareBrowserCall: active.prepareBrowserCall && ((name, id, input, context) => {
         if (!active.tools.some(tool => tool.name === name)) return undefined
         assertLease()
-        const admission = active.prepareBrowserCall!(name, id, input)
+        const admission = active.prepareBrowserCall!(name, id, input, context)
         if (admission?.kind !== 'confirm') return admission
         return { ...admission, settle: approved => {
           if (this.lease === lease && !lease.cancellation.signal.aborted) admission.settle(approved)

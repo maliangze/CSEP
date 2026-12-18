@@ -56,6 +56,13 @@ export async function openWorkspaceMcp(host: BrowserWorkspacePage, signal: Abort
       close,
       async visualSnapshot() {
         signal.throwIfAborted()
+        // Refuse visible authentication and payment challenges before capturing pixels.
+        const protectedFields = page.locator('input[type=password]:visible, [autocomplete~="one-time-code" i]:visible, ' +
+          '[autocomplete^="cc-" i]:visible, [id*="captcha" i]:visible, [class*="captcha" i]:visible, [alt*="验证码"]:visible, [alt*="登录二维码"]:visible')
+        if (await protectedFields.count() || await page.getByText(/扫码登录|扫码支付|验证码|人机验证|scan (?:the )?qr code to (?:log|sign) in|verify you are human/i).first().isVisible()) {
+          throw new Error('Protected browser view')
+        }
+        signal.throwIfAborted()
         // Fixed viewport only. Keep pixels in memory and mask editable and embedded content.
         return page.screenshot({
           type: 'jpeg', quality: 85, scale: 'css', fullPage: false, timeout: 5_000,

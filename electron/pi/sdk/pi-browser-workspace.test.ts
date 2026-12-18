@@ -72,23 +72,62 @@ test('browser workspace consumes one permit for the exact operation, arguments a
   assert.equal(f.prepare('snapshot', 'new-address')?.kind, 'allow')
 })
 
-test('visual reads require a current snapshot and single-use consent bound to the page', async () => {
+test('visual reads require a current snapshot and execute without user consent', async () => {
   const action = 'visual_snapshot'
   const f = fixture()
   assert.equal(f.prepare(action, 'before-read')?.kind, 'blocked')
   f.prepare('snapshot', 'read')
   await f.execute('snapshot', 'read')
   assert.equal(f.prepare(action, 'extra', { fullPage: true })?.kind, 'blocked')
-  for (const id of ['pending', 'denied', 'approved', 'expired']) {
-    const admission = f.prepare(action, id)
-    assert.equal(admission?.kind, 'confirm')
-    assert.deepEqual(admission.summary, { kind: 'browser-workspace', action, origin: 'https://example.com' })
-    if (id !== 'pending') admission.settle(id !== 'denied')
+  for (const id of ['current', 'expired']) {
+    assert.equal(f.prepare(action, id)?.kind, 'allow')
     if (id === 'expired') f.advanceDocument()
     const result = await f.execute(action, id)
-    assert.equal(!!result.browserImage, id === 'approved')
-    assert.equal(result.details.isError, id !== 'approved')
+    assert.equal(!!result.browserImage, id === 'current')
+    assert.equal(result.details.isError, id === 'expired')
     assert.equal((await f.execute(action, id)).details.notExecuted, true)
+  }
+})
+
+test('empty page reads capture the current viewport only for vision sessions', async () => {
+  for (const vision of [false, true]) {
+    let captures = 0
+    const f = browserWorkspaceFixture(async () => { captures++; return Buffer.from([255, 216, 255, 217]) }, browserWorkspaceAllowsPage, vision)
+    f.workspace.current()!.inspect = async () => ({ text: ' ', controls: [], limited: false })
+    for (const [action, input] of [
+      ['snapshot', {}], ['navigate', { url: 'https://example.com/page' }],
+      ['extract', { container: 'body', fields: [{ key: 'value', kind: 'text' }] }],
+    ] as const) {
+      assert.equal(f.prepare(action, action, input)?.kind, 'allow')
+      const result = await f.execute(action, action, input)
+      assert.equal(result.details.isError, false)
+      assert.equal(!!result.browserImage, vision)
+      assert.doesNotMatch(result.content[0].text, /visualFallbackAvailable|用户确认/)
+    }
+    assert.equal(captures, vision ? 3 : 0)
+    assert.equal(f.prepare('visual_snapshot', 'explicit')?.kind, vision ? 'allow' : 'blocked')
+  }
+})
+
+test('only empty or failed DOM extraction needs an image, and a failed capture preserves the DOM result', async () => {
+  const input = { container: 'main', fields: [{ key: 'value', kind: 'text' }] }
+  for (const mode of ['text', 'blank', 'failure', 'protected', 'denied']) {
+    let captures = 0
+    const f = browserWorkspaceFixture(async () => {
+      captures++
+      if (mode === 'protected') throw new Error('protected')
+      return Buffer.from([255, 216, 255, 217])
+    }, browserWorkspaceAllowsPage, true, async () => {
+      if (mode === 'failure') throw new Error('DOM unavailable')
+      if (mode === 'denied') throw new BrowserWorkspacePolicyDenied('denied')
+      return { found: true, rows: [{ value: mode === 'text' ? '0' : null }] }
+    })
+    f.prepare('extract', mode, input)
+    const result = await f.execute('extract', mode, input)
+    assert.equal(captures, mode === 'text' || mode === 'denied' ? 0 : 1)
+    assert.equal(!!result.browserImage, mode === 'blank' || mode === 'failure')
+    assert.equal(result.details.isError, mode === 'denied')
+    if (mode === 'protected') assert.match(result.content[0].text, /未附图/)
   }
 })
 
@@ -103,8 +142,7 @@ test('discard invalid, oversized or stale frames after capture', async () => {
     f.prepare('snapshot', 'read')
     await f.execute('snapshot', 'read')
     const admission = f.prepare('visual_snapshot', 'capture')
-    assert.equal(admission?.kind, 'confirm')
-    admission.settle(true)
+    assert.equal(admission?.kind, 'allow')
     const result = await f.execute('visual_snapshot', 'capture')
     assert.equal(result.details.isError, true)
     assert.equal(result.browserImage, undefined)

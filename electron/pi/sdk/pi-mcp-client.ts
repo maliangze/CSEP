@@ -129,7 +129,7 @@ export interface McpRuntime {
   readonly browserUnavailable?: true
   readonly beginBrowserLease?: () => void
   /** Host-only admission for operations on a browser workspace that may contain a signed-in session. */
-  readonly prepareBrowserCall?: (toolName: string, callId: string, input: unknown) => BrowserCallAdmission | undefined
+  readonly prepareBrowserCall?: (toolName: string, callId: string, input: unknown, context?: BrowserCallContext) => BrowserCallAdmission | undefined
   readonly browserRoutineAccess?: {
     canReadCurrentPage(): boolean
     claimLink(toolCallId: string, input: unknown, signal?: AbortSignal): Promise<boolean>
@@ -144,6 +144,10 @@ export interface McpRuntime {
   readonly tools: ReturnType<typeof createTool>[]
   readonly permissions: RegisteredToolPermissions
   dispose(): Promise<void>
+}
+
+export interface BrowserCallContext {
+  vision: boolean
 }
 
 export type BrowserCallAdmission =

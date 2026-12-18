@@ -4,7 +4,7 @@ import { createEmbeddedBrowserRuntime } from './pi-browser-workspace'
 const name = (action: string) => `mcp__playwright__browser_${action}`
 
 export function browserWorkspaceFixture(visualSnapshot: () => Promise<Buffer> = async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
-  allowsPage: (url: string) => boolean = () => true) {
+  allowsPage: (url: string) => boolean = () => true, vision = true, extract: () => Promise<unknown> = async () => ({ found: false })) {
   let activeId = 1
   let url = 'https://example.com/current'
   let revision = 1
@@ -48,11 +48,11 @@ export function browserWorkspaceFixture(visualSnapshot: () => Promise<Buffer> = 
   const runtime = createEmbeddedBrowserRuntime(workspace, async () => true, { path: 'C:/fixture', taskId: 'task' }, async () => ({
     async call(action) { if (action === 'click') clicks++; return [] },
     visualSnapshot,
-    async extension() { return {} },
-    async references() { return new Map([['e1', 0]]) },
+    extension: extract,
+    async references(_, paths) { return paths.length ? new Map([['e1', 0]]) : new Map() },
     async close() {},
   }))
-  const prepare = (action: string, id: string, input: Record<string, unknown> = {}) => runtime.prepareBrowserCall!(name(action), id, input)
+  const prepare = (action: string, id: string, input: Record<string, unknown> = {}) => runtime.prepareBrowserCall!(name(action), id, input, { vision })
   const execute = (action: string, id: string, input: Record<string, unknown> = {}) =>
     runtime.tools.find(tool => tool.name === name(action))!.execute(id, input, undefined)
   return { runtime, workspace, prepare, execute, clicks: () => clicks,

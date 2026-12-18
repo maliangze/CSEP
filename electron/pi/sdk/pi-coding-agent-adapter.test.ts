@@ -326,7 +326,7 @@ function messageText(value: unknown): string {
   return value
 }
 
-type FixtureCall = { name: string; input: unknown }
+type FixtureCall = { name: string; input: unknown; additionalCalls?: FixtureCall[] }
 async function mediaSession(
   overrides: Partial<PiAgentSessionConfig>,
   call?: FixtureCall | Array<FixtureCall | undefined> | ((step: number, lastToolResult: string) => FixtureCall | undefined),
@@ -349,7 +349,10 @@ async function mediaSession(
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const toolCall = typeof call === 'function' ? call(bodies.length, String(bodies.at(-1)?.messages.filter(message => message.role === 'tool').at(-1)?.content ?? ''))
         : Array.isArray(call) ? call[bodies.length - 1] : bodies.length === 1 && call
-      const delta = toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: Array.isArray(call) || typeof call === 'function' ? `call-${bodies.length}` : 'call-media', type: 'function', function: { name: toolCall.name, arguments: JSON.stringify(toolCall.input) } }] }
+      const delta = toolCall ? { role: 'assistant', tool_calls: [toolCall, ...toolCall.additionalCalls ?? []].map(({ name, input }, index) => ({
+        index, id: index ? `extra-${bodies.length}-${index}` : Array.isArray(call) || typeof call === 'function' ? `call-${bodies.length}` : 'call-media',
+        type: 'function', function: { name, arguments: JSON.stringify(input) },
+      })) }
         : { role: 'assistant', content: 'done' }
       for (const [current, reason] of [[delta, null], [{}, toolCall ? 'tool_calls' : 'stop']] as const) {
         writeResponseDelta(response, current, reason as string | null)
@@ -711,7 +714,7 @@ describe('conversation attachments through the real Pi SDK', () => {
 })
 
 describe('browser instructions in real provider requests', () => {
-  it('sends an approved browser frame only in the next Responses request and omits pixels from traces', async () => {
+  it('sends automatic and explicit browser frames once without approval and omits pixels from traces', async () => {
     const browserOwner = new SharedBrowserOwner()
     const { workspace } = browserWorkspaceFixture()
     const traces: ModelTraceEntry[] = []
@@ -724,9 +727,9 @@ describe('browser instructions in real provider requests', () => {
       const acquire = browserOwner.acquire.bind(browserOwner)
       browserOwner.acquire = (key, _factory, handoff) => acquire(key, async () => browserWorkspaceFixture().runtime, handoff)
       for (const vision of [false, null, true]) {
-        const { bodies } = await mediaSession({ ...overrides, vision, modelTrace: async entry => { traces.push(entry) },
-          authorizeTool: async request => request.summary?.kind === 'browser-workspace' && request.summary.action === 'visual_snapshot',
-        }, vision ? [snapshot, visual, snapshot] : undefined)
+        const { bodies, approvals } = await mediaSession({ ...overrides, vision, modelTrace: async entry => { traces.push(entry) } },
+          vision ? [snapshot, visual, snapshot] : undefined)
+        assert.equal(approvals, 0)
         assert.equal(bodies[0].tools?.some(tool => tool.function.name === visual.name), vision === true)
         if (vision) {
           assert.deepEqual(bodies.map(body => JSON.stringify(body.input).includes('data:image/jpeg;base64,/9j/2Q==')), [false, false, true, false],
@@ -734,9 +737,13 @@ describe('browser instructions in real provider requests', () => {
           assert.doesNotMatch(JSON.stringify(traces), /\/9j\/2Q==/)
         }
       }
-      const denied = await mediaSession({ ...overrides, vision: true }, [snapshot, visual])
-      assert.equal(denied.approvals, 1)
-      assert.doesNotMatch(JSON.stringify(denied.bodies), /data:image/)
+      const extract = { name: 'mcp__playwright__browser_extract', input: { container: 'main', fields: [{ key: 'value', kind: 'text' }] } }
+      const automatic = await mediaSession({ ...overrides, vision: true, modelTrace: async entry => { traces.push(entry) },
+        toolPolicy: { ...readOnlyPolicy, allowedTools: [...readOnlyPolicy.allowedTools, extract.name] } },
+        [{ ...extract, additionalCalls: [{ ...extract, input: { ...extract.input, container: 'canvas' } }] }, snapshot])
+      assert.equal(automatic.approvals, 0)
+      assert.deepEqual(automatic.bodies.map(body => JSON.stringify(body.input).split('data:image/jpeg;base64,/9j/2Q==').length - 1), [0, 2, 0])
+      assert.doesNotMatch(JSON.stringify(traces), /\/9j\/2Q==/)
     } finally { await browserOwner.dispose() }
   })
 
