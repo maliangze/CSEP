@@ -231,3 +231,9 @@ it('preserves known planning reasons without exposing contract paths or model ou
   assert.equal(operationFeedback(appError('PLANNING_FAILED', { message: '规划模型输出达到上限，回复未完整生成。' }), 'planning').message, '编排内容超过模型输出长度限制，请减少任务范围后重试。')
   assert.equal(toEnvelope(new Error('ATTACHMENT_INTEGRITY_MISMATCH'), { feedbackOperation: 'attachment' }).message, '附件快照已损坏，请重新添加附件。')
 })
+
+it('attachment index failures do not suggest changing directory permissions', () => {
+  const message = (code: string) => toEnvelope(new Error(code), { feedbackOperation: 'settings' }).message
+  assert.match(message('ATTACHMENT_INDEX_INVALID'), /附件副本索引格式异常或版本不兼容/)
+  assert.match(message('ATTACHMENT_STORAGE_UNAVAILABLE'), /读写权限/)
+})

@@ -41,6 +41,21 @@ export function pastedAttachmentFolderPath(text: string): string | undefined {
 export const attachmentRefSchema = z.object({ attachmentId: safeId, sha256 }).strict()
 export type AttachmentRef = z.infer<typeof attachmentRefSchema>
 export const referenceFileLimit = 6
+
+export const attachmentStorageOptions = z.object({
+  limitGB: z.number().int().min(1).max(1024).default(20),
+  automatic: z.boolean().default(true),
+  days: z.number().int().min(1).max(365).default(30),
+}).strict()
+export const attachmentStorageAction = z.discriminatedUnion('action', [
+  z.object({ action: z.enum(['get', 'clean', 'choose', 'use-default']) }).strict(),
+  z.object({ action: z.literal('configure'), options: attachmentStorageOptions }).strict(),
+  z.object({ action: z.enum(['pin-status', 'pin', 'unpin']), file: attachmentRefSchema.extend({ taskId: safeId }).strict() }).strict(),
+])
+export type AttachmentStorageAction = z.infer<typeof attachmentStorageAction>
+export type AttachmentStorageState = z.infer<typeof attachmentStorageOptions> & {
+  path: string; custom: boolean; usedBytes: number; legacyBytes?: number; freedBytes: number; pinned?: boolean
+}
 export const referenceTextLimit = 4_000
 export const referenceAttachmentSelectionSchema = z.object({ sessionId: safeId, attachments: z.array(attachmentRefSchema).min(1).max(referenceFileLimit) }).strict()
 export type ReferenceAttachmentSelection = z.infer<typeof referenceAttachmentSelectionSchema>
@@ -76,6 +91,8 @@ export type AttachmentImportTarget = z.infer<typeof attachmentImportTargetSchema
 export const attachmentViewSchema = z.object({
   attachmentId: safeId,
   displayName: z.string().min(1).max(255),
+  // A local draft uses a version digest until the task acquires a content digest.
+  localReference: z.literal(true).optional(),
   mediaType: z.string().min(1).max(128),
   byteLength: z.number().int().nonnegative(),
   width: z.number().int().positive().optional(),

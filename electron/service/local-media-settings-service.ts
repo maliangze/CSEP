@@ -9,7 +9,8 @@ import { resolveUnlinkedChild, resolveUnlinkedDirectory } from '../data/workspac
 export class LocalMediaSettingsService {
   constructor(private readonly store: LocalMediaSettingsStore, private readonly defaultPath: string,
     readonly supported = localMediaTarget(process.platform, process.arch) !== undefined,
-    private readonly generatedRoot?: () => Promise<string | undefined>) {}
+    private readonly generatedRoot?: () => Promise<string | undefined>,
+    private readonly unified?: () => Promise<{ path: string; custom: boolean } | undefined>) {}
 
   private async defaults() {
     const root = this.supported ? await this.generatedRoot?.() : undefined
@@ -17,13 +18,15 @@ export class LocalMediaSettingsService {
   }
 
   async settings(): Promise<LocalMediaSettings> {
+    const managed = await this.unified?.()
+    if (managed) return { ...managed, supported: this.supported, defaultPath: managed.path }
     const custom = this.supported ? await this.store.read() : null
     const { path } = await this.defaults()
     return { supported: this.supported, path: custom ?? path, defaultPath: path, custom: custom !== null }
   }
 
   async configure(path: string | null, assertActive: () => void): Promise<LocalMediaSettings> {
-    if (!this.supported) throw appError('INVALID_STATE')
+    if (!this.supported || await this.unified?.()) throw appError('INVALID_STATE')
     if (path !== null) {
       try {
         path = await realpath(path)
@@ -40,6 +43,8 @@ export class LocalMediaSettingsService {
   async prepare(): Promise<string> {
     if (!this.supported) throw appError('INVALID_STATE')
     try {
+      const managed = await this.unified?.()
+      if (managed) return await localDirectory(await resolveUnlinkedDirectory(managed.path))
       const custom = await this.store.read()
       const selected = custom ? { path: custom, root: undefined } : await this.defaults()
       if (selected.root) {

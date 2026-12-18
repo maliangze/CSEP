@@ -9,7 +9,8 @@ import type { TaskOwnerScope } from '../data/scope-path'
 import { AttachmentService } from './attachment-service'
 import { WechatShareInbox } from './wechat-share-inbox'
 import { AppError } from '../errors/app-error'
-import { runtimeFileToolPolicy, runtimeOriginalFiles } from '../runtime/file-tool-policy'
+import { runtimeAttachmentReadScope, runtimeFileToolPolicy, runtimeOriginalFiles } from '../runtime/file-tool-policy'
+import { evaluateToolCall, managedFileWriteAccess } from '../../pi-extension/guard'
 import { prepareConversationAttachments } from '../runtime/conversation-attachments'
 import { extractAttachment } from '../runtime/attachment-extractor'
 
@@ -212,7 +213,7 @@ test('a recoverable save failure keeps the WeChat preview available for retry', 
   assert.equal(committed?.attachments.length, 1)
 })
 
-test('a native drop binds the exact original for authorized runs while sending only a frozen snapshot', async t => {
+test('native drops bind originals for authorized runs only and stale references lose read access', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'csep-drop-original-'))
   t.after(() => rm(tmp, { recursive: true, force: true }))
   const root = await realpath(tmp)
@@ -233,8 +234,7 @@ test('a native drop binds the exact original for authorized runs while sending o
   assert.equal(draft.attachments.length, 2)
   assert.ok(draft.attachments.every(item => !('originalFile' in item) && !('path' in item)))
   assert.equal(await readFile(source, 'utf8'), 'initial content')
-  const refs = draft.attachments.map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 }))
-  await service.claimTask(sessionId, 'drop-task', refs)
+  const { attachments: refs } = await service.claimTask(sessionId, 'drop-task', draft.attachments)
   const resolved = () => service.resolveTaskInputs(ownerA, 'drop-task', refs)
   const { attachments } = await resolved()
   const [dropped, pasted] = attachments
@@ -252,13 +252,24 @@ test('a native drop binds the exact original for authorized runs while sending o
   assert.match(localOriginals.prompt, /run_python 的 replaceOriginal 参数/)
   assert.equal(runtimeOriginalFiles({ ...policy, preset: 'read-only' }, attachments).bindings.size, 0)
   assert.equal(runtimeOriginalFiles({ ...policy, unattended: true }, attachments).bindings.size, 0)
-  await writeFile(source, 'updated outside the app')
-  assert.equal(await readFile(dropped!.readPath!, 'utf8'), 'initial content')
+  assert.equal(dropped!.readPath, source)
+  const readOnly = { ...policy, ...runtimeAttachmentReadScope([pasted!]) }
+  assert.equal(evaluateToolCall('read', { path: source }, readOnly).allowed, true)
+  assert.equal(managedFileWriteAccess(source, readOnly, { allowSinglePathApproval: true }), null)
+  const granted = { ...policy, ...runtimeAttachmentReadScope(attachments), originalFiles: workspaceOriginals.bindings }
+  assert.equal(evaluateToolCall('edit', { path: alias }, granted).allowed, true)
   await service.stop()
   assert.equal((await resolved()).attachments[0]?.originalFile, undefined)
   const restarted = new AttachmentService(new AttachmentStore(root), () => owner)
+  assert.equal((await restarted.resolveTaskInputs(ownerA, 'drop-task', refs)).attachments[0]?.readPath, source)
+  await writeFile(source, 'updated outside the app')
+  assert.equal(evaluateToolCall('read', { path: source }, granted).allowed, false)
+  assert.equal(evaluateToolCall('edit', { path: alias }, granted).allowed, false)
+  const fallback = (await resolved()).attachments[0]!
+  assert.notEqual(fallback.readPath, source)
+  assert.equal(await readFile(fallback.readPath!, 'utf8'), 'initial content')
   const history = await restarted.describeTaskInputs(ownerA, 'drop-task', refs)
-  assert.equal(await readFile(history[0]!.readPath!, 'utf8'), 'initial content')
+  assert.equal(history[0]!.readPath, fallback.readPath)
   const afterRestart = runtimeOriginalFiles(policy, history)
   assert.equal(afterRestart.bindings.size, 0)
   assert.ok(!afterRestart.prompt.includes(alias))
@@ -294,8 +305,8 @@ test('XLSX analysis uses only authorized frozen bytes and never returns results 
   const taskId = 'xlsx-task'
   const session = await service.beginSession({ kind: 'conversation', taskId })
   const { item: { attachmentId, sha256 } } = (await service.importFiles(session.sessionId, 'xlsx-pick', [source]))[0]
-  const ref = { attachmentId, sha256 }
-  await service.claimTask(session.sessionId, taskId, [ref])
+  const ref = (await service.claimTask(session.sessionId, taskId, [{ attachmentId, sha256 }])).attachments[0]!
+  await service.storage({ action: 'pin', file: { taskId, ...ref } })
   await writeFile(source, 'modified source')
   const message = { id: 'm', taskId, role: 'user' as const, runId: 'run', turnId: 'turn', modelId: 'model', subscriptionId: 'sub', createdAt: 0, content: '', attachmentRefs: [ref] }
   const { reader } = await prepareConversationAttachments({ store: service, scope: ownerA, taskId,
@@ -318,7 +329,7 @@ test('XLSX analysis uses only authorized frozen bytes and never returns results 
   afterRead = () => { canRead = false }
   await assert.rejects(run(), /not available/)
   canRead = true
-  await writeFile(store.taskReadPath(ownerA, taskId, attachmentId), 'tampered bytes')
+  await writeFile(await store.taskReadPath(ownerA, taskId, attachmentId), 'tampered bytes')
   await assert.rejects(run(), /ATTACHMENT_INTEGRITY_MISMATCH/)
   assert.equal(calls, 4)
 })
@@ -387,8 +398,9 @@ test('resolves scoped reference excerpts from imported bytes and rejects stale d
   await writeFile(path, 'a'.repeat(4_500))
   const { attachmentId, sha256 } = (await service.importFiles(session.sessionId, 'op-ref', [path]))[0].item
   const request = { sessionId: session.sessionId, attachments: [{ attachmentId, sha256 }] }
-  await writeFile(path, 'source changed')
   assert.deepEqual(await service.referenceMaterials(ownerA, request), [{ name: 'brief.txt', text: 'a'.repeat(4_000), truncated: true }])
+  await writeFile(path, 'source changed')
+  await assert.rejects(service.referenceMaterials(ownerA, request), /ATTACHMENT_SOURCE_CHANGED/)
   await assert.rejects(service.referenceMaterials(ownerA, { ...request, attachments: [{ attachmentId, sha256: 'b'.repeat(64) }] }), /文件引用已变化/)
   owner = ownerB
   await assert.rejects(service.referenceMaterials(ownerA, request), (error: unknown) => error instanceof AppError && error.code === 'AUTH_REQUIRED')
@@ -410,7 +422,7 @@ test('imports files, claims draft, freezes task, and resolves durable metadata',
   await service.claimDraft(session.sessionId, 'draft-a', 1, [ref])
   assert.equal(await service.cancelSession(session.sessionId), true)
   const snapshot = await service.freezeDraft('draft-a', 'task-a', [ref])
-  const resolved = await service.resolveTaskInputs(ownerA, 'task-a', [ref])
+  const resolved = await service.resolveTaskInputs(ownerA, 'task-a', snapshot.attachments)
   assert.equal(snapshot.attachments[0]?.attachmentId, ref.attachmentId)
   assert.equal(resolved.attachments[0]?.displayName, 'reference.png')
   assert.equal(resolved.attachments[0]?.mediaType, 'image/png')
@@ -431,12 +443,11 @@ test('appends later task snapshot and keeps the first frozen bytes after source 
   const service = new AttachmentService(new AttachmentStore(root), () => current)
   const session = await service.beginSession({ kind: 'conversation', taskId: 'task-b' })
   const first = (await service.importFiles(session.sessionId, 'op-1', [source]))[0].item
-  const firstRef = { attachmentId: first.attachmentId, sha256: first.sha256 }
-  await service.claimTask(session.sessionId, 'task-b', [firstRef])
+  const firstRef = (await service.claimTask(session.sessionId, 'task-b', [first])).attachments[0]!
+  await service.storage({ action: 'pin', file: { taskId: 'task-b', ...firstRef } })
   await writeFile(source, 'second')
   const second = (await service.importFiles(session.sessionId, 'op-2', [source]))[0].item
-  const secondRef = { attachmentId: second.attachmentId, sha256: second.sha256 }
-  await service.claimTask(session.sessionId, 'task-b', [secondRef])
+  const secondRef = (await service.claimTask(session.sessionId, 'task-b', [second])).attachments[0]!
   const resolved = await service.resolveTaskInputs(ownerA, 'task-b', [firstRef, secondRef])
   assert.equal(resolved.attachments.length, 2)
   assert.equal((await (await import('node:fs/promises')).readFile(resolved.attachments[0]!.readPath!)).toString(), 'first')
@@ -452,8 +463,8 @@ test('previews only an image claimed by the current task and verifies its digest
   const service = new AttachmentService(store, () => current)
   const session = await service.beginSession({ kind: 'conversation', taskId: 'task-preview' })
   const image = (await service.importFiles(session.sessionId, 'op-image', [imagePath]))[0]!.item
-  const ref = { attachmentId: image.attachmentId, sha256: image.sha256 }
-  await service.claimTask(session.sessionId, 'task-preview', [ref])
+  const ref = (await service.claimTask(session.sessionId, 'task-preview', [image])).attachments[0]!
+  await service.storage({ action: 'pin', file: { taskId: 'task-preview', ...ref } })
   const preview = await service.previewTaskAttachment('task-preview', ref.attachmentId, ref.sha256)
   assert.equal(preview.mediaType, 'image/png')
   assert.deepEqual(Buffer.from(preview.bytes), png)
@@ -468,7 +479,11 @@ test('previews only an image claimed by the current task and verifies its digest
   await assert.rejects(service.previewTaskAttachment('task-preview', ref.attachmentId, ref.sha256), (error: unknown) => error instanceof AppError && error.code === 'AUTH_REQUIRED')
   store.readTask = readTask
   current = ownerA
-  await writeFile(store.taskReadPath(ownerA, 'task-preview', ref.attachmentId), 'corrupted')
+  await writeFile(imagePath, 'changed original')
+  assert.deepEqual(Buffer.from((await service.previewTaskAttachment('task-preview', ref.attachmentId, ref.sha256)).bytes), png)
+  const copy = await store.taskReadPath(ownerA, 'task-preview', ref.attachmentId)
+  assert.notEqual(copy, imagePath)
+  await writeFile(copy, 'corrupted')
   await assert.rejects(service.previewTaskAttachment('task-preview', ref.attachmentId, ref.sha256), /ATTACHMENT_INTEGRITY_MISMATCH/)
 })
 
@@ -502,8 +517,7 @@ test('does not preview non-image task attachments', async () => {
   const service = new AttachmentService(new AttachmentStore(root), () => ownerA)
   const session = await service.beginSession({ kind: 'conversation', taskId: 'task-text' })
   const file = (await service.importFiles(session.sessionId, 'op-text', [textPath]))[0]!.item
-  const ref = { attachmentId: file.attachmentId, sha256: file.sha256 }
-  await service.claimTask(session.sessionId, 'task-text', [ref])
+  const ref = (await service.claimTask(session.sessionId, 'task-text', [file])).attachments[0]!
   await assert.rejects(service.previewTaskAttachment('task-text', ref.attachmentId, ref.sha256), /ATTACHMENT_PREVIEW_UNSUPPORTED/)
   await assert.rejects(service.readTaskDocument('task-text', ref.attachmentId, ref.sha256), { code: 'INVALID_ARGUMENT' })
 })
@@ -530,13 +544,13 @@ test('PDF and XLSX attachment previews are scoped to the draft or sent snapshot 
     assert.equal(preview.bytes.toString(), `original ${format}`)
     await assert.rejects(service.readDocumentPreview({ ...draft, sessionId: other.sessionId }), { code: 'NOT_FOUND' })
     await assert.rejects(service.readDocumentPreview({ ...draft, sha256: '0'.repeat(64) }), { code: 'NOT_FOUND' })
-    await service.claimTask(sessionId, taskId, [ref])
-    const sent = await service.readDocumentPreview({ taskId, ...ref })
+    const taskRef = (await service.claimTask(sessionId, taskId, [ref])).attachments[0]!
+    const sent = await service.readDocumentPreview({ taskId, ...taskRef })
     assert.deepEqual(sent.bytes, preview.bytes)
     scope = ownerB
     await assert.rejects(sent.validate(), { code: 'AUTH_REQUIRED' })
     scope = ownerA
-    await assert.rejects(service.readTaskDocument(taskId, attachmentId, sha256), { code: 'INVALID_ARGUMENT' })
+    await assert.rejects(service.readTaskDocument(taskId, attachmentId, taskRef.sha256), { code: 'INVALID_ARGUMENT' })
     await service.removeFromSession(sessionId, attachmentId)
     await assert.rejects(preview.validate(), { code: 'NOT_FOUND' })
     await sent.validate()
@@ -558,7 +572,7 @@ test('document preview rejects unsupported, oversized, truncated and cancelled d
   const large = await importFile('large.txt', Buffer.alloc(32 * 1024 * 1024 + 1), 'text/plain')
   await assert.rejects(service.readDocumentPreview(large), { code: 'INVALID_ARGUMENT', message: /超过 32 MiB/ })
   const truncated = await importFile('truncated.txt', Buffer.from('content'), 'text/plain')
-  await truncate(store.sessionReadPath(ownerA, sessionId, truncated.attachmentId), 2)
+  await truncate(await store.sessionReadPath(ownerA, sessionId, truncated.attachmentId), 2)
   await assert.rejects(service.readDocumentPreview(truncated), /ATTACHMENT_INTEGRITY_MISMATCH/)
   const valid = await importFile('notes.txt', Buffer.from('readable'), 'text/plain')
   const pending = await service.readDocumentPreview(valid)
@@ -576,10 +590,11 @@ test('reuses a saved attachment in a compose session with the original name and 
   const service = new AttachmentService(store, () => scope)
   const original = await service.beginSession({ kind: 'conversation', taskId: 'task-a' })
   const { item } = (await service.importFiles(original.sessionId, 'original', [imagePath]))[0]!
-  await service.claimTask(original.sessionId, 'task-a', [item])
-  const file = await service.resolveTaskFile(ownerA, 'task-a', item.attachmentId, item.sha256)
+  const saved = (await service.claimTask(original.sessionId, 'task-a', [item])).attachments[0]!
+  const file = await service.resolveTaskFile(ownerA, 'task-a', item.attachmentId, saved.sha256)
   const draft = await service.beginSession({ kind: 'compose', composerId: 'draft' })
   const reused = await service.attachResultFile(ownerA, draft.sessionId, file.path, file.name)
+  await rm(imagePath)
   assert.equal(reused.attachments[0]?.displayName, 'reference.png')
   assert.equal(reused.attachments[0]?.mediaType, 'image/png')
   assert.deepEqual(await store.read(ownerA, draft.sessionId, reused.attachments[0]!.attachmentId), png)

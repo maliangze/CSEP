@@ -16,6 +16,7 @@ import { ResultFilePathError, resultFileSystemError } from '../errors/result-fil
 import type { MediaStorePort } from '../domain/media'
 import type { VideoStorePort } from '../domain/video-media'
 import { archiveSourceStamp } from './result-archive-store'
+import { attachmentVersion } from '../common/attachment-version'
 import { resolveWorkspaceResult } from './workspace-result-path'
 import { resolveConversationResult } from './conversation-result-file'
 import { arrangementOutputVersion, resolveArrangementOutput } from './arrangement-output-files'
@@ -63,7 +64,7 @@ export async function describeConversationResult(workDir: string, file: string, 
     : { name: basename(source.path), version: actionVersion(file, source.stat) }
 }
 
-export async function saveResultCopy(file: ResultActionFile, destination: string): Promise<void> {
+export async function saveResultCopy(file: ResultActionFile, destination: string): Promise<string> {
   if (!isAbsolute(destination)) throw new AppError('INVALID_ARGUMENT')
   const extension = extname(file.name), selectedExtension = extname(destination)
   if (extension && selectedExtension && extension.toLowerCase() !== selectedExtension.toLowerCase()) {
@@ -73,6 +74,7 @@ export async function saveResultCopy(file: ResultActionFile, destination: string
   try {
     if (file.verifiedBytes) await writeFile(path, file.verifiedBytes, { flag: 'wx', mode: 0o600 })
     else await copyFile(file.path, path, constants.COPYFILE_EXCL)
+    return path
   }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new AppError('INVALID_ARGUMENT', { message: '目标文件已存在，请选择其他名称。' })
@@ -99,7 +101,7 @@ export class ResultFileStore implements ResultFileStorePort {
     private readonly media?: MediaStorePort & Partial<Pick<import('./media-store').MediaStore, 'saveIntents' | 'verifiedAssetPath'>>,
     private readonly videos?: VideoStorePort & Partial<Pick<import('./video-store').VideoStore, 'saveIntents'>>,
     private readonly attachment?: (scope: TaskOwnerScope, taskId: string, attachmentId: string, sha256: string) => Promise<{ path: string; name: string; size: number }>,
-    private readonly attachmentPreview?: (scope: TaskOwnerScope, input: AttachmentPreviewRequest) => Promise<{ path: string; mime: string; size: number }>) {
+    private readonly attachmentPreview?: (scope: TaskOwnerScope, input: AttachmentPreviewRequest) => Promise<{ path: string; mime: string; size: number; sourceVersion?: string }>) {
     this.paths = new ScopePath(root)
   }
 
@@ -230,7 +232,7 @@ export class ResultFileStore implements ResultFileStorePort {
       if ('taskId' in input) await this.task(scope, input.taskId)
       const attachment = await this.attachmentPreview(scope, input)
       return { path: await managedResultPath(attachment.path), mime: attachment.mime, version: input.sha256,
-        expected: { size: attachment.size, sha256: input.sha256 } }
+        sourceVersion: attachment.sourceVersion, expected: { size: attachment.size, sha256: attachment.sourceVersion ? undefined : input.sha256 } }
     }
     if ('sessionId' in input) throw new AppError('NOT_FOUND')
     const file = await this.resolve(scope, input, false)
@@ -246,6 +248,7 @@ export class ResultFileStore implements ResultFileStorePort {
       handle = await open(file.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
       const opened = handle
       const before = await opened.stat()
+      const sourceVersion = 'sourceVersion' in file ? file.sourceVersion : undefined
       const cad = mime === stepPreviewMime
       const localVideo = ('fileId' in input || 'nodeId' in input) && (mime === 'video/mp4' || mime === 'video/webm')
       const maxBytes = cad ? stepPreviewMaxBytes : mediaPreviewMaxBytes
@@ -264,7 +267,7 @@ export class ResultFileStore implements ResultFileStorePort {
           throw new AppError('INVALID_ARGUMENT', { message: '此文件缺少有效的 STEP 文件头。' })
         }
       }
-      if (file.expected) {
+      if (file.expected?.sha256) {
         const hash = createHash('sha256')
         for (let offset = 0; offset < before.size;) {
           const chunk = Buffer.allocUnsafe(Math.min(1024 * 1024, before.size - offset))
@@ -277,6 +280,11 @@ export class ResultFileStore implements ResultFileStorePort {
       let closed = false
       const validate = async () => {
         if (closed) throw new Error('PREVIEW_CLOSED')
+        if (sourceVersion) {
+          const stat = await opened.stat({ bigint: true })
+          if (stat.nlink !== 1n || attachmentVersion(stat) !== sourceVersion) throw new ResultFilePathError('changed')
+          return
+        }
         const after = await opened.stat()
         if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) throw new ResultFilePathError('changed')
       }

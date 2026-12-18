@@ -21,7 +21,7 @@ const SETTINGS_PAGES: readonly SettingsPage[] = [
     { id: 'permissions', title: '权限', keywords: '新会话默认权限 仅可查看 工作区内修改 完全访问 本机文件' },
     { id: 'window', title: '关闭窗口', keywords: '关闭按钮 每次询问 最小化 直接退出 不再提示' },
     { id: 'models', title: '模型', keywords: '默认模型 系统默认 AI model' },
-    { id: 'workspace', title: '文件与目录', keywords: '默认工作目录 自动保存生成的文件 生成文件默认目录 保存位置 文件夹 存储位置 音视频临时文件位置 缓存 workspace' },
+    { id: 'workspace', title: '文件与存储', keywords: '文件与目录 统一存储位置 高级设置 默认工作目录 工作空间 自动保存生成的文件 生成文件默认目录 保存位置 文件夹 存储位置 音视频临时文件位置 缓存 附件副本 存储管理 自动清理 容量 workspace' },
   ] },
   { id: 'account', title: '账号', group: '个人', sections: [
     { id: 'profile', title: '个人资料', keywords: '头像 姓名 邮箱 我的账号 刷新资料 profile' },

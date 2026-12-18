@@ -12,7 +12,8 @@ export function allowsScheduledNativeScripts(policy: TaskToolPolicy | undefined)
 
 export function runtimeAttachmentReadScope(attachments: readonly ResolvedAttachmentInput[]) {
   const attachmentNamesByPath = new Map(attachments.flatMap(item => item.readPath ? [[item.readPath, item.displayName] as const] : []))
-  return { readableAttachmentPaths: [...attachmentNamesByPath.keys()], attachmentNamesByPath }
+  const attachmentVersionsByPath = new Map(attachments.flatMap(item => item.readPath && item.readVersion ? [[item.readPath, item.readVersion] as const] : []))
+  return { readableAttachmentPaths: [...attachmentNamesByPath.keys()], attachmentNamesByPath, attachmentVersionsByPath }
 }
 
 export function conversationOriginalWriteDecision(policy: TaskToolPolicy | undefined, input: unknown): 'deny' | 'direct' | 'confirm' {

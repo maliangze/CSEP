@@ -52,7 +52,10 @@ test('WeChat preview records request and outcome without preview data or errors'
 
 test('all attachment routes require trusted main-frame calls and bounded strict inputs', () => {
   const list = routes()
-  assert.equal(list.filter(spec => spec.channel.startsWith('attachment:')).length, 11)
+  assert.equal(list.filter(spec => spec.channel.startsWith('attachment:')).length, 12)
+  const storage = list.find(spec => spec.channel === INVOKE_CHANNELS.ATTACHMENT_STORAGE)!
+  assert.equal(storage.schema.safeParse({ action: 'choose', path: 'untrusted' }).success, false)
+  assert.equal(storage.schema.safeParse({ action: 'configure', options: { limitGB: -1 } }).success, false)
   for (const route of list) assert.deepEqual((route as unknown as { options: unknown }).options, { trustedMainFrame: true })
   const files = list.find(route => route.channel === INVOKE_CHANNELS.ATTACHMENT_IMPORT_FILES)!
   const input = { sessionId: 'session-a', operationId: 'op-a', paths: ['/tmp/report.txt'] }

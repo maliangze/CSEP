@@ -12,6 +12,7 @@ import { TaskPersistenceError, TaskStore, type TaskStorePort } from '../data/tas
 import { findTaskFileIndex } from '../data/task-file-path'
 import { ScopePath, TaskScopeError, assertSafeId, type TaskOwnerScope, type WorkspaceDirectoryNames } from '../data/scope-path'
 import { WorkspaceDirectoryStore } from '../data/workspace-directory-store'
+import { StorageLayout } from '../data/storage-layout'
 import { DefaultWorkspaceSettingsStore } from '../data/default-workspace-settings-store'
 import { TaskRunStore, type TaskRunStorePort } from '../data/task-run-store'
 import { ArrangementCheckpointStore, type ArrangementCheckpointStorePort } from '../data/arrangement-checkpoint-store'
@@ -436,7 +437,7 @@ export class TaskManager {
     const scope = await this.requireCurrentUser()
     const generation = this.generation
     this.assertCurrentScope(scope, generation)
-    const path = await this.defaultWorkspaceSettings.read()
+    const path = (await new StorageLayout(this.paths).read(scope))?.paths.workspace ?? await this.defaultWorkspaceSettings.read()
     this.assertCurrentScope(scope, generation)
     return path
   }
@@ -445,6 +446,7 @@ export class TaskManager {
     const scope = await this.requireCurrentUser()
     const generation = this.generation
     this.assertCurrentScope(scope, generation)
+    if (await new StorageLayout(this.paths).read(scope)) throw new Error('STORAGE_LAYOUT_ACTIVE')
     await this.defaultWorkspaceSettings.write(path)
     this.assertCurrentScope(scope, generation)
   }

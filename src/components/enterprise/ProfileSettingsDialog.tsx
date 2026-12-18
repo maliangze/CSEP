@@ -10,9 +10,7 @@ import { SpeechSettings } from '../speech/SpeechSettings'
 import { DefaultModelSettings } from './DefaultModelSettings'
 import { DefaultConversationPermissionSettings } from './DefaultConversationPermissionSettings'
 import { WindowCloseSettings } from './WindowCloseSettings'
-import { DefaultWorkspaceSettings } from './DefaultWorkspaceSettings'
-import { ResultArchiveSettings } from './ResultArchiveSettings'
-import { LocalMediaTempSettings } from './LocalMediaTempSettings'
+import { FileStorageSettings } from './FileStorageSettings'
 import { MultimediaSettings } from './MultimediaSettings'
 import { WindowsWechatShareSettings } from './WindowsWechatShareSettings'
 import { getSettingsPages, type SettingsPageId, type SettingsSectionId } from '../../features/enterprise/settings-catalog'
@@ -83,7 +81,7 @@ export function ProfileSettingsDialog({
     permissions: <DefaultConversationPermissionSettings />,
     models: <DefaultModelSettings models={models} />,
     window: <WindowCloseSettings />,
-    workspace: <><DefaultWorkspaceSettings /><ResultArchiveSettings /><LocalMediaTempSettings /></>,
+    workspace: <FileStorageSettings />,
     multimedia: <MultimediaSettings />,
     password: <AccountPasswordSettings />,
     profile: <>

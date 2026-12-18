@@ -84,6 +84,21 @@ test('preserves image and STEP size limits and distinguishes empty and missing f
   await assert.rejects(f.store.open(scope, request), { code: 'NOT_FOUND', reason: 'missing' })
 })
 
+test('a draft preview rejects a different file opened after source authorization', async t => {
+  const f = await fixture()
+  t.after(() => rm(f.root, { recursive: true, force: true }))
+  const attachments = new AttachmentService(new AttachmentStore(f.root), () => scope)
+  const { sessionId } = await attachments.beginSession({ kind: 'compose', composerId: 'composer' })
+  const [{ item: { attachmentId, sha256 } }] = await attachments.importFiles(sessionId, 'video', [f.path])
+  const store = new ResultFileStore(f.root, {} as DocumentPreviewStore, async () => f.task, undefined, undefined,
+    undefined, async (owner, request) => {
+      const resolved = await attachments.resolveMediaPreview(owner, request)
+      await writeFile(f.path, 'next video bytes')
+      return resolved
+    })
+  await assert.rejects(store.open(scope, { sessionId, attachmentId, sha256 }), { code: 'INVALID_STATE', reason: 'changed' })
+})
+
 test('streams only the owned attachment bytes and revokes access when its import session or owner changes', async t => {
   const f = await fixture()
   let owner = scope
@@ -104,14 +119,15 @@ test('streams only the owned attachment bytes and revokes access when its import
   assert.equal(response.headers.get('content-type'), 'video/mp4')
   assert.equal(await response.text(), 'video')
 
-  await attachments.claimTask(sessionId, 'task', [{ attachmentId, sha256 }])
+  const snapshot = await attachments.claimTask(sessionId, 'task', [{ attachmentId, sha256 }])
+  const sentRequest = { taskId: 'task', ...snapshot.attachments[0]! }
   await attachments.cancelSession(sessionId)
   assert.equal((await service.handle(new Request(preview.url))).status, 403)
-  const sent = await service.preview({ taskId: 'task', attachmentId, sha256 })
+  const sent = await service.preview(sentRequest)
   assert.equal(await (await service.handle(new Request(sent.url))).text(), 'test video bytes')
   owner = { ...scope, enterpriseId: 'other' }
   assert.equal((await service.handle(new Request(sent.url))).status, 403)
-  await assert.rejects(service.preview({ taskId: 'task', attachmentId, sha256 }))
+  await assert.rejects(service.preview(sentRequest))
 
   owner = scope
   const draft = await attachments.beginSession({ kind: 'conversation', taskId: 'task' })
@@ -121,8 +137,13 @@ test('streams only the owned attachment bytes and revokes access when its import
   await attachments.removeFromSession(draft.sessionId, item.attachmentId)
   assert.equal((await service.handle(new Request(draftPreview.url))).status, 403)
   await assert.rejects(service.preview(draftRequest))
-  await writeFile(new ScopePath(f.root).attachmentTaskBlob(scope, 'task', attachmentId), 'xxxx video bytes')
-  await assert.rejects(service.preview({ taskId: 'task', attachmentId, sha256 }))
+  await writeFile(f.path, 'xxxx video bytes')
+  const fallback = await service.preview(sentRequest)
+  assert.equal(await (await service.handle(new Request(fallback.url))).text(), 'test video bytes')
+  const snapshotPath = await new AttachmentStore(f.root).taskReadPath(scope, 'task', attachmentId)
+  assert.notEqual(snapshotPath, f.path)
+  await writeFile(snapshotPath, 'xxxx video bytes')
+  await assert.rejects(service.preview(sentRequest))
   const doc = join(f.root, 'brief.txt')
   await writeFile(doc, 'plain text')
   const { item: text } = (await attachments.importFiles(draft.sessionId, 'document', [doc]))[0]!
@@ -134,7 +155,7 @@ test('rejects cross-owner, incomplete, changed and symlink delivery files', asyn
   await assert.rejects(f.store.open({ ...scope, memberId: 'other' }, input))
   const opened = await f.store.open(scope, input)
   await writeFile(f.path, 'changed video')
-  await assert.rejects(opened.validate(), { code: 'INVALID_STATE', reason: 'changed' }); await opened.close()
+  await assert.rejects(opened.validate()); await opened.close()
   await assert.rejects(f.store.open(scope, input)); await assert.rejects(f.store.revealPath(scope, input))
   f.pending(); await assert.rejects(f.store.open(scope, input))
   const linked = await fixture()

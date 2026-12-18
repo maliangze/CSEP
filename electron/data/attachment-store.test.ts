@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rename, rm, truncate, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,7 +27,8 @@ test('a batch with an invalid image or an interrupted scope does not publish or 
   await assert.rejects(store.importFileBatch(scope, sessionId, [file('first.txt', 'first'), file('second.txt', 'switch')], validate), /AUTH_REQUIRED/)
   assert.deepEqual(await store.get(scope, sessionId), before)
   const items = await readdir(join(new ScopePath(root).attachmentImportDir(scope, sessionId), 'items'), { recursive: true, withFileTypes: true })
-  assert.equal(items.filter(item => item.isFile()).length, 2)
+  assert.equal(items.filter(item => item.isFile()).length, 1)
+  assert.equal((await store.pool.settings(scope, { action: 'get' })).usedBytes, original.byteLength)
   assert.deepEqual(await store.read(scope, sessionId, original.attachmentId), Buffer.from('original'))
 })
 
@@ -55,10 +56,61 @@ test('accepts a 90 MiB file while retaining the 100 MiB total and rejecting larg
   await assert.rejects(store.importBytes(scope, session.sessionId, new Uint8Array(90 * mib + 1), 'oversized.bin', 'application/octet-stream'), /ATTACHMENT_TOO_LARGE/)
 })
 
+test('large local drafts stay lightweight and sending keeps a streamed snapshot across restarts', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sep-large-local-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new AttachmentStore(root)
+  const { sessionId } = await store.begin(scope, { kind: 'compose', composerId: 'local' })
+  const source = join(root, 'large.mp4')
+  await writeFile(source, 'video')
+  await truncate(source, 101 * 1024 * 1024)
+  const item = await store.importPath(scope, sessionId, source, 'paste-file')
+  assert.equal(await store.sessionReadPath(scope, sessionId, item.attachmentId), source)
+  assert.equal((await store.pool.settings(scope, { action: 'get' })).usedBytes, 0)
+  const restarted = new AttachmentStore(root)
+  const snapshot = await restarted.freeze(scope, 'task', sessionId, [item])
+  assert.notEqual(snapshot.attachments[0].sha256, item.sha256)
+  assert.equal((await restarted.pool.settings(scope, { action: 'get' })).usedBytes, item.byteLength)
+  assert.equal(await restarted.taskReadPath(scope, 'task', item.attachmentId), source)
+  await restarted.importBytes(scope, sessionId, Buffer.from('clipboard'), 'pasted.txt', 'text/plain')
+  assert.equal((await restarted.pool.settings(scope, { action: 'get' })).usedBytes, item.byteLength + 9)
+  await restarted.remove(scope, sessionId, item.attachmentId)
+  await restarted.cancel(scope, sessionId)
+  await rename(source, join(root, 'moved.mp4'))
+  const fallback = await new AttachmentStore(root).taskReadPath(scope, 'task', item.attachmentId)
+  assert.notEqual(fallback, source)
+  assert.equal(createHash('sha256').update(await readFile(fallback)).digest('hex'), snapshot.attachments[0].sha256)
+})
+
+test('same-sized replacements fail closed, while templates deduplicate and protect the confirmed version', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sep-fixed-local-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new AttachmentStore(root)
+  const { sessionId } = await store.begin(scope, { kind: 'compose', composerId: 'local' })
+  const path = join(root, 'original.txt')
+  await writeFile(path, 'first')
+  const stale = await store.importPath(scope, sessionId, path, 'picker')
+  await rename(path, join(root, 'moved.txt'))
+  await writeFile(path, 'other')
+  await assert.rejects(store.freeze(scope, 'original', sessionId, [stale]), /ATTACHMENT_SOURCE_CHANGED/)
+  const item = await store.importPath(scope, sessionId, path, 'picker')
+  const snapshot = await store.freeze(scope, 'original', sessionId, [item])
+  await store.copyTaskInputs(scope, 'original', 'template', snapshot)
+  await store.copyTaskInputs(scope, 'template', 'rerun', snapshot)
+  assert.equal((await store.pool.settings(scope, { action: 'clean' })).usedBytes, 5)
+  await writeFile(path, 'third')
+  assert.equal((await store.readTask(scope, 'original', item.attachmentId)).toString(), 'other')
+  await store.cancel(scope, sessionId)
+  assert.equal(await readFile(path, 'utf8'), 'third')
+  await rm(path)
+  assert.equal((await store.readTask(scope, 'rerun', item.attachmentId)).toString(), 'other')
+  await assert.rejects(store.readTask({ ...scope, memberId: 'other' }, 'template', item.attachmentId))
+})
+
 test('frozen input copy can resume after an existing identical blob but never overwrites a corrupt one', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-attachment-copy-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const store = new AttachmentStore(root), paths = new ScopePath(root)
+  const store = new AttachmentStore(root)
   const session = await store.begin(scope, { kind: 'draft', draftId: 'draft', expectedRevision: 1 })
   const bytes = Buffer.from('confirmed bytes')
   const item = await store.importBytes(scope, session.sessionId, bytes, 'requirements.txt', 'text/plain')
@@ -67,7 +119,7 @@ test('frozen input copy can resume after an existing identical blob but never ov
   const repeated = await store.copyTaskInputs(scope, 'source', 'template', snapshot)
   assert.deepEqual(repeated.attachments, snapshot.attachments)
   assert.deepEqual(await store.readTask(scope, 'template', item.attachmentId), bytes)
-  await writeFile(paths.attachmentTaskBlob(scope, 'template', item.attachmentId), 'corrupted bytes')
+  await writeFile(await store.taskReadPath(scope, 'template', item.attachmentId), 'corrupted bytes')
   await assert.rejects(store.copyTaskInputs(scope, 'source', 'template', snapshot), /ATTACHMENT_INTEGRITY_MISMATCH/)
 })
 

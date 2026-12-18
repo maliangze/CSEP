@@ -1,6 +1,63 @@
-import { lstat, realpath } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { constants } from 'node:fs'
+import { attachmentVersion } from '../common/attachment-version'
+import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type { BoundOriginalFile } from '../domain/attachment-input'
+import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
+
+export interface LocalAttachment extends BoundOriginalFile { size: number; version: string }
+
+export async function localAttachment(path: string): Promise<LocalAttachment> {
+  const original = await selectedAttachmentOriginal(path)
+  if (!original) throw new Error('ATTACHMENT_ORIGINAL_MISSING')
+  const info = await lstat(original.path, { bigint: true }).catch(() => undefined)
+  if (!info?.isFile() || info.nlink !== 1n || `${info.dev}:${info.ino}:${info.birthtimeNs}` !== original.identity) throw new Error('ATTACHMENT_SOURCE_CHANGED')
+  if (info.size === 0n) throw new Error('ATTACHMENT_EMPTY')
+  if (info.size > Number.MAX_SAFE_INTEGER) throw new Error('ATTACHMENT_TOO_LARGE')
+  return { ...original, size: Number(info.size), version: attachmentVersion(info) }
+}
+
+export async function verifyLocalAttachment(source: LocalAttachment): Promise<void> {
+  const current = await localAttachment(source.path)
+  if (current.version !== source.version || current.size !== source.size || current.identity !== source.identity) throw new Error('ATTACHMENT_SOURCE_CHANGED')
+}
+
+/** Hash, optionally capture a bounded payload or stream into an exclusively opened copy. */
+export async function scanAttachment(source: LocalAttachment, options: {
+  capture?: boolean; output?: FileHandle; signal?: AbortSignal; expected?: string
+} = {}) {
+  if (options.capture && source.size > attachmentImportLimits.maxFileBytes) throw new Error('ATTACHMENT_TOO_LARGE')
+  options.signal?.throwIfAborted()
+  await verifyLocalAttachment(source)
+  const file = await open(source.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const check = async () => {
+      const stat = await file.stat({ bigint: true })
+      if (stat.nlink !== 1n || !stat.isFile() || attachmentVersion(stat) !== source.version) throw new Error('ATTACHMENT_SOURCE_CHANGED')
+    }
+    await check()
+    const bytes = options.capture ? Buffer.allocUnsafe(source.size) : undefined
+    const buffer = bytes ?? Buffer.allocUnsafe(Math.min(source.size, 1024 * 1024))
+    const hash = createHash('sha256')
+    for (let offset = 0; offset < source.size;) {
+      options.signal?.throwIfAborted()
+      const start = bytes ? offset : 0
+      const { bytesRead } = await file.read(buffer, start, Math.min(1024 * 1024, source.size - offset), offset)
+      if (!bytesRead) throw new Error('ATTACHMENT_SOURCE_CHANGED')
+      const chunk = buffer.subarray(start, start + bytesRead)
+      hash.update(chunk)
+      if (options.output) await options.output.writeFile(chunk)
+      offset += bytesRead
+    }
+    await check()
+    await verifyLocalAttachment(source)
+    options.signal?.throwIfAborted()
+    const sha256 = hash.digest('hex')
+    if (options.expected && sha256 !== options.expected) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+    return { sha256, bytes }
+  } finally { await file.close() }
+}
 
 export async function selectedAttachmentOriginal(input: string): Promise<BoundOriginalFile | undefined> {
   try {

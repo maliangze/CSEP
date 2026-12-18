@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, link, lstat, mkdtemp, open, realpath, rm, rmdir, statfs, unlink, writeFile } from 'node:fs/promises'
+import { registerScratch, releaseScratch } from '../data/storage-usage'
+import type { TaskOwnerScope } from '../data/scope-path'
 import { constants } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, parse } from 'node:path'
 import { z } from 'zod'
@@ -120,6 +122,7 @@ async function mediaDigest(path: string, signal: AbortSignal): Promise<string> {
 
 async function removePathSnapshot(directory: string, file: string): Promise<void> {
   if (await realpath(directory).catch(() => '') !== directory) return
+  await releaseScratch(directory, true)
   await unlink(file).catch(() => undefined)
   await rmdir(directory).catch(() => undefined)
 }
@@ -132,7 +135,8 @@ export class LocalMediaRuntime {
   private busy = false
 
   constructor(private readonly binDir: string, private readonly prepareTemp: () => Promise<string>,
-    private readonly createSubtitleRecognizer?: () => Promise<SubtitleRecognizer>) {}
+    private readonly createSubtitleRecognizer?: () => Promise<SubtitleRecognizer>,
+    private readonly scratchOwner?: () => TaskOwnerScope | null) {}
 
   bind(options: BindOptions): BoundLocalMedia {
     const enabled = new Map(options.attachments.filter(localMediaInput).map(input => [input.attachmentId, input]))
@@ -189,6 +193,7 @@ export class LocalMediaRuntime {
         const { bytes, ext, displayName, mediaType } = await readPathSource(path, signal)
         assertActive(signal)
         const snapshot = await mkdtemp(join(await realpath(await this.prepareTemp()), 'csep-path-media-'))
+        await registerScratch(snapshot, this.scratchOwner?.())
         const readPath = join(snapshot, `source${ext}`)
         try {
           assertActive(signal)
@@ -230,7 +235,11 @@ export class LocalMediaRuntime {
         registerPublished(file, receipt)
         return { assetId }
       }
-      const destination = privateDir ??= await mkdtemp(join(await realpath(await this.prepareTemp()), 'csep-chain-'))
+      if (!privateDir) {
+        privateDir = await mkdtemp(join(await realpath(await this.prepareTemp()), 'csep-chain-'))
+        await registerScratch(privateDir, this.scratchOwner?.())
+      }
+      const destination = privateDir
       assertActive(signal)
       const readPath = join(destination, `${assetId}.${extension}`)
       try { await copyFile(target, readPath, constants.COPYFILE_EXCL); assertActive(signal) }
@@ -257,6 +266,7 @@ export class LocalMediaRuntime {
         pathSnapshots.clear()
         enabled.clear(); verifiers.clear(); versions.clear()
         if (privateDir && basename(privateDir).startsWith('csep-chain-') && await realpath(privateDir).catch(() => '') === privateDir) {
+          await releaseScratch(privateDir)
           await rm(privateDir, { recursive: true, force: true })
         }
       } }
@@ -466,6 +476,7 @@ export class LocalMediaRuntime {
       ctx.assertActive(signal)
       writingTo = 'scratch'
       work = await mkdtemp(join(await realpath(temp), 'csep-media-'))
+      await registerScratch(work, this.scratchOwner?.())
       if (subtitle) {
         const pcm = join(work, 'speech.pcm')
         onProgress?.({ phase: 'render' })
@@ -575,6 +586,7 @@ export class LocalMediaRuntime {
       try {
         // FFmpeg receives an explicit work directory; remove only the private directory created for this run.
         if (work && basename(work).startsWith('csep-media-') && await realpath(work).catch(() => '') === work) {
+          await releaseScratch(work)
           await rm(work, { recursive: true, force: true })
         }
       } catch { log.warn('local media scratch cleanup failed') }

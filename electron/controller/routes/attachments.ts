@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { dialog } from 'electron'
 import { z } from 'zod'
+import { attachmentStorageAction } from '../../../src/shared/attachment-contracts'
 import { attachmentImportLimits, attachmentImportTargetSchema, attachmentPreviewRequestSchema, pastedAttachmentFolderPath } from '../../../src/shared/attachment-contracts'
 import { wechatShareActionSchema, wechatShareFinishInputSchema, wechatShareOwnerSchema, wechatSharePreviewInputSchema } from '../../../src/shared/attachment-contracts'
 import { AppError } from '../../errors/app-error'
@@ -15,6 +16,24 @@ const localPaths = z.array(z.string().min(1).max(4096)).min(1).max(attachmentImp
 const trusted = { trustedMainFrame: true }
 
 export const attachmentRoutes = [
+  route(INVOKE_CHANNELS.ATTACHMENT_STORAGE, attachmentStorageAction, async (ctx, input) => {
+    const owner = ctx.backend.currentScope()
+    if (!owner) throw new AppError('AUTH_REQUIRED')
+    const assert = ctx.backend.resultArchive.assertOwner(owner)
+    let selected: string | undefined
+    if (input.action === 'choose') {
+      const window = ctx.window()
+      if (!window) throw new AppError('INVALID_STATE')
+      const result = await dialog.showOpenDialog(window, { title: '选择附件副本存储位置', properties: ['openDirectory', 'createDirectory'] })
+      if (result.canceled || !result.filePaths[0]) return { success: true }
+      selected = result.filePaths[0]
+    }
+    if ('file' in input) await ctx.backend.tasks.get(input.file.taskId)
+    assert()
+    const data = await ctx.attachments.storage(input, selected)
+    assert()
+    return { success: true, data }
+  }, trusted),
   route(INVOKE_CHANNELS.WECHAT_SHARE_STATE, wechatShareOwnerSchema, (ctx, input) => ({ success: true, data: ctx.attachments.wechatShares.state(input) }), trusted),
   route(INVOKE_CHANNELS.WECHAT_SHARE_OPEN, wechatSharePreviewInputSchema, async (ctx, input) => {
     recordWechatShare('preview_requested')

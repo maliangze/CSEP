@@ -10,6 +10,8 @@ import { describeConversationResult, ResultFileStore } from '../data/result-file
 import { ResultArchiveStore, type GeneratedMediaOutput } from '../data/result-archive-store'
 import { ResultArchiveService } from '../service/result-archive-service'
 import { LocalMediaSettingsStore } from '../data/local-media-settings-store'
+import { StorageLayout } from '../data/storage-layout'
+import { FileStorageService } from '../service/file-storage-service'
 import { MediaQuotePreferenceStore } from '../data/media-quote-preference-store'
 import { MediaQuoteApproval } from '../service/media-quote-approval'
 import { LocalMediaSettingsService } from '../service/local-media-settings-service'
@@ -107,6 +109,7 @@ import { DocumentPreviewService } from '../service/document-preview-service'
 import { DocumentPreviewStore, writeWordCopy } from '../data/document-preview-store'
 import type { DocumentPreviewRuntime } from '../runtime/document-preview-runtime'
 import { AttachmentStore } from '../data/attachment-store'
+import { isTaskTerminal } from '../domain/task-state-machine'
 import { AttachmentService } from '../service/attachment-service'
 import type { AttachmentExtractionRuntime } from '../runtime/attachment-extraction-runtime'
 import type { XlsxAnalysisRuntime } from '../runtime/xlsx-analysis-runtime'
@@ -186,6 +189,7 @@ class BackendRuntime {
   readonly resultFiles: ResultFileService
   readonly resultArchive: ResultArchiveService
   readonly localMediaSettings: LocalMediaSettingsService
+  readonly fileStorage: FileStorageService
   private readonly documentPreviewRuntime: LazyAsync<DocumentPreviewRuntime>
   readonly skills: SkillLibraryService
   readonly clientMonitor: ClientMonitorService
@@ -315,7 +319,12 @@ class BackendRuntime {
     })
     const archiveStore = new ResultArchiveStore(userDataDir)
     this.taskManager = new TaskManager(userDataDir, renderer, undefined, undefined, undefined, undefined, archiveStore)
-    this.attachmentStore = new AttachmentStore(userDataDir, undefined, async (mediaType: string, bytes: Uint8Array) => (await this.attachmentExtractionRuntime.get()).extract(mediaType, bytes))
+    this.attachmentStore = new AttachmentStore(userDataDir, undefined, async (mediaType: string, bytes: Uint8Array) => (await this.attachmentExtractionRuntime.get()).extract(mediaType, bytes),
+      async (scope, taskId, hash) => {
+        const task = await this.taskManager.getTask(taskId)
+        return !task || task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId ||
+          !!task.activeRunId || !isTaskTerminal(task.status) || this.resultFiles.isPreviewing(hash)
+      })
     this.attachments = new AttachmentService(this.attachmentStore, () => this.currentScope(), async (bytes, query, signal, validate) => {
       const runtime = await this.xlsxAnalysisRuntime.get()
       validate()
@@ -402,7 +411,7 @@ class BackendRuntime {
     })
 
     const videoStore = config.SEP_VIDEO_MOCK_ENABLED || config.SEP_VIDEO_REAL_ENABLED ? new VideoStore(userDataDir, undefined, generatedMedia) : undefined
-    const videoReferenceStore = videoStore ? new VideoReferenceStore(userDataDir) : undefined
+    const videoReferenceStore = videoStore ? new VideoReferenceStore(userDataDir, this.attachmentStore.pool) : undefined
     this.arrangementDiagnostics = new ArrangementDiagnosticService({
       scope: this, clientVersion: app.getVersion(),
       authorizationRevision: () => this.authSession.getSessionRevision(),
@@ -471,6 +480,8 @@ class BackendRuntime {
         const tasks = await this.taskManager.getAllTasks()
         signal.throwIfAborted()
         await this.resultFiles.resumeArchives(owner, tasks.map(task => task.id), signal)
+        signal.throwIfAborted()
+        await this.attachmentStore.pool.maintain(owner)
       } },
     ])
     const mediaAssets = new ArrangementMediaAssets(userDataDir, mediaStore, videoStore, this.attachments)
@@ -588,7 +599,10 @@ class BackendRuntime {
             .interpretArrangementDiscussion(input, signal, toolAccess)
         },
       },
-      releaseTaskResources: async (taskId, scope) => { await this.runtime.peek()?.releaseTaskResources(taskId, scope) },
+      releaseTaskResources: async (taskId, scope) => {
+        await this.runtime.peek()?.releaseTaskResources(taskId, scope)
+        await this.attachmentStore.pool.release(scope, { task: taskId })
+      },
       scriptJobs: async () => {
         const runtime = this.runtime.peek() ?? (this.scriptJobsEnabled() ? await this.getTaskRuntime() : undefined)
         return await runtime?.scriptJobView() ?? []
@@ -602,6 +616,7 @@ class BackendRuntime {
     this.conversations = new ConversationService({ ...shared, tasks: this.tasks, workPlans: this.workPlans, queue: this.conversationQueue, wechat: this.wechat })
     const previewFiles = this.previewFiles = new DocumentPreviewStore(userDataDir, this.workPlans, this.arrangementCheckpoints)
     this.resultArchive = new ResultArchiveService(archiveStore, this, () => app.getPath('documents'), () => this.authSession.getSessionRevision())
+    const layout = new StorageLayout(new ScopePath(userDataDir))
     this.localMediaSettings = new LocalMediaSettingsService(new LocalMediaSettingsStore(userDataDir), join(userDataDir, 'local-media', 'scratch'), undefined, async () => {
       const owner = this.currentScope()
       if (!owner) return
@@ -609,9 +624,23 @@ class BackendRuntime {
       const setting = await archiveStore.settingAt(owner, Date.now())
       assert()
       return setting?.root
+    }, async () => {
+      const owner = this.currentScope()
+      if (!owner) return
+      const assert = this.resultArchive.assertOwner(owner)
+      const current = await layout.read(owner)
+      assert()
+      if (current) return { path: current.paths.temp, custom: !!current.overrides.temp }
     })
+    this.fileStorage = new FileStorageService(this, layout, this.attachmentStore.pool, this.resultArchive, this.localMediaSettings,
+      () => this.taskManager.getDefaultWorkspaceDirectory(), () => this.taskManager.getAllTasks())
     this.resultFiles = new ResultFileService({
       scope: this,
+      attachmentPath: async (scope, file) => {
+        const task = await this.tasks.get(file.taskId)
+        if (task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
+        return this.attachments.externalFile(scope, file)
+      },
       archive: this.resultArchive,
       openCadApp: async (...args) => {
         const { findUvx } = await import('../runtime/cadgen-environment')
@@ -1054,7 +1083,7 @@ class BackendRuntime {
     const localMedia = mediaTarget ? await import('../runtime/local-media-runtime').then(({ LocalMediaRuntime }) => {
       const binDir = app.isPackaged ? join(process.resourcesPath, 'local-media') : process.env.SEP_LOCAL_MEDIA_DEV_DIR ?? join(app.getAppPath(), 'resources', 'local-media', mediaTarget)
       return new LocalMediaRuntime(binDir, () => this.localMediaSettings.prepare(),
-        async () => (await import('./create-speech-runtime')).createSpeechRuntime())
+        async () => (await import('./create-speech-runtime')).createSpeechRuntime(), () => this.currentScope())
     }) : undefined
     const runtime = new TaskRuntime({
       enableScriptJobs: this.scriptJobsEnabled(),

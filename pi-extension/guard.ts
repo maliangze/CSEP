@@ -6,6 +6,7 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { hasSideEffects, SIDE_EFFECT_TOOLS } from '../electron/common/constants'
+import { attachmentVersion } from '../electron/common/attachment-version'
 import type { ConversationArtifactDirectory } from '../electron/domain/conversation-artifacts'
 
 export const READ_ONLY_TOOLS = new Set(['read', 'grep', 'find', 'ls'])
@@ -47,6 +48,7 @@ export interface ToolPolicy {
   readableDeliveryPaths?: readonly string[]
   /** Exact host-verified attachment snapshot files; read-only only. */
   readableAttachmentPaths?: readonly string[]
+  attachmentVersionsByPath?: ReadonlyMap<string, string>
   /** Display names keyed by canonical attachment snapshot path; metadata only. */
   attachmentNamesByPath?: ReadonlyMap<string, string>
 }
@@ -104,7 +106,8 @@ export function evaluateToolCall(
       ?? (toolName === 'ls' || toolName === 'grep' || toolName === 'find' ? policy.workspaceDir : null)
     const path = toolName === 'write' && requestedPath ? managedWriteTarget(requestedPath, policy) : requestedPath
     const writing = toolName === 'write' || toolName === 'edit'
-    if (path && (writing ? managedFileWriteAccess(boundOriginal(path, policy)?.path ?? path, policy,
+    const writePath = writing && path?.startsWith('@original/') ? boundOriginal(path, policy)?.path : path
+    if (path && (writing ? writePath && managedFileWriteAccess(writePath, policy,
       { tool: toolName, allowSinglePathApproval: true }) :
       managedFilePath(path, policy) || toolName === 'read' && (isMissingScheduledWorkspacePath(path, policy) || isManagedReadException(path, policy) || externalFileCandidate(path, policy)))) {
       return { allowed: true, requiresApproval: false }
@@ -139,10 +142,20 @@ export function evaluateToolCall(
 }
 
 /** Resolves native paths without guessing another spelling for an existing file. */
+function currentAttachment(target: string, policy: ToolPolicy): boolean {
+  const version = policy.attachmentVersionsByPath?.get(target)
+  if (!version) return true
+  try {
+    const info = lstatSync(target, { bigint: true })
+    return info.isFile() && info.nlink === 1n && realpathSync(target) === target && attachmentVersion(info) === version
+  } catch { return false }
+}
+
 function normalizedManagedPath(candidate: string, policy: ToolPolicy): string | null {
   if (!candidate || candidate !== candidate.trim() || [...candidate].some(char => char.charCodeAt(0) < 32)) return null
   if (process.platform === 'win32' && (/^(?:[\\/]{1,2}|[A-Za-z]:(?![\\/]))/.test(candidate) || /:/.test(candidate.replace(/^[A-Za-z]:/, '')))) return null
   const target = resolve(policy.workspaceDir, candidate)
+  if (!currentAttachment(target, policy)) return null
   const parts = target.slice(parse(target).root.length).split(sep)
   if (parts.some(part => /^\.csep-python-/i.test(part) || /^(?:\.git|\.ssh|\.aws|\.azure|\.gnupg|\.codex|\.agents|\.pi-runs|\.pi-sessions|\.npmrc|\.netrc|\.env(?:\..*)?)$/i.test(part) ||
     process.platform === 'win32' && (/[. ]$/.test(part) || /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(part)))) return null
@@ -194,8 +207,13 @@ export function managedFilePath(candidate: string, policy: ToolPolicy, writing =
 export function managedFileWriteAccess(candidate: string, policy: ToolPolicy,
   options?: { tool?: 'write' | 'edit'; allowSinglePathApproval?: boolean; confirmWorkspaceWrite?: boolean },
 ): { path: string; requiresApproval: boolean } | null {
-  if (!canRequestManagedFileWrite(policy) || !policy.allowedTools.includes(options?.tool ?? 'write') ||
-      isManagedReadException(candidate, policy)) return null
+  if (!canRequestManagedFileWrite(policy) || !policy.allowedTools.includes(options?.tool ?? 'write')) return null
+  if (isManagedReadException(candidate, policy)) {
+    // Direct references share the read path with the explicitly selected write-back target.
+    if (!options?.allowSinglePathApproval || !policy.attachmentVersionsByPath?.has(candidate) ||
+      ![...(policy.originalFiles?.keys() ?? [])].some(alias => boundOriginal(alias, policy)?.path === candidate) ||
+      isApprovedSkillRead(candidate, policy) || isApprovedDeliveryRead(candidate, policy)) return null
+  }
   const path = managedFilePath(candidate, policy, true)
   if (path && policy.scheduledPublicationDirectory && containsNativePath(policy.scheduledPublicationDirectory, path) &&
       !containsNativePath(policy.workspaceDir, path)) return null
@@ -312,7 +330,7 @@ function isApprovedAttachmentRead(candidate: string, policy: ToolPolicy): boolea
   try {
     const absolute = resolve(policy.workspaceDir, candidate)
     const actual = realpathSync(absolute)
-    if (!statSync(actual).isFile()) return false
+    if (!statSync(actual).isFile() || !currentAttachment(actual, policy)) return false
     if (policy.deniedPaths.some(path => {
       const denied = resolve(policy.workspaceDir, path)
       if (containsNativePath(denied, absolute) || containsNativePath(denied, actual)) return true

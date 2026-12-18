@@ -1,7 +1,7 @@
 import { constants, openAsBlob } from 'node:fs'
 import { lstat, open, rm } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { basename, extname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { MAX_VIDEO_REFERENCE_BYTES, videoReferenceMimeSchema, videoReferenceViewSchema, uploadedVideoReferenceSchema, videoReferenceProblem, type UploadedVideoReference, type VideoReferenceSupport } from '../../src/shared/video-references'
 import { videoAttachmentAssetId, type LocalVideoReference, type VideoAttachment, type VideoReferencePort } from '../domain/video-references'
@@ -10,6 +10,7 @@ import { videoLocalIdSchema, videoScopeSchema, type VideoScope } from '../domain
 import { AppError } from '../errors/app-error'
 import { VideoFiles } from './video-files'
 import { ScopePath } from './scope-path'
+import { AttachmentPool } from './attachment-pool'
 import { WriteChain } from './write-chain'
 
 const manifestSchema = videoReferenceViewSchema.omit({ uploadStatus: true, uploadProgress: true, uploadError: true, uploadProfileId: true, uploadConfigVersion: true, uploadExpiresAt: true }).extend({
@@ -23,7 +24,7 @@ const writes = new WriteChain()
 export class VideoReferenceStore implements VideoReferencePort {
   private readonly files: VideoFiles
   private readonly paths: ScopePath
-  constructor(root: string) { this.files = new VideoFiles(root); this.paths = new ScopePath(this.files.root) }
+  constructor(root: string, private readonly pool?: AttachmentPool) { this.files = new VideoFiles(root); this.paths = new ScopePath(this.files.root) }
   private directory(scope: VideoScope, taskId: string): string {
     videoScopeSchema.parse(scope); videoLocalIdSchema.parse(taskId)
     return join(this.paths.ownerRoot(scope), 'video-references', 'v1', taskId)
@@ -73,8 +74,9 @@ export class VideoReferenceStore implements VideoReferencePort {
     const id = videoAttachmentAssetId(attachment)
     return writes.run(this.directory(scope, taskId), async () => {
       signal.throwIfAborted(); validate()
-      const path = this.paths.attachmentTaskBlob(scope, taskId, attachmentId)
-      await this.files.assertPath(path)
+      const legacy = this.paths.attachmentTaskBlob(scope, taskId, attachmentId)
+      const path = await (this.pool ?? new AttachmentPool(this.paths)).resolve(scope, { task: taskId }, { attachmentId, sha256 }, legacy)
+      await (path === legacy ? this.files : new VideoFiles(dirname(path))).assertPath(path)
       signal.throwIfAborted(); validate()
       const existing = await this.files.json(this.path(scope, taskId, id, 'json'), manifestSchema)
       if (existing) {
