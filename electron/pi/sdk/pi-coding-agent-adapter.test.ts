@@ -19,6 +19,8 @@ import { OFFICE_TOOL_NAME } from './pi-office-policy'
 import { translatePiNativeSystemPrompt } from './pi-native-system-prompt'
 import { BROWSER_MODE_TOOL, BrowserModeSession } from './pi-browser-runtime'
 import { SharedBrowserOwner } from './pi-browser-owner'
+import { browserWorkspaceFixture } from './browser-workspace-fixture'
+import { BROWSER_VISUAL_SNAPSHOT } from './pi-browser-workspace'
 import { BROWSER_READ_PUBLIC_PAGES } from './pi-public-browser-tool'
 import { BROWSER_EXTRACT, BROWSER_SAVE_ASSETS, BROWSER_SCROLL } from './pi-browser-page-tools'
 import { createPlaywrightMcpServer, isRoutineBrowserCall, PLAYWRIGHT_GUIDELINES, PLAYWRIGHT_HANDOFF_GUIDELINES, PLAYWRIGHT_TOOL_SNIPPETS } from './pi-playwright-mcp'
@@ -709,6 +711,35 @@ describe('conversation attachments through the real Pi SDK', () => {
 })
 
 describe('browser instructions in real provider requests', () => {
+  it('sends an approved browser frame only in the next Responses request and omits pixels from traces', async () => {
+    const browserOwner = new SharedBrowserOwner()
+    const { workspace } = browserWorkspaceFixture()
+    const traces: ModelTraceEntry[] = []
+    const snapshot = { name: 'mcp__playwright__browser_snapshot', input: {} }
+    const visual = { name: BROWSER_VISUAL_SNAPSHOT, input: {} }
+    const overrides = { browserOwner, browserWorkspace: workspace, mcpServers: undefined, disableSkills: true,
+      toolPolicy: readOnlyPolicy, mediaTools: undefined }
+    try {
+      // Seed the shared lease with the test page instead of creating a CDP connection.
+      const acquire = browserOwner.acquire.bind(browserOwner)
+      browserOwner.acquire = (key, _factory, handoff) => acquire(key, async () => browserWorkspaceFixture().runtime, handoff)
+      for (const vision of [false, null, true]) {
+        const { bodies } = await mediaSession({ ...overrides, vision, modelTrace: async entry => { traces.push(entry) },
+          authorizeTool: async request => request.summary?.kind === 'browser-workspace' && request.summary.action === 'visual_snapshot',
+        }, vision ? [snapshot, visual, snapshot] : undefined)
+        assert.equal(bodies[0].tools?.some(tool => tool.function.name === visual.name), vision === true)
+        if (vision) {
+          assert.deepEqual(bodies.map(body => JSON.stringify(body.input).includes('data:image/jpeg;base64,/9j/2Q==')), [false, false, true, false],
+            JSON.stringify(bodies[2].input.slice(-4)))
+          assert.doesNotMatch(JSON.stringify(traces), /\/9j\/2Q==/)
+        }
+      }
+      const denied = await mediaSession({ ...overrides, vision: true }, [snapshot, visual])
+      assert.equal(denied.approvals, 1)
+      assert.doesNotMatch(JSON.stringify(denied.bodies), /data:image/)
+    } finally { await browserOwner.dispose() }
+  })
+
   it('routes an interactive chat through the public batch tool and rejects non-public targets', async t => {
     if (process.env.SEP_MCP_CONFIG || process.env.SEP_PLAYWRIGHT_MCP === '0') {
       t.skip('Requires default browser configuration.'); return

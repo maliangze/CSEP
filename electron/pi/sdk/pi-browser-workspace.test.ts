@@ -1,65 +1,15 @@
 import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
-import type { BrowserWorkspaceAgent, BrowserWorkspacePage } from '../../domain/browser-workspace'
-import { buildExtensions } from './pi-coding-agent-adapter'
-import { createEmbeddedBrowserRuntime } from './pi-browser-workspace'
+import { browserWorkspaceFixture } from './browser-workspace-fixture'
 import { browserWorkspaceAllowsPage } from '../../bootstrap/browser-workspace-network'
+import { buildExtensions } from './pi-coding-agent-adapter'
 import { BrowserWorkspacePolicyDenied } from '../../domain/browser-workspace'
 import { browserWorkspaceAllowsRedirect, browserWorkspaceLoadError } from '../../common/browser-workspace-navigation'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
 
 const name = (action: string) => `mcp__playwright__browser_${action}`
-
-function fixture() {
-  let activeId = 1
-  let url = 'https://example.com/current'
-  let revision = 1
-  let clicks = 0
-  let handoff = false
-  let paused = false
-  let controlRevision = 0
-  const page: BrowserWorkspacePage = {
-    get id() { return activeId },
-    get url() { return url },
-    get revision() { return revision },
-    status: 200, error: null,
-    async navigate(next) { url = next; revision++ },
-    connect() { throw new Error('Mock connection only') },
-    async inspect(input) {
-      if (input.action === 'verify') return 'button'
-      return { text: 'Example data', limited: false, controls: [{ ref: 'e1', path: 'button', role: 'button', label: 'Next' }] }
-    },
-  }
-  const tab = (id: number) => ({ id, title: 'Example', url, loading: false, error: null, canGoBack: false, canGoForward: false, zoomPercent: 100 })
-  const workspace: BrowserWorkspaceAgent = {
-    async beginOperation(signal) { return { signal, finish() {} } },
-    navigationError: raw => browserWorkspaceAllowsPage(raw) ? undefined : '浏览器工作区只允许打开公网 HTTPS 网页。',
-    state: () => ({ revision: 0, activeId, reveal: 0, handoff, paused, controlRevision, tabs: [tab(1), tab(2)] }),
-    current: () => page,
-    open: () => page,
-    select: id => { activeId = id },
-    close() {},
-    reveal: value => { handoff = value },
-    conceal() {},
-    finishHandoff: () => { handoff = false },
-    release() {},
-  }
-  const runtime = createEmbeddedBrowserRuntime(workspace, async () => true, { path: 'C:/fixture', taskId: 'task' }, async () => ({
-    async call(action) { if (action === 'click') clicks++; return [] },
-    async extension() { return {} },
-    async references() { return new Map([['e1', 0]]) },
-    async close() {},
-  }))
-  const prepare = (action: string, id: string, input: Record<string, unknown> = {}) => runtime.prepareBrowserCall!(name(action), id, input)
-  const execute = (action: string, id: string, input: Record<string, unknown> = {}) =>
-    runtime.tools.find(tool => tool.name === name(action))!.execute(id, input, undefined)
-  return { runtime, workspace, prepare, execute, clicks: () => clicks,
-    changeAddress: (next: string) => { url = next },
-    advanceDocument: () => { revision++ },
-    pause: () => { paused = true; controlRevision++ },
-    resume: () => { paused = false; controlRevision++ } }
-}
+const fixture = (capture?: () => Promise<Buffer>) => browserWorkspaceFixture(capture, browserWorkspaceAllowsPage)
 
 test('browser workspace consumes one permit for the exact operation, arguments and current document', async () => {
   const f = fixture()
@@ -87,6 +37,45 @@ test('browser workspace consumes one permit for the exact operation, arguments a
   assert.equal((await f.execute('click', 'same-tab-change', { target: 'e1' })).details.notExecuted, true)
   assert.equal(f.clicks(), 1)
   assert.equal(f.prepare('snapshot', 'new-address')?.kind, 'allow')
+})
+
+test('visual reads require a current snapshot and single-use consent bound to the page', async () => {
+  const action = 'visual_snapshot'
+  const f = fixture()
+  assert.equal(f.prepare(action, 'before-read')?.kind, 'blocked')
+  f.prepare('snapshot', 'read')
+  await f.execute('snapshot', 'read')
+  assert.equal(f.prepare(action, 'extra', { fullPage: true })?.kind, 'blocked')
+  for (const id of ['pending', 'denied', 'approved', 'expired']) {
+    const admission = f.prepare(action, id)
+    assert.equal(admission?.kind, 'confirm')
+    assert.deepEqual(admission.summary, { kind: 'browser-workspace', action, origin: 'https://example.com' })
+    if (id !== 'pending') admission.settle(id !== 'denied')
+    if (id === 'expired') f.advanceDocument()
+    const result = await f.execute(action, id)
+    assert.equal(!!result.browserImage, id === 'approved')
+    assert.equal(result.details.isError, id !== 'approved')
+    assert.equal((await f.execute(action, id)).details.notExecuted, true)
+  }
+})
+
+test('discard invalid, oversized or stale frames after capture', async () => {
+  for (const mode of ['invalid', 'oversized', 'paused']) {
+    const f = fixture(async () => {
+      if (mode === 'paused') f.pause()
+      return mode === 'invalid' ? Buffer.from('bad') : Buffer.concat([
+        Buffer.from([255, 216]), Buffer.alloc(mode === 'oversized' ? 2097152 : 0), Buffer.from([255, 217]),
+      ])
+    })
+    f.prepare('snapshot', 'read')
+    await f.execute('snapshot', 'read')
+    const admission = f.prepare('visual_snapshot', 'capture')
+    assert.equal(admission?.kind, 'confirm')
+    admission.settle(true)
+    const result = await f.execute('visual_snapshot', 'capture')
+    assert.equal(result.details.isError, true)
+    assert.equal(result.browserImage, undefined)
+  }
 })
 
 test('rejects unsupported navigation before approval and preserves host policy errors', async () => {

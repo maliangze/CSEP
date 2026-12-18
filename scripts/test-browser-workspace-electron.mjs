@@ -29,7 +29,11 @@ const server = createServer((request, response) => {
     <p>Ready</p><a target="_blank" href="/next">New page</a>
     <button onclick="document.querySelector('p').textContent='wrong'">Next</button>
     <button onclick="document.querySelector('p').textContent='Page 2'">Next</button>
-    <select aria-label="City"><option>A</option><option>B</option></select>`)
+    <select aria-label="City"><option>A</option><option>B</option></select>
+    <canvas width="80" height="40"></canvas>
+    <script>const chart = document.querySelector('canvas').getContext('2d')
+      chart.fillStyle = '#00cc00'
+      chart.fillRect(0, 0, 80, 40)</script>`)
 })
 const source = (contents, loader = 'ts') => ({ resolveDir: process.cwd(), contents, loader })
 const main = join(fixture, 'main.cjs')
@@ -74,16 +78,17 @@ try {
           const approvals = new ToolApprovals({ onRequest: request => { approvalCount++; bridge.approvalRequest(request) } })
           const backend = { peekTaskRuntime: () => ({ pendingApproval: id => approvals.getPending(id), respondToApproval: response => approvals.respond(response) }) }
           const approve = systemListeners.find(listener => listener.channel === SEND_CHANNELS.TOOL_APPROVAL_RESPONSE)
+          const chatId = z.enum(['chat', 'other'])
           const fixtureRoutes = [
             route(INVOKE_CHANNELS.CONVERSATION_QUEUE, conversationQueueInputSchema, () =>
               ({ success: true, queue: { paused: false, items: [], failed: null } })),
             route(INVOKE_CHANNELS.ATTACHMENT_BEGIN, z.object({ target: attachmentImportTargetSchema }), (_ctx, { target }) =>
               ({ success: true, data: { schemaVersion: 1, sessionId: 'fixture', owner, target, status: 'open',
                 createdAt: 1, expiresAt: Date.now() + 60_000, attachments: [], revision: 0 } })),
-            route(INVOKE_CHANNELS.TASK_LIST_RUNS, z.literal('chat'), () => ({ success: true, runs: [] })),
-            route(INVOKE_CHANNELS.MEDIA_GET_TASK, z.union([z.literal('chat'), z.object({ taskId: z.literal('chat') })]), () =>
+            route(INVOKE_CHANNELS.TASK_LIST_RUNS, chatId, () => ({ success: true, runs: [] })),
+            route(INVOKE_CHANNELS.MEDIA_GET_TASK, z.union([chatId, z.object({ taskId: chatId })]), () =>
               ({ success: true, data: { capabilities: null, assets: [], selectedReferenceIds: [], jobs: [], archived: false } })),
-            route(INVOKE_CHANNELS.VIDEO_GET_TASK, z.literal('chat'), () =>
+            route(INVOKE_CHANNELS.VIDEO_GET_TASK, chatId, () =>
               ({ success: true, data: { mock: true, jobs: [], runtime: {
                 protocolVersion: 3, executionMode: 'mock', executionAvailable: false, defaultProfileId: null, tools: [], profiles: [],
               } } })),
@@ -94,23 +99,53 @@ try {
             taskId: 'chat', runId: 'test', subscriptionId: 'test', toolName: 'mcp__playwright__browser_set_mode',
             input: { operation: 'manual-handoff', embedded: true },
           }, detection), { path: join(__dirname, 'outputs'), taskId: 'chat' })
+          const other = createEmbeddedBrowserRuntime(host.agent(owner, 'other'))
           let call = 0
-          const nativeView = () => ui.contentView.children.find(view => view.webContents && view.webContents !== ui.webContents)
+          const nativeView = () => ui.contentView.children.find(view => view.webContents && view.webContents !== ui.webContents
+            && view.getBounds().x + view.getBounds().width > 0)
           const toolName = name => 'mcp__playwright__browser_' + name
-          const prepare = (name, id, input) => {
-            const decision = runtime.prepareBrowserCall(toolName(name), id, input)
+          const prepare = (name, id, input, browser = runtime) => {
+            const decision = browser.prepareBrowserCall(toolName(name), id, input)
             if (decision?.kind === 'confirm') throw new Error('Unexpected browser approval request')
             return decision?.kind
           }
           globalThis.browserTest = {
-            approvalCount: () => approvalCount,
-            run: (name, input = {}, authorize = true) => {
+            async visual() {
               const id = String(++call)
-              if (authorize) prepare(name, id, input)
-              return runtime.tools.find(tool => tool.name === toolName(name)).execute(id, input)
+              const name = toolName('visual_snapshot')
+              const decision = runtime.prepareBrowserCall(name, id, {})
+              if (decision?.kind !== 'confirm') throw new Error('Expected visual consent')
+              decision.settle(true)
+              const result = await runtime.tools.find(tool => tool.name === name).execute(id, {})
+              if (!result.browserImage) throw new Error(result.content[0].text)
+              const points = await nativeView().webContents.executeJavaScript(\`['input[type=password]', 'canvas'].map(selector => {
+                const r = document.querySelector(selector).getBoundingClientRect()
+                return [(r.x + r.width / 2) / innerWidth, (r.y + r.height / 2) / innerHeight]
+              })\`)
+              const image = require('electron').nativeImage.createFromBuffer(Buffer.from(result.browserImage.data, 'base64'))
+              const { width, height } = image.getSize()
+              const pixels = image.toBitmap()
+              let greens = 0
+              for (let i = 0; i < pixels.length; i += 4) {
+                if (pixels[i] < 25 && pixels[i + 1] > 180 && pixels[i + 2] < 25) greens++
+              }
+              if (greens < 1000) throw new Error(JSON.stringify({ points, width, height, greens }))
+              return points.map(([x, y]) => {
+                const offset = (Math.floor(y * height) * width + Math.floor(x * width)) * 4
+                return Array.from(pixels.subarray(offset, offset + 3))
+              })
+            },
+            approvalCount: () => approvalCount,
+            run: (name, input = {}, authorize = true, taskId = 'chat') => {
+              const browser = taskId === 'other' ? other : runtime
+              const id = String(++call)
+              if (authorize) prepare(name, id, input, browser)
+              return browser.tools.find(tool => tool.name === toolName(name)).execute(id, input)
             },
             claim: (name, input) => prepare(name, String(call + 1), input),
             attached: () => !!nativeView(),
+            visibleTitle: () => nativeView()?.webContents.getTitle(),
+            mountedCount: () => ui.contentView.children.filter(view => view.webContents && view.webContents !== ui.webContents).length,
             nativeWidth: () => nativeView()?.getBounds().width,
             pageZoom: () => nativeView()?.webContents.getZoomFactor(),
             idleStamp: () => [...host.workspaces.values()].find(work => work.taskId === 'chat')?.idle?._idleStart,
@@ -151,8 +186,9 @@ try {
         steps: [], deliverables: [], timeline: [], messages: [], activities: [], participants: [],
         sharedContext: { goal: '读取测试网页', confirmedInputs: [], previousResults: [], userNotes: [] },
       }
-      const workspace = { works: [work], employees: [], myEmployees: [], busy: false, canGoBack: false, attachmentScopeKey: 'fixture' }
+      const workspace = { works: [work, { ...work, id: 'other', title: '新对话' }], employees: [], myEmployees: [], busy: false, canGoBack: false, attachmentScopeKey: 'fixture' }
       function Fixture() {
+        const [workId, setWorkId] = useState(work.id)
         const [request, setRequest] = useState(null)
         useEffect(() => window.electronAPI.onToolApprovalRequest(setRequest), [])
         return <BrowserHandoffs.Provider value={{ requests: request ? [request] : [], resolve: (requestId, approved) => {
@@ -161,8 +197,10 @@ try {
         } }}><FeedbackProvider><main className="ent-shell ent-work-shell"><div className="ent-shell-main">
           <header className="ent-top">元机AI</header>
           <div className="ent-scroll ent-scroll-work"><div className="ent-work-hub">
-            <aside className="ent-work-list" aria-label="工作列表">测试对话</aside>
-            <div className="ent-work-main"><WorkDetailPage workspace={workspace} workId={work.id} /></div>
+            <aside className="ent-work-list" aria-label="工作列表">
+              {workspace.works.map(item => <button key={item.id} onClick={() => setWorkId(item.id)}>{item.title}</button>)}
+            </aside>
+            <div className="ent-work-main"><WorkDetailPage workspace={workspace} workId={workId} /></div>
           </div></div>
         </div></main></FeedbackProvider></BrowserHandoffs.Provider>
       }
@@ -196,8 +234,8 @@ try {
     await app.addStyleTag({ path: css })
   }
   await app.addScriptTag({ content: renderer.outputFiles[0].text })
-  const tool = (name, input, authorize = true) => electron.evaluate(
-    (_electron, { name, input, authorize }) => globalThis.browserTest.run(name, input, authorize), { name, input, authorize },
+  const tool = (name, input, authorize = true, taskId = 'chat') => electron.evaluate(
+    (_electron, args) => globalThis.browserTest.run(...args), [name, input, authorize, taskId],
   )
   const attached = () => electron.evaluate(() => globalThis.browserTest.attached())
   const waitAttached = async expected => {
@@ -293,7 +331,11 @@ try {
   assert.equal((await page()).text, 'Ready')
   await panel.getByRole('button', { name: '继续 AI' }).click()
   assert.equal((await tool('snapshot')).details.isError, false)
-  assert.equal((await tool('take_screenshot')).details.isError, false)
+  const screenshot = await tool('take_screenshot')
+  assert.equal(screenshot.details.isError, false, screenshot.content[0].text)
+  assert.equal(screenshot.browserImage, undefined)
+  const [mask] = await electron.evaluate(() => globalThis.browserTest.visual())
+  assert.ok(mask.length === 3 && mask.every(value => Math.abs(value - 48) < 10), 'password masked: ' + mask)
   assert.equal((await tool('click', { target: button }, false)).details.notExecuted, true)
   assert.equal((await page()).text, 'Ready', 'a call without authorization does not interact with the page')
   const nextButtons = controls.filter(control => control.label === 'Next')
@@ -365,17 +407,55 @@ try {
   assert.equal((await page()).text, 'Confirmed Yuanji', 'a blocked link leaves the existing page usable')
   await electron.evaluate((_electron, url) => globalThis.browserTest.follow(url), base + '/download')
   await panel.getByRole('status').filter({ hasText: '下载已拦截' }).waitFor()
+  const running = panel.locator('.ent-browser-run-status').getByText('AI 正在操作此网页')
+  const closing = tool('wait_for', { time: 1 })
+  await running.waitFor()
   await panel.getByRole('button', { name: '收起浏览器' }).click()
-  const revealRead = tool('snapshot')
-  await panel.waitFor()
-  assert.equal((await revealRead).details.isError, false, 'direct browser tools reveal the workspace before operating')
-  await panel.getByRole('button', { name: '收起浏览器' }).click()
+  await waitAttached(false)
+  assert.equal((await closing).details.isError, false, 'collapsing does not abort the active call')
+  const hidden = await tool('snapshot')
+  assert.equal(hidden.details.isError, false, hidden.content[0].text)
+  assert.match(hidden.content[0].text, /Confirmed Yuanji/)
+  assert.equal(await panel.isVisible(), false, 'ordinary calls respect a collapsed panel')
+  assert.equal(await electron.evaluate(() => globalThis.browserTest.mountedCount()), 0)
+  await toggle.click()
+  await waitAttached(true)
+  const switching = tool('wait_for', { time: 1 })
+  await running.waitFor()
+  await workList.getByText('新对话').click()
+  await waitAttached(false)
+  const nextChat = await tool('navigate', { url: base + '/next' }, true, 'other')
+  assert.equal(nextChat.details.isError, false, nextChat.content[0].text)
+  await panel.getByRole('button', { name: 'Next page', exact: true }).waitFor()
+  assert.equal((await switching).details.isError, false, 'switching conversations keeps the original operation alive')
+  await composer.fill('新对话草稿')
+  const background = await tool('snapshot')
+  assert.equal(background.details.isError, false, background.content[0].text)
+  const backgroundControls = JSON.parse(background.content[0].text).controls
+  const ref = label => backgroundControls.find(control => control.label === label).ref
+  const typed = await tool('type', { target: ref('Name'), text: 'Background' })
+  assert.equal(typed.details.isError, false, typed.content[0].text)
+  const clicked = await tool('click', { target: ref('Confirm') })
+  assert.equal(clicked.details.isError, false, clicked.content[0].text)
+  assert.equal((await page()).text, 'Confirmed Background')
+  assert.equal(await composer.evaluate(input => input === document.activeElement), true)
+  assert.equal(await composer.inputValue(), '新对话草稿')
+  assert.equal(await electron.evaluate(() => globalThis.browserTest.mountedCount()), 1)
+  assert.equal(await electron.evaluate(() => globalThis.browserTest.visibleTitle()), 'Next page')
+  await workList.getByText('测试对话').click()
+  await header.getByText('测试对话').waitFor()
+  if (!await panel.isVisible()) await toggle.click()
+  await waitAttached(true)
+  assert.equal((await page()).text, 'Confirmed Background')
+  const concealed = await tool('set_mode', { mode: 'background' })
+  assert.equal(JSON.parse(concealed.content[0].text).mode, 'background')
+  await waitAttached(false)
   const handoff = tool('set_mode', { mode: 'visible', purpose: 'handoff' })
   await panel.waitFor()
   assert.ok(Math.abs((await panel.boundingBox()).width - adjustedWidth) < 2, 'the saved split survives hiding and reopening')
   await panel.getByRole('button', { name: '已完成，继续' }).click()
   assert.equal((await handoff).details.isError, false)
-  assert.equal((await page()).text, 'Confirmed Yuanji', 'handoff preserves the live DOM')
+  assert.equal((await page()).text, 'Confirmed Background', 'handoff preserves the live DOM')
   const redirect = await tool('navigate', { url: `${base}/cross-site` })
   assert.equal(redirect.details.isError, true)
   assert.match(redirect.content[0].text, /跨站跳转到 https:\/\/example\.org 已拦截/)
@@ -390,7 +470,7 @@ try {
   await electron.evaluate(() => globalThis.browserTest.clear())
   await panel.getByRole('button', { name: 'Browser fixture', exact: true }).waitFor({ state: 'hidden' })
   await waitAttached(false)
-  process.stdout.write('PASS: direct browser tools, pause and takeover, sensitive fields, visible workspace, sandbox, network guard, pane resizing, handoff and account isolation\n')
+  process.stdout.write('PASS: browser tools, collapse, background input, conversation switching, pause, takeover, sensitive fields, sandbox, network guard, pane resizing, handoff and account isolation\n')
 } finally {
   try { await electron?.close() } finally {
     if (server.listening) {
