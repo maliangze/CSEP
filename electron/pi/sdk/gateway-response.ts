@@ -3,6 +3,7 @@ import { readApiDiagnostic, safeApiDiagnostic } from '../../common/platform/api-
 import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 import { gatewayFailureMessage, gatewaySdkErrorBody } from '../../errors/gateway-response-error'
+import { ResponsesCallError, ResponsesCallStream, type ResponsesCallObservation } from './responses-call-id'
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024
 const errorEvents = new Set(['error', 'response.failed', 'response.error', 'response.cancelled', 'response.canceled'])
@@ -41,6 +42,7 @@ export async function guardGatewayResponse(response: Response, options: {
   secrets?: readonly string[]
   signal?: AbortSignal | null
   onFailure: (failure: GatewayResponseFailure) => void
+  onCallIdObservation?: (observation: ResponsesCallObservation) => void
 }): Promise<Response> {
   const report = (kind: GatewayResponseFailure['kind'], diagnostic: ApiDiagnostic): void => {
     try { options.onFailure({ kind, diagnostic }) } catch { /* Diagnostic observers do not own the stream. */ }
@@ -69,6 +71,7 @@ export async function guardGatewayResponse(response: Response, options: {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   const queue: string[] = []
+  const calls = new ResponsesCallStream(MAX_FRAME_BYTES)
   let complete = false
   let sawTrailer = false
   let ended = false
@@ -128,7 +131,16 @@ export async function guardGatewayResponse(response: Response, options: {
       // preceding text in the same network chunk so that partial text is retained.
       const data = type.startsWith('response.') && type !== item.type
         ? JSON.stringify({ ...item, type }) : event.data
-      queue.push(`data: ${data.replace(/\n/g, '\ndata: ')}\n\n`)
+      try {
+        for (const frame of calls.accept(type, item, data, terminal, nested.output)) {
+          queue.push(`data: ${frame.replace(/\n/g, '\ndata: ')}\n\n`)
+        }
+        const latest = calls.getObservations().at(-1)
+        if (latest) options.onCallIdObservation?.(latest)
+      } catch (error) {
+        if (!(error instanceof ResponsesCallError)) throw error
+        failure = error
+      }
     },
   })
   const body = new ReadableStream<Uint8Array>({
@@ -172,6 +184,9 @@ export async function guardGatewayResponse(response: Response, options: {
             }
             report('sse', diagnostic)
             failure = new Error(`${diagnostic.computeStatus === 429 ? '429: ' : ''}${gatewayFailureMessage(diagnostic)}`)
+          } else if (failure instanceof ResponsesCallError) {
+            options.onCallIdObservation?.({ stage: 'error', callIdState: 'conflict' })
+            report('sse', { message: failure.message, httpStatus: response.status, retryable: false })
           } else if (failure) {
             const diagnostic = await readApiDiagnostic(new Response(null, { headers: response.headers }), 'gateway.responses', { secrets: options.secrets })
             report('incomplete', { ...diagnostic, httpStatus: response.status, message: 'SSE ended without a complete response',
