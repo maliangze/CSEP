@@ -1,4 +1,6 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { basename, join } from 'node:path'
+import { captureButtonDownload, handleWorkspaceDownload } from './browser-workspace-download'
 import { app, session, WebContentsView, BrowserWindow, type Session, type WebContents } from 'electron'
 import { isWebsiteLoginUrl } from '../../src/shared/browser-navigation'
 import { browserWorkspaceDisplayUrl, browserWorkspaceUrl, type BrowserWorkspaceHostCommand, type BrowserWorkspaceState, type BrowserWorkspaceViewport } from '../../src/shared/browser-workspace'
@@ -51,6 +53,8 @@ interface Workspace {
 const partitions = new WeakMap<Session, Set<number>>()
 const notices = new Map<number, (message: string, jsonStatus?: number, url?: string) => void>()
 const scheduledRequests = new Map<number, (url: string, mainFrame?: boolean) => boolean>()
+// Only an uncommitted child created by this opener can inherit its download context.
+const downloadPopups = new Map<number, { opener: WebContents; valid(): boolean; close(): void }>()
 function workspaceSession(owner: BrowserWorkspaceOwner, fixtureOrigin?: string, anonymousRun?: string): Session {
   const hash = createHash('sha256').update(ownerKey(owner))
   // Test fixtures use a fresh memory-only partition; no session settings can
@@ -69,9 +73,29 @@ function workspaceSession(owner: BrowserWorkspaceOwner, fixtureOrigin?: string, 
     isolated.on('select-hid-device', (event, _details, reply) => { event.preventDefault(); reply() })
     isolated.on('select-usb-device', (event, _details, reply) => { event.preventDefault(); reply() })
     isolated.on('select-serial-port', (event, _ports, _page, reply) => { event.preventDefault(); reply('') })
-    isolated.on('will-download', (event, _item, contents) => {
-      event.preventDefault()
-      notices.get(contents.id)?.('下载已拦截。浏览器工作区暂不支持直接下载文件。')
+    isolated.on('will-download', (event, item, contents) => {
+      const id = contents?.id
+      const source = item.getURL().replace(/^blob:/, '')
+      const popup = downloadPopups.get(id)
+      const owner = popup?.valid() ? popup.opener : contents
+      const allowed = !!owner && tabs.has(id) && tabs.has(owner.id) && owner.session === isolated &&
+        browserWorkspaceAllowsPage(owner.getURL(), fixtureOrigin) &&
+        browserWorkspaceAllowsPage(source, fixtureOrigin) && scheduledRequests.get(id)?.(source, true) !== false
+      const notify = notices.get(owner?.id)
+      if (!allowed) {
+        event.preventDefault()
+        notify?.('下载来源不符合当前浏览器的访问范围。')
+        return
+      }
+      if (handleWorkspaceDownload(event, item, owner, source, popup?.close)) return
+      const name = basename(item.getFilename()).replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, '_').replace(/[. ]+$/, '') || 'download'
+      const file = randomUUID().slice(0, 12) + '-' + name.slice(-128)
+      item.setSavePath(join(app.getPath('downloads'), file))
+      notify?.('下载已开始。')
+      item.once('done', (_event, status) => {
+        notify?.(status === 'completed' ? '已保存到下载目录：' + file : '下载未完成。')
+        popup?.close()
+      })
     })
     installBrowserWorkspaceNetworkGuard(isolated, () => tabs.size > 0, fixtureOrigin,
       (id, message, jsonStatus, url) => notices.get(id)?.(message, jsonStatus, url),
@@ -457,7 +481,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     const notify = (message: string, jsonStatus?: number, url?: string) => {
       if (jsonStatus !== undefined && tab.agentNavigation) tab.agentNavigation.jsonStatus = jsonStatus
       if (jsonStatus !== undefined) tab.blockedDataUrl = url
-      tab.notice = message.slice(0, 240)
+      tab.notice = redactText(message).slice(0, 240)
       changed()
     }
     notices.set(id, notify)
@@ -515,8 +539,23 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         overrideBrowserWindowOptions: { webPreferences },
         // A renderer-created popup already has WebContents. Adopt it to keep the
         // original navigation and opener instead of substituting a new page.
-        createWindow: (options: Electron.BrowserWindowConstructorOptions & { webContents?: WebContents }) =>
-          this.open(work, !!work.operation && !work.handoff && !work.paused, options.webContents).view.webContents,
+        createWindow: (options: Electron.BrowserWindowConstructorOptions & { webContents?: WebContents }) => {
+          const revision = tab.revision
+          const child = this.open(work, !!work.operation && !work.handoff && !work.paused, options.webContents).view.webContents
+          const childId = child.id
+          const context = {
+            opener: page,
+            valid: () => work.tabs.get(id) === tab && usable(page) && revision === tab.revision &&
+              work.tabs.get(childId)?.view.webContents === child && usable(child),
+            close: () => {
+              if (!context.valid() || downloadPopups.get(childId) !== context || child.getURL() && child.getURL() !== 'about:blank') return
+              if (work.activeId === childId) this.select(work, id)
+              this.closeTab(work, childId)
+            },
+          }
+          downloadPopups.set(childId, context)
+          return child
+        },
       }
     })
     page.on('will-attach-webview', event => event.preventDefault())
@@ -546,7 +585,11 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       }
       changed()
     })
-    page.on('did-navigate', (_event, _url, status) => { tab.status = status; changed() })
+    page.on('did-navigate', (_event, url, status) => {
+      if (url && url !== 'about:blank') downloadPopups.delete(id)
+      tab.status = status
+      changed()
+    })
     page.on('did-fail-load', (_event, code, _description, url, mainFrame) => {
       if (mainFrame && code === -20 && tab.blockedDataUrl === url) return
       if (mainFrame && code !== -3) { tab.error = browserWorkspaceLoadError(code); changed() }
@@ -555,6 +598,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     page.on('did-stop-loading', changed)
     page.on('page-title-updated', changed)
     page.once('destroyed', () => {
+      downloadPopups.delete(id)
       notices.delete(id)
       scheduledRequests.delete(id)
       this.closeTab(work, id)
@@ -640,6 +684,17 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         if (!current || tab.loginBlocked || isWebsiteLoginUrl(current)) return true
         const result = await inspect(input, tab.revision)
         return tab.loginBlocked || result
+      },
+      captureDownload: async (signal, dispatch) => {
+        const revision = tab.revision
+        assertSameDocument(revision)
+        const bytes = await captureButtonDownload(contents, signal, dispatch, () => {
+          if (revision !== tab.revision || work.tabs.get(contents.id) !== tab || work.operation !== operation) {
+            throw new BrowserWorkspaceNavigationFailed('下载页面已变化，未保存文件。')
+          }
+        })
+        assertSameDocument(revision)
+        return bytes
       },
       download: async (raw, signal) => {
         const revision = tab.revision
