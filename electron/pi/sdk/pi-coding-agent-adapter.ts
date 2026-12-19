@@ -921,6 +921,13 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       if (!mcp.permissions.has(event.toolName)) return
       const details: unknown = event.details
       if (details && typeof details === 'object' && 'isError' in details && details.isError === true) {
+        if (config.scheduledTools && mcp.builtinBrowser && event.toolName.startsWith('mcp__playwright__browser_') &&
+            'websiteAuthenticationRequired' in details && details.websiteAuthenticationRequired === true) {
+          await config.reportPolicyEvent?.('scheduled_operation_failed', {
+            toolName: event.toolName, reason: 'website-authentication-required',
+          })
+          return { isError: true }
+        }
         const readOnly = 'scheduledReadOnly' in details && details.scheduledReadOnly === true
         if (config.scheduledTools && !readOnly && !mcp.scheduledConnectorNames?.has(event.toolName) &&
           (mcp.scheduledConnectorExecutors?.has(event.toolName) || event.toolName.startsWith('mcp__playwright__'))) {

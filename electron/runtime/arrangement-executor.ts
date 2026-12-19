@@ -565,6 +565,7 @@ export class ArrangementExecutor {
     let mediaSession: ArrangementMediaSession | undefined
     let terminalMediaFailure: unknown
     let scheduledAccessError: ScheduledPathDeniedError | undefined
+    let websiteBlocker: DeliveryIssue | undefined
     let browserIssue: { code: string; reason: string } | undefined
     const externalOutcomeUncertain = (): DeliveryIssue | undefined => delivery.executionBlocker?.code === externalOutcomeUncertainCode ? delivery.executionBlocker : undefined
     let diagnosticPhase: DiagnosticPhase = 'node-setup'
@@ -1012,6 +1013,7 @@ export class ArrangementExecutor {
         ...(structured || node.mediaRequirements?.length ? { onResponseSettled: async (response: { text: string; stopReason?: string }): Promise<{ continueWith: string } | void> => {
           checkControl()
           if (scheduledAccessError) throw scheduledAccessError
+          if (websiteBlocker) throw new DeliveryExecutionError(websiteBlocker.message)
           if (scheduledImageAuthorizationError) throw scheduledImageAuthorizationError
           if (node.mediaRequirements?.length && (!response.stopReason || response.stopReason === 'stop')) {
             let clarification: ReturnType<typeof arrangementClarificationSchema.safeParse> | undefined
@@ -1053,6 +1055,14 @@ export class ArrangementExecutor {
           }
           if (event.type === 'browser_tool_unavailable' && (event.data as { reason?: unknown } | null)?.reason === 'browser-initialization-failed') {
             browserIssue ??= browserIssues.get('browser-initialization-failed')
+          }
+          if (plan.scheduledOrigin && event.type === 'scheduled_operation_failed') {
+            const data = event.data as { reason?: unknown } | null
+            if (!websiteBlocker && data?.reason === 'website-authentication-required') {
+              websiteBlocker = { code: 'SCHEDULED_WEBSITE_AUTH_REQUIRED', message: '网站需要登录或人工验证。请在客户端浏览器完成后重试本次执行。' }
+              // Do not spend another model round trying to inspect or repair a login wall.
+              abortWorker()
+            }
           }
           if (plan.scheduledOrigin && !scheduledAccessError && event.type === 'tool_call_blocked') {
             const reason = (event.data as { reason?: unknown } | null)?.reason
@@ -1118,6 +1128,7 @@ export class ArrangementExecutor {
         scriptWorkerSettled = true
       }
       if (scheduledAccessError) throw scheduledAccessError
+      if (websiteBlocker) throw new DeliveryExecutionError(websiteBlocker.message)
       if (scheduledImageAuthorizationError) throw scheduledImageAuthorizationError
       const uncertain = externalOutcomeUncertain()
       if (uncertain) throw new DeliveryExecutionError(uncertain.message)
@@ -1187,7 +1198,11 @@ export class ArrangementExecutor {
         : undefined
       const imageRecoveryIssue = !interrupted && scheduledGeneralImage && error instanceof ArrangementMediaRecoveryError
         ? runtimeFeedback(error) : undefined
-      const executionBlocker = externalOutcomeUncertain() ?? imageBlocker ?? imageAuthorizationBlocker ?? imageSpecBlocker ?? browserBlocker ??
+      if (websiteBlocker && !interrupted) {
+        output = ''
+        delivery = { ...delivery, finalFiles: [], acceptedRunId: undefined, pendingSubmission: undefined, summary: undefined }
+      }
+      const executionBlocker = externalOutcomeUncertain() ?? (interrupted ? undefined : websiteBlocker) ?? imageBlocker ?? imageAuthorizationBlocker ?? imageSpecBlocker ?? browserBlocker ??
         (error instanceof DeliveryExecutionError && delivery.executionBlocker?.code === 'EXTERNAL_WORK_BLOCKED' ? delivery.executionBlocker : undefined)
       if (executionBlocker) {
         delivery = { ...delivery, executionBlocker, correctionStopped: true }
