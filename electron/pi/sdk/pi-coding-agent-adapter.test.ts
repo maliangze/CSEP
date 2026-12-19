@@ -890,6 +890,8 @@ describe('browser instructions in real provider requests', () => {
           vision ? [snapshot, visual, snapshot] : undefined)
         assert.equal(approvals, 0)
         assert.equal(bodies[0].tools?.some(tool => tool.function.name === visual.name), vision === true)
+        assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_click_sequence'), true)
+        assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_extract_batch'), false)
         assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_download'), false)
         if (vision) {
           assert.deepEqual(bodies.map(body => JSON.stringify(body.input).includes('data:image/jpeg;base64,/9j/2Q==')), [false, false, true, false],
@@ -902,6 +904,7 @@ describe('browser instructions in real provider requests', () => {
         toolPolicy: { ...readOnlyPolicy, allowedTools: [...readOnlyPolicy.allowedTools, extract.name] } },
         [{ ...extract, additionalCalls: [{ ...extract, input: { ...extract.input, container: 'canvas' } }] }, snapshot])
       assert.equal(automatic.approvals, 0)
+      assert.equal(automatic.bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_extract_batch'), true)
       assert.deepEqual(automatic.bodies.map(body => JSON.stringify(body.input).split('data:image/jpeg;base64,/9j/2Q==').length - 1), [0, 2, 0])
       assert.doesNotMatch(JSON.stringify(traces), /\/9j\/2Q==/)
     } finally { await browserOwner.dispose() }

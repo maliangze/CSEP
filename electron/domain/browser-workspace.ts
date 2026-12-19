@@ -30,9 +30,10 @@ export interface BrowserWorkspaceOwner {
 }
 
 export type BrowserPageAction =
-  | { action: 'snapshot'; generation: string }
+  | { action: 'snapshot'; generation: string; clicked?: { generation: string; index: number } }
   | { action: 'authentication' }
-  | { action: 'verify'; generation: string; index: number; submit?: boolean }
+  | { action: 'verify'; generation: string; index: number; submit?: boolean; preview?: boolean; sequence?: boolean; writingText?: boolean; downloadButton?: boolean }
+  | { action: 'matchesValue'; generation: string; index: number; value: string }
   | { action: 'verifyKey'; key: string }
   | { action: 'scroll'; container: string; direction?: 'up' | 'down' }
   | { action: 'extract'; container: string; item?: string; limit?: number; offset?: number;
@@ -41,6 +42,8 @@ export type BrowserPageAction =
 export interface BrowserPageTransport {
   send(message: object): void
   close(): void
+  suspend?(): boolean
+  resume?(signal: AbortSignal): boolean
   onmessage?: (message: object) => void
   onclose?: (reason?: string) => void
 }
@@ -59,7 +62,7 @@ export interface BrowserWorkspacePage {
 }
 
 export interface BrowserWorkspaceAgent {
-  beginOperation(signal: AbortSignal): Promise<{ signal: AbortSignal; pauseForReview(): boolean; finish(): void }>
+  beginOperation(signal: AbortSignal): Promise<{ signal: AbortSignal; finish(): void }>
   navigationError(url: string): string | undefined
   state(): BrowserWorkspaceState
   current(): BrowserWorkspacePage | undefined
@@ -74,7 +77,7 @@ export interface BrowserWorkspaceAgent {
 }
 
 export interface BrowserWorkspaceRuntimePort {
-  beginConversationTurn?(owner: BrowserWorkspaceOwner, taskId: string): () => void
+  beginConversationTurn?(owner: BrowserWorkspaceOwner, taskId: string): (completed?: boolean) => void
   agent(owner: BrowserWorkspaceOwner, taskId: string): BrowserWorkspaceAgent
   scheduledAgent?(owner: BrowserWorkspaceOwner, runId: string, sources: readonly string[]): BrowserWorkspaceAgent
   close(owner: BrowserWorkspaceOwner, taskId: string): void

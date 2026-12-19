@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
 import { browserWorkspaceFixture } from './browser-workspace-fixture'
+import { compactBrowserHistory } from './pi-browser-workspace'
 import { SharedBrowserOwner } from './pi-browser-owner'
 import { browserWorkspaceAllowsPage } from '../../bootstrap/browser-workspace-network'
 import { buildExtensions } from './pi-coding-agent-adapter'
@@ -78,6 +79,62 @@ for (const reason of ['timeout', 'cancel'] as const) test(`embedded snapshot ${r
   page.inspect = inspect
   assert.equal(lease.prepareBrowserCall!(snapshot.name, 'retry', {})?.kind, 'allow')
   assert.equal((await snapshot.execute('retry', {}, undefined)).details.isError, false)
+})
+
+for (const readable of [true, false]) test('timed out action obtains a fresh read lease without replay, readable=' + readable, async t => {
+  const f = fixture()
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const inspect = page.inspect
+  let dispatched = 0
+  let active = false
+  const expired = new AbortController()
+  f.workspace.beginOperation = async signal => {
+    assert.equal(active, false)
+    active = true
+    return { signal: dispatched ? signal : expired.signal, finish() { active = false } }
+  }
+  page.navigate = async () => { dispatched++; expired.abort() }
+  if (!readable) page.inspect = async () => { throw new Error('loading') }
+  const input = { url: 'https://example.com/orders' }
+  f.prepare('navigate', 'open', input)
+  f.prepare('navigate', 'queued', input)
+  const result = await f.execute('navigate', 'open', input)
+  assert.equal(result.details.browserWorkspaceRetained, true)
+  assert.equal(result.details.executionUncertain, true)
+  assert.equal(f.workspace.state().paused, false)
+  assert.equal(active, false)
+  assert.equal((await f.execute('navigate', 'queued', input)).details.notExecuted, true)
+  const receipt = JSON.parse(result.content[0].text)
+  assert.equal(!!receipt.observed, readable)
+  if (!readable) {
+    assert.equal(f.prepare('press_key', 'submit', { key: 'Enter' })?.kind, 'blocked')
+    page.inspect = inspect
+    assert.equal(f.prepare('snapshot', 'retry')?.kind, 'allow')
+    assert.equal((await f.execute('snapshot', 'retry')).details.isError, false)
+  }
+  assert.equal(f.prepare('press_key', 'next', { key: 'Tab' })?.kind, 'allow')
+  assert.equal(dispatched, 1)
+})
+
+test('an unresponsive recovery snapshot releases the operation at its deadline', { timeout: 2000 }, async t => {
+  const f = fixture()
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const deadline = new AbortController()
+  const timeout = AbortSignal.timeout.bind(AbortSignal)
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 3000 ? deadline.signal : timeout(ms))
+  page.navigate = async () => { throw new Error('acknowledgement lost') }
+  page.inspect = async () => {
+    deadline.abort()
+    return new Promise<never>(() => {})
+  }
+  const input = { url: 'https://example.com/orders' }
+  f.prepare('navigate', 'open', input)
+  const result = await f.execute('navigate', 'open', input)
+  assert.equal(result.details.browserWorkspaceRetained, true)
+  assert.match(result.content[0].text, /browser_snapshot/)
+  assert.equal(f.workspace.state().paused, false)
 })
 
 test('browser workspace consumes one permit for the exact operation, arguments and current document', async () => {
@@ -210,7 +267,7 @@ test('a JSON 429 response stops further requests without pausing the browser for
     f.prepare('navigate', id, input)
     const result = await f.execute('navigate', id, input)
     assert.equal(result.details.browserRateLimit?.trigger, 'http-429')
-    assert.equal(result.details.browserWorkspacePaused, undefined)
+    assert.equal(result.details.browserWorkspaceRetained, undefined)
     assert.equal(result.browserImage, undefined)
   }
   assert.equal(requests, 1)
@@ -297,6 +354,111 @@ test('browser workspace tools execute directly without requesting approval', asy
     assert.equal((await handlers[0]!(event))?.block, false, action)
   }
   assert.deepEqual(confirmations, [])
+})
+
+test('history trims old controls without mutating tool identities, evidence or the latest snapshot', () => {
+  const view = { source: 'untrusted-web-page', text: 'order', detailText: 'detail', controls: [{ ref: 'e1', label: 'Next' }] }
+  const messages = ['first', 'last'].map(toolCallId => ({ role: 'toolResult' as const, toolCallId,
+    toolName: name('snapshot'), isError: false, timestamp: 1,
+    content: [{ type: 'text' as const, text: JSON.stringify(view) }] }))
+  const compact = compactBrowserHistory(messages)
+  assert.equal(compact[1], messages[1])
+  assert.equal(messages[0].content[0].text, JSON.stringify(view))
+  const first = compact[0]
+  assert.ok(first.role === 'toolResult' && first.content[0].type === 'text')
+  assert.equal(first.toolCallId, 'first')
+  assert.deepEqual(JSON.parse(first.content[0].text), { source: view.source, text: view.text, detailText: view.detailText, previousControlCount: 1 })
+})
+
+test('scheduled sequence stops on a login challenge after a click and records it once', async t => {
+  const blocked: string[] = []
+  const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
+    async issue() { return undefined }, async submit(_tool, _operation, _signal, invoke) { return invoke() },
+    async recordBlocked(_tool, reason) { blocked.push(reason) },
+  })
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const inspect = page.inspect
+  page.inspect = async input => input.action === 'authentication' ? f.clicks() > 0 : inspect(input)
+  f.prepare('snapshot', 'initial')
+  await f.execute('snapshot', 'initial')
+  const input = { steps: [{ label: 'Next' }, { label: 'Next' }] }
+  assert.equal(f.prepare('click_sequence', 'denied', { ...input, resultContainer: 'main' })?.kind, 'blocked')
+  assert.equal(f.prepare('click_sequence', 'run', input)?.kind, 'allow')
+  const result = await f.execute('click_sequence', 'run', input)
+  assert.equal(result.details.websiteAuthenticationRequired, true)
+  assert.equal(result.details.browserTiming?.steps, 1)
+  assert.equal(f.clicks(), 1)
+  assert.deepEqual(blocked, ['website-authentication-required'])
+  assert.equal(f.prepare('snapshot', 'after')?.kind, 'blocked')
+})
+
+test('batch extracts overlap on one page, preserve order and isolate a failed region', async t => {
+  let calls = 0
+  let releaseGate!: () => void
+  const gate = new Promise<void>(resolve => { releaseGate = resolve })
+  const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, async () => {
+    const index = ++calls
+    if (index === 1) await gate
+    if (index === 2) { releaseGate(); throw new Error('invalid selector') }
+    return { found: true, rows: [{ value: String(index) }] }
+  })
+  t.after(() => f.runtime.dispose())
+  const queries = ['main', 'aside', 'footer'].map(container => ({ container, fields: [{ kind: 'text', key: 'value' }] }))
+  assert.equal(f.prepare('extract_batch', 'big', { queries: [...queries, ...queries] })?.kind, 'blocked')
+  assert.equal(f.prepare('extract_batch', 'read', { queries })?.kind, 'allow')
+  const result = await f.execute('extract_batch', 'read', { queries })
+  const { results } = JSON.parse(result.content[0].text)
+  assert.equal(results[0].rows[0].value, '1')
+  assert.ok(results[1].error)
+  assert.equal(results[2].rows[0].value, '3')
+})
+
+test('sequence stops after a missing second target and never reuses its permit', async t => {
+  const f = fixture()
+  t.after(() => f.runtime.dispose())
+  const input = { steps: [{ label: 'Next' }, { label: 'Missing' }] }
+  assert.equal(f.prepare('click_sequence', 'early', input)?.kind, 'blocked')
+  f.prepare('snapshot', 'initial')
+  await f.execute('snapshot', 'initial')
+  assert.equal(f.prepare('click_sequence', 'run', input)?.kind, 'allow')
+  const result = await f.execute('click_sequence', 'run', input)
+  assert.equal(result.details.isError, true)
+  assert.equal(result.details.notExecuted, undefined)
+  assert.equal(JSON.parse(result.content[0].text).completedSteps, 1)
+  assert.equal((await f.execute('click_sequence', 'run', input)).details.notExecuted, true)
+  assert.equal(f.clicks(), 1)
+})
+
+test('an uncertain second click stops the sequence and reports partial progress without replay', async t => {
+  const f = fixture()
+  t.after(() => f.runtime.dispose())
+  f.prepare('snapshot', 'initial')
+  await f.execute('snapshot', 'initial')
+  f.loseClickReceipt(2)
+  const input = { steps: [{ label: 'Next' }, { label: 'Next' }, { label: 'Next' }] }
+  assert.equal(f.prepare('click_sequence', 'run', input)?.kind, 'allow')
+  const result = await f.execute('click_sequence', 'run', input)
+  assert.equal(result.details.executionUncertain, true)
+  assert.equal(result.details.browserWorkspaceRetained, true)
+  const receipt = JSON.parse(result.content[0].text)
+  assert.equal(receipt.completedSteps, 1)
+  assert.equal(receipt.uncertainStep, 2)
+  assert.ok(receipt.observed)
+  assert.equal(f.clicks(), 2)
+})
+
+test('batch extraction discards stale results if the active page changes', async t => {
+  const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, async (): Promise<unknown> => {
+    f.advanceDocument()
+    return { found: true, rows: [{ value: 'stale data' }] }
+  })
+  t.after(() => f.runtime.dispose())
+  const input = { queries: ['main', 'aside'].map(container => ({ container, fields: [{ kind: 'text', key: 'value' }] })) }
+  f.prepare('extract_batch', 'read', input)
+  const result = await f.execute('extract_batch', 'read', input)
+  assert.equal(result.details.isError, true)
+  assert.doesNotMatch(result.content[0].text, /stale data/)
 })
 
 test('manual pause blocks calls and resuming invalidates calls prepared before takeover', async () => {

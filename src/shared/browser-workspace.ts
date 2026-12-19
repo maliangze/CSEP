@@ -14,7 +14,7 @@ export const browserWorkspaceCommand = z.object({
     z.object({ action: z.literal('attach'), token: z.string().uuid() }).strict(),
     z.object({ action: z.literal('new') }).strict(),
     z.object({ action: z.literal('pause') }).strict(),
-    z.object({ action: z.literal('resume'), reviewRevision: z.number().int().positive().optional() }).strict(),
+    z.object({ action: z.literal('resume') }).strict(),
     z.object({ action: z.literal('select'), tabId }).strict(),
     z.object({ action: z.literal('close'), tabId }).strict(),
     z.object({ action: z.literal('navigate'), tabId: tabId.nullable(), url }).strict(),
@@ -47,7 +47,6 @@ export const browserWorkspaceState = z.object({
   reveal: z.number().int(),
   handoff: z.boolean(),
   paused: z.boolean().optional(),
-  reviewRevision: z.number().int().positive().optional(),
   aiRunning: z.boolean().optional(),
   controlRevision: z.number().int().nonnegative().optional(),
   tabs: z.array(z.object({

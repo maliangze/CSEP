@@ -1,12 +1,13 @@
 import type { WebContents } from 'electron'
 import type { BrowserPageTransport } from '../domain/browser-workspace'
+import { updateCursor } from './browser-workspace-cursor'
 
 // CDP uses JSON-RPC error codes, independent of the renderer IPC response format.
 const commandError = { code: -32000, message: 'Workspace page command unavailable' }
 
 // Expose one page as the only target of a virtual browser. Never forward browser-wide
 // discovery, attachment, storage, window or process commands to Electron.
-export function connectWorkspacePage(contents: WebContents, signal: AbortSignal, assertActive: () => void): BrowserPageTransport {
+export function connectWorkspacePage(contents: WebContents, signal: AbortSignal, assertActive: () => void, visibleTab: () => boolean): BrowserPageTransport {
   signal.throwIfAborted()
   assertActive()
   const client = contents.debugger
@@ -16,9 +17,10 @@ export function connectWorkspacePage(contents: WebContents, signal: AbortSignal,
   const targetInfo = { targetId: String(contents.id), type: 'page', title: '', url: contents.getURL() || 'about:blank',
     attached: true, canAccessOpener: false, browserContextId: 'workspace' }
   let closed = false
+  let suspended = false
   const emit = (value: object) => { if (!closed) transport.onmessage?.(value) }
   const message = (_: Electron.Event, method: string, params: object, child?: string) => {
-    if (!child && !method.startsWith('Target.')) emit({ sessionId, method, params })
+    if (!suspended && !child && !method.startsWith('Target.')) emit({ sessionId, method, params })
   }
   const detach = () => close(false)
   const abort = () => close(true)
@@ -33,7 +35,7 @@ export function connectWorkspacePage(contents: WebContents, signal: AbortSignal,
     transport.onclose?.()
   }
   async function dispatch(method: string, params: object, session?: string): Promise<unknown> {
-    if (closed) throw new Error('Disconnected')
+    if (closed || suspended) throw new Error('Disconnected')
     assertActive()
     if (!session) {
       if (method === 'Browser.getVersion') return client.sendCommand(method)
@@ -50,6 +52,20 @@ export function connectWorkspacePage(contents: WebContents, signal: AbortSignal,
     if (method === 'Target.setAutoAttach') return {}
     if (!/^(Page|Network|Runtime|DOM|Log|Input|Emulation|Accessibility|Performance|Inspector)\./.test(method) ||
         /Cookie|BrowserCache|FileInput|DownloadBehavior|addBinding|Page\.close/i.test(method)) throw new Error('Command denied')
+    if (method === 'Input.dispatchMouseEvent' && visibleTab()) {
+      const { type, x, y } = params as Record<string, unknown>
+      if (type === 'mousePressed' && typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
+        void updateCursor(contents, { x, y, pressed: true })
+      }
+    } else if (method === 'Page.captureScreenshot') {
+      await updateCursor(contents)
+      try {
+        assertActive()
+        return await client.sendCommand(method, params)
+      } finally {
+        if (visibleTab()) void updateCursor(contents, 'show')
+      }
+    }
     return client.sendCommand(method, params)
   }
   const transport: BrowserPageTransport = {
@@ -61,6 +77,20 @@ export function connectWorkspacePage(contents: WebContents, signal: AbortSignal,
       )
     },
     close: abort,
+    suspend() {
+      if (closed || suspended || signal.aborted) return false
+      signal.removeEventListener('abort', abort)
+      suspended = true
+      return true
+    },
+    resume(next) {
+      if (closed || !suspended || next.aborted) return false
+      assertActive()
+      signal = next
+      signal.addEventListener('abort', abort, { once: true })
+      suspended = false
+      return true
+    },
   }
   signal.addEventListener('abort', abort, { once: true })
   client.on('message', message)

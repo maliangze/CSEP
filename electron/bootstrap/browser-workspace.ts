@@ -12,6 +12,7 @@ import { appError } from '../errors/app-error'
 import { browserWorkspaceAllowsFrame, browserWorkspaceAllowsPage, installBrowserWorkspaceNetworkGuard, validateBrowserFixtureOrigin } from './browser-workspace-network'
 import { connectWorkspacePage } from './browser-workspace-cdp'
 import { browserPageScript } from './browser-workspace-page'
+import { updateCursor } from './browser-workspace-cursor'
 
 const maxTabs = 12
 const idleMs = 30 * 60_000
@@ -44,9 +45,11 @@ interface Workspace {
   reveal: number
   handoff: boolean
   paused: boolean
-  reviewRevision?: number
   controlRevision: number
   operation?: AbortController
+  operationSignal?: AbortSignal
+  idleConnection?: { id: number; revision: number; close(): void }
+  aiTurn?: symbol
   idle?: ReturnType<typeof setTimeout>
 }
 
@@ -122,6 +125,8 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   private readonly workspaces = new Map<string, Workspace>()
   private presented?: { key: string; token: string; bounds: NonNullable<BrowserWorkspaceViewport['bounds']> }
   private readonly attached = new Map<WebContentsView, BrowserWindow>()
+  private cursorView?: WebContentsView
+  private readonly turns = new Map<string, symbol>()
   private backgroundWindow?: BrowserWindow
   private revision = 0
   private epoch = 0
@@ -157,10 +162,6 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     switch (command.action) {
       case 'pause': this.pause(work); break
       case 'resume':
-        if (work.reviewRevision !== command.reviewRevision) {
-          throw appError('INVALID_STATE', { message: '浏览器状态已变化，请重新核对。' })
-        }
-        work.reviewRevision = undefined
         work.paused = false
         work.controlRevision++
         this.update(work)
@@ -220,13 +221,22 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   }
 
   /** Snapshot the turn without allocating a browser for text-only conversations. */
-  beginConversationTurn(owner: BrowserWorkspaceOwner, taskId: string): () => void {
+  beginConversationTurn(owner: BrowserWorkspaceOwner, taskId: string): (completed?: boolean) => void {
     const key = workKey(owner, taskId)
     const epoch = this.epoch
     const start = this.revision
-    return () => {
+    const turn = Symbol()
+    this.turns.set(key, turn)
+    return (completed = true) => {
+      if (this.turns.get(key) !== turn) return
+      this.turns.delete(key)
       const work = this.workspaces.get(key)
-      if (!work || epoch !== this.epoch || work.operation || work.paused || work.handoff) return
+      if (!work || epoch !== this.epoch) return
+      if (work.aiTurn === turn) {
+        work.aiTurn = undefined
+        this.update(work)
+      }
+      if (!completed || work.operation || work.paused || work.handoff) return
       if ((work.lastAgentOpen ?? 0) <= start) return
       for (const [id, tab] of work.tabs) {
         if (tab.agentOpenedAt !== undefined && tab.agentOpenedAt > start) this.closeTab(work, id)
@@ -268,13 +278,16 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         }
         const operation = new AbortController()
         target.operation = operation
+        target.aiTurn = this.turns.get(key)
         const abort = () => operation.abort()
         signal.addEventListener('abort', abort, { once: true })
         const combined = AbortSignal.any([signal, operation.signal])
+        target.operationSignal = combined
         const finish = () => {
           signal.removeEventListener('abort', abort)
           if (target.operation !== operation) return
           target.operation = undefined
+          target.operationSignal = undefined
           this.update(target)
         }
         try {
@@ -282,14 +295,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
           this.update(target)
           combined.throwIfAborted()
           assertCurrent()
-          const pauseForReview = () => {
-            if (scheduledSources || this.workspaces.get(key) !== target || target.operation !== operation) return false
-            target.reviewRevision = this.revision + 1
-            target.reveal = Math.abs(target.reveal) + 1
-            this.pause(target)
-            return true
-          }
-          return { signal: combined, pauseForReview, finish }
+          return { signal: combined, finish }
         } catch (error) { finish(); throw error }
       },
       navigationError: raw => !browserWorkspaceAllowsPage(raw, this.fixtureOrigin)
@@ -356,6 +362,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     if (!work) return
     clearTimeout(work.idle)
     work.operation?.abort()
+    work.idleConnection?.close()
     this.workspaces.delete(key)
     this.present()
     for (const [id, tab] of work.tabs) {
@@ -367,6 +374,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
 
   clear(): void {
     this.epoch++
+    this.turns.clear()
     this.presented = undefined
     for (const work of this.workspaces.values()) this.close(work.owner, work.taskId)
   }
@@ -390,8 +398,8 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   private state(work?: Workspace): BrowserWorkspaceState {
     return {
       revision: work?.revision ?? this.revision, activeId: work?.activeId ?? null, reveal: work?.reveal ?? 0, handoff: work?.handoff ?? false,
-      paused: work?.paused ?? false, reviewRevision: work?.reviewRevision,
-      aiRunning: !!work?.operation, controlRevision: work?.controlRevision ?? 0,
+      paused: work?.paused ?? false,
+      aiRunning: !!(work?.operation || work?.aiTurn) && !work?.paused && !work?.handoff, controlRevision: work?.controlRevision ?? 0,
       tabs: work ? [...work.tabs].flatMap(([id, tab]) => {
         const page = tab.view.webContents
         if (page.isDestroyed()) return []
@@ -405,6 +413,10 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
 
   private update(work: Workspace): void {
     if (this.workspaces.get(workKey(work.owner, work.taskId)) !== work) return
+    const idle = work.idleConnection
+    if (idle && (work.paused || work.handoff || work.activeId !== idle.id || work.tabs.get(idle.id)?.revision !== idle.revision)) {
+      idle.close()
+    }
     work.revision = ++this.revision
     this.present()
     if (!work.scheduledSources) this.changed(work.taskId)
@@ -596,6 +608,9 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     })
     page.on('render-process-gone', () => { tab.revision++; tab.error = '网页进程已退出，请刷新重试。'; changed() })
     page.on('did-stop-loading', changed)
+    page.on('dom-ready', () => {
+      if (this.cursorView === tab.view) void updateCursor(page, 'show')
+    })
     page.on('page-title-updated', changed)
     page.once('destroyed', () => {
       downloadPopups.delete(id)
@@ -623,12 +638,12 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   private page(work: Workspace, tab: Tab): BrowserWorkspacePage {
     const contents = tab.view.webContents
     const operation = work.operation
-    const assertActive = (allowBlank = false) => {
+    const assertActive = (allowBlank = false, expected = operation) => {
       if (!usable(contents) || work.activeId !== contents.id || this.workspaces.get(workKey(work.owner, work.taskId)) !== work) {
         throw new BrowserWorkspaceActionDenied('活动标签页已变化，请重新读取页面。')
       }
       if (work.handoff) throw new BrowserWorkspaceActionDenied('浏览器正在等待用户操作，请完成接管后继续。')
-      if (work.paused || !operation || work.operation !== operation || operation.signal.aborted) {
+      if (work.paused || !expected || work.operation !== expected || expected.signal.aborted) {
         throw new BrowserWorkspaceActionDenied('浏览器已暂停或本次操作已结束。')
       }
       if (!allowBlank && !browserWorkspaceAllowsPage(contents.getURL(), this.fixtureOrigin)) throw new BrowserWorkspaceActionDenied('请先打开受支持的网页。')
@@ -639,7 +654,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     }
     const inspect = async (input: BrowserPageAction, revision: number): Promise<unknown> => {
       assertSameDocument(revision)
-      const value: unknown = await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: browserPageScript(input) }])
+      const value: unknown = await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: browserPageScript(input, this.cursorView === tab.view) }])
       assertSameDocument(revision)
       return value
     }
@@ -649,7 +664,33 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       get url() { return contents.isDestroyed() ? '' : contents.getURL() },
       get status() { return tab.status },
       get error() { return tab.error },
-      connect: signal => connectWorkspacePage(contents, signal, () => assertActive(true)),
+      connect: signal => {
+        assertActive(true)
+        work.idleConnection?.close()
+        let bound = operation
+        const control = work.controlRevision
+        const transport = connectWorkspacePage(contents, signal, () => assertActive(true, bound), () => this.cursorView === tab.view)
+        const { close, suspend, resume } = transport
+        transport.close = () => {
+          if (work.idleConnection?.close === transport.close) work.idleConnection = undefined
+          close()
+        }
+        transport.suspend = () => {
+          if (work.activeId !== contents.id || work.paused || work.handoff || work.controlRevision !== control ||
+              !bound || bound !== work.operation || !suspend?.()) return false
+          bound = undefined
+          work.idleConnection = { id: contents.id, revision: tab.revision, close: transport.close }
+          return true
+        }
+        transport.resume = next => {
+          if (work.idleConnection?.close !== transport.close || work.operationSignal !== next || !work.operation ||
+              work.controlRevision !== control || tab.revision !== work.idleConnection.revision) return false
+          bound = work.operation
+          work.idleConnection = undefined
+          return resume?.(next) === true
+        }
+        return transport
+      },
       navigate: async (raw, signal, dispatch) => {
         // A newly created tab may still be blank at the first navigation.
         assertActive(true)
@@ -744,6 +785,10 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       !tab.view.webContents.isDestroyed() ? { window, view: tab.view, bounds: {
         ...bounds, width: Math.min(bounds.width, width - bounds.x), height: Math.min(bounds.height, height - bounds.y),
       } } : undefined
+    const cursorView = (work?.aiTurn || work?.operation) && !work.paused && !work.handoff && !work.scheduledSources ? visible?.view : undefined
+    const showCursor = cursorView && cursorView !== this.cursorView
+    if (this.cursorView && this.cursorView !== cursorView) void updateCursor(this.cursorView.webContents)
+    this.cursorView = cursorView
     // Detached views stop producing animation frames. Keep only active operations
     // mounted outside the client area so Playwright can check element stability.
     const views = new Map<WebContentsView, { parent: BrowserWindow; rect: Electron.Rectangle }>()
@@ -778,5 +823,6 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       this.backgroundWindow = undefined
       if (!hidden.isDestroyed()) hidden.destroy()
     }
+    if (showCursor && cursorView) void updateCursor(cursorView.webContents, 'show')
   }
 }

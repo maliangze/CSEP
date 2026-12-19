@@ -16,6 +16,8 @@ const BROWSER_LABELS: Readonly<Record<string, string>> = {
   browser_set_mode: '切换浏览器显示',
   browser_take_screenshot: '截取网页画面', browser_evaluate: '执行网页操作',
   browser_visual_snapshot: '识别网页图表和图片数据',
+  browser_click_sequence: '批量操作网页控件',
+  browser_extract_batch: '并行读取网页区域',
   browser_download: '保存网页文件',
 }
 

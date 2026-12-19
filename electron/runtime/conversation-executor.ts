@@ -227,6 +227,7 @@ export class ConversationExecutor {
     let runCreated = false
     let runCreationAttempted = false
     let diagnosticPhase: DiagnosticPhase = 'conversation-setup'
+    let finishBrowserTurn: ((completed?: boolean) => void) | undefined
     const modelEvidence = queued.conversation && this.options.workDiagnostics ? trackModelFailureEvidence(
       this.options.createModelTrace?.({ taskId, runId, title: task.title, phase: '对话执行' }),
     ) : undefined
@@ -869,7 +870,7 @@ export class ConversationExecutor {
         return
       }
       diagnosticPhase = 'model-execution'
-      const finishBrowserTurn = scope && interactiveConversation && !wechat
+      finishBrowserTurn = scope && interactiveConversation && !wechat
         ? this.options.browserWorkspace?.beginConversationTurn?.(scope, taskId) : undefined
       if (scheduleDraftTurn && conversationSchedule) {
         const receipt = await conversationSchedule()
@@ -949,6 +950,7 @@ export class ConversationExecutor {
       if (wechat) queued.signal?.removeEventListener('abort', onWechatAbort)
       knowledgeCancellation.abort()
       await cleanupRun(taskId, runId, [
+        ['browser-control', () => finishBrowserTurn?.(false)],
         ['video', () => this.options.video?.finishRun?.(taskId, runId)],
         ['events', () => this.options.events.forgetRun(runId)],
         ['worker', () => worker?.dispose()],
