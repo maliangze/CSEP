@@ -49,6 +49,7 @@ import type {
   PiAgentRuntime,
   PiAgentSession,
   PiAgentSessionConfig,
+  PiSessionDiagnostics,
 } from './pi-agent-runtime'
 import { MAX_RUN_AUTO_RETRIES } from './pi-agent-runtime'
 import { redactModelTraceText, redactText, redactValue } from '../../common/redact'
@@ -1187,7 +1188,7 @@ class PiCodingAgentSession implements PiAgentSession {
     private readonly flushTrace: () => Promise<void> = async () => {},
     private readonly diagnostics?: {
       current: () => PiAgentSessionConfig
-      update: (config: Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace'>) => void
+      update: (config: PiSessionDiagnostics) => void
       purpose: (purpose: string) => void
       observe: (event: AgentSessionEvent) => void
       startPrompt: () => void
@@ -1214,7 +1215,16 @@ class PiCodingAgentSession implements PiAgentSession {
         const started = event.type === 'tool_execution_start'
         if (started) toolStarts.set(event.toolCallId, Date.now())
         const elapsedMs = started ? undefined : toolStarts.has(event.toolCallId) ? Date.now() - toolStarts.get(event.toolCallId)! : undefined
-        const fields = { taskTitle: config.taskTitle, nodeTitle: config.nodeTitle, toolName: event.toolName, elapsedMs,
+        const browser = !started && mcp.builtinBrowser && event.toolName.startsWith('mcp__playwright__browser_')
+          ? (event.result as McpToolResult | undefined)?.details?.browserTiming : undefined
+        if (browser && config.timing) {
+          config.timing.browserCalls++
+          for (const key of ['connectMs', 'connections', 'reuses', 'actionMs', 'downloadMs', 'publishMs', 'steps'] as const) {
+            config.timing[key] += browser[key]
+          }
+        }
+        const fields = { taskId: config.timing?.taskId, runId: config.runId, ...browser,
+          taskTitle: config.taskTitle, nodeTitle: config.nodeTitle, toolName: event.toolName, elapsedMs,
           ...(!started ? { success: !event.isError } : {}) }
         log.info(started ? 'tool execution started' : 'tool execution completed', fields)
         const invalid = !started && event.isError && classifyToolFailure(event.toolName, event.result) === 'invalid-arguments'
@@ -1288,7 +1298,7 @@ class PiCodingAgentSession implements PiAgentSession {
     return this.session.sessionId
   }
 
-  setDiagnostics(config: Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace'>): void {
+  setDiagnostics(config: PiSessionDiagnostics): void {
     this.diagnostics?.update(config)
   }
 
@@ -1531,7 +1541,8 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         let sent = false
         let overview: Record<string, unknown> = {}
         let requestOverhead: ReturnType<typeof estimateRequestOverhead>
-        const fields = { runId: config.runId, taskTitle: config.taskTitle, nodeTitle: config.nodeTitle, phase: config.tracePhase, requestNumber: number, model: config.modelId }
+        const timing = config.timing
+        const fields = { taskId: timing?.taskId, runId: config.runId, taskTitle: config.taskTitle, nodeTitle: config.nodeTitle, phase: config.tracePhase, requestNumber: number, model: config.modelId }
         const requestRecord: typeof record = entry => record({ ...entry, requestId, requestNumber: number })
         void requestRecord({ phase: '', kind: 'status', text: `第 ${number} 次请求；用途：${purpose}；类型：${requestKind}；运行标识：${config.runId}`, metrics: { 模型: config.modelId, 请求用途: purpose, 请求类型: requestKind } })
         const source = streamSimple({ ...model, api: 'openai-responses' }, requestContext, {
@@ -1567,6 +1578,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             const accessToken = await config.getAccessToken()
             headers.set('authorization', buildBearerAuthorizationHeader(accessToken))
             startedAt = Date.now()
+            if (timing) timing.modelRequests++
             sent = true
             log.info('model request overview', { ...overview, ...fields, requestId: number, traceRequestId: requestId })
             void requestRecord({ phase: '', kind: 'status', text: '请求已发送，等待模型响应。', timestamp: startedAt, metrics: { 请求发送时间: new Date(startedAt).toISOString() } })
@@ -1632,6 +1644,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             latestOverhead = { timestamp: response.timestamp, value: requestOverhead }
           }
           const elapsedMs = Date.now() - startedAt
+          if (timing) timing.modelMs += elapsedMs
           const usage = { input: response.usage.input, output: response.usage.output, cacheRead: response.usage.cacheRead, cacheWrite: response.usage.cacheWrite, total: response.usage.totalTokens }
           log.info('model response completed', { ...fields, requestId: number, traceRequestId: requestId, platformRequestId, providerStatus, elapsedMs, ...timings,
             stopReason: response.stopReason, usage, outputBudgetSource: 'platform',
