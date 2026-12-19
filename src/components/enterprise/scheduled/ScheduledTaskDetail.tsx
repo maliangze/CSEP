@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { FileText, Globe2, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import { scheduleLoginPrefix } from '../../../shared/browser-workspace'
+import { isWebsiteLoginUrl } from '../../../shared/browser-navigation'
 import { BrowserWorkspacePanel, useBrowserWorkspace } from '../BrowserWorkspace'
 import type { ScheduledWorkPlan, ScheduledDefinition, ScheduledOccurrence } from '../../../shared/scheduled-tasks'
 import { retiredScheduledExecutionMessage, scheduledWebsiteSources } from '../../../shared/scheduled-tasks'
@@ -67,15 +68,21 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   const selected = runs.find(run => run.id === route.runId) ?? runs[0]
   const needsLogin = tab === 'history' && selected?.operations?.some(item => item.reason === 'website-authentication-required')
   const sourceInput = needsLogin ? selected.input : definition.input
-  const sources = scheduledWebsiteSources(sourceInput)
+  const loginPages = new Map<string, URL>()
+  for (const source of scheduledWebsiteSources(sourceInput)) {
+    const url = new URL(source)
+    const existing = loginPages.get(url.origin)
+    if (!existing || isWebsiteLoginUrl(existing) && !isWebsiteLoginUrl(url)) loginPages.set(url.origin, url)
+  }
   const loginId = scheduleLoginPrefix + definition.id
-  const browser = useBrowserWorkspace(!definition.deleted && !local && sources.length ? loginId : undefined)
+  const canLogin = !definition.deleted && !local && loginPages.size > 0
+  const browser = useBrowserWorkspace(canLogin ? loginId : undefined)
   useEffect(() => {
+    if (!canLogin) return
     return () => {
-      if (!sources.length || !window.electronAPI?.browserWorkspaceCommand) return
-      void window.electronAPI.browserWorkspaceCommand({ taskId: loginId, command: { action: 'releaseLogin' } })
+      void window.electronAPI?.browserWorkspaceCommand?.({ taskId: loginId, command: { action: 'releaseLogin' } })
     }
-  }, [loginId, sources.length])
+  }, [loginId, canLogin])
   const openWebsite = async (url: string) => {
     browser.toggle()
     await browser.command({ action: 'openLogin', url })
@@ -131,8 +138,8 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
     </div>
     {commandError ? <div className="ent-sch-notice error" role="alert">{commandError}</div> : null}
     {browser.available && <div className="ent-sch-actions">
-      {sources.map(url => <button key={url} type="button" className="ent-btn sm" title={url} disabled={browser.busy}
-        onClick={() => void openWebsite(url)}><Globe2 size={14} aria-hidden />{needsLogin ? '重新登录' : '准备网站登录'} · {new URL(url).host}</button>)}
+      {[...loginPages.values()].map(url => <button key={url.origin} type="button" className="ent-btn sm" title={url.href} disabled={browser.busy}
+        onClick={() => void openWebsite(url.href)}><Globe2 size={14} aria-hidden />{needsLogin ? '重新登录' : '准备网站登录'} · {url.host}</button>)}
     </div>}
     <div key={tab} className="ent-sch-detail-scroll" role="region" aria-label="定时任务详情内容" tabIndex={0}>
       {tab === 'configuration' ? <div className="ent-sch-config" role="tabpanel" aria-label="任务配置">
