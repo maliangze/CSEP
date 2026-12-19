@@ -4,6 +4,7 @@ import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { attachmentImportLimits, type AttachmentFolderPreview } from '../../src/shared/attachment-contracts'
 import { attachmentAudioVideoType } from '../../src/shared/attachment-media-formats'
+import { resolveUnlinkedDirectory } from './workspace-result-path'
 
 type Candidate = AttachmentFolderPreview['candidates'][number]
 type FileIdentity = Pick<Stats, 'dev' | 'ino' | 'size' | 'mtimeMs' | 'ctimeMs'>
@@ -32,7 +33,7 @@ async function readFolder(root: string): Promise<Stats> {
 }
 
 export async function scanAttachmentFolder(path: string): Promise<{ folderName: string; entries: AttachmentFolderEntry[]; truncated: boolean }> {
-  const root = resolve(path)
+  const root = await resolveUnlinkedDirectory(resolve(path)).catch(() => { throw new Error('ATTACHMENT_FOLDER_UNAVAILABLE') })
   if (root === dirname(root)) throw new Error('ATTACHMENT_FOLDER_UNAVAILABLE')
   const rootIdentity = await readFolder(root).catch(() => { throw new Error('ATTACHMENT_FOLDER_UNAVAILABLE') })
   const entries: AttachmentFolderEntry[] = []

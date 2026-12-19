@@ -15,7 +15,7 @@ import type { TaskRunStore } from '../data/task-run-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { arrangementNodeWorkContractSchema, effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
 import { isTaskExecutionStatus } from '../domain/task-state-machine'
-import { classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledGoalDestination, scheduledGoalDestinationIssue, scheduledGoalFilenameIssue, scheduledReadOnlyOutputDenied, scheduledReadOnlyOutputIssue, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
+import { classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledExecutionBlocker, scheduledGoalDestination, scheduledGoalDestinationIssue, scheduledGoalFilenameIssue, scheduledReadOnlyOutputDenied, scheduledReadOnlyOutputIssue, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
 import { BeforeScheduledAdmissionError, type ScheduledRunnerPort } from './scheduled-dispatcher'
 import { logger } from '../common/logger'
@@ -349,7 +349,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     if (task.status === 'paused' && !task.activeRunId && checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'waiting-user') {
       const recovery = checkpoint.state.nodes.find(node => node.status === 'failed' && !node.delivery?.correctionStopped &&
         node.delivery?.executionBlocker)?.delivery?.executionBlocker
-      if (recovery) return { state: 'interrupted', error: { ...recovery, action: 'fail', outcomeUncertain: true } }
+      if (recovery) return { state: 'interrupted', error: scheduledExecutionBlocker(recovery, 'interrupted') }
     }
     if (task.status === 'failed') {
       const blocked = checkpoint?.state.nodes[0]?.delivery?.issues.find(issue => issue.code === 'INPUT_REQUIRED')
@@ -358,10 +358,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       const accessIssue = [scheduledPathDenied, scheduledSkillUnavailable].find(issue => failedNodes.some(node => node.delivery?.firstIssue?.code === issue.code))
       if (accessIssue) return { state: 'failed', error: classifyScheduledError(new ScheduledPathDeniedError(accessIssue)) }
       const executionBlocker = failedNodes.find(node => node.delivery?.executionBlocker)?.delivery?.executionBlocker
-      if (executionBlocker && !blocked) {
-        const issue: ScheduledIssue = { code: executionBlocker.code, message: executionBlocker.message, action: 'fail' }
-        return { state: 'failed', error: issue }
-      }
+      if (executionBlocker && !blocked) return { state: 'failed', error: scheduledExecutionBlocker(executionBlocker, 'failed') }
       const first = failedNodes[0]?.delivery?.firstIssue
       if (first && !blocked) {
         const issue: ScheduledIssue = { code: first.code, message: `交付验收未通过。首次失败：${first.message}`, action: 'fail' }

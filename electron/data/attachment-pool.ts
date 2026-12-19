@@ -3,7 +3,7 @@ import { link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { z } from 'zod'
 import { attachmentStorageOptions, type AttachmentRef, type AttachmentStorageAction, type AttachmentStorageState, type AttachmentView } from '../../src/shared/attachment-contracts'
-import { localAttachment, scanAttachment, verifyLocalAttachment, type LocalAttachment } from './attachment-original'
+import { isUnlinkedAttachmentPath, localAttachment, scanAttachment, verifyLocalAttachment, type LocalAttachment } from './attachment-original'
 import { writeJsonAtomic } from './atomic-file'
 import type { ScopePath, TaskOwnerScope } from './scope-path'
 import { WriteChain } from './write-chain'
@@ -69,7 +69,7 @@ async function verifiedOriginal(original: Original, entry: Entry): Promise<Local
 
 async function ensureDirectory(path: string) {
   await mkdir(path, { recursive: true, mode: 0o700 })
-  if (relative(await realpath(path), path) !== '') throw new Error('ATTACHMENT_STORAGE_UNAVAILABLE')
+  await resolveUnlinkedDirectory(path).catch(() => { throw new Error('ATTACHMENT_STORAGE_UNAVAILABLE') })
 }
 
 type Payload = Uint8Array | { source: LocalAttachment; expected: string }
@@ -464,7 +464,7 @@ export class AttachmentPool {
       const path = this.path(row)
       try {
         const info = await lstat(path)
-        if (!info.isFile() || info.nlink !== 1 || info.size !== row.size || relative(await realpath(path), path) !== '') throw mismatch()
+        if (!info.isFile() || info.nlink !== 1 || info.size !== row.size || !await isUnlinkedAttachmentPath(path).catch(() => false)) throw mismatch()
       } catch (error) { return fallback(error) }
       return path
     })

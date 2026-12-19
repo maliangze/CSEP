@@ -92,6 +92,8 @@ interface Entry {
 export class ScriptJobManager {
   private readonly entries = new Map<string, Entry>()
   private readonly calls = new Map<string, Entry>()
+  // A released execution slot may still have a terminal write, cleanup or continuation in flight.
+  private readonly unsettled = new Set<Entry>()
   private accepting = true
   private draining = false
 
@@ -127,6 +129,7 @@ export class ScriptJobManager {
       release: foreground.resolve, terminal: terminal.promise, settle: terminal.resolve }
     this.entries.set(snapshot.jobId, entry)
     this.calls.set(key, entry)
+    this.unsettled.add(entry)
     if (request.turnSignal) {
       const cancel = () => this.cancelEntry(entry)
       request.turnSignal.addEventListener('abort', cancel, { once: true })
@@ -202,11 +205,11 @@ export class ScriptJobManager {
   }
 
   hasActiveBackground(): boolean {
-    return [...this.entries.values()].some(entry => entry.snapshot.background && (entry.request || entry.continuation))
+    return [...this.unsettled].some(entry => entry.snapshot.background)
   }
 
   private async stopMatching(predicate: (entry: Entry) => boolean): Promise<void> {
-    const active = Array.from(this.entries.values()).filter(entry => (entry.request || entry.continuation) && predicate(entry))
+    const active = [...this.unsettled].filter(predicate)
     for (const entry of active) this.cancelEntry(entry, false)
     this.drain()
     await Promise.all(active.map(entry => entry.terminal))
@@ -327,6 +330,8 @@ export class ScriptJobManager {
       await discard?.().catch(() => {})
       entry.release({ type: 'terminal', job: snapshot })
       if (entry.continuation) await this.summarize(entry)
+      await entry.writes
+      this.unsettled.delete(entry)
       entry.settle(this.copy(entry.snapshot))
     }
     if (recorded) void recorded.then(() => {
@@ -353,7 +358,7 @@ export class ScriptJobManager {
       if (!signal.aborted) await this.update(entry, { continuation: completed ? 'done' : 'needs-review' })
     } catch {
       if (!signal.aborted) this.update(entry, { continuation: 'needs-review' })
-    } finally { entry.continuation = undefined; await entry.writes }
+    } finally { entry.continuation = undefined }
   }
 
   private update(entry: Entry, patch: Partial<ScriptJobSnapshot>, notify = true): Promise<void> | undefined {

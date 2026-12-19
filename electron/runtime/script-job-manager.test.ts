@@ -234,6 +234,50 @@ it('does not expose a final result until its terminal checkpoint commits', async
   assert.equal(manager.get(owner, job.jobId)?.delivery?.result.status, 'saved')
 })
 
+it('both stop paths wait for the terminal write and discard without cancelling a finished job', async () => {
+  const writing = scriptJobDeferred<void>(), commit = scriptJobDeferred<void>()
+  const discarding = scriptJobDeferred<void>(), release = scriptJobDeferred<void>()
+  const manager = new ScriptJobManager({ persist: async job => {
+    if (job.endedAt !== undefined) { writing.resolve(); await commit.promise }
+  } })
+  const { job } = await manager.submit({ ...request, background: true, run: async () => ok,
+    async discard() { discarding.resolve(); await release.promise } })
+  await writing.promise
+  await manager.stopWork({ ...owner, taskId: 'other' })
+  const stopped: string[] = []
+  const work = manager.stopWork(owner).then(() => stopped.push('work'))
+  const all = manager.stopAll().then(() => stopped.push('all'))
+  await setImmediate()
+  assert.deepEqual(stopped, [])
+  assert.equal(manager.hasActiveBackground(), true)
+  commit.resolve()
+  await discarding.promise
+  await setImmediate()
+  assert.deepEqual(stopped, [])
+  release.resolve()
+  await Promise.all([work, all])
+  assert.equal(manager.hasActiveBackground(), false)
+  assert.equal(manager.get(owner, job.jobId)?.state, 'finished')
+})
+
+it('shutdown waits for the review checkpoint after a terminal write failure', async () => {
+  const reviewing = scriptJobDeferred<void>(), commit = scriptJobDeferred<void>()
+  const manager = new ScriptJobManager({ persist: async job => {
+    if (job.continuation === 'pending') throw new Error('write failed')
+    if (job.continuation === 'needs-review') { reviewing.resolve(); await commit.promise }
+  } })
+  const { job } = await manager.submit({ ...request, background: true, run: async () => ok,
+    summarize: async () => assert.fail('no summary before a durable terminal write') })
+  await reviewing.promise
+  let stopped = false
+  const stop = manager.stopAll().then(() => { stopped = true })
+  await setImmediate()
+  assert.equal(stopped, false)
+  commit.resolve()
+  await stop
+  assert.equal(manager.get(owner, job.jobId)?.continuation, 'needs-review')
+})
+
 it('rechecks a queued job authorization without starting a revoked script', async () => {
   const manager = new ScriptJobManager()
   const gates = [0, 1].map(() => scriptJobDeferred<ScriptExecutionResult>())

@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import * as assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -175,7 +175,8 @@ test('20 GB defaults, custom directory, busy and pinned protection, safe recover
   await mkdir(custom)
   await service.storage({ action: 'choose' }, custom)
   const file = await send('task')
-  assert.ok((await store.taskReadPath(owner, 'task', file.attachmentId)).startsWith(custom))
+  assert.equal(await realpath(await store.taskReadPath(owner, 'task', file.attachmentId)),
+    join(await realpath(custom), '.csep-attachments', createHash('sha256').update(new ScopePath(root).scopeKey(owner)).digest('hex'), file.sha256, 'source'))
   const clean = async () => (await service.storage({ action: 'clean' })).freedBytes
   busy(true)
   assert.equal(await clean(), 0)

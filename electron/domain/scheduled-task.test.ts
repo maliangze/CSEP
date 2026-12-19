@@ -2,8 +2,8 @@ import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { occurrenceId, parseEmployeePlan, classifyScheduledError, employeePlanSchemaForGoal, hasScheduledImageContract, latestScheduledOccurrence, nextWakeAt, nextScheduledAt, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledCreateOnlyRule, scheduledDeliveryPlanningRules, scheduledFullFileAccessRule, scheduledWorkspaceGoal } from './scheduled-task'
 import type { ArrangementNode } from './arrangement-plan'
-import { scheduledGoalDestination } from './scheduled-task'
-import { scheduleInputSchema } from '../../src/shared/scheduled-tasks'
+import { scheduledExecutionBlocker, scheduledGoalDestination } from './scheduled-task'
+import { scheduledIssueSchema, scheduleInputSchema } from '../../src/shared/scheduled-tasks'
 
 test('a planned instant has one stable occurrence independent of definition revisions', () => {
   assert.equal(occurrenceId('task-a', 1000), occurrenceId('task-a', 1000))
@@ -105,6 +105,14 @@ test('scheduled image planning binds each PNG to one host-generated result witho
   assert.throws(() => parseEmployeePlan(JSON.stringify({ ...mediaPlan, mediaRequirements: mediaPlan.mediaRequirements.slice(1) })), /逐张登记/)
   const [cover, ...body] = mediaPlan.mediaRequirements
   assert.throws(() => parseEmployeePlan(JSON.stringify({ ...mediaPlan, mediaRequirements: [{ ...cover, requiredSpec: { ...cover!.requiredSpec, count: 2 } }, ...body] })), /单张/)
+})
+
+test('execution blockers keep the cause but never persist node-only fields or retry an uncertain outcome', () => {
+  const cause = { code: 'NETWORK_ERROR', message: 'Connection interrupted' }
+  const blocker = { ...cause, path: 'task/file', deliverableId: 'file', submissionStage: 'manifest' }
+  assert.deepEqual(scheduledIssueSchema.parse(scheduledExecutionBlocker(blocker, 'interrupted')),
+    { ...cause, action: 'fail', outcomeUncertain: true })
+  assert.deepEqual(scheduledIssueSchema.parse(scheduledExecutionBlocker(blocker, 'failed')), { ...cause, action: 'fail' })
 })
 
 test('only explicit transient pre-execution failures permit automatic retries', () => {

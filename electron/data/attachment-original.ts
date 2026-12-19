@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { attachmentVersion } from '../common/attachment-version'
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
+import { resolveUnlinkedChild, resolveUnlinkedDirectory } from './workspace-result-path'
 import type { BoundOriginalFile } from '../domain/attachment-input'
 import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
 
@@ -70,10 +71,19 @@ export function attachmentSourceError(error: NodeJS.ErrnoException): never {
   throw error
 }
 
+export async function isUnlinkedAttachmentPath(path: string): Promise<boolean> {
+  const actual = await realpath(path)
+  if (actual === path) return true
+  if (process.platform !== 'win32') return false
+  // An 8.3 alias can expand in any component. Verify each parent and the file before accepting it.
+  const parent = await resolveUnlinkedDirectory(dirname(path))
+  return (await resolveUnlinkedChild(parent, basename(path), 'file')).path === actual
+}
+
 export async function selectedAttachmentOriginal(input: string): Promise<BoundOriginalFile | undefined> {
   try {
-    const path = await realpath(input)
-    if (path !== resolve(input)) return undefined
+    const path = resolve(input)
+    if (!await isUnlinkedAttachmentPath(path)) return undefined
     const info = await lstat(path, { bigint: true })
     if (!info.isFile() || info.ino === 0n || info.nlink !== 1n) return undefined
     return { path, identity: `${info.dev}:${info.ino}:${info.birthtimeNs}` }

@@ -1,5 +1,5 @@
 import { lstat, readFile, readdir } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { z } from 'zod'
 import { attachmentImportSessionSchema, attachmentRefSchema, attachmentViewSchema, type AttachmentView } from '../../src/shared/attachment-contracts'
 import type { ScopePath, TaskOwnerScope } from './scope-path'
@@ -75,7 +75,8 @@ export async function interruptedClaims(paths: ScopePath, scope: TaskOwnerScope,
       const claim = oldClaim.safeParse(JSON.parse(await readFile(file.path, 'utf8')))
       if (!claim.success) continue
       const { taskId, sessionId, snapshotId, attachments } = claim.data
-      if (taskId !== task || paths.attachmentJournalFile(scope, `${task}-${snapshotId}`) !== file.path) continue
+      // The journal root has already been verified and may have expanded from an 8.3 alias.
+      if (taskId !== task || basename(paths.attachmentJournalFile(scope, `${task}-${snapshotId}`)) !== name) continue
       if (names.some(other => other !== name && other.startsWith(`${task}-snapshot-`))) continue
       if (await taskManifest(paths, scope, task, true)) continue
       const dir = await resolveUnlinkedDirectory(paths.attachmentImportDir(scope, sessionId))

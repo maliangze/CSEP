@@ -1,14 +1,50 @@
-import { mkdtemp, readdir, readFile, rename, rm, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { AttachmentStore } from './attachment-store'
+import { scanAttachmentFolder } from './attachment-folder'
+import { selectedAttachmentOriginal } from './attachment-original'
 import type { TaskOwnerScope } from './scope-path'
 import { ScopePath } from './scope-path'
 
 const scope: TaskOwnerScope = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
+
+test('Windows short names work for managed snapshots, local originals and folder imports', { skip: process.platform !== 'win32' }, async t => {
+  const parent = await realpath(await mkdtemp(join(tmpdir(), 'attachment-alias-')))
+  t.after(() => rm(parent, { recursive: true, force: true }))
+  const directory = join(parent, 'Attachment directory')
+  await mkdir(directory)
+  const alias = join(parent, 'ATTACH~1')
+  if (await realpath(alias).catch(() => undefined) !== directory) return t.skip('No DOS short name on this volume')
+  const store = new AttachmentStore(parent)
+  await store.pool.settings(scope, { action: 'choose' }, alias)
+  const { sessionId } = await store.begin(scope, { kind: 'compose', composerId: 'alias' })
+  const bytes = Buffer.from('snapshot')
+  const item = await store.importBytes(scope, sessionId, bytes, 'snapshot.txt', 'text/plain')
+  assert.deepEqual(await new AttachmentStore(parent).read(scope, sessionId, item.attachmentId), bytes)
+  const original = join(alias, 'clip.mp4')
+  await writeFile(original, bytes)
+  const selected = await selectedAttachmentOriginal(original)
+  assert.ok(selected)
+  assert.equal(selected.identity, (await selectedAttachmentOriginal(join(directory, 'clip.mp4')))?.identity)
+  assert.equal((await scanAttachmentFolder(alias)).entries[0]?.candidate.name, 'clip.mp4')
+})
+
+test('a linked directory is not a short name for attachment storage or originals', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'attachment-link-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const target = join(root, 'target'), alias = join(new ScopePath(root).ownerRoot(scope), 'attachment-storage', 'files')
+  await mkdir(target)
+  await mkdir(dirname(alias), { recursive: true })
+  await writeFile(join(target, 'clip.mp4'), 'video')
+  await symlink(target, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  assert.equal(await selectedAttachmentOriginal(join(alias, 'clip.mp4')), undefined)
+  await assert.rejects(scanAttachmentFolder(alias), /ATTACHMENT_FOLDER_UNAVAILABLE/)
+  await assert.rejects(new AttachmentStore(root).pool.checkSpace(scope, 1), /链接|ATTACHMENT_STORAGE_UNAVAILABLE/)
+})
 
 test('a batch with an invalid image or an interrupted scope does not publish or retain staged bytes', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-attachment-batch-'))

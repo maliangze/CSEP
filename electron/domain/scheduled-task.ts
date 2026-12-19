@@ -500,6 +500,11 @@ export function scheduledWorkspaceErrorMessage(code: unknown): string | undefine
   }
 }
 
+/** Delivery diagnostics can contain node-only fields that the scheduled issue contract rejects. */
+export function scheduledExecutionBlocker({ code, message }: Pick<ScheduledIssue, 'code' | 'message'>, state: 'failed' | 'interrupted'): ScheduledIssue {
+  return { code, message, action: 'fail', ...(state === 'interrupted' && { outcomeUncertain: true }) }
+}
+
 export function classifyScheduledError(error: unknown): ScheduledIssue {
   if (error instanceof ScheduledConnectorError) return { code: error.reason === 'authorization-changed'
     ? 'SCHEDULED_CONNECTOR_AUTHORIZATION_CHANGED' : error.reason === 'cancelled' ? 'SCHEDULED_CONNECTOR_CANCELLED' : 'SCHEDULED_CONNECTOR_UNAVAILABLE',
