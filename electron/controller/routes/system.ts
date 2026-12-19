@@ -60,6 +60,12 @@ export const systemRoutes = [
     if (!window || !ctx.windowClose) throw appError('INVALID_STATE')
     return { success: true, data: await ctx.windowClose.command(window, input) }
   }, { ...trusted, errorShape: 'ipc' }),
+  route(INVOKE_CHANNELS.WINDOW_PASTE_INTO_FOCUSED_EDITOR, NO_INPUT, ctx => {
+    const window = ctx.window()
+    if (!window?.isFocused()) throw appError('INVALID_STATE')
+    window.webContents.paste()
+    return { success: true }
+  }, { ...trusted, errorShape: 'ipc' }),
   route(INVOKE_CHANNELS.LOCAL_MEDIA_SETTINGS, z.enum(['get', 'choose', 'use-default']), async (ctx, action) => {
     const { localMediaSettings: settings } = ctx.backend
     if (action === 'get') return { success: true, data: await settings.settings() }

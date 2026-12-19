@@ -229,6 +229,7 @@ export const INVOKE_CHANNELS = {
   WINDOW_SET_THEME: 'window:set-theme',
   WINDOW_RENDER_FAILURE: 'window:render-failure',
   WINDOW_CLOSE: 'window:close-command',
+  WINDOW_PASTE_INTO_FOCUSED_EDITOR: 'window:paste-into-focused-editor',
 } as const
 
 /** renderer -> main，单向 `ipcRenderer.send` / `ipcMain.on`。 */

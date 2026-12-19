@@ -10,7 +10,7 @@ import type { ElectronAPI } from '../../shared/ipc'
 import { EmployeeFace } from './EmployeeFace'
 import { MessageContent } from './MessageContent'
 import { conversationResultPaths, groupConversationResults, type ConversationResult } from '../../features/enterprise/conversation-results'
-import { imageCopyHandlers, useContentCopy, type CopyMenuHandler } from '../ContentCopyMenu'
+import { imageCopyHandlers, textCopyHandlers, useContentCopy, type CopyMenuHandler } from '../ContentCopyMenu'
 import { AttachmentMediaPreview, formatAttachmentBytes } from './attachments/AttachmentMediaPreview'
 import { attachmentPreviewKind } from '../../shared/attachment-media-formats'
 import { attachmentDocumentFormat } from '../../shared/document-preview'
@@ -87,17 +87,8 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
       const message = item.message
       if (message.role === 'system') return <p className="ent-talk-sys" key={item.id}>{message.content}</p>
       const hasText = !!message.content.trim()
-      const copyText = (event: React.MouseEvent<HTMLParagraphElement> | React.KeyboardEvent<HTMLParagraphElement>) => {
-        if (!message.content.trim()) return
-        const paragraph = event.currentTarget
-        const selection = paragraph.ownerDocument.getSelection()
-        // Capture the selection before the menu moves focus away from the message.
-        const selected = selection && !selection.isCollapsed && paragraph.contains(selection.anchorNode) && paragraph.contains(selection.focusNode)
-          ? selection.toString() : ''
-        showMenu(event, { label: '复制文本', run: () => navigator.clipboard.writeText(selected || message.content) })
-      }
       return <div className="ent-say user" key={item.id}>
-        {hasText ? <p tabIndex={0} onContextMenu={copyText} onKeyDown={copyText}>{message.content}</p> : null}
+        {hasText ? <p tabIndex={0} {...textCopyHandlers(showMenu, message.content)}>{message.content}</p> : null}
         {message.attachments?.length ? <div className="ent-message-attachments" aria-label="本轮附件">{message.attachments.map(attachment =>
           <MessageAttachment key={`${work.id}:${attachment.attachmentId}:${attachment.sha256}`} taskId={work.id} attachment={attachment} compact={!hasText} onCopyMenu={showMenu} />,
         )}</div> : null}
@@ -129,8 +120,8 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
         {failureMessage ?? (item.active ? '正在进行…' : run?.diagnosticAvailable ? '本轮执行失败' : '本轮未返回回复')}
       </div> : null}
       {item.messages.filter(message => message.content.trim()).map(message => work.fromWechat
-        ? <p key={message.id} className="ent-wechat-message">{message.content}</p>
-        : <MessageContent key={message.id} content={message.content} hideCadViewerLinks localResultPaths={localResultPaths} />)}
+        ? <p key={message.id} className="ent-wechat-message" tabIndex={0} {...textCopyHandlers(showMenu, message.content)}>{message.content}</p>
+        : <MessageContent key={message.id} content={message.content} hideCadViewerLinks localResultPaths={localResultPaths} onCopyMenu={showMenu} />)}
       <ConversationResultCards taskId={work.id} results={replyResults} />
       {!item.active && item.runId && run?.diagnosticAvailable && onExportDiagnostic ?
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}
