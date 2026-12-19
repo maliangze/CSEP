@@ -370,6 +370,7 @@ const electronAPI = {
   setWindowTheme: theme => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_SET_THEME, theme),
   reportRenderFailure: kind => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_RENDER_FAILURE, kind),
   windowClose: command => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_CLOSE, command),
+  pasteIntoFocusedEditor: () => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_PASTE_INTO_FOCUSED_EDITOR),
   onWindowCloseRequested: callback => {
     windowCloseListeners.add(callback);
     const requestId = bufferedCloseRequest;
