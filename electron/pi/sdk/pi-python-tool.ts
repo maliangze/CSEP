@@ -46,6 +46,11 @@ const within = (root: string, path: string): boolean => {
 }
 const denied = () => new PythonFileError('PATH_DENIED', 'File access denied by task policy or the path changed.')
 const isSuccess = (result: { status: string; exitCode: number | null }) => result.status === 'finished' && result.exitCode === 0
+const wasiFailureHint: Record<NonNullable<PythonResult['wasiFailure']>, string> = {
+  ZIP_COMPRESSION_UNAVAILABLE: 'WASI Python has no zlib. Write new ZIP or Office containers with zipfile.ZIP_STORED. For compressed DOCX, XLSX or PPTX inputs, use inputs mode office-compat. For other compressed inputs use a dedicated authorized tool. Reuse any source data already saved.',
+  MODULE_UNAVAILABLE: 'Use the bundled standard library or an available dedicated tool. Reuse any source data already saved.',
+  EXECUTION_BUDGET_EXCEEDED: 'The script exhausted its WASI execution budget. Reuse any source data already saved, pass it as a declared input file, and process it in smaller batches or use an available dedicated tool. Do not repeat the same script unchanged.',
+}
 
 export function pythonToolAllowed(config: Pick<PiAgentSessionConfig, 'disableTools' | 'disablePython'>): boolean {
   return !config.disableTools && !config.disablePython
@@ -89,16 +94,17 @@ export function powerShellTool(config: PiAgentSessionConfig, execute: NonNullabl
 function scriptFileTool(config: PiAgentSessionConfig, executable: string, execute: typeof runPython,
   toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL, skillAlias?: SkillDirectoryAlias) {
   const isPython = toolName === RUN_PYTHON_TOOL
+  const isWasi = isPython && execute === runPython
   const language = isPython ? 'Python' : 'PowerShell'
   const policy = config.toolPolicy
   const canRead = !!policy?.fileAccess && policy.allowedTools.includes('read')
   const canWrite = canRequestManagedFileWrite(policy)
   const canReplace = isPython && canReplaceOriginalDocument(config)
-  const limitations = (!isPython || config.executePython)
+  const limitations = !isWasi
     ? policy?.fileAccess === 'local'
       ? 'This turn has full local file access: use ordinary file APIs with absolute paths to read or change files the desktop account can access, only as requested. Direct changes are immediate and are not automatically registered as deliverables or rolled back on cancellation. Use declared outputs for managed delivery. Do not spawn subprocesses or install packages.'
       : 'Use only the authorized input copies and declared outputs for task files. Do not spawn subprocesses or install packages.'
-    : 'No network, subprocesses, or package installation.'
+    : 'Isolated WASI Python with the bundled standard library. No network, subprocesses or package installation. zlib, openpyxl and other third-party packages are unavailable. Use zipfile.ZIP_STORED to write ZIP containers, including XLSX, DOCX and PPTX. For sizeable structured data, save it separately and pass it as an input file instead of embedding the records in code. Offline processing has an execution budget. Prefer an available dedicated document tool for supported document operations.'
   const ownedOutputs = new Map<string, string>()
   const pathFields = { path: Type.String(), name: Type.String() }
   return defineTool({
@@ -222,7 +228,7 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
         let exported: PythonExportResult = { status: exporter ? 'failed' : 'not_requested', files: [] }
         checkLifetime()
         if (process.defaultApp) log.info('script backend selected', { tool: isPython ? RUN_PYTHON_TOOL : RUN_POWERSHELL_TOOL, backend: execute === runPython ? 'wasi' : 'native' })
-        const { binaryFile, status, exitCode, stdout, stderr, truncated } = await execute(executable, code!, signal, {
+        const { binaryFile, status, exitCode, stdout, stderr, truncated, wasiFailure } = await execute(executable, code!, signal, {
           inputs: files, inputDirectories: directories, binaryOutput: replaceOriginal?.name,
           visitOutputs: exporter && (async root => {
             try { exported = await exporter.store.collect(root) }
@@ -234,7 +240,7 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
           }),
         })
         checkLifetime()
-        const execution = { status, exitCode, stdout, stderr, truncated }
+        const execution = { status, exitCode, stdout, stderr, truncated, ...(isWasi && wasiFailure ? { wasiFailure } : {}) }
         const response = pythonResponse(execution, exported, exporter?.key)
         if (original && isSuccess(execution)) {
           if (!binaryFile) throw new Error('Python did not produce the replacement document.')
@@ -261,10 +267,15 @@ function failedExport(error: unknown): PythonExportResult {
 }
 
 function pythonResponse(execution: PythonResult | undefined, exported: PythonExportResult, key?: string) {
+  const executionFailed = execution !== undefined && !isSuccess(execution)
+  const exportResult = key && executionFailed
+    ? { status: 'not_attempted', files: [], message: 'Script execution did not complete successfully. The host did not attempt to publish any declared outputs.' }
+    : exported
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify({ execution: execution ?? null, export: exported,
-      ...(key && (exported.status === 'partial' || exported.files.length > 0) ? { exportReceipt: key } : {}) }) }],
-    details: { isError: (execution !== undefined && !isSuccess(execution)) || exported.status === 'failed' || exported.status === 'partial' },
+    content: [{ type: 'text' as const, text: JSON.stringify({ execution: execution ?? null, export: exportResult,
+      ...(execution?.wasiFailure ? { recovery: wasiFailureHint[execution.wasiFailure] } : {}),
+      ...(key && !executionFailed && (exported.status === 'partial' || exported.files.length > 0) ? { exportReceipt: key } : {}) }) }],
+    details: { isError: executionFailed || exported.status === 'failed' || exported.status === 'partial' },
   }
 }
 
