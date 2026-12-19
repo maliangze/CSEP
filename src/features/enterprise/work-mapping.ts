@@ -7,6 +7,7 @@
  */
 
 import { runtimeKey } from '../../shared/work-activity';
+import { formatRuntimeRetryMessage } from '../../shared/runtime-feedback';
 import { arrangementInputRequestSchema } from '../../shared/arrangement-input';
 import { arrangementEmployeeReplacementSchema } from '../../shared/arrangement-employee-replacement';
 import { WECHAT_CONNECTOR_NAME } from '../../shared/wechat-connector';
@@ -312,7 +313,10 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
     timeline: buildTimeline(task, kind, currentEmployeeName),
     messages: buildMessages(task, taskGoal, messages, streamingText, currentEmployeeId, currentEmployeeName, streamingRunId),
     activities: status === 'completed' || status === 'failed' || status === 'paused'
-      ? activities.map(activity => activity.state === 'running' ? { ...activity, state: status === 'completed' ? 'completed' : 'failed', endedAt: task.completedAt ?? task.createdAt } : activity)
+      ? activities.map(activity => activity.state === 'running' || activity.state === 'waiting-retry' ? {
+        ...activity, ...(activity.retry ? { text: formatRuntimeRetryMessage({ ...activity.retry, historical: true }) } : {}),
+        state: status === 'completed' ? 'completed' : 'failed', endedAt: task.completedAt ?? task.createdAt,
+      } : activity)
       : activities,
     sharedContext: meta?.sharedContext ?? { goal: taskGoal, confirmedInputs: [], previousResults: [], userNotes: [] },
     /*

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { realpath, lstat } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { defineTool } from '@earendil-works/pi-coding-agent'
+import type { PiDefineTool } from './pi-coding-agent-adapter'
 import { Type } from 'typebox'
 import { z } from 'zod'
 import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
@@ -62,7 +62,7 @@ export function scriptToolSummary(input: unknown): { purpose?: string } {
   return { purpose: redactText(input.purpose.slice(0, purposeLimit)) }
 }
 
-export function pythonFixtureTool(execute: NativeExecutionFixture) {
+export function pythonFixtureTool(defineTool: PiDefineTool, execute: NativeExecutionFixture) {
   const inputSchema = z.object({ operation: z.enum(NATIVE_EXECUTION_FIXTURE_OPERATIONS) }).strict()
   return defineTool({
     name: RUN_PYTHON_TOOL,
@@ -76,8 +76,8 @@ export function pythonFixtureTool(execute: NativeExecutionFixture) {
   })
 }
 
-export function pythonTool(config: PiAgentSessionConfig, executable: string, execute: ConversationScriptExecution = runPython, skillAlias?: SkillDirectoryAlias) {
-  return scriptFileTool(config, executable, execute, RUN_PYTHON_TOOL, skillAlias)
+export function pythonTool(defineTool: PiDefineTool, config: PiAgentSessionConfig, executable: string, execute: ConversationScriptExecution = runPython, skillAlias?: SkillDirectoryAlias) {
+  return scriptFileTool(defineTool, config, executable, execute, RUN_PYTHON_TOOL, skillAlias)
 }
 
 export function powerShellToolAllowed(config: PiAgentSessionConfig): boolean {
@@ -88,11 +88,11 @@ export function powerShellToolAllowed(config: PiAgentSessionConfig): boolean {
       policy.allowedTools.includes('read') && policy.allowedTools.includes('write'))
 }
 
-export function powerShellTool(config: PiAgentSessionConfig, execute: NonNullable<PiAgentSessionConfig['executePowerShell']>, skillAlias?: SkillDirectoryAlias) {
-  return scriptFileTool(config, '', execute, RUN_POWERSHELL_TOOL, skillAlias)
+export function powerShellTool(defineTool: PiDefineTool, config: PiAgentSessionConfig, execute: NonNullable<PiAgentSessionConfig['executePowerShell']>, skillAlias?: SkillDirectoryAlias) {
+  return scriptFileTool(defineTool, config, '', execute, RUN_POWERSHELL_TOOL, skillAlias)
 }
 
-function scriptFileTool(config: PiAgentSessionConfig, executable: string, execute: ConversationScriptExecution,
+function scriptFileTool(defineTool: PiDefineTool, config: PiAgentSessionConfig, executable: string, execute: ConversationScriptExecution,
   toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL, skillAlias?: SkillDirectoryAlias) {
   const isPython = toolName === RUN_PYTHON_TOOL
   const language = isPython ? 'Python' : 'PowerShell'

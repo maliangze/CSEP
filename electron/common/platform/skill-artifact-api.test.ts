@@ -405,6 +405,16 @@ describe('skill artifact authenticated download', () => {
     }
   })
 
+  it('does not retry 429 responses refused by the body or header', async () => {
+    for (const [body, headers] of [[{ retryable: false }, {}], [{ retryable: true }, { 'X-Should-Retry': 'false' }]] as const) {
+      let calls = 0
+      globalThis.fetch = async () => { calls++; return Response.json(body, { status: 429, headers }) }
+      await assert.rejects(downloadSkillArtifact('sub-1', artifact, 'access'), error => error instanceof AuthApiError
+        && error.error.diagnostic?.retryable === false)
+      assert.equal(calls, 1)
+    }
+  })
+
   for (const baseUrl of ['https://api.example.com', 'https://api.example.com/api', 'https://api.example.com/custom/v2/']) {
     it(`retains the configured API prefix ${baseUrl}`, () => {
       execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `

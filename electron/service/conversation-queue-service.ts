@@ -370,7 +370,7 @@ export class ConversationQueueService {
           pending.map(entry => [entry.id, entry.runId, entry.status])])).digest('hex') : null
         if (token !== confirmationToken) {
           if (token) return { token, count: pending.length }
-          throw new AppError('CONFLICT', { message: '等待处理的消息已变化，请重新发起终止。' })
+          throw new AppError('CONFLICT', { feedback: { reason: 'queue-stop-changed' } })
         }
         this.initialStarts.get(taskId)?.abort()
       }

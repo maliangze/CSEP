@@ -102,7 +102,7 @@ import { ConversationVideoRunService } from '../service/conversation-video-run-s
 import { ConversationMediaService } from '../service/conversation-media-service'
 import { AppError } from '../errors/app-error'
 import { videoSubmissionRejected } from '../domain/video-media'
-import { isMediaSubmissionUnconfirmed, mediaReplayJobs, MEDIA_RETRY_READ_FAILED } from '../../src/shared/media-retry'
+import { isMediaSubmissionUnconfirmed, mediaReplayJobs } from '../../src/shared/media-retry'
 import { mediaGenerationState } from '../../src/shared/media-execution'
 import { ScopePath } from '../data/scope-path'
 import { DocumentPreviewService } from '../service/document-preview-service'
@@ -566,8 +566,8 @@ class BackendRuntime {
             ? videoStore.listJobs({ ...owner, subscriptionId: task.subscriptionId }, task.id).then(jobs => mediaReplayJobs(jobs, runId).some(job =>
               isMediaSubmissionUnconfirmed(job.receipt ? mediaGenerationState(job.receipt.status, job.receipt) : undefined) || !job.receipt && job.submission !== 'NOT_SENT' && !videoSubmissionRejected(job)))
             : false,
-        ]).catch(cause => { throw new AppError('MEDIA_REPLAY_BLOCKED', { message: MEDIA_RETRY_READ_FAILED, cause }) })
-        if (unconfirmed.some(Boolean)) throw new AppError('MEDIA_REPLAY_BLOCKED')
+        ]).catch(cause => { throw new AppError('MEDIA_REPLAY_BLOCKED', { feedback: { reason: 'media-retry-state-unavailable' }, cause }) })
+        if (unconfirmed.some(Boolean)) throw new AppError('MEDIA_REPLAY_BLOCKED', { feedback: { reason: 'media-replay-blocked' } })
       },
       onFailure: (taskId, entry, error, scope, subscriptionId) => this.renderer.taskEvent(runtimeFailureEvent({ taskId, runId: entry.runId, subscriptionId, owner: scope }, error)),
     })

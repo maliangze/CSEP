@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
-import { createEditToolDefinition, createWriteToolDefinition, defineTool } from '@earendil-works/pi-coding-agent'
+import type { PiFileSdk } from './pi-coding-agent-adapter'
 import { Type } from 'typebox'
 import { z } from 'zod'
 import { boundOriginal, canRequestManagedFileWrite, externalEditCandidate, managedFilePath, managedFileWriteAccess, managedWriteTarget } from '../../../pi-extension/guard'
@@ -30,9 +30,10 @@ export function scheduledTextDeliveryEnabled(config: PiAgentSessionConfig): bool
     canRequestManagedFileWrite(policy) && !!config.scheduledTextDeliverables?.length
 }
 
-export function managedFileTools(config: PiAgentSessionConfig,
+export function managedFileTools(sdk: PiFileSdk, config: PiAgentSessionConfig,
   renderPdf: typeof import('../../runtime/pdf-export').renderMarkdownPdf = async (...args) =>
     (await import('../../runtime/pdf-export')).renderMarkdownPdf(...args)) {
+  const { createEditToolDefinition, createWriteToolDefinition, defineTool } = sdk
   const policy = config.toolPolicy!
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const created = new Map<string, { dev: bigint; ino: bigint }>()

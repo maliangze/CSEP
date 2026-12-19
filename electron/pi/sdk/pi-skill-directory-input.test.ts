@@ -9,7 +9,7 @@ import { runtimeFileToolPolicy } from '../../runtime/file-tool-policy'
 import type { runPython } from '../../runtime/python-runtime'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
 import type { PiSkill } from './pi-coding-agent-adapter'
-import { powerShellTool, pythonTool } from './pi-python-tool'
+import { powerShellTool, pythonTool } from './pi-coding-agent-adapter'
 import { bindScheduledSkills } from './pi-scheduled-skill-read'
 import { packageCache, packageManifestName, packageSha256 } from './skill-package-zip'
 

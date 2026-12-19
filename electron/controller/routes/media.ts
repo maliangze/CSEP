@@ -1,7 +1,9 @@
 import { dialog } from 'electron'
 import { z } from 'zod'
+import { MAX_MEDIA_REFERENCES, MAX_REFERENCE_IMAGE_IMPORT_COUNT } from '../../../src/shared/media-references'
 import { mediaGenerationInputSchema, mediaId } from '../../common/platform/media-contract'
 import { appError } from '../../errors/app-error'
+import { imageInputFeedback } from '../../errors/business-feedback'
 import { MediaQuoteDeclined } from '../../service/media-quote-approval'
 import { INVOKE_CHANNELS } from '../channels'
 import { route } from '../router'
@@ -15,10 +17,11 @@ const taskInput = z.union([
 
 export const mediaRoutes = [
   route(INVOKE_CHANNELS.MEDIA_GET_TASK, taskInput, async (ctx, input) => ({ success: true, data: await ctx.media.getTaskMedia(input.taskId, { refreshCapabilities: input.refreshCapabilities }) })),
-  route(INVOKE_CHANNELS.MEDIA_SET_REFERENCE_SELECTION, z.object({ taskId: mediaId, assetIds: z.array(mediaId).max(32) }).strict(), async (ctx, input) => {
+  route(INVOKE_CHANNELS.MEDIA_SET_REFERENCE_SELECTION, z.object({ taskId: mediaId, assetIds: z.array(mediaId).max(MAX_MEDIA_REFERENCES) }).strict(), async (ctx, input) => {
     await ctx.media.setReferenceSelection(input.taskId, input.assetIds)
     return { success: true }
-  }),
+  }, { invalidFeedback: issues => issues.some(issue => issue.code === 'too_big' && issue.origin === 'array' && issue.path.length === 1 && issue.path[0] === 'assetIds')
+    ? { reason: 'reference-selection-limit' } : undefined }),
   route(INVOKE_CHANNELS.MEDIA_IMPORT_REFERENCES, mediaId, async (ctx, taskId) => {
     // Authorize before opening a dialog; renderer cannot nominate filesystem paths.
     const selection = await ctx.media.nativeSelection(taskId)
@@ -26,10 +29,16 @@ export const mediaRoutes = [
     if (!window) throw appError('INTERNAL_ERROR')
     const result = await dialog.showOpenDialog(window, { title: '导入商品参考图', properties: ['openFile', 'multiSelections'], filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] })
     if (result.canceled) return { success: true, data: [] }
-    if (result.filePaths.length > 10) throw appError('INVALID_ARGUMENT', { message: '每次最多导入 10 张参考图。', details: { reason: 'reference-import-limit' } })
+    if (result.filePaths.length > MAX_REFERENCE_IMAGE_IMPORT_COUNT) throw appError('INVALID_ARGUMENT', { feedback: { reason: 'reference-import-limit' } })
     return { success: true, data: await selection.import(result.filePaths) }
   }),
-  route(INVOKE_CHANNELS.MEDIA_GENERATE, z.object({ taskId: mediaId, input: mediaGenerationInputSchema }).strict(), async (ctx, input) => ({ success: true, data: await ctx.media.generateTaskMedia(input.taskId, input.input) })),
+  route(INVOKE_CHANNELS.MEDIA_GENERATE, z.object({ taskId: mediaId, input: mediaGenerationInputSchema }).strict(), async (ctx, input) => {
+    try { return { success: true, data: await ctx.media.generateTaskMedia(input.taskId, input.input) } }
+    catch (error) {
+      if (error instanceof MediaQuoteDeclined) return { success: true, cancelled: true }
+      throw error
+    }
+  }, { invalidFeedback: issues => imageInputFeedback(issues, true) }),
   route(INVOKE_CHANNELS.MEDIA_PREVIEW, assetInput, async (ctx, input) => ({ success: true, data: await ctx.media.preview(input.taskId, input.assetId) })),
   route(INVOKE_CHANNELS.MEDIA_EXPORT, assetInput, async (ctx, input) => {
     const selection = await ctx.media.nativeSelection(input.taskId)

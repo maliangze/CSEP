@@ -145,11 +145,20 @@ test('displays the stored retry reason without treating every retry as a network
     sequence, occurredAt: sequence, type: 'auto_retry_start', data: { error } }))
   const entries = buildConversationTranscript(events)[0]!.entries
   assert.deepEqual(entries.map(entry => entry.text), [
-    '模型请求已被限流，等待自动重试', '连接暂时中断，正在重试', '正在自动重试', '正在自动重试',
+    '模型请求受到频率限制，当时安排了自动重试', '网络连接暂时中断，当时安排了自动重试', '模型请求已计划重试', '模型请求已计划重试',
   ])
   const html = renderToStaticMarkup(React.createElement(ConversationProcessView, { entries, active: true, loading: false, error: null, onReload() {} }))
-  assert.match(html, /模型请求已被限流，等待自动重试/)
+  assert.match(html, /模型请求受到频率限制，当时安排了自动重试/)
   assert.doesNotMatch(html, /PRIVATE_PROVIDER_ERROR/)
+})
+
+test('shows live admission cooldown and turns it into history when the retry ends', () => {
+  const start: TaskExecutionEvent = { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 1, occurredAt: 1,
+    type: 'auto_retry_start', data: { reasonCode: 'MODEL_CONCURRENCY_LIMIT', delayMs: 710000,
+      retryInfo: { rule: 'member-concurrency', count: 4, limit: 4, diagnostic: 'PRIVATE' } } }
+  assert.equal(buildConversationTranscript([start], 'run')[0]?.entries[0]?.text, '当前成员的模型请求并发已满（4/4），预计 11 分 50 秒后自动重试')
+  const end = { ...start, sequence: 2, occurredAt: 2, type: 'auto_retry_end', data: { success: true } }
+  assert.equal(buildConversationTranscript([start, end], 'run')[0]?.entries[0]?.text, '当前成员的模型请求并发已满（4/4），当时计划等待 11 分 50 秒后自动重试')
 })
 
 test('conversation process and every thinking block start folded, with tool names and states visible after expansion', () => {

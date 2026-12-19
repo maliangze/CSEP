@@ -11,6 +11,7 @@ import { projectTaskMessages } from '../data/task-messages'
 import { silentTaskMonitor } from '../domain/task-monitor'
 import { ConversationQueueStore } from '../data/conversation-queue-store'
 import { ConversationQueueService } from '../service/conversation-queue-service'
+import { toEnvelope } from '../errors/error-mapper'
 import { TaskMetadataStore } from '../data/task-metadata-store'
 import { WorkPlanStore } from '../data/work-plan-store'
 import { TaskService } from '../service/task-service'
@@ -30,7 +31,7 @@ import { evaluateToolCall, managedFilePath } from '../../pi-extension/guard'
 import { setTimeout as delay } from 'node:timers/promises'
 import { effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
 import { bindConversationScriptBackend } from './conversation-script-runtime'
-import { pythonTool, powerShellTool } from '../pi/sdk/pi-python-tool'
+import { pythonTool, powerShellTool } from '../pi/sdk/pi-coding-agent-adapter'
 import { scriptJobDeferred } from './script-job-manager'
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, budgetMs = 6000) {
@@ -1158,6 +1159,12 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
     assert.equal((await queue.view(task.id)).items.length, 2)
     assert.equal(await queue.cancel(task.id, stop, changed!.token), undefined)
     assert.equal((await queue.view(task.id)).items.length, 0)
+    await assert.rejects(queue.cancel(task.id, async () => assert.fail('Stale confirmation must not stop the task'), changed!.token), error => {
+      const result = toEnvelope(error, { feedbackOperation: 'workStop' })
+      assert.equal(result.code, 'CONFLICT')
+      assert.match(result.message, /消息已变化.*确认最新范围/)
+      return true
+    })
     let directStops = 0
     assert.equal(await queue.cancel(task.id, async () => { directStops++ }, null), undefined)
     assert.equal(directStops, 1)

@@ -799,9 +799,9 @@ export class ArrangementService {
       context.employeeCount = authorized.length
       let approvedEmployeeAssignments = approvedRequests.map(request => {
         const sameStep = approvedRequests.filter(item => item.stepId === request.stepId)
-        if (sameStep.length !== 1) throw new AppError('INVALID_STATE', { message: `步骤 ${request.stepId} 有多个已批准员工，无法确定绑定关系。` })
+        if (sameStep.length !== 1) throw new AppError('INVALID_STATE', { feedback: { reason: 'approved-employee-ambiguous' }, details: { stepId: request.stepId } })
         const employee = authorized.find(item => item.employeeId === request.employeeId && item.status === 'ACTIVE' && item.canExecute !== false && item.allowedModels.length > 0)
-        if (!employee) throw new AppError('INVALID_STATE', { message: `已批准的员工“${request.name}”暂不可执行，请刷新授权后重试，不会自动改派其他员工。` })
+        if (!employee) throw new AppError('INVALID_STATE', { feedback: { reason: 'approved-employee-unavailable' } })
         return { stepId: request.stepId, employeeId: employee.employeeId, subscriptionId: employee.subscriptionId }
       })
       let planningDraft: ArrangementPlannerDraft = { ...planningSource, approvedEmployeeAssignments }
@@ -1179,7 +1179,7 @@ export class ArrangementService {
     if (draft.revision !== expectedRevision) throw new AppError('DRAFT_REVISION_CONFLICT')
     if (draft.mode !== 'conversation' && draft.nodes.length === 0) throw new AppError('INVALID_STATE')
     if (draft.mode === 'conversation' && !draft.goal.trim() && !draft.attachmentCandidates?.length) {
-      throw new AppError('INVALID_ARGUMENT', { message: '请先添加文字或附件。' })
+      throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'work-input-empty' } })
     }
     const checkedAt = Date.now()
     const context = await this.context()

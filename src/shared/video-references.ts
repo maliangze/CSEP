@@ -31,10 +31,14 @@ export const videoReferenceViewSchema = z.object({
 }).strict()
 export type VideoReferenceView = z.infer<typeof videoReferenceViewSchema>
 
-export function videoReferenceProblem(references: Pick<VideoReferenceView, 'mime' | 'size' | 'status'>[], support: VideoReferenceSupport): string | null {
-  if (!references.length || references.length > support.maxCount) return `当前模型每次支持 1 至 ${support.maxCount} 个参考视频。`
-  if (references.some(ref => ref.status !== 'SAVED')) return '参考视频文件不可用，请重新导入。'
-  if (references.some(ref => !support.mimeTypes.includes(ref.mime))) return '参考视频格式不受当前模型支持。'
-  if (references.some(ref => ref.size > support.maxInputBytes)) return `单个参考视频不能超过 ${Math.floor(support.maxInputBytes / 1024 / 1024)} MiB。`
+export type VideoReferenceIssue = { reason: 'video-reference-count'; min: number; max: number }
+  | { reason: 'video-reference-missing' | 'video-reference-format' }
+  | { reason: 'video-reference-size'; limit: number }
+
+export function videoReferenceIssue(references: Pick<VideoReferenceView, 'mime' | 'size' | 'status'>[], support: VideoReferenceSupport): VideoReferenceIssue | null {
+  if (!references.length || references.length > support.maxCount) return { reason: 'video-reference-count', min: support.maxCount ? 1 : 0, max: support.maxCount }
+  if (references.some(ref => ref.status !== 'SAVED')) return { reason: 'video-reference-missing' }
+  if (references.some(ref => !support.mimeTypes.includes(ref.mime))) return { reason: 'video-reference-format' }
+  if (references.some(ref => ref.size > support.maxInputBytes)) return { reason: 'video-reference-size', limit: support.maxInputBytes }
   return null
 }

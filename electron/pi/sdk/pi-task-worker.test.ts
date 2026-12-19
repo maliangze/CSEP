@@ -1502,7 +1502,12 @@ it('resumes the real SDK session with previous goal and successful tool results 
       })
       workers.push(worker)
       const promise = worker.run(attempt ? 'Continue from saved progress.' : 'Original unique task goal.')
-      if (attempt < 2) await assert.rejects(promise, /test interruption/)
+      if (attempt < 2) await assert.rejects(promise, (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.ok(error.message.includes(RUNTIME_FAILURE_MESSAGES.MODEL_INVALID_REQUEST))
+        assert.doesNotMatch(error.message, /test interruption/)
+        return true
+      })
       else await promise
       await worker.dispose()
     }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { z } from 'zod'
-import { parseRetryAfter, readApiDiagnostic, transportApiDiagnostic } from './api-diagnostic'
+import { parseRetryAfter, readApiDiagnostic, retryDenied, transportApiDiagnostic } from './api-diagnostic'
 import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
 import { rateLimitRetryDelay } from '../rate-limit-retry'
 
@@ -95,8 +95,10 @@ export class SkillImportApi {
         const retryAfterMs = rateLimitRetryDelay(diagnostic) ?? parseRetryAfter(response.headers.get('retry-after'))
           ?? (typeof seconds === 'number' && Number.isFinite(seconds * 1000) && seconds >= 0 ? Math.ceil(seconds * 1000) : 0)
         const code = typeof diagnostic.code === 'string' && /^[A-Z][A-Z0-9_]{0,95}$/.test(diagnostic.code) ? diagnostic.code : 'IMPORT_UNAVAILABLE'
+        if (retryDenied(diagnostic)) diagnostic.retryable = false
         throw new SkillImportApiError(code, response.status,
-          ![409, 410].includes(response.status) && (response.status === 429 || response.status >= 500 || diagnostic.retryable === true), retryAfterMs, diagnostic)
+          ![409, 410].includes(response.status) && diagnostic.retryable !== false
+            && (response.status === 429 || response.status >= 500 || diagnostic.retryable === true), retryAfterMs, diagnostic)
       }
       const limit = response.ok && options.contentResponse ? Infinity : SMALL_RESPONSE_BYTES
       const declaredBytes = Number(response.headers.get('content-length') ?? 0)

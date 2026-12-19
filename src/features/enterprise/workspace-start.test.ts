@@ -321,7 +321,7 @@ test('scheduled rerun confirmation preserves mapped business errors and sanitize
   } })
   assert.equal(await rejected.render().startConversation(GENERAL_ASSISTANT_ID, '生成报告'), true)
   await rejected.render().rerunWork('work')
-  assert.deepEqual(confirmationResults.at(-1), { success: false, message: '本次重试未能完成，请稍后再试。' })
+  assert.deepEqual(confirmationResults.at(-1), { success: false, message: '未能确认重试结果，请先查看工作记录和原任务状态，避免重复执行。' })
   assert.doesNotMatch((confirmationResults.at(-1) as { message?: string } | undefined)?.message ?? '', /private IPC details/)
 })
 

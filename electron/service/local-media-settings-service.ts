@@ -33,7 +33,7 @@ export class LocalMediaSettingsService {
         const probe = await mkdtemp(join(await localDirectory(path), '.csep-write-'))
         await rmdir(probe)
       } catch (cause) {
-        throw appError('INVALID_ARGUMENT', { message: '所选目录不可写或不可用，请选择其他本地文件夹。', cause })
+        throw appError('INVALID_ARGUMENT', { feedback: { reason: 'media-directory-unwritable' }, cause })
       }
     }
     await this.store.write(path, assertActive)
@@ -57,7 +57,7 @@ export class LocalMediaSettingsService {
       if (custom && actual !== custom) throw new Error('The selected directory has moved.')
       return actual
     } catch (cause) {
-      throw appError('INVALID_STATE', { message: '音视频临时目录不可用，请在设置中更改位置后重试。', cause })
+      throw appError('INVALID_STATE', { feedback: { reason: 'media-directory-unavailable' }, cause })
     }
   }
 }

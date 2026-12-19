@@ -64,7 +64,7 @@ import { trackModelFailureEvidence } from './model-failure-evidence'
 import { trackMediaToolFailureEvidence } from './media-tool-failure-evidence'
 import { withTimeout } from '../common/with-timeout'
 import type { WorkFailureCapture } from '../service/arrangement-diagnostic-service'
-import { isRuntimeRetryReason, RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
+import { selectRuntimeRetryData, RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 import { arrangementClarificationSchema, type ArrangementInputRequest, type ArrangementInputReply } from '../../src/shared/arrangement-input'
 import { bindConversationWechatFiles } from './conversation-wechat-files'
 import { bindScheduledWechatFilePort, bindWechatSend, type WechatOutboundPort } from './wechat-outbound'
@@ -1064,7 +1064,7 @@ export class ArrangementExecutor {
           }
           await this.options.onEvent(describeSkillRead(event))
           if (['turn_start', 'turn_end', 'text_delta', 'thinking_delta', 'tool_execution_start', 'tool_execution_end',
-            'approval_requested', 'approval_resolved', 'auto_retry_start', 'auto_retry_end'].includes(event.type)) {
+            'approval_requested', 'approval_resolved', 'auto_retry_start', 'auto_retry_end', 'retry_budget_exhausted'].includes(event.type)) {
             const raw = event.data && typeof event.data === 'object' ? event.data as Record<string, unknown> : {}
             const progress: Record<string, unknown> = { eventType: event.type }
             // The transcript never needs prompts, tool arguments/results or provider diagnostics.
@@ -1073,8 +1073,7 @@ export class ArrangementExecutor {
             }
             if (event.type === 'tool_execution_end' && raw.failureReason === 'execution-uncertain') progress.failureReason = raw.failureReason
             if (event.type === 'auto_retry_start') {
-              const retry = sanitizeRuntimeErrorEvent(event).data as { error?: unknown } | null
-              if (isRuntimeRetryReason(retry?.error)) progress.error = retry.error
+              Object.assign(progress, selectRuntimeRetryData(sanitizeRuntimeErrorEvent(event).data))
             }
             await this.emitNodeEvent(taskId, arrangementRunId, { type: 'arrangement_node_progress', arrangementRunId,
               nodeId: node.id, nodeRunId, subscriptionId: node.subscriptionId, attempt: checkpoint.attempt, data: progress })

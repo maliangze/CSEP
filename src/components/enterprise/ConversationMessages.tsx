@@ -44,7 +44,8 @@ export const ConversationMessages = React.memo(function ConversationMessages(pro
 
 function ConversationMessagesContent({ work, employees, scopeKey, preparing, mediaState: media, onOpenSchedule, onScheduleAction, scheduleActionDisabled, openScriptPanel }: Props) {
   const transcript = useArrangementTranscript(work.id, scopeKey)
-  const runs = useMemo(() => buildConversationTranscript(transcript.events), [transcript.events])
+  const activeRunId = work.isActive ? work.activeRunId : null
+  const runs = useMemo(() => buildConversationTranscript(transcript.events, activeRunId), [transcript.events, activeRunId])
   return <><ConversationMessagesView work={work} employees={employees} preparing={preparing} runs={runs} media={media.results} onOpenSchedule={onOpenSchedule}
     onScheduleAction={onScheduleAction} scheduleActionDisabled={scheduleActionDisabled} openScriptPanel={openScriptPanel}
     loading={transcript.loading} error={transcript.error} onReload={transcript.reload} onExportDiagnostic={window.electronAPI?.exportWorkDiagnostic} />

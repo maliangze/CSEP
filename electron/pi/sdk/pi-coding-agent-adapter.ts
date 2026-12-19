@@ -1,8 +1,10 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { lazyStream, type AssistantMessage, type AssistantMessageEvent, type SimpleStreamOptions, type StreamFunction } from '@earendil-works/pi-ai'
+import { isContextOverflow, lazyStream, type AssistantMessage, type AssistantMessageEvent, type Message, type SimpleStreamOptions, type StreamFunction } from '@earendil-works/pi-ai'
 import {
+  buildContextEntries, buildSessionContext, estimateTokens, migrateSessionEntries, parseSessionEntries,
+  createEditToolDefinition, createWriteToolDefinition, createFindToolDefinition, createLsToolDefinition,
   calculateContextTokens,
   createAgentSession,
   createExtensionRuntime,
@@ -28,18 +30,21 @@ import {
 import { Type } from 'typebox'
 import { attachConnectorTools, connectorWorkspaceOutput, scheduledConnectorOperationKey } from './pi-connector-tools'
 import { mailAssistantFileReader } from '../../runtime/mail-assistant-files'
-import { estimateRequestOverhead, GATEWAY_CONTEXT_WINDOW } from './pi-context-usage'
+import { estimateRequestOverhead, GATEWAY_CONTEXT_WINDOW, sessionContextUsage as readSessionUsage } from './pi-context-usage'
 import type { ContextUsage } from '../../../src/shared/context-usage'
 import { z } from 'zod'
 import type { MediaToolName } from '../../domain/media-tools'
 import type { VideoToolName } from '../../domain/video-tools'
-import { videoToolGenerationInputSchema, videoToolJobInputSchema, videoReferenceSourceSchema } from '../../../src/shared/video-host'
-import { videoBillingStatusSchema, videoOutputSchema, videoRuntimeSchema, videoSpecFailureSchema } from '../../../src/shared/video-media'
-import { mediaReferenceSourceSchema, mediaReplacementInputSchema, mediaToolGenerationInputSchema, mediaUnconfirmedJobsSchema } from '../../../src/shared/media-host'
+import { videoJobBillingStatusSchema, videoToolGenerationInputSchema, videoToolJobInputSchema, videoReferenceSourceSchema } from '../../../src/shared/video-host'
+import { videoOutputErrorsSchema, videoOutputSchema, videoRuntimeSchema, videoSpecFailureSchema } from '../../../src/shared/video-media'
+import { IMAGE_INPUT_BRIEF_LIMIT, mediaReferenceSourceSchema, mediaReplacementInputSchema, mediaToolGenerationInputSchema, mediaUnconfirmedJobsSchema } from '../../../src/shared/media-host'
+import { MAX_MEDIA_REFERENCES } from '../../../src/shared/media-references'
+import { imageInputFeedback, type BusinessFeedback } from '../../errors/business-feedback'
 import { imageRequestedSpecSchema, videoRequestedSpecSchema, videoActualSpecSchema, mediaParameterSourcesSchema } from '../../../src/shared/media-spec-contract'
-import { mediaCapabilitiesSchema, mediaId, mediaParametersSchema } from '../../common/platform/media-contract'
+import { imageInputError, mediaCapabilitiesSchema, mediaId, mediaParametersSchema } from '../../common/platform/media-contract'
 import { mediaUpstreamErrorSchema } from '../../../src/shared/media-upstream-error'
 import { mediaFailureCodeSchema, mediaFailureSchema } from '../../../src/shared/media-failure'
+import { mediaExecutionFields } from '../../../src/shared/media-execution'
 import { mediaIssueMessage, type MediaIssueState } from '../../../src/shared/media-feedback'
 import { mediaToolFailure, mediaToolFailureFrom } from '../../errors/media-tool-error'
 import { videoToolFailureDiagnostic, videoToolFailureFrom } from '../../errors/video-tool-error'
@@ -91,25 +96,40 @@ import { ToolProgressGuard, TOOL_RESULT_UNCERTAIN, UncertainToolWrites, toolOper
 import { prepareCommonSkills, type CommonSkillsResult } from './common-skills'
 import { attachOfficeRuntime, officeTaskPolicy } from './pi-office-runtime'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
-import { managedFileTools, PDF_EXPORT_TOOL, pdfExportEnabled, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
-import { managedReadTools } from './pi-managed-read-tools'
+import { managedFileTools as createManagedFileTools, PDF_EXPORT_TOOL, pdfExportEnabled, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
+import { managedReadTools as createManagedReadTools } from './pi-managed-read-tools'
 import { bindScheduledSkills, isScheduledSkillAlias, isScheduledSkillCacheEntry } from './pi-scheduled-skill-read'
 import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
 import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
 import { bundledPythonExecutable } from '../../runtime/python-runtime'
-import { powerShellTool, powerShellToolAllowed, pythonFixtureTool, pythonTool, pythonToolAllowed, scriptToolSummary } from './pi-python-tool'
+import { powerShellTool as createPowerShellTool, powerShellToolAllowed, pythonFixtureTool, pythonTool as createPythonTool, pythonToolAllowed, scriptToolSummary } from './pi-python-tool'
 import { scriptJobToolNames, scriptJobTools } from './pi-script-job-tools'
 import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-model-trace'
 import { fetchWithModelDiagnostics } from './model-transport-diagnostics'
 import { guardGatewayResponse } from './gateway-response'
 import { planSubmissionStream, toolsUnsupported } from './pi-plan-submission'
 import { scheduledSubmitPlanTool, submitPlanTool } from '../../domain/plan-submission'
-import { gatewayDisallowsRetry } from '../../errors/gateway-response-error'
 import { evaluateOfficeCommand, OFFICE_TOOL_NAME } from './pi-office-policy'
 
 const log = logger.child('pi-gateway')
 
 export type PiSkill = Skill
+export type PiMessage = Message
+export type PiDefineTool = typeof defineTool
+const contextSdk = { buildContextEntries, buildSessionContext, calculateContextTokens, estimateTokens, migrateSessionEntries, parseSessionEntries }
+const fileSdk = { createEditToolDefinition, createWriteToolDefinition, defineTool }
+const readSdk = { createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, defineTool }
+export type PiContextSdk = typeof contextSdk
+export type PiFileSdk = typeof fileSdk
+export type PiReadSdk = typeof readSdk
+
+// Bind SDK dependencies here so the tool modules have no runtime dependency on the adapter.
+type BoundSdkFactory<T> = T extends (sdk: infer _Sdk, ...args: infer Args) => infer Result ? (...args: Args) => Result : never
+export const sessionContextUsage: BoundSdkFactory<typeof readSessionUsage> = readSessionUsage.bind(null, contextSdk)
+export const managedFileTools: BoundSdkFactory<typeof createManagedFileTools> = createManagedFileTools.bind(null, fileSdk)
+export const managedReadTools: BoundSdkFactory<typeof createManagedReadTools> = createManagedReadTools.bind(null, readSdk)
+export const pythonTool: BoundSdkFactory<typeof createPythonTool> = createPythonTool.bind(null, defineTool)
+export const powerShellTool: BoundSdkFactory<typeof createPowerShellTool> = createPowerShellTool.bind(null, defineTool)
 export type PiAssistantMessage = AssistantMessage
 export type PiAssistantMessageEvent = AssistantMessageEvent
 export type PiBashOperations = BashOperations
@@ -151,7 +171,13 @@ function registeredMediaNames(config: PiAgentSessionConfig): MediaToolName[] {
 
 const VIDEO_TOOL_NAMES: readonly VideoToolName[] = ['video_from_image', 'video_from_video', 'video_generate', 'video_get_job']
 
-function mediaInputValidationFailure(error: z.ZodError) {
+function imageValidationFailure(feedback: BusinessFeedback) {
+  return mediaToolFailureFrom(imageInputError(feedback))
+}
+
+function mediaInputValidationFailure(error: z.ZodError, image = false) {
+  const feedback = image && imageInputFeedback(error.issues)
+  if (feedback) return imageValidationFailure(feedback)
   const fields = new Set(['width', 'height', 'size', 'aspectRatio', 'count', 'quality', 'durationSeconds', 'resolution', 'frameRate', 'audio', 'outputFormat'])
   const issue = error.issues.find(item => (item.path[0] === 'parameters' || item.path[0] === 'requestedSpec') && fields.has(String(item.path[1])))
   const conflict = error.issues.some(item => item.code === 'custom' && /conflict|contradictory/i.test(item.message))
@@ -184,7 +210,9 @@ function registeredVideoNames(config: PiAgentSessionConfig): VideoToolName[] {
 const videoId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 function modelMediaJobFeedback<T extends MediaIssueState>(job: T, kind: 'image' | 'video') {
   const issue = mediaIssueMessage(job, kind)
-  return { ...job, ...(issue ? { issue } : {}),
+  // Compute recovery advice before dropping raw execution, billing and submission diagnostics.
+  const { execution: _execution, billingError: _billingError, submissionFailure: _submissionFailure, ...safe } = job
+  return { ...safe, ...(issue ? { issue } : {}),
     ...(job.failure ? { failure: {
       code: job.failure.code, stage: job.failure.stage, source: job.failure.source,
       businessCode: job.failure.businessCode, gatewayCode: job.failure.gatewayCode, reasonCode: job.failure.reasonCode,
@@ -193,7 +221,14 @@ function modelMediaJobFeedback<T extends MediaIssueState>(job: T, kind: 'image' 
 }
 
 const videoJobResultSchema = z.object({
+  ...mediaExecutionFields,
+  submissionFailure: mediaFailureSchema.optional(),
+  outputErrors: videoOutputErrorsSchema.optional(),
+  savedOutputIds: z.array(videoId).max(4).optional(),
+  rateLimitRetryAt: z.number().finite().optional(),
+  canDownload: z.boolean().optional(),
   jobId: videoId, taskId: videoId, profileId: videoId,
+  canResumeTracking: z.boolean().optional(),
   operation: z.enum(['image-to-video', 'text-to-video', 'video-to-video']),
   parameters: videoRequestedSpecSchema,
   specFailure: videoSpecFailureSchema.optional(),
@@ -206,7 +241,7 @@ const videoJobResultSchema = z.object({
   generationStatus: z.enum(['NOT_SUBMITTED', 'SUBMITTING', 'QUEUED', 'RUNNING', 'SUBMISSION_UNKNOWN', 'SUCCEEDED', 'PARTIAL_SUCCEEDED', 'FAILED', 'CANCELLED', 'RESULT_EXPIRED']),
   trackingStatus: z.enum(['ACTIVE', 'INTERRUPTED', 'AUTH_REQUIRED', 'STOPPED']),
   saveStatus: z.enum(['PENDING', 'SAVING', 'SAVED', 'SAVE_FAILED', 'MISSING']),
-  billingStatus: videoBillingStatusSchema,
+  billingStatus: videoJobBillingStatusSchema,
   amountCny: z.string().regex(/^\d+\.\d{6}$/).max(128).optional(),
   actualCostCny: z.string().regex(/^\d+\.\d{6}$/).max(128).optional(),
   amountUsd: z.string().regex(/^\d+(?:\.\d{1,12})?$/).max(128).optional(),
@@ -221,6 +256,8 @@ const videoJobResultSchema = z.object({
     status: z.enum(['pending', 'saving', 'saved', 'save-failed', 'missing', 'expired']),
   })).max(4).optional(),
 }).refine(job => job.billingStatus !== 'MOCK_NOT_CHARGED' || job.amountCny === undefined && job.actualCostCny === undefined && job.amountUsd === undefined)
+  .refine(job => job.billingStatus !== 'UNKNOWN' || (job.generationStatus === 'SUBMISSION_UNKNOWN' || job.generationStatus === 'FAILED')
+    && job.receiptVersion === undefined && job.actualCostCny === undefined)
   .transform(job => modelMediaJobFeedback(job, 'video'))
 const videoTaskResultSchema = z.object({
   mock: z.boolean(), runtime: videoRuntimeSchema.refine(runtime => runtime.tools.length <= 5 &&
@@ -258,6 +295,13 @@ function safeVideoResult(result: unknown, names: readonly VideoToolName[]): unkn
       })),
     },
   }
+}
+
+function videoPromptTooLong(): string {
+  return JSON.stringify(videoToolFailureFrom(new AppError('INVALID_ARGUMENT', {
+    feedback: { reason: 'video-prompt-too-long' }, details: { field: 'creativeBrief', stage: 'input-validation',
+      source: 'client', submissionState: 'not_submitted', billingState: 'not_reserved', recovery: 'revise_request' },
+  })))
 }
 
 function videoToolDefinitions(config: PiAgentSessionConfig, names: readonly VideoToolName[]): ToolDefinition[] {
@@ -298,6 +342,10 @@ function videoToolDefinitions(config: PiAgentSessionConfig, names: readonly Vide
           // Recheck the facade and task policy at dispatch, including direct SDK execution.
           if (!registeredVideoNames(config).includes(name)) return failure('Video tool is not enabled for this run.')
           const parsed = name === 'video_get_job' ? videoToolJobInputSchema.safeParse(input) : videoToolGenerationInputSchema.safeParse(input)
+          if (!parsed.success && parsed.error.issues.some(issue => issue.code === 'too_big' && issue.origin === 'string'
+            && issue.path.length === 1 && issue.path[0] === 'creativeBrief')) {
+            return failure(videoPromptTooLong())
+          }
           if (!parsed.success) return failure(JSON.stringify(mediaInputValidationFailure(parsed.error)))
           if ('creativeBrief' in parsed.data) {
             const sourceError = invalidMediaSource(parsed.data, specFields)
@@ -352,6 +400,9 @@ const mediaAssetResultSchema = z.object({
   status: z.enum(['PENDING', 'SAVING', 'SAVED', 'SAVE_FAILED', 'MISSING']),
 })
 const mediaJobResultSchema = z.object({
+  ...mediaExecutionFields,
+  submissionFailure: mediaFailureSchema.optional(),
+  rateLimitRetryAt: z.number().finite().optional(),
   jobId: mediaId, taskId: z.string(), runId: z.string(), profileId: z.string(), operation: z.enum(['generate', 'edit']),
   parameters: z.union([imageRequestedSpecSchema, mediaParametersSchema]),
   protocolVersion: z.literal(3).optional(), specRevision: z.number().int().positive().optional(),
@@ -449,8 +500,8 @@ function mediaToolDefinitions(config: PiAgentSessionConfig, names: readonly Medi
     media_generate_image: Type.Object({
       profileId: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
       operation: Type.Optional(Type.Union([Type.Literal('generate'), Type.Literal('edit')])),
-      localAssetIds: Type.Optional(Type.Array(id, { maxItems: 32 })),
-      creativeBrief: Type.String({ minLength: 1, maxLength: 20_000 }),
+      localAssetIds: Type.Optional(Type.Array(id, { maxItems: MAX_MEDIA_REFERENCES })),
+      creativeBrief: Type.String({ minLength: 1, maxLength: IMAGE_INPUT_BRIEF_LIMIT }),
       parameters: Type.Optional(spec), requestedSpec: Type.Optional(requestedSpec), ...mediaDecisionToolProperties(specFields),
     }, { additionalProperties: false }),
     media_replace_images: Type.Object({ jobIds: Type.Array(id, { minItems: 1, maxItems: 16, uniqueItems: true }) }, { additionalProperties: false }),
@@ -474,7 +525,7 @@ function mediaToolDefinitions(config: PiAgentSessionConfig, names: readonly Medi
       try {
         const parsed = validators[name].safeParse(input)
         if (!parsed.success) return {
-          content: [{ type: 'text', text: JSON.stringify(mediaInputValidationFailure(parsed.error)) }], details: { isError: true },
+          content: [{ type: 'text', text: JSON.stringify(mediaInputValidationFailure(parsed.error, name === 'media_generate_image')) }], details: { isError: true },
         }
         if ('creativeBrief' in parsed.data) {
           const sourceError = invalidMediaSource(parsed.data, specFields)
@@ -495,6 +546,15 @@ function mediaToolDefinitions(config: PiAgentSessionConfig, names: readonly Medi
   }))
 }
 const OPENAI_COMPLETIONS_API_MODULE = '@earendil-works/pi-ai/api/openai-completions'
+
+// Let Pi recognize provider-specific overflow wording before replacing it with public copy.
+export function sdkContextOverflow(errorMessage: string): boolean {
+  if (!errorMessage) return false
+  return isContextOverflow({ role: 'assistant', stopReason: 'error', errorMessage, content: [],
+    api: 'openai-completions', provider: 'gateway', model: '', timestamp: 0,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } })
+}
 const HAN_CHARACTER = /\p{Script=Han}/u
 const scheduleManagementNames: ReadonlySet<string> = new Set(SCHEDULE_MANAGEMENT_TOOLS)
 
@@ -700,7 +760,19 @@ export function classifyToolFailure(toolName: unknown, result: unknown) {
 }
 
 function safeToolValidationText(text: string): string {
-  return `工具参数未通过校验，操作未执行。请按当前工具定义修正参数。\n${redactModelTraceText(text.split(/\r?\n\r?\nReceived arguments:/, 1)[0] ?? '').slice(0, 2048)}`
+  // Pi validates the TypeBox schema before execute. Never inspect the echoed input for error wording.
+  const validation = text.split(/\r?\n\r?\nReceived arguments:/, 1)[0] ?? ''
+  if (VIDEO_TOOL_NAMES.some(name => name !== 'video_get_job' && validation.startsWith('Validation failed for tool "' + name + '":\n'))
+    && /^\s*- creativeBrief: must not have more than \d+ characters\s*$/m.test(validation)) return videoPromptTooLong()
+  if (validation.startsWith('Validation failed for tool "media_generate_image":\n')) {
+    if (/^\s*- creativeBrief: must not have more than \d+ characters\s*$/m.test(validation)) {
+      return JSON.stringify(imageValidationFailure({ reason: 'image-prompt-too-long', limit: IMAGE_INPUT_BRIEF_LIMIT }))
+    }
+    if (/^\s*- localAssetIds: must NOT have more than \d+ items\s*$/im.test(validation)) {
+      return JSON.stringify(imageValidationFailure({ reason: 'reference-selection-limit' }))
+    }
+  }
+  return `工具参数未通过校验，操作未执行。请按当前工具定义修正参数。\n${redactModelTraceText(validation).slice(0, 2048)}`
 }
 
 
@@ -860,12 +932,12 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       for (const tool of conversationScheduleManagementTools(config.conversationScheduleManagement, config.toolPolicy?.preset === 'read-only')) pi.registerTool(tool)
     }
     if (pythonToolAllowed(config)) {
-      if (config.nativeExecutionFixture) pi.registerTool(pythonFixtureTool(config.nativeExecutionFixture))
+      if (config.nativeExecutionFixture) pi.registerTool(pythonFixtureTool(defineTool, config.nativeExecutionFixture))
       else if (config.executePython) pi.registerTool(pythonTool(config, '', config.executePython, skillDirectoryAlias))
       else if (pythonExecutable) pi.registerTool(pythonTool(config, pythonExecutable, undefined, skillDirectoryAlias))
     }
     if (config.executePowerShell && powerShellToolAllowed(config)) pi.registerTool(powerShellTool(config, config.executePowerShell, skillDirectoryAlias))
-    if (!config.disableTools && config.scriptJobs) for (const tool of scriptJobTools(config.scriptJobs)) pi.registerTool(tool)
+    if (!config.disableTools && config.scriptJobs) for (const tool of scriptJobTools(defineTool, config.scriptJobs)) pi.registerTool(tool)
     pi.on('tool_result', event => {
       const details: unknown = event.details
       if (isScriptTool(event.toolName) && details && typeof details === 'object' && 'isError' in details && details.isError === true) return { isError: true }
@@ -1172,6 +1244,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
 
 class PiCodingAgentSession implements PiAgentSession {
   private readonly listeners = new Set<(event: PiAgentEvent) => void>()
+  private notifyingRetry = false
   private readonly toolProgress = new ToolProgressGuard()
   private readonly unsubscribe: () => void
   private settledResponse: { text: string; stopReason?: string } = { text: '' }
@@ -1259,12 +1332,14 @@ class PiCodingAgentSession implements PiAgentSession {
           input: { path: redactText(skill.path) }, skillDetails: redactValue(skill.label) }
       }
       if (event.type === 'auto_retry_start') {
-        normalized.data = { ...(normalized.data as Record<string, unknown>), delayMs, rateLimited: retryWait.isRateLimited }
+        normalized.data = { ...(normalized.data as Record<string, unknown>), delayMs, rateLimited: retryWait.isRateLimited, ...retryWait.metadata }
       }
-      if (event.type === 'agent_end' && !event.willRetry && retryWait.terminalError) {
-        normalized.failure = retryWait.terminalError
+      if (event.type === 'agent_end' && !event.willRetry && retryWait.terminalFailure) {
+        normalized.failure = retryWait.terminalFailure
       }
-      for (const listener of this.listeners) listener(normalized)
+      this.notifyingRetry = event.type === 'auto_retry_start'
+      try { for (const listener of this.listeners) listener(normalized) }
+      finally { this.notifyingRetry = false }
       if (['turn_end', 'compaction_end', 'agent_settled'].includes(event.type)) {
         const usage = this.getContextUsage()
         if (usage) for (const listener of this.listeners) listener({ type: 'context_usage', data: usage })
@@ -1342,8 +1417,10 @@ class PiCodingAgentSession implements PiAgentSession {
     if (this.requestTracker?.failure) throw this.requestTracker.failure
   }
 
-  abort(): Promise<void> {
+  async abort(): Promise<void> {
     this.mcp.browserSnapshotApproval?.reset()
+    // Pi installs the retry abort controller immediately after notifying synchronous listeners.
+    if (this.notifyingRetry) await Promise.resolve()
     return this.session.abort()
   }
 
@@ -1566,17 +1643,18 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             platformRequestId = safeApiDiagnostic({ sepRequestId: response.headers.get('x-request-id') ?? undefined }, [accessToken])?.sepRequestId
             providerStatus = response.status
             void requestRecord({ phase: '', kind: 'status', text: `收到响应头；状态码 ${providerStatus}`, metrics: { 响应头耗时毫秒: headersMs, 平台请求标识: platformRequestId, 响应状态码: providerStatus } })
-            if (!retryWait.inspect(response)) settingsManager.setRetryEnabled(false)
+            retryWait.inspect(response)
             return guardGatewayResponse(response, {
               signal: init?.signal, secrets: [accessToken],
-              onFailure: ({ kind, diagnostic }) => {
+              sdkOverflow: sdkContextOverflow,
+              onFailure: failure => {
+                const { kind, diagnostic } = failure
                 if (submit && kind === 'http' && toolsUnsupported(diagnostic)) {
                   settingsManager.setRetryEnabled(false)
                   submit({ kind: 'unsupported' })
                 }
-                retryWait.inspectDiagnostic(diagnostic)
-                if (gatewayDisallowsRetry(diagnostic) || diagnostic.headers?.['x-should-retry'] === 'false'
-                  || kind === 'sse' && diagnostic.retryable !== true) settingsManager.setRetryEnabled(false)
+                if (!retryWait.inspectDiagnostic(diagnostic, failure)
+                  || (kind === 'sse' || kind === 'json') && diagnostic.retryable !== true) settingsManager.setRetryEnabled(false)
                 if (isolated) {
                   log.warn('isolated model gateway response failed', { ...fields, kind, status: providerStatus })
                   return

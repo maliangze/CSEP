@@ -18,7 +18,7 @@ import { ConversationArtifactStore } from '../data/conversation-artifact-store'
 import { ArrangementCheckpointStore } from '../data/arrangement-checkpoint-store'
 import { DocumentPreviewStore } from '../data/document-preview-store'
 import { ResultFileStore } from '../data/result-file-store'
-import { managedFileTools } from '../pi/sdk/pi-managed-file-tools'
+import { managedFileTools } from '../pi/sdk/pi-coding-agent-adapter'
 
 test('a desktop-style Save As produces one previewable card that survives task reload', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'csep-external-result-'))

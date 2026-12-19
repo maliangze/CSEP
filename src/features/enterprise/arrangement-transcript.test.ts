@@ -21,7 +21,7 @@ describe('arrangement transcript projection', () => {
     ].map(item => selectTranscriptEvent(item)!)
     assert.doesNotMatch(JSON.stringify(events), /PRIVATE/)
     assert.deepEqual(buildArrangementTranscript(steps, events)[0].entries.map(entry => entry.text), [
-      '模型请求并发已达上限，等待自动重试', '正在自动重试', '正在自动重试',
+      '模型请求并发已满，当时安排了自动重试', '模型请求已计划重试', '模型请求已计划重试',
     ])
   })
 
@@ -32,6 +32,20 @@ describe('arrangement transcript projection', () => {
     assert.doesNotMatch(JSON.stringify(projected), /PRIVATE/)
     const later = { ...failed, sequence: 2, occurredAt: 2, data: { ...failed.data, nodeRunId: 'run-a2', diagnosticAvailable: false } }
     assert.equal(buildArrangementTranscript(steps, [projected, later])[0].diagnosticRunId, undefined)
+  })
+
+  it('retains the live node cooldown through projection and settles it independently', () => {
+    const start = event(1, 'a', 'auto_retry_start', { reasonCode: 'MODEL_CONCURRENCY_LIMIT', delayMs: 710000,
+      retryInfo: { rule: 'member-concurrency', count: 4, limit: 4, diagnostic: 'PRIVATE' } })
+    const other = event(2, 'b', 'auto_retry_start', { reasonCode: 'MODEL_TIMEOUT', delayMs: 2000 })
+    const end = event(3, 'a', 'auto_retry_end', { success: true })
+    const projected = [start, other, end].map(item => selectTranscriptEvent(item)!)
+    assert.doesNotMatch(JSON.stringify(projected), /PRIVATE/)
+    assert.equal(buildArrangementTranscript(steps, projected.slice(0, 2), 'parent')[0].entries[0]?.text,
+      '当前成员的模型请求并发已满（4/4），预计 11 分 50 秒后自动重试')
+    const [a, b] = buildArrangementTranscript(steps, projected, 'parent')
+    assert.match(a.entries[0]!.text, /当时计划等待 11 分 50 秒后自动重试/)
+    assert.equal(b.entries[0]?.text, '模型请求超时，预计 2 秒后自动重试')
   })
 
   it('projects a fileless completion summary while keeping completion JSON private', () => {

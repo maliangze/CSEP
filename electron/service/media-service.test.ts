@@ -139,7 +139,8 @@ for (const status of [400, 401, 403, 409, 422, 500, 502, 503]) it(`ends a proven
   assert.equal(created.failure?.httpStatus, status)
   const stored = await new MediaStore(f.root).getJob(owner, 'task-a', created.jobId)
   assert.equal(stored?.submissionFailure?.submissionState, 'not_submitted')
-  assert.match(mediaIssueMessage(created, 'image')!, /未提交.*Original rejection/)
+  assert.match(mediaIssueMessage(created, 'image')!, /未提交.*生成参数无效/)
+  assert.doesNotMatch(mediaIssueMessage(created, 'image')!, /Original rejection|HTTP|sep-reject/)
   await assert.rejects(f.service.waitForRun('task-a', created.runId, { recoverOriginal: true, continueRecovery: true }), error => {
     assert.equal(runtimeFeedback(error).code, 'MEDIA_SUBMISSION_REJECTED'); return true
   })

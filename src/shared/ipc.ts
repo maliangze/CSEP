@@ -396,7 +396,7 @@ export interface ElectronAPI {
   cancelReferenceVideoUpload: (input: { taskId: string; localAssetId: string }) => Promise<IpcCommandResult>
   removeReferenceVideo: (input: { taskId: string; localAssetId: string }) => Promise<IpcCommandResult>
   getVideoReferences: (taskId: string) => Promise<IpcCommandResult & { data?: MediaAssetView[] }>
-  generateTaskVideo: (input: { taskId: string; input: VideoGenerationInput }) => Promise<IpcCommandResult & { data?: VideoJobView }>
+  generateTaskVideo: (input: { taskId: string; input: VideoGenerationInput }) => Promise<IpcCommandResult & { data?: VideoJobView; cancelled?: boolean }>
   previewVideoOutput: (input: { taskId: string; jobId: string; outputId: string }) => Promise<IpcCommandResult & { data?: { mime: 'video/mp4' | 'video/webm'; bytes: Uint8Array } | { mime: 'video/mp4' | 'video/webm'; opened: true } }>
   exportVideoOutput: (input: { taskId: string; jobId: string; outputId: string }) => Promise<IpcCommandResult & { cancelled?: boolean }>
   resumeVideoTracking: (input: { taskId: string; jobId: string }) => Promise<IpcCommandResult>

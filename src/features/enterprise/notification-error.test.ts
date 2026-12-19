@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { notificationCooldownDelay, notificationErrorMessage, notificationRetryDelay } from './notification-error'
 import { assertNotificationCommand } from './notification-state'
+import { RUNTIME_FAILURE_MESSAGES } from '../../shared/runtime-feedback'
 
 describe('notification user-facing errors', () => {
   it('keeps upstream 401 evidence without presenting it as desktop login expiry', () => {
@@ -25,6 +26,17 @@ describe('notification user-facing errors', () => {
     assert.equal(notificationRetryDelay(failure, 0), 65_000)
     assert.equal(notificationRetryDelay(failure, 3), null)
     assert.equal(notificationCooldownDelay(failure), 65_000)
+  })
+  it('keeps explicit retry denials and authentication throttling through notification IPC', () => {
+    const message = RUNTIME_FAILURE_MESSAGES.MODEL_AUTH_RATE_LIMITED
+    for (const code of ['RATE_LIMITED', 'AUTH_REQUIRED'] as const) {
+      let failure: unknown
+      try { assertNotificationCommand({ success: false, error: { code, statusCode: code === 'AUTH_REQUIRED' ? 401 : 429,
+        message, diagnostic: { httpStatus: 429, retryable: false } } }) } catch (error) { failure = error }
+      assert.equal(notificationRetryDelay(failure, 0), null)
+      if (code === 'AUTH_REQUIRED') assert.equal(notificationErrorMessage(failure), message)
+      else assert.equal(notificationCooldownDelay(failure), 60_000)
+    }
   })
   it('backs off transient failures without retrying authentication or invalid payload errors', () => {
     assert.equal(notificationRetryDelay({ statusCode: 429 }, 0), 60_000)

@@ -4,8 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import type { ElectronAPI, IpcCommandResult } from '../../shared/ipc'
 import { mediaJobGenerationLabel, mediaJobSaveLabel, mediaTrackingLabels } from '../../shared/media-view'
-import type { VideoJobView, VideoTaskView } from '../../shared/video-host'
-import { videoBillingPending, videoBillingStatusSchema, videoOperationSchema, videoOutputErrorsSchema, videoOutputSchema, videoRuntimeSchema, videoSpecFailureSchema } from '../../shared/video-media'
+import { videoCanResumeQuery, videoJobBillingStatusSchema, type VideoJobView, type VideoTaskView } from '../../shared/video-host'
+import { videoBillingPending, videoOperationSchema, videoOutputErrorsSchema, videoOutputSchema, videoRuntimeSchema, videoSpecFailureSchema } from '../../shared/video-media'
 import { mediaSpecMetadataSchema, videoActualSpecSchema, videoRequestedSpecSchema } from '../../shared/media-spec-contract'
 import { isVideoSubmissionRejectionCode } from '../../shared/video-errors'
 import { mediaUpstreamErrorSchema } from '../../shared/media-upstream-error'
@@ -50,10 +50,10 @@ const jobSchema = z.object({
   parameterSources: mediaSpecMetadataSchema.shape.parameterSources.optional(),
   trackingStatus: z.enum(['ACTIVE', 'INTERRUPTED', 'AUTH_REQUIRED', 'STOPPED']),
   saveStatus: z.enum(['PENDING', 'SAVING', 'SAVED', 'SAVE_FAILED', 'MISSING']),
-  billingStatus: z.union([videoBillingStatusSchema, z.literal('UNKNOWN')]), amountCny: z.string().optional(), actualCostCny: z.string().optional(), amountUsd: z.string().optional(), createdAt: z.number().finite(), updatedAt: z.number().finite(),
+  billingStatus: videoJobBillingStatusSchema, amountCny: z.string().optional(), actualCostCny: z.string().optional(), amountUsd: z.string().optional(), createdAt: z.number().finite(), updatedAt: z.number().finite(),
   lastQueriedAt: z.number().finite().optional(), rateLimitRetryAt: z.number().finite().nonnegative().optional(), providerWaitMs: z.number().finite().nonnegative().optional(), downloadMs: z.number().finite().nonnegative().optional(),
   error: z.string().nullable(), outputs: z.array(videoOutputSchema).max(4),
-  outputErrors: videoOutputErrorsSchema.optional(), canDownload: z.boolean().optional(),
+  outputErrors: videoOutputErrorsSchema.optional(), canDownload: z.boolean().optional(), canResumeTracking: z.boolean().optional(),
   savedOutputIds: z.array(localId).max(4).optional(),
 })
 
@@ -142,8 +142,9 @@ export function VideoJobList({ jobs, busy, onAction, onPreview, onExport, compac
     const generated = ['SUCCEEDED', 'PARTIAL_SUCCEEDED'].includes(job.generationStatus)
     const unfinished = ['SUBMITTING', 'QUEUED', 'RUNNING', 'SUBMISSION_UNKNOWN'].includes(job.generationStatus)
     const downloadable = videoJobCanRetrySave(job)
-    const retry = generated && downloadable && ['SAVE_FAILED', 'MISSING'].includes(job.saveStatus)
-    const resume = !explicitlyRejected && job.trackingStatus !== 'ACTIVE' && (job.clientActions?.shouldPoll || billingRecovery || videoBillingPending(job.billingStatus) || unfinished || generated && downloadable && ['PENDING', 'SAVE_FAILED', 'MISSING'].includes(job.saveStatus))
+    const resume = !explicitlyRejected && job.trackingStatus !== 'ACTIVE' && videoCanResumeQuery(job)
+    const retry = generated && downloadable && (['SAVE_FAILED', 'MISSING'].includes(job.saveStatus)
+      || !resume && job.trackingStatus !== 'ACTIVE' && job.saveStatus === 'PENDING')
     if (compact) {
       const savedOutputs = job.outputs.filter(output => videoOutputIsSaved(job, output.outputId))
       const status = issue || (unfinished ? generation.label
@@ -179,7 +180,7 @@ export function VideoJobList({ jobs, busy, onAction, onPreview, onExport, compac
         {elapsedLabel(job.downloadMs) && <small>下载保存：{elapsedLabel(job.downloadMs)}</small>}
       </div>
       {issue && <p className="media-notice">{issue}{job.generationStatus === 'SUBMISSION_UNKNOWN' && '；不会自动重新生成。'}</p>}
-      {job.trackingStatus === 'AUTH_REQUIRED' && <p className="media-notice">认证恢复后，请手动恢复跟踪。</p>}
+      {resume && job.trackingStatus === 'AUTH_REQUIRED' && <p className="media-notice">认证恢复后，请手动恢复跟踪。</p>}
       <div className="media-job-actions">
         {resume && <button type="button" className="media-command" disabled={busy} onClick={() => onAction(job, 'resume')}><Play size={13} />恢复跟踪</button>}
         {retry && <button type="button" className="media-command" disabled={busy} title="重新保存原结果，不重新生成" onClick={() => onAction(job, 'retry')}><Download size={13} />重新保存</button>}

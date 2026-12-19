@@ -215,3 +215,18 @@ it('retains the final skill rate-limit diagnostic and actual Retry-After hint wh
   })
   assert.equal(calls, 1)
 })
+
+it('maps skill authentication rate limits to an actionable message without retrying', async () => {
+  let calls = 0
+  globalThis.fetch = async () => { calls++; return Response.json({ error: { type: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED', retryable: true } }, { status: 429 }) }
+  await assert.rejects(downloadSkillArtifact('sub', artifact, 'fixture-credential'), error => {
+    for (const result of [toEnvelope(error), toEnvelope(error, { authenticated: true, feedbackOperation: 'workRetry' })]) {
+      assert.equal(result.code, 'AUTH_REQUIRED')
+      assert.match(result.message, /认证失败次数过多/)
+      assert.equal(result.retryable, false)
+      assert.equal(result.diagnostic?.httpStatus, 429)
+    }
+    return true
+  })
+  assert.equal(calls, 1)
+})

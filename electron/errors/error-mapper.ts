@@ -144,6 +144,10 @@ export function toEnvelope(error: unknown, context: { authenticated?: boolean; f
     return { code: error.code, message: error.userMessage, statusCode: error.statusCode,
       platformCode: error.businessCode, ...error.limit, diagnostic: safeApiDiagnostic(error.diagnostic) }
   }
+  if (error instanceof Error && !(error instanceof AppError) && Object.hasOwn(ATTACHMENT_ERRORS, error.message)) {
+    const [code, message] = ATTACHMENT_ERRORS[error.message]
+    return envelope(code, message)
+  }
   const result = mapEnvelope(error, context)
   const diagnostic = safeApiDiagnostic(error instanceof AuthApiError ? error.error.diagnostic
     : error instanceof AppError || error instanceof KnowledgeApiError ? error.diagnostic : undefined)
@@ -209,10 +213,6 @@ function mapEnvelope(error: unknown, context: { authenticated?: boolean }): IpcE
   if (error instanceof InvalidTaskTransitionError) return envelope('INVALID_STATE')
   if (error instanceof TaskScopeError) return envelope('AUTH_REQUIRED')
   if (error instanceof TaskPersistenceError) return envelope('PERSISTENCE_ERROR')
-  if (error instanceof Error && Object.hasOwn(ATTACHMENT_ERRORS, error.message)) {
-    const [code, message] = ATTACHMENT_ERRORS[error.message]
-    return envelope(code, message)
-  }
   if (error instanceof Error && SAFE_STORAGE.test(error.message)) return envelope('STORAGE_UNAVAILABLE')
   const transport = transportKind(error)
   if (transport) return envelope('NETWORK_ERROR', transport === 'timeout' ? '网络连接超时，请稍后重试。' : undefined)

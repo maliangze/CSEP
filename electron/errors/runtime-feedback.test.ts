@@ -5,6 +5,8 @@ import { runtimeFailureEvent, runtimeFeedback, sanitizeRuntimeErrorEvent } from 
 import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 import type { TaskExecutionEvent } from '../../src/shared/types'
 import { AppError, appError } from './app-error'
+import { apiDiagnosticSchema } from '../../src/shared/api-diagnostic'
+import { ConversationRecoveryError } from '../runtime/conversation-recovery-error'
 import { AuthenticationRequiredError } from '../common/platform/authentication-required-error'
 import { ArrangementMediaRecoveryError } from '../domain/arrangement-media-runtime'
 
@@ -62,6 +64,33 @@ it('distinguishes transport, HTTP and unknown failures without guessing authenti
   assert.equal(runtimeFeedback(new Error('private stack /secret')).message, '工作运行失败，客户端没有取得更具体的原因，请重试并保留发生时间，便于排查。')
 })
 
+it('keeps live SDK errors, platform diagnostics and serialized HTTP failures consistent', () => {
+  for (const [status, detail, code] of [
+    [402, { code: 'PAYMENT_REQUIRED' }, 'MODEL_PAYMENT_REQUIRED'],
+    [502, { code: 'provider_payment_required', message: '额度不足' }, 'MODEL_QUOTA_EXCEEDED'],
+    [429, { code: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED' }, 'MODEL_AUTH_RATE_LIMITED'],
+    [429, { rule: 'member-concurrency' }, 'MODEL_CONCURRENCY_LIMIT'],
+    [502, { status: 413, message: 'maximum context length exceeded' }, 'MODEL_REQUEST_TOO_LARGE'],
+    [503, { status: 504, code: 'context_length_exceeded' }, 'MODEL_TIMEOUT'],
+    [400, { code: 'unsupported_parameter' }, 'MODEL_UNSUPPORTED_PARAMETER'],
+    [502, { request: { status: 402 }, message: 'private' }, 'SERVICE_UNAVAILABLE'],
+    [503, { request: { message: 'Invalid tool schema' } }, 'SERVICE_UNAVAILABLE'],
+    [429, { request: { message: '余额不足' } }, 'RATE_LIMITED'],
+  ] as const) {
+    const body = { error: detail }
+    for (const error of [Object.assign(new Error('private'), { status, ...body }),
+      Object.assign(new Error('private'), { statusCode: String(status), body }),
+      new AuthApiError({ statusCode: status, message: 'private', diagnostic: apiDiagnosticSchema.parse({ body }) }),
+      new Error(`HTTP ${status}: ${JSON.stringify(body)}`)]) {
+      assert.deepEqual(runtimeFeedback(error), { code, message: RUNTIME_FAILURE_MESSAGES[code] })
+    }
+  }
+  assert.equal(runtimeFeedback(new Error('402')).code, 'MODEL_PAYMENT_REQUIRED')
+  assert.equal(runtimeFeedback(Object.assign(new Error('private'), { status: 429, code: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED' })).code, 'MODEL_AUTH_RATE_LIMITED')
+  assert.equal(runtimeFeedback(Object.assign(new Error('private'), { status: 403, error: { status: 402 } })).code, 'REQUEST_DENIED')
+  assert.equal(runtimeFeedback(new Error('private', { cause: { status: 402 } })).code, 'INTERNAL_ERROR')
+})
+
 it('recognizes a flattened response termination without guessing unrelated failures', () => {
   assert.deepEqual(runtimeFeedback(new Error('terminated')), {
     code: 'MODEL_RESPONSE_INTERRUPTED', message: '模型响应中断，请稍后重试',
@@ -73,10 +102,15 @@ it('recognizes a flattened response termination without guessing unrelated failu
 })
 
 it('preserves controlled gateway feedback after SDK serializes an upstream 401 error body', () => {
-  const message = '模型服务暂时不可用，请稍后重试；持续失败请联系平台管理员。'
-  assert.equal(runtimeFeedback(new Error(`401: ${JSON.stringify({ message })}`)).code, 'SERVICE_UNAVAILABLE')
-  assert.equal(runtimeFeedback(new Error(`401 ${message}`)).code, 'SERVICE_UNAVAILABLE')
+  for (const code of ['MODEL_PROVIDER_AUTH_FAILED', 'SERVICE_UNAVAILABLE'] as const) {
+    const message = RUNTIME_FAILURE_MESSAGES[code]
+    assert.equal(runtimeFeedback(new Error(`401: ${JSON.stringify({ message })}`)).code, code)
+    assert.equal(runtimeFeedback(new Error(`401 ${message}`)).code, code)
+  }
   assert.equal(runtimeFeedback(new Error('401: {"message":"Invalid token"}')).code, 'AUTH_REQUIRED')
+  assert.equal(runtimeFeedback(new Error('401 maximum context length exceeded')).code, 'AUTH_REQUIRED')
+  assert.equal(runtimeFeedback(new Error('403 maximum context length exceeded')).code, 'REQUEST_DENIED')
+  assert.equal(runtimeFeedback(Object.assign(new Error('private'), { status: 502, computeStatus: 401 })).code, 'MODEL_PROVIDER_AUTH_FAILED')
 })
 
 it('turns a rejected model request body into actionable public feedback after SDK flattening', () => {
@@ -94,6 +128,24 @@ it('turns a rejected model request body into actionable public feedback after SD
   assert.deepEqual(sanitizeRuntimeErrorEvent(event).data, { message })
 })
 
+it('translates model validation without exposing unrecognized parameter values or tool identities', () => {
+  for (const [message, code] of [
+    ['400 {"code":"context_length_exceeded","message":"private input"}', 'MODEL_CONTEXT_EXCEEDED'],
+    ['400 {"error":{"code":"context_length_exceeded","message":"private input"}}', 'MODEL_CONTEXT_EXCEEDED'],
+    ["400 This model's maximum context length is 8192 tokens.", 'MODEL_CONTEXT_EXCEEDED'],
+    ['400 Invalid JSON schema for response_format privateName', 'MODEL_OUTPUT_SCHEMA_INVALID'],
+    ['400 Invalid JSON schema: private message', 'MODEL_INVALID_REQUEST'],
+    ['422 Unsupported parameter: privateTool', 'MODEL_UNSUPPORTED_PARAMETER'],
+    ['503 模型请求参数无效：Invalid schema for function privateTool', 'MODEL_TOOL_SCHEMA_INCOMPATIBLE'],
+    ['503 模型请求参数无效：private diagnostic token', 'MODEL_INVALID_REQUEST'],
+  ] as const) {
+    assert.deepEqual(runtimeFeedback(new Error(message)), { code, message: RUNTIME_FAILURE_MESSAGES[code] })
+  }
+  assert.equal(runtimeFeedback(new Error('private log mentioning unsupported parameter')).code, 'INTERNAL_ERROR')
+  const upstream = new AuthApiError({ statusCode: 403, message: 'private diagnostic', diagnostic: { source: 'upstream' } })
+  assert.equal(runtimeFeedback(upstream).code, 'MODEL_PROVIDER_AUTH_FAILED')
+})
+
 it('uses the interrupted response message in normalized retry and session error events', () => {
   for (const type of ['session_error', 'auto_retry_start', 'auto_retry_end', 'retry_budget_exhausted']) {
     const event: TaskExecutionEvent = { taskId: 't', runId: 'r', subscriptionId: 's', sequence: 1, occurredAt: 1,
@@ -101,6 +153,7 @@ it('uses the interrupted response message in normalized retry and session error 
     const safe = sanitizeRuntimeErrorEvent(event)
     assert.deepEqual(safe.data, {
       attempt: 3, success: false,
+      ...(type === 'auto_retry_start' ? { reasonCode: 'MODEL_RESPONSE_INTERRUPTED' } : {}),
       ...(type === 'session_error' ? { message: '模型响应中断，请稍后重试' } : { error: '模型响应中断，请稍后重试' }),
     })
     assert.equal((event.data as { error: string }).error, 'terminated')
@@ -151,6 +204,8 @@ it('uses safe reasons for recovery, authorization and service failures', () => {
     [appError('SERVICE_UNAVAILABLE'), 'SERVICE_UNAVAILABLE'],
     [appError('EMPLOYEE_UNAVAILABLE'), 'EMPLOYEE_UNAVAILABLE'],
     [appError('MODEL_NOT_ALLOWED'), 'MODEL_NOT_ALLOWED'],
+    [appError('SESSION_UNRECOVERABLE'), 'SESSION_UNRECOVERABLE'],
+    [new ConversationRecoveryError('SESSION_UNRECOVERABLE', 'private'), 'SESSION_UNRECOVERABLE'],
     [new Error('The selected employee is no longer available.'), 'EMPLOYEE_UNAVAILABLE'],
     [new Error('失败节点的历史会话记录丢失，无法继续已有上下文。'), 'SESSION_UNRECOVERABLE'],
     [new Error('中断时有工具操作未保存执行结果，请先核实该操作，避免重试时重复写入或提交。'), 'SIDE_EFFECT_UNCONFIRMED'],

@@ -73,11 +73,11 @@ export class ConversationService {
       throw new AppError('NOT_FOUND', { message: '未找到任务或其硅基员工绑定。' })
     }
     if (task.wechatOrigin) throw new AppError('INVALID_STATE')
-    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时执行记录不能追加对话，请在定时任务中处理。' })
+    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { feedback: { reason: 'scheduled-send-unsupported' } })
     const plan = await this.deps.workPlans?.get(scope, input.taskId)
     if (plan && plan.mode !== 'conversation') throw new AppError('INVALID_ARGUMENT')
     if (input.approveConversationFullFileAccess && (!plan || plan.permissions.preset !== 'full-local' || plan.scheduledOrigin || input.scheduleDraftAction)) {
-      throw new AppError('INVALID_STATE', { message: '此会话未配置完全访问权限。' })
+      throw new AppError('INVALID_STATE', { feedback: { reason: 'full-access-required' } })
     }
     const persistConsent = async () => {
       if (input.approveConversationFullFileAccess !== true) return
@@ -160,7 +160,7 @@ export class ConversationService {
     const task = await this.deps.taskManager.getTask(taskId)
     if (!task) throw new AppError('NOT_FOUND')
     if (task.wechatOrigin) throw new AppError('INVALID_STATE')
-    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时执行不能中途更换员工，请修改任务配置。' })
+    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { feedback: { reason: 'scheduled-switch-unsupported' } })
     if (task.activeRunId || task.status === 'running' || task.status === 'waiting_approval') throw new AppError('INVALID_STATE')
     const plan = await this.deps.workPlans?.get(scope, taskId)
     if (plan && plan.mode !== 'conversation') throw new AppError('INVALID_ARGUMENT')

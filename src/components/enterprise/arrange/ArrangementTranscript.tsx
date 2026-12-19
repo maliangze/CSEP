@@ -26,7 +26,8 @@ interface Props {
 
 export function ArrangementTranscript(props: Props) {
   const transcript = useArrangementTranscript(props.work.id, props.scopeKey)
-  const nodes = useMemo(() => buildArrangementTranscript(props.work.steps, transcript.events), [props.work.steps, transcript.events])
+  const activeRunId = props.work.isActive ? props.work.activeRunId : null
+  const nodes = useMemo(() => buildArrangementTranscript(props.work.steps, transcript.events, activeRunId), [props.work.steps, transcript.events, activeRunId])
   return <ArrangementTranscriptView key={JSON.stringify([props.scopeKey, props.work.id])} {...props} nodes={nodes}
     onExportDiagnostic={window.electronAPI?.exportWorkDiagnostic} loading={transcript.loading} error={transcript.error} onReload={transcript.reload} />
 }

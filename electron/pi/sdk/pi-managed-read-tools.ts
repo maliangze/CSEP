@@ -2,7 +2,7 @@ import { constants, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { basename, join, matchesGlob, relative, resolve } from 'node:path'
-import { createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, defineTool } from '@earendil-works/pi-coding-agent'
+import type { PiReadSdk } from './pi-coding-agent-adapter'
 import { externalFileCandidate, isManagedReadException, isMissingScheduledWorkspacePath, managedFilePath } from '../../../pi-extension/guard'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
 import { decodeToolText } from './pi-text-encoding'
@@ -26,7 +26,8 @@ export async function readManagedFileContents(path: string, limit: number, requi
   } finally { await handle.close() }
 }
 
-export function managedReadTools(config: PiAgentSessionConfig, resolveSkill?: ReturnType<typeof bindScheduledSkills>['resolve']) {
+export function managedReadTools(sdk: PiReadSdk, config: PiAgentSessionConfig, resolveSkill?: ReturnType<typeof bindScheduledSkills>['resolve']) {
+  const { createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, defineTool } = sdk
   const cwd = config.workspaceDir
   const policy = config.toolPolicy!
   function checked(input: string) {

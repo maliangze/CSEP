@@ -1,5 +1,5 @@
 import type { TaskExecutionEvent } from '../../shared/types'
-import { isRuntimeRetryReason, RUNTIME_FAILURE_MESSAGES, runtimeRetryMessage } from '../../shared/runtime-feedback'
+import { formatRuntimeRetryMessage, RUNTIME_FAILURE_MESSAGES, selectRuntimeRetryData } from '../../shared/runtime-feedback'
 import { LOCAL_MEDIA_TOOL, localMediaProgressSchema } from '../../shared/local-media-progress'
 import type { WorkStep } from './types'
 
@@ -50,7 +50,7 @@ export function mergeTranscriptEvents(current: readonly TaskExecutionEvent[], in
 }
 
 const PROGRESS_TYPES = new Set(['turn_start', 'turn_end', 'text_delta', 'thinking_delta', 'tool_execution_start', 'tool_execution_end',
-  'approval_requested', 'approval_resolved', 'auto_retry_start', 'auto_retry_end'])
+  'approval_requested', 'approval_resolved', 'auto_retry_start', 'auto_retry_end', 'retry_budget_exhausted'])
 
 function snapshotThinking(data: Record<string, unknown>): string {
   if (typeof data.thinking === 'string') return data.thinking
@@ -86,7 +86,7 @@ export function selectTranscriptEvent(event: TaskExecutionEvent): TaskExecutionE
   const type = event.type === 'arrangement_node_progress' ? data.eventType : event.type
   if (typeof type !== 'string' || (!PROGRESS_TYPES.has(type) && !['message_end', 'arrangement_node_started', 'arrangement_node_completed', 'arrangement_node_failed'].includes(type))) return null
   const safe: Record<string, unknown> = {}
-  if (type === 'auto_retry_start' && isRuntimeRetryReason(data.error)) safe.error = data.error
+  if (type === 'auto_retry_start') Object.assign(safe, selectRuntimeRetryData(data))
   if (type === 'tool_execution_end' && data.failureReason === 'execution-uncertain') safe.failureReason = data.failureReason
   for (const key of ['nodeId', 'nodeRunId', 'eventType', 'text', 'toolId', 'toolName', 'requestId', 'success', 'approved', 'stopReason']) {
     const value = data[key]
@@ -104,7 +104,7 @@ export function selectTranscriptEvent(event: TaskExecutionEvent): TaskExecutionE
   return { ...event, data: safe }
 }
 
-export function buildArrangementTranscript(steps: readonly WorkStep[], source: readonly TaskExecutionEvent[]): NodeTranscript[] {
+export function buildArrangementTranscript(steps: readonly WorkStep[], source: readonly TaskExecutionEvent[], activeRunId?: string | null): NodeTranscript[] {
   const events = mergeTranscriptEvents([], source)
   const result: NodeTranscript[] = steps.map(step => ({ step, entries: [] }))
   const nodes = new Map(result.map(node => [node.step.id, node]))
@@ -127,6 +127,7 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
   const turns = new Map<string, number>()
   const entries = new Map<string, TranscriptEntry>()
   const streamedThinking = new Set<string>()
+  const activeRetries = new Map<string, { entry: TranscriptEntry; data: ReturnType<typeof selectRuntimeRetryData> }>()
   for (const event of events) {
     const data = record(event.data)
     if (event.type === 'arrangement_node_completed') {
@@ -188,11 +189,19 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
         entry.endedAt = at
         entry.state = data.failureReason === 'execution-uncertain' ? 'unconfirmed' : data.success === false ? 'failed' : 'completed'
       }
-    } else if (type === 'auto_retry_start' || type === 'approval_requested') {
-      node.entries.push({ id: `${runId}:${event.sequence}:status`, kind: 'status',
-        text: type === 'auto_retry_start' ? runtimeRetryMessage(data.error) : '等待你的操作确认', at })
+    } else if (type === 'auto_retry_start') {
+      const retry = selectRuntimeRetryData(data)
+      const entry: TranscriptEntry = { id: `${runId}:${event.sequence}:status`, kind: 'status', at, text: formatRuntimeRetryMessage({ ...retry, historical: true }) }
+      node.entries.push(entry)
+      if ((event.runId === activeRunId || !wrapped && latestLifecycle.get(node.step.id)?.runId === activeRunId)
+        && node.step.state === 'running' && (!latestLifecycle.has(node.step.id) || record(latestLifecycle.get(node.step.id)?.data).nodeRunId === runId)) activeRetries.set(runId, { entry, data: retry })
+    } else if (type === 'auto_retry_end' || type === 'retry_budget_exhausted') {
+      activeRetries.delete(runId)
+    } else if (type === 'approval_requested') {
+      node.entries.push({ id: `${runId}:${event.sequence}:status`, kind: 'status', text: '等待你的操作确认', at })
     }
   }
+  for (const retry of activeRetries.values()) retry.entry.text = formatRuntimeRetryMessage(retry.data)
   return result.map(node => ({ ...node, entries: node.entries.flatMap(entry => {
     if (entry.kind !== 'text') return [entry]
     const text = entry.id.endsWith(':result') ? entry.text : visibleModelText(entry.text)

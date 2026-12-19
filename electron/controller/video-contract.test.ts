@@ -11,6 +11,7 @@ import * as ts from 'typescript'
 import { z } from 'zod'
 import { INVOKE_CHANNELS } from './channels'
 import { AppError, appError } from '../errors/app-error'
+import { MediaQuoteDeclined } from '../service/media-quote-approval'
 import type { RequestContext } from './request-context'
 import type { Route } from './router'
 
@@ -47,6 +48,7 @@ function loadRoutes(dialog: Record<string, (...args: unknown[]) => unknown> = {}
     '../../../src/shared/video-host': { videoGenerationInputSchema },
     '../../domain/video-media': { videoLocalIdSchema: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) },
     '../../errors/app-error': { appError, AppError },
+    '../../service/media-quote-approval': { MediaQuoteDeclined },
     '../channels': { INVOKE_CHANNELS },
     '../router': { route: (channel: string, schema: z.ZodType, handle: Route['handle'], options = {}) => ({ channel, schema, handle, ...options }) },
   }).videoRoutes

@@ -9,7 +9,7 @@ import type { ElectronAPI } from '../../src/shared/ipc'
 import * as channels from './channels'
 import { INVOKE_CHANNELS } from './channels'
 import { AppError } from '../errors/app-error'
-import type { Route } from './router'
+import type { Route, RouteOptions } from './router'
 import { getWindowChromeConfig } from '../common/window-layout'
 import { recordWechatShare, wechatShareLogScope } from '../common/wechat-share-log'
 import { addLogSink } from '../common/logger'
@@ -56,7 +56,7 @@ test('all attachment routes require trusted main-frame calls and bounded strict 
   const storage = list.find(spec => spec.channel === INVOKE_CHANNELS.ATTACHMENT_STORAGE)!
   assert.equal(storage.schema.safeParse({ action: 'choose', path: 'untrusted' }).success, false)
   assert.equal(storage.schema.safeParse({ action: 'configure', options: { limitGB: -1 } }).success, false)
-  for (const route of list) assert.deepEqual((route as unknown as { options: unknown }).options, { trustedMainFrame: true })
+  for (const route of list) assert.equal((route as unknown as { options: RouteOptions }).options.trustedMainFrame, true)
   const files = list.find(route => route.channel === INVOKE_CHANNELS.ATTACHMENT_IMPORT_FILES)!
   const input = { sessionId: 'session-a', operationId: 'op-a', paths: ['/tmp/report.txt'] }
   assert.deepEqual(files.schema.parse(input), input)
@@ -64,6 +64,15 @@ test('all attachment routes require trusted main-frame calls and bounded strict 
   for (const invalid of [{ ...input, sessionId: '../escape' }, { ...input, paths: [] }, { ...input, paths: Array(11).fill('/tmp/report.txt') }, { ...input, allowAll: true }]) assert.equal(files.schema.safeParse(invalid).success, false)
   const drop = list.find(route => route.channel === INVOKE_CHANNELS.ATTACHMENT_IMPORT_DROP)!
   const dropped = { ...input, composerId: 'composer-a' }
+  for (const [route, request] of [[files, input], [drop, dropped]] as const) {
+    const { invalidFeedback } = (route as unknown as { options: RouteOptions }).options
+    const overflow = route.schema.safeParse({ ...request, paths: Array(11).fill('/private/path') })
+    assert.equal(overflow.success, false)
+    assert.deepEqual(invalidFeedback?.(overflow.error!.issues), { reason: 'attachment-import-limit' })
+    const malformed = route.schema.safeParse({ ...request, paths: ['/x'.repeat(4097)] })
+    assert.equal(malformed.success, false)
+    assert.equal(invalidFeedback?.(malformed.error!.issues), undefined)
+  }
   assert.deepEqual(drop.schema.parse(dropped), dropped)
   for (const invalid of [input, { ...dropped, composerId: '../escape' }, { ...dropped, paths: [] }, { ...dropped, paths: Array(11).fill('/tmp/report.txt') }, { ...dropped, allowAll: true }]) assert.equal(drop.schema.safeParse(invalid).success, false)
   assert.equal(files.schema.safeParse(dropped).success, false)

@@ -39,9 +39,10 @@ export function currentWorkOperation(status: WorkStatus, activities: readonly Wo
   const waiting = activities.filter(activity => activity.state === 'waiting-user').at(-1)
   if (waiting) return `等待你的确认：${processActivityLabel(waiting)}`
   if (status === 'waiting-user') return '等待你的确认'
-  const running = activities.filter(activity => activity.state === 'running').at(-1)
+  const running = activities.filter(activity => activity.state === 'running' || activity.state === 'waiting-retry').at(-1)
   if (running) {
     const label = processActivityLabel(running)
+    if (running.retry) return label
     return label.startsWith('正在') ? label : `正在${label}`
   }
   return '正在处理，请稍候'

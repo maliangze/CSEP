@@ -13,7 +13,7 @@ import { resolveConversationResult } from '../../data/conversation-result-file'
 import { runtimeAttachmentReadScope, runtimeFileToolPolicy } from '../../runtime/file-tool-policy'
 import { bundledPythonExecutable, PYTHON_FILE_LIMIT } from '../../runtime/python-runtime'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
-import { pythonTool } from './pi-python-tool'
+import { pythonTool } from './pi-coding-agent-adapter'
 
 const alias = '@original/document'
 const formats = {

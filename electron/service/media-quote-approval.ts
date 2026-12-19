@@ -53,7 +53,7 @@ export class MediaQuoteApproval {
     const input = mediaQuoteConfirmation.safeParse(quote)
     if (!input.success) throw new AppError('MEDIA_QUOTE_APPROVAL_UNAVAILABLE', { details: approvalDetails })
     const assertQuote = () => {
-      if (expiresAt <= Date.now()) throw new AppError('QUOTE_EXPIRED', { message: '本次生成报价已过期，请重新发起。', details: approvalDetails })
+      if (expiresAt <= Date.now()) throw new AppError('QUOTE_EXPIRED', { feedback: { reason: 'media-quote-expired-before-submit' }, details: approvalDetails })
     }
     assertQuote()
     const decision = await this.options.request({ ...binding, toolName: MEDIA_QUOTE_CONFIRMATION, input: input.data,

@@ -637,7 +637,8 @@ function FailureRetryRow({ reason, hint = '重试任务', label = '重试任务'
 }
 
 function WorkActivityRow({ activity }: { activity: WorkActivity }) {
-  const stateLabel = activity.state === 'running'
+  const waitingRetry = activity.state === 'waiting-retry';
+  const stateLabel = waitingRetry ? '等待重试' : activity.state === 'running'
     ? '进行中'
     : activity.state === 'waiting-user'
       ? '等待确认'
@@ -647,7 +648,7 @@ function WorkActivityRow({ activity }: { activity: WorkActivity }) {
   return (
     <li className={`ent-wk-activity ${activity.state}`}>
       <span className="ent-wk-activity-icon" aria-hidden>
-        {activity.state === 'running' ? <LoaderCircle size={14} className="ent-spin" /> : activity.state === 'failed' ? <XCircle size={14} /> : activity.state === 'waiting-user' ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
+        {activity.state === 'running' || waitingRetry ? <LoaderCircle size={14} className={waitingRetry ? undefined : 'ent-spin'} /> : activity.state === 'failed' ? <XCircle size={14} /> : activity.state === 'waiting-user' ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
       </span>
       <span className="ent-wk-activity-copy"><strong>{processActivityLabel(activity)}</strong><small>{stateLabel}</small></span>
       <time>{hhmm(activity.endedAt ?? activity.startedAt)}</time>

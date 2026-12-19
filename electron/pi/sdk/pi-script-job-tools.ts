@@ -1,4 +1,4 @@
-import { defineTool } from '@earendil-works/pi-coding-agent'
+import type { PiDefineTool } from './pi-coding-agent-adapter'
 import { Type } from 'typebox'
 import { z } from 'zod'
 import type { ScriptJobSnapshot } from '../../runtime/script-job-manager'
@@ -17,7 +17,7 @@ const response = (value: unknown) => ({ content: [{ type: 'text' as const, text:
 const input = z.strictObject({ jobId: z.uuid() })
 const jobParameters = Type.Object({ jobId: Type.String({ format: 'uuid' }) }, { additionalProperties: false })
 
-export function scriptJobTools(jobs: ScriptJobWork) {
+export function scriptJobTools(defineTool: PiDefineTool, jobs: ScriptJobWork) {
   return [defineTool({ name: 'job_list', label: '查询脚本任务', description: 'List existing script jobs in this conversation without waiting or starting a new job.',
     parameters: Type.Object({}, { additionalProperties: false }),
     async execute(_id, _params, signal) { signal?.throwIfAborted(); return response(jobs.list().map(job => jobView(job))) },

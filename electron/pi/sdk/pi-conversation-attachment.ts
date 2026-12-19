@@ -1,9 +1,8 @@
 import { Type } from 'typebox'
 import { z } from 'zod'
-import type { Message } from '@earendil-works/pi-ai'
 import type { ConversationAttachmentReader } from '../../domain/attachment-input'
 import { pdfPageNumberSchema } from '../../domain/pdf-page'
-import type { PiToolDefinition } from './pi-coding-agent-adapter'
+import type { PiMessage as Message, PiToolDefinition } from './pi-coding-agent-adapter'
 import { parseXlsxToolQuery, xlsxFields, xlsxOperations, xlsxToolDescription } from './pi-xlsx-tools'
 
 export const CONVERSATION_ATTACHMENT_TOOL = 'conversation_attachment'

@@ -269,8 +269,60 @@ test('reference selection uses checkboxes scoped to this task and local referenc
 
 test('generation, tracking and local save status are independently visible', () => {
   const html = jobs(job({ generationStatus: 'SUCCEEDED', trackingStatus: 'AUTH_REQUIRED', saveStatus: 'SAVE_FAILED', outputs: [output] }))
-  for (const text of ['生成完成', '需要恢复认证', '本地保存失败', '恢复跟踪', '重新保存', '重新保存原结果，不重新生成']) assert.ok(html.includes(text), text)
+  for (const text of ['生成完成', '需要恢复认证', '本地保存失败', '重新保存', '重新保存原结果，不重新生成']) assert.ok(html.includes(text), text)
+  assert.doesNotMatch(html, /恢复跟踪/)
   assert.doesNotMatch(html, /预览视频成果|导出视频成果|重做|重新生成视频/)
+})
+
+test('legacy video recovery advice follows actual query permissions in both panels', () => {
+  for (const presentation of ['full', 'results'] as const) {
+    for (const trackingStatus of ['AUTH_REQUIRED', 'INTERRUPTED'] as const) {
+      const show = (canResumeTracking: boolean, error: string | null = null) => panel({ presentation, view: { mock: false, runtime: { ...runtime, executionMode: 'real' },
+        jobs: [job({ trackingStatus, error, canResumeTracking, billingStatus: 'RESERVED' })] } })
+      assert.match(show(false, 'VIDEO_AUTH_REQUIRED'), /授权不可用.*无法继续查询原任务/)
+      assert.doesNotMatch(show(false, 'VIDEO_AUTH_REQUIRED'), /恢复原任务|恢复跟踪|>继续</)
+      assert.match(show(false), /无法继续查询原任务.*联系平台管理员/)
+      assert.doesNotMatch(show(false), /恢复原任务|恢复跟踪|>继续</)
+      assert.match(show(true), /恢复原任务/)
+      assert.match(show(true), presentation === 'full' ? /恢复跟踪/ : />继续</)
+    }
+  }
+})
+
+test('full and compact video panels keep manual lookup separate from automatic polling', () => {
+  for (const presentation of ['full', 'results'] as const) {
+    const renderJob = (patch: Partial<VideoJobView>) => panel({ presentation, view: { mock: false,
+      runtime: { ...runtime, executionMode: 'real' }, jobs: [job({ generationStatus: 'SUBMISSION_UNKNOWN', trackingStatus: 'STOPPED',
+        billingStatus: 'RECONCILING', receiptVersion: 2, fileStatus: 'pending',
+        execution: { requestId: 'original', taskId: null, submissionStatus: 'unknown', generationStatus: null,
+          isFinal: null, observedAt: null, statusSource: null, billing: { status: 'unknown' } },
+        clientActions: { submissionFinished: false, generationFinished: false, shouldPoll: false, pollPurpose: 'none',
+          canStartNewRequest: false, canRetryDownload: false }, ...patch })] } })
+    for (const patch of [{ canResumeTracking: false }, { error: 'QUERY_UNAVAILABLE' }]) {
+      const blocked = renderJob(patch)
+      assert.match(blocked, /当前无法查询原任务.*联系平台管理员.*勿重复提交/)
+      assert.doesNotMatch(blocked, /请查询原任务|恢复跟踪|>继续<|重新生成视频/)
+    }
+    const allowed = renderJob({ canResumeTracking: true })
+    const completed = { generationStatus: 'SUCCEEDED', trackingStatus: 'STOPPED', billingStatus: 'RECONCILING',
+      fileStatus: 'available', execution: { requestId: 'original', taskId: 'task', submissionStatus: 'accepted', generationStatus: 'completed',
+        isFinal: true, observedAt: null, statusSource: null, billing: { status: 'pending' } },
+      clientActions: { submissionFinished: true, generationFinished: true, shouldPoll: false, pollPurpose: 'none',
+        canStartNewRequest: false, canRetryDownload: true } } as const
+    assert.match(renderJob({ ...completed, canResumeTracking: true }), presentation === 'full' ? /恢复跟踪/ : /继续/)
+    for (const saveStatus of ['PENDING', 'SAVE_FAILED', 'MISSING'] as const) {
+      const downloadOnly = renderJob({ ...completed, canResumeTracking: false, outputs: [output], canDownload: true, saveStatus })
+      assert.doesNotMatch(downloadOnly, /恢复跟踪|>继续</)
+      assert.match(downloadOnly, /重新保存/)
+    }
+    assert.match(allowed, /请查询原任务/)
+    assert.match(allowed, presentation === 'full' ? /恢复跟踪/ : /继续/)
+    for (const trackingStatus of ['AUTH_REQUIRED', 'INTERRUPTED'] as const) {
+      const running = renderJob({ generationStatus: 'RUNNING', trackingStatus, canResumeTracking: false })
+      assert.match(running, /当前无法继续查询原任务.*联系平台管理员/)
+      assert.doesNotMatch(running, /恢复授权后查询|恢复跟踪|>继续</)
+    }
+  }
 })
 
 test('uncertain submission offers original tracking recovery and never a replacement action', () => {

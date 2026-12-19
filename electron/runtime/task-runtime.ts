@@ -39,7 +39,7 @@ import { redactText } from '../common/redact'
 import { logger } from '../common/logger'
 import { AppError } from '../errors/app-error'
 import { runtimeFeedback, runtimeFailureEvent, sanitizeRuntimeErrorEvent } from '../errors/runtime-feedback'
-import { runtimeFailureNoticeSchema } from '../../src/shared/runtime-feedback'
+import { formatRuntimeRetryMessage, runtimeFailureNoticeSchema, selectRuntimeRetryData } from '../../src/shared/runtime-feedback'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from '../../src/shared/python-tool'
 import type { WorkPlanStorePort } from '../data/work-plan-store'
 import type { ArrangementCheckpointStorePort } from '../data/arrangement-checkpoint-store'
@@ -60,7 +60,7 @@ import type { AttachmentInputPort } from '../domain/attachment-input'
 import type { TaskLifecycleRuntimeEvidence } from '../domain/task-lifecycle'
 import type { ModelTraceFactory } from '../domain/model-trace'
 import { readTaskSessionHistory } from '../data/task-session-history'
-import { sessionContextUsage } from '../pi/sdk/pi-context-usage'
+import { sessionContextUsage } from '../pi/sdk/pi-coding-agent-adapter'
 import { wechatRunId, wechatText } from '../domain/wechat-inbox'
 
 const log = logger.child('task-runtime')
@@ -794,10 +794,10 @@ export class TaskRuntime {
       for (const node of checkpoint.state.nodes.filter(node => node.status === 'waiting-employee' && (!nodeId || node.nodeId === nodeId))) {
         nextState = retryArrangementEmployeeReplacement(nextState, plan.nodes, node.nodeId)
       }
-      if (nextState === checkpoint.state) throw new AppError('INVALID_STATE', { message: '待补员节点状态已变化，请刷新后重试。' })
+      if (nextState === checkpoint.state) throw new AppError('INVALID_STATE', { feedback: { reason: 'replacement-state-changed' } })
     } else if (checkpoint.state.status === 'waiting-user' || checkpoint.state.status === 'waiting-employee' || checkpoint.state.status === 'failed') {
       nextState = retryArrangementNode(checkpoint.state, plan.nodes, nodeId, inputReply)
-      if (nextState === checkpoint.state) throw new AppError('INVALID_STATE', { message: inputReply ? '补充回复对应的问题已变化，请刷新后重新回答。' : '没有可重试的失败节点；等待补充规格的节点需要先提交回复。' })
+      if (nextState === checkpoint.state) throw new AppError('INVALID_STATE', { feedback: { reason: inputReply ? 'reply-question-changed' : 'no-retryable-node' } })
     } else {
       // A failed admission/write can leave an inactive checkpoint with its pre-execution status.
       const stale = !checkpoint.activeRunId &&
@@ -999,7 +999,7 @@ export class TaskRuntime {
     if (!this.scriptJobs) return
     await this.scriptJobs.stopWork(scope, taskId)
     if ((await this.scriptJobs.view()).some(job => job.taskId === taskId && job.state === 'unknown')) {
-      throw new AppError('INVALID_STATE', { message: '有脚本尚未确认停止，保留工作与待核实记录。' })
+      throw new AppError('INVALID_STATE', { feedback: { reason: 'scripts-stop-unconfirmed' } })
     }
   }
 
@@ -1464,9 +1464,7 @@ export class TaskRuntime {
       if (pending?.files.size === 0) this.pendingFileTools.delete(event.runId)
       await this.taskManager.addTaskLog(event.taskId, `${data.success === false ? 'Tool failed' : 'Tool completed'}: ${typeof data.toolName === 'string' ? data.toolName : 'unknown'}`, data.success === false ? 'warning' : 'info')
     } else if (event.type === 'auto_retry_start') {
-      const data = event.data as { attempt?: number; maxAttempts?: number; delayMs?: number; error?: string }
-      const reason = typeof data.error === 'string' ? redactText(data.error) : '网关未返回错误详情'
-      await this.taskManager.addTaskLog(event.taskId, `自动重试 ${data.attempt ?? '?'} / ${data.maxAttempts ?? '?'}，等待 ${data.delayMs ?? 0} ms：${reason}`, 'warning')
+      await this.taskManager.addTaskLog(event.taskId, formatRuntimeRetryMessage({ ...selectRuntimeRetryData(event.data), historical: true }), 'warning')
     } else if (event.type === 'retry_budget_exhausted') {
       await this.taskManager.addTaskLog(event.taskId, '本轮自动重试达到上限，已停止执行。', 'error')
     }

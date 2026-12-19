@@ -14,6 +14,9 @@ const sessionInput = z.object({ sessionId: id }).strict()
 const operationInput = sessionInput.extend({ operationId: id })
 const localPaths = z.array(z.string().min(1).max(4096)).min(1).max(attachmentImportLimits.maxImportFiles)
 const trusted = { trustedMainFrame: true }
+const trustedAttachmentPaths = { ...trusted, invalidFeedback: (issues: z.ZodError['issues']) =>
+  issues.some(issue => issue.code === 'too_big' && issue.origin === 'array' && issue.path.length === 1 && issue.path[0] === 'paths')
+    ? { reason: 'attachment-import-limit' as const } : undefined }
 
 export const attachmentRoutes = [
   route(INVOKE_CHANNELS.ATTACHMENT_STORAGE, attachmentStorageAction, async (ctx, input) => {
@@ -75,18 +78,20 @@ export const attachmentRoutes = [
     if (!window) throw new AppError('INTERNAL_ERROR')
     const selected = await dialog.showOpenDialog(window, { title: input.single ? '引用文件' : '添加附件', properties: input.single ? ['openFile'] : ['openFile', 'multiSelections'] })
     if (selected.canceled) return { success: true, cancelled: true, data: session }
-    if (selected.filePaths.length > (input.single ? 1 : attachmentImportLimits.maxImportFiles)) throw new AppError('INVALID_ARGUMENT', { message: input.single ? '请选择一个文件。' : '每次最多导入 10 个附件。' })
+    if (selected.filePaths.length > (input.single ? 1 : attachmentImportLimits.maxImportFiles)) {
+      throw new AppError('INVALID_ARGUMENT', { feedback: { reason: input.single ? 'attachment-single-limit' : 'attachment-import-limit' } })
+    }
     await ctx.attachments.importSelectedFiles(input.sessionId, randomUUID(), selected.filePaths)
     return { success: true, data: await ctx.attachments.listSession(input.sessionId) }
   }, trusted),
   route(INVOKE_CHANNELS.ATTACHMENT_IMPORT_FILES, operationInput.extend({ paths: localPaths }).strict(), async (ctx, input) => {
     await ctx.attachments.importFiles(input.sessionId, input.operationId, input.paths, 'paste-file')
     return { success: true, data: await ctx.attachments.listSession(input.sessionId) }
-  }, trusted),
+  }, trustedAttachmentPaths),
   route(INVOKE_CHANNELS.ATTACHMENT_IMPORT_DROP, operationInput.extend({ composerId: id, paths: localPaths }).strict(), async (ctx, input) => {
     await ctx.attachments.importDroppedFiles(input.sessionId, input.operationId, input.composerId, input.paths)
     return { success: true, data: await ctx.attachments.listSession(input.sessionId) }
-  }, trusted),
+  }, trustedAttachmentPaths),
   route(INVOKE_CHANNELS.ATTACHMENT_FOLDER_PREVIEW, sessionInput.extend({ path: z.string().max(4096).refine(value => pastedAttachmentFolderPath(value) === value) }).strict(), async (ctx, input) => {
     if (process.platform !== 'win32') throw new AppError('INVALID_STATE')
     return { success: true, data: await ctx.attachments.previewFolder(input.sessionId, input.path) }

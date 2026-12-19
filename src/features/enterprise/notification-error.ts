@@ -1,6 +1,9 @@
+import { RUNTIME_FAILURE_MESSAGES } from '../../shared/runtime-feedback'
+
 /** Electron and upstream errors may contain stack traces or URLs; never render them verbatim. */
 export function notificationErrorMessage(error: unknown, operation: 'read' | 'mutation' = 'read'): string {
-  const failure = error && typeof error === 'object' ? error as { statusCode?: number; code?: string; diagnostic?: { source?: string } } : {}
+  const failure = error && typeof error === 'object' ? error as { statusCode?: number; code?: string; diagnostic?: { source?: string; httpStatus?: number } } : {}
+  if (failure.code === 'AUTH_REQUIRED' && failure.diagnostic?.httpStatus === 429) return RUNTIME_FAILURE_MESSAGES.MODEL_AUTH_RATE_LIMITED
   if (failure.diagnostic?.source === 'upstream' && [401, 403].includes(failure.statusCode ?? 0)) return '通知上游服务授权异常，请联系平台管理员。'
   if (failure.statusCode === 429 || failure.code === 'RATE_LIMITED') return '通知请求较多，请稍后重试。'
   if (failure.statusCode === 401 || failure.code === 'AUTH_REQUIRED') return '登录状态已过期，请重新登录。'
@@ -35,9 +38,10 @@ export function notificationCooldownDelay(error: unknown): number | null {
 /** Retry only transient failures, at most three times; honor upstream rate-limit windows. */
 export function notificationRetryDelay(error: unknown, attempt: number): number | null {
   if (attempt >= 3) return null
+  const failure = error && typeof error === 'object' ? error as { statusCode?: number; code?: string; retryable?: boolean; diagnostic?: { retryable?: boolean } } : {}
+  if (failure.retryable === false || failure.diagnostic?.retryable === false) return null
   const cooldown = notificationCooldownDelay(error)
   if (cooldown !== null) return cooldown
-  const failure = error && typeof error === 'object' ? error as { statusCode?: number; code?: string } : {}
   if (failure.statusCode === 0 || (failure.statusCode !== undefined && failure.statusCode >= 500)
     || failure.code === 'NETWORK_ERROR' || failure.code === 'SERVICE_UNAVAILABLE'
     || error instanceof TypeError || error instanceof Error && error.name === 'TimeoutError') return Math.min(30_000, 3000 * 2 ** attempt)

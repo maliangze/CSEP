@@ -1162,7 +1162,7 @@ export class ConversationExecutor {
     const sharedSession = await contextStore.getSharedSession()
     const firstInput = !!recovery.runId && !task.lastRunId && (task.status === TaskStatus.PENDING || task.status === TaskStatus.PAUSED) &&
       !task.prompt.trim() && !task.scheduledOrigin && arrangement?.mode === 'conversation' && !arrangement.inputSnapshot?.attachments.length
-    if (!sharedSession?.sessionFile && !firstInput) throw new Error('No resumable Pi session is available for this conversation.')
+    if (!sharedSession?.sessionFile && !firstInput) throw new ConversationRecoveryError('SESSION_UNRECOVERABLE', 'No resumable Pi session is available for this conversation.')
 
     let resumeSessionFile = sharedSession?.sessionFile ?? undefined
     let degradedRecovery: QueuedRun['degradedRecovery']

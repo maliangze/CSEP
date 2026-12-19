@@ -12,7 +12,7 @@ import { bindScheduledScriptBackends, internalScheduledScriptBackends } from './
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { scheduledFilePublicationTool } from '../service/scheduled-operations'
-import { powerShellTool, pythonTool } from '../pi/sdk/pi-python-tool'
+import { powerShellTool, pythonTool } from '../pi/sdk/pi-coding-agent-adapter'
 import { DEFAULT_SCRIPT_JOB_TIMEOUT_MS } from './script-run-limits'
 
 type NativeImages = Pick<Parameters<typeof internalScheduledScriptBackends>[0], 'packaged' | 'resourcesPath' | 'imagePins'>

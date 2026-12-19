@@ -1,6 +1,22 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { GatewayRetryWait, waitForGatewayRetry } from './gateway-retry-wait'
+import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
+
+it('keeps a more specific rejection ahead of wait limits and resets terminal copy', () => {
+  const retry = new GatewayRetryWait()
+  for (const [httpStatus, expected] of [[504, 'MODEL_TIMEOUT_WAIT_EXCEEDED'], [503, 'MODEL_SERVICE_WAIT_EXCEEDED'], [429, 'MODEL_RATE_WAIT_INVALID']] as const) {
+    const headers = { 'retry-after': httpStatus === 429 ? '9'.repeat(400) : '301' }
+    retry.inspect(new Response(null, { status: httpStatus, headers }))
+    assert.equal(retry.inspectDiagnostic({ httpStatus, headers }), false)
+    assert.equal(retry.terminalFailure, RUNTIME_FAILURE_MESSAGES[expected])
+    retry.reset()
+    assert.equal(retry.terminalFailure, undefined)
+  }
+  assert.equal(retry.inspectDiagnostic({ httpStatus: 502, headers: { 'retry-after': '301' }, body: { error: { status: 429, code: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED' } } }), false)
+  assert.equal(retry.isRateLimited, false)
+  assert.equal(retry.terminalFailure, undefined)
+})
 
 function response(headers: Record<string, string> = {}, status = 429): Response {
   return new Response(null, { status, headers })
@@ -48,6 +64,25 @@ describe('gateway retry wait', () => {
     retry.reset()
     assert.equal(retry.inspect(response({ 'Retry-After': '15', 'x-should-retry': 'false' }, 503)), false)
     await assert.rejects(retry.wait(), /disabled automatic retry/)
+  })
+
+  it('applies the wait ceiling only after classifying a wrapped rejection or cooldown', async () => {
+    const retry = new GatewayRetryWait()
+    const headers = { 'retry-after': '301' }
+    retry.inspect(response(headers, 502))
+    assert.equal(retry.inspectDiagnostic({ httpStatus: 502, headers, retryable: false }), false)
+    assert.equal(retry.terminalError, undefined)
+    await assert.rejects(retry.wait(), /disabled automatic retry/)
+    retry.inspect(response(headers, 502))
+    assert.equal(retry.inspectDiagnostic({ httpStatus: 502, headers, computeStatus: 429 }), true)
+    assert.equal(retry.terminalError, undefined)
+    assert.equal(retry.schedule(), 301000)
+    retry.reset()
+    retry.inspect(response(headers, 502))
+    assert.equal(retry.inspectDiagnostic({ httpStatus: 502, headers }), false)
+    await assert.rejects(retry.wait(), /300000/)
+    retry.inspect(response({ 'retry-after': '9'.repeat(400) }, 502))
+    assert.equal(retry.inspectDiagnostic({ httpStatus: 502, computeStatus: 429 }), false)
   })
 
   it('resets exponential backoff after a successful round', () => {
@@ -99,6 +134,14 @@ describe('gateway retry wait', () => {
     assert.equal(retry.schedule(), 600000)
     retry.reset()
     assert.equal(retry.isRateLimited, false)
+  })
+
+  it('preserves the outer response hint when a failed SSE frame supplies a competing hint', () => {
+    const retry = new GatewayRetryWait()
+    retry.inspect(response({ 'Retry-After': '710' }, 200))
+    assert.equal(retry.inspectDiagnostic({ httpStatus: 200, computeStatus: 429,
+      headers: { 'retry-after-ms': '50' }, body: { error: { retryAfterSeconds: 0.1 } } }), true)
+    assert.equal(retry.schedule(), 710000)
   })
 
   it('accepts a ninety-second server wait without shortening it', () => {

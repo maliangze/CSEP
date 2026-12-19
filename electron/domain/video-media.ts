@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { mediaGenerationState } from '../../src/shared/media-execution'
+import { mediaCanQueryOriginal } from '../../src/shared/media-feedback'
 import { z } from 'zod'
 import { videoOutputSchema, videoPaymentModeSchema, videoReceiptSchema, videoSpecFailureSchema, videoRequestWithIdentitySchema } from '../../src/shared/video-media'
 import type { VideoOutput, VideoReceipt } from '../../src/shared/video-media'
@@ -79,6 +80,11 @@ export function videoDefaultRecoveryExclusions(jobs: readonly LocalVideoJob[]): 
 export function videoSubmissionRejected(job: LocalVideoJob): boolean {
   return job.submission === 'MAYBE_SENT' && job.receipt === null &&
     (mediaSubmissionRejected(job.submissionFailure ?? job.failure) || job.trackingStatus === 'STOPPED' && isVideoSubmissionRejectionCode(job.error))
+}
+
+export function videoQueryAllowed(job: Pick<LocalVideoJob, 'error' | 'receipt'>): boolean {
+  return mediaCanQueryOriginal({ error: job.error, canResumeTracking: job.receipt?.recovery.canQuery })
+    && job.receipt?.errorCode !== 'QUERY_UNAVAILABLE'
 }
 
 export function videoJobGenerationState(job: LocalVideoJob): string {

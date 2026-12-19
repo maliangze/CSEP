@@ -6,6 +6,33 @@ import { setLogSink, type LogRecord } from '../logger'
 const requestId = 'c49b8f02-2143-4a61-9d62-459c2cb82193'
 const noMatch = { status: 'NO_MATCH', results: [], actualStrategy: 'LEXICAL', degraded: false, partial: false, durationMs: 1 }
 describe('knowledge platform adapter', () => {
+  it('does not retry an explicitly refused or authentication-limited request', async () => {
+    for (const [body, expectedMessage] of [
+      [{ error: { retryable: false } }, /知识库请求过于频繁/],
+      [{ code: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED' }, /认证失败次数过多/],
+    ] as const) {
+      let calls = 0
+      const api = new KnowledgeApi({ getAccessToken: async () => 'token', sleep: async () => { assert.fail('must not wait') },
+        fetch: async () => { calls++; return Response.json(body, { status: 429 }) } })
+      await assert.rejects(api.execute({ requestId, action: 'getBase', kbId: 'kb' }), error => {
+        assert.ok(error instanceof KnowledgeApiError)
+        assert.match(error.message, expectedMessage)
+        assert.equal(error.diagnostic?.retryable, false)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+  })
+
+  it('never replays creation when the server denies retries despite a wait hint', async () => {
+    let calls = 0
+    const api = new KnowledgeApi({ getAccessToken: async () => 'token', sleep: async () => assert.fail('must not wait'),
+      fetch: async () => { calls++; return Response.json({ retryable: true }, { status: 429, headers: { 'X-Should-Retry': 'false', 'Retry-After': '60' } }) } })
+    await assert.rejects(api.execute({ requestId, action: 'createBase', name: '制度' }), error =>
+      error instanceof KnowledgeApiError && error.statusCode === 429 && error.diagnostic?.retryable === false && error.retryAfterMs === 60000)
+    assert.equal(calls, 1)
+  })
+
   it('limits repeated 429s without forcing token refresh or cutting the server wait short', async () => {
     for (const [seconds, waits] of [[0, [2000, 4000, 8000]], [301, [301000]], [601, []]] as const) {
       const delays: number[] = []

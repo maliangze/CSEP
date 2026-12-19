@@ -185,7 +185,7 @@ export class TaskService {
   /** 首次执行。是不是对话任务由元数据决定，而不是由调用方声明。 */
   async execute(taskId: string): Promise<void> {
     const task = await this.requireTask(taskId)
-    if (task.wechatOrigin) throw new AppError('INVALID_STATE', { message: '微信会话只接收已绑定的微信消息。' })
+    if (task.wechatOrigin) throw new AppError('INVALID_STATE', { feedback: { reason: 'wechat-send-unsupported' } })
     if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时任务由调度器执行，请在定时任务记录中处理。' })
     const conversation = await this.isConversation(taskId)
     const scope = this.scope()
@@ -209,8 +209,8 @@ export class TaskService {
   /** 重试。与 execute 一样要先确认任务归属与员工可用性。 */
   async retry(taskId: string, nodeId?: string, inputReply?: ArrangementInputReply): Promise<void> {
     const task = await this.requireTask(taskId)
-    if (task.wechatOrigin) throw new AppError('INVALID_STATE', { message: '微信会话不能从桌面重试，请在微信中发送新消息。' })
-    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时任务不能直接重跑，请先核查本次已有成果和操作。' })
+    if (task.wechatOrigin) throw new AppError('INVALID_STATE', { feedback: { reason: 'wechat-retry-unsupported' } })
+    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { feedback: { reason: 'scheduled-retry-unsupported' } })
     const conversation = await this.isConversation(taskId)
     if (conversation && (nodeId || inputReply)) throw new AppError('INVALID_ARGUMENT')
     if (inputReply && (!nodeId || conversation || !arrangementInputReplySchema.safeParse(inputReply).success)) throw new AppError('INVALID_ARGUMENT')

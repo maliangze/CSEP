@@ -38,7 +38,7 @@ export const ERROR_CODES = {
   SUBSCRIPTION_EXPIRING: { status: 409, retryable: false, level: 'warn', message: '硅基员工订阅剩余时间不足，无法开始这项工作。' },
   WORKSPACE_INVALID: { status: 400, retryable: false, level: 'warn', message: '工作目录不可用或不符合安全策略。' },
   PERMISSION_DENIED: { status: 403, retryable: false, level: 'warn', message: '当前工作所需权限超过了可用权限范围。' },
-  CONFLICT: { status: 409, retryable: true, level: 'warn', message: '工作目录被其他任务占用，请稍后重试。' },
+  CONFLICT: { status: 409, retryable: true, level: 'warn', message: '当前操作与现有状态冲突，请刷新后再操作。' },
   PERSISTENCE_ERROR: { status: 500, retryable: true, level: 'error', message: '数据保存失败。' },
   EMPLOYEE_UNAVAILABLE: { status: 404, retryable: false, level: 'warn', message: '所选硅基员工已不可用。' },
   SKILL_CONTENT_MISMATCH: { status: 409, retryable: false, level: 'error', message: '技能加载失败：技能包内容与批准版本不一致，请联系管理员。' },

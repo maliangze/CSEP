@@ -42,6 +42,17 @@ test('content requests and responses have no client byte quota while validation 
   await assert.rejects(invalid.request('GET', 'pairings', z.object({ ok: z.boolean() }).strict(), { signal }), /INVALID_RESPONSE/)
 })
 
+test('explicit retry refusals override default 429 and 503 retries', async () => {
+  for (const status of [429, 503]) {
+    const api = new SkillImportApi('https://sep.example/api', async () => Response.json({ error: { retryable: false } }, { status }))
+    await assert.rejects(api.request('GET', 'pairings', z.unknown(), { signal: new AbortController().signal }), error => {
+      assert.ok(error instanceof SkillImportApiError)
+      assert.equal(error.retryable, false)
+      return true
+    })
+  }
+})
+
 test('multipart upload streams the same bytes with only its upload grant', async () => {
   let streamed = ''
   const api = new SkillImportApi('https://sep.example/api', (async (url, init) => {
