@@ -21,6 +21,24 @@ import { assertWechatWorkspace } from '../data/wechat-workspace'
 import { scheduledWechatRequestText } from '../../src/shared/scheduled-wechat-delivery'
 
 type CreationReview = ConversationCreationReview & { reissueSource?: ScheduledCreation; turnId?: string }
+
+function draftWebsiteSources(record: ScheduledCreation, previous: ScheduledCreation | undefined,
+  candidate: ScheduleInterpretation, reviewedSource?: string): string[] {
+  const current = browserWorkspaceSourceUrls(record.messages.at(-1)?.content ?? record.request.message)
+  if (reviewedSource) current.push(reviewedSource)
+  if (current.length) return [...new Set(current)].filter(isScheduledWebsiteSource).slice(0, 8)
+
+  // Compare raw goals. The persisted definition also includes formatted deliverables.
+  const previousGoal = record.interpretation?.task.goal
+  if (previousGoal && candidate.task.goal && previousGoal !== candidate.task.goal) return []
+  // An empty checkpoint deliberately supersedes all sites from earlier turns.
+  const saved = previous?.definitionInput?.browserSources ?? previous?.draftBrowserSources ?? record.draftBrowserSources
+  if (saved) return saved.filter(isScheduledWebsiteSource)
+  const history = record.messages.slice(0, -1).reverse().flatMap(message => browserWorkspaceSourceUrls(message.content))
+  if (record.browserSource) history.push(record.browserSource)
+  return [...new Set(history)].filter(isScheduledWebsiteSource).slice(0, 8)
+}
+
 const draftRef = (item: ScheduledCreation): ConversationScheduleDraft => ({ id: item.id, revision: item.revision })
 const awaiting = (item: ScheduledCreation) => item.stage === 'needs_input' || item.stage === 'needs_confirmation'
 const verifiedLegacy = (item: ScheduledCreation, records: ScheduledCreation[], sources?: ReadonlyMap<string, string>) =>
@@ -403,7 +421,12 @@ export class ScheduledCreationService {
           (mentionsCountedScheduledClientImages(input.message) || mentionsCountedScheduledClientImages([parsed.task.goal, ...parsed.task.deliverables].join('，')))
           ? { ...parsed, status: 'needs_input', questions: [{ field: 'deliverables', question: scheduledClientImagesMissing }], reasons: [] }
           : parsed
-        await change(item => { item.interpretation = candidate; item.parsedSubmissionKey = submissionKey; item.stage = candidate.status === 'ready' ? 'planning' : candidate.status })
+        await change(item => {
+          if (!identity) item.draftBrowserSources = draftWebsiteSources(item, savedGrant, candidate, review?.browserSource)
+          item.interpretation = candidate
+          item.parsedSubmissionKey = submissionKey
+          item.stage = candidate.status === 'ready' ? 'planning' : candidate.status
+        })
         if (candidate.status !== 'ready') return record
       }
       const candidate = scheduleInterpretationSchema.parse(record.interpretation)
@@ -446,18 +469,7 @@ export class ScheduledCreationService {
         })
         return record
       }
-      const previousGoal = savedGrant?.definitionInput?.goal
-      const goalChanged = previousGoal !== undefined && configured.goal !== previousGoal
-      const latestMessage = record.messages.at(-1)?.content ?? input.message
-      const currentSources = browserWorkspaceSourceUrls(latestMessage)
-      const reviewedSource = review?.browserSource
-      const inheritedSources = !goalChanged && currentSources.length === 0 && !reviewedSource
-        ? savedGrant?.definitionInput?.browserSources ?? [] : []
-      const browserSources = [...new Set([
-        ...currentSources,
-        ...(reviewedSource ? [reviewedSource] : []),
-        ...inheritedSources,
-      ])].filter(isScheduledWebsiteSource).slice(0, 8)
+      const browserSources = record.draftBrowserSources ?? draftWebsiteSources(record, savedGrant, candidate, review?.browserSource)
       if (browserSources.length && !localIdentity && !workspaceIdentity) configured = { ...configured, browserSources }
       const snapshot = await this.options.repository.read(scope)
       guard()

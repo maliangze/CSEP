@@ -158,6 +158,7 @@ export const scheduledCreationSchema = z.object({
   id: z.string().uuid(), revision: z.number().int().positive(),
   fromConversation: z.literal(true).optional(),
   browserSource: employeeScheduleInputSchema.shape.browserSources.unwrap().element.optional(),
+  draftBrowserSources: z.array(employeeScheduleInputSchema.shape.browserSources.unwrap().element).max(8).optional(),
   localWorkspaceIdentity: employeeScheduleInputSchema.shape.localWorkspaceIdentity,
   workspaceIdentity: employeeScheduleInputSchema.shape.workspaceIdentity,
   conversationId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
