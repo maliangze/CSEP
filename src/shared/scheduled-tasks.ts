@@ -1,8 +1,14 @@
 import { z } from 'zod'
+import { browserWorkspaceDisplayUrl, browserWorkspaceSourceUrls } from './browser-workspace'
+
+export function scheduledWebsiteSources(input: ScheduleInput): string[] {
+  if (input.mode === 'empty-text' || input.localWorkspaceIdentity || input.workspaceIdentity) return []
+  return input.browserSources ?? browserWorkspaceSourceUrls(input.goal)
+}
 import type { ArrangementDeliverable, ArrangementMediaRequirement } from './types'
 import type { ImageRequestedSpec } from './media-spec-contract'
 import type { ScheduledCreation } from './scheduled-creation'
-import type { ScheduledOutputRequirement } from './scheduled-output-requirements'
+import type { ScheduledFollowup, ScheduledOutputRequirement } from './scheduled-output-requirements'
 import { scheduledWechatIntentSchema, type ScheduledWechatIntent } from './scheduled-wechat-delivery'
 import { isValidCron, latestCronTime } from './cron-schedule'
 import { scheduledDataRangeSchema, type ResolvedScheduledDataRange } from './scheduled-data-range'
@@ -134,7 +140,7 @@ export const scheduledOperationSchema = z.object({
   receipt: z.string().max(256).optional(),
   delivery: scheduledDeliveryReceiptSchema.optional().catch(undefined),
   impact: z.literal('auxiliary').optional().catch(undefined),
-  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'previous-submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'diagnostic-rejected', 'browser-redirect-unverified', 'wechat-unbound', 'wechat-rebind', 'wechat-no-context']).optional(),
+  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'previous-submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'website-authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'diagnostic-rejected', 'browser-redirect-unverified', 'wechat-unbound', 'wechat-rebind', 'wechat-no-context']).optional(),
 }).strict()
 export type ScheduledOperation = z.infer<typeof scheduledOperationSchema>
 export const scheduledClientImagesSchema = z.object({
@@ -165,6 +171,16 @@ export function hasScheduledFullFileAccess(permissions: ScheduledPermissions): b
   return permissions.preset === 'full-local' && permissions.approvalMode === 'auto-approve' && permissions.unattendedFileAccess === true
 }
 
+// Neither a historical grant nor a later upgrade can authorize local access on its own.
+export function scheduledFollowupFilePermission(source: ScheduledFollowup, occurrences: readonly ScheduledOccurrence[],
+  definitions: readonly ScheduledDefinition[]): ScheduledPermissions['preset'] {
+  const current = definitions.find(item => item.id === source.definitionId && !item.deleted)
+  if (!current?.input?.permissions || !hasScheduledFullFileAccess(current.input.permissions)) return 'workspace-edit'
+  const run = occurrences.find(item => item.id === source.occurrenceId && item.definitionId === source.definitionId &&
+    item.taskId === source.taskId && item.status === 'completed')
+  return run?.input?.permissions && hasScheduledFullFileAccess(run.input.permissions) ? 'full-local' : 'workspace-edit'
+}
+
 export function isWechatScheduledFileAccess(permissions: ScheduledPermissions): boolean {
   return hasScheduledFullFileAccess(permissions) || (permissions.preset === 'workspace-edit' && permissions.approvalMode === 'confirm-each')
 }
@@ -172,6 +188,8 @@ export function isWechatScheduledFileAccess(permissions: ScheduledPermissions): 
 const scheduleBaseSchema = z.object({
   name: z.string().trim().min(1).max(160),
   goal: z.string().trim().min(1).max(16000),
+  browserSources: z.array(z.string().max(4096).refine(url =>
+    url.startsWith('https://') && browserWorkspaceDisplayUrl(url) === url)).min(1).max(8).optional(),
   requiredFiles: z.array(z.string().trim().min(1).max(2000)).max(32).optional(),
   dataRange: scheduledDataRangeSchema.optional(),
   clientImages: scheduledClientImagesSchema.optional(),

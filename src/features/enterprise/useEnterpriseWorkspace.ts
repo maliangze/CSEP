@@ -238,7 +238,7 @@ export interface EnterpriseWorkspace extends SkillLibraryWorkspace {
   confirmStep: (workId: string) => Promise<void>;
   stopWork: (workId: string, reason: string) => Promise<boolean>;
   retryWork: (workId: string, nodeId?: string, inputReply?: import('../../shared/arrangement-input').ArrangementInputReply) => Promise<void>;
-  rerunWork: (workId: string, inputStrategy?: 'current' | 'snapshot') => Promise<void>;
+  rerunWork: (workId: string, inputStrategy?: 'current' | 'snapshot', discussionMessageId?: string) => Promise<void>;
   requestReplacementAccess: (workId: string, nodeId: string, employeeId: string) => Promise<void>;
   renameWork: (workId: string, title?: string) => Promise<boolean>;
   setWorkPinned: (workId: string, pinned: boolean) => Promise<boolean>;
@@ -976,7 +976,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   }, [run]);
 
   const rerunInFlight = useRef(new Set<string>());
-  const rerunWork = useCallback(async (workId: string, inputStrategy: 'current' | 'snapshot' = 'snapshot') => {
+  const rerunWork = useCallback(async (workId: string, inputStrategy: 'current' | 'snapshot' = 'snapshot', discussionMessageId?: string) => {
     const work = works.find(item => item.id === workId);
     const rootTaskId = work?.executionGroup?.rootTaskId ?? workId;
     const key = JSON.stringify([scopeKey, rootTaskId]);
@@ -987,7 +987,8 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
       // Scheduled reruns always refer to the selected occurrence, even from its conversation.
       const source = work?.scheduledOrigin ? work : works.filter(item => (item.executionGroup?.rootTaskId ?? item.id) === rootTaskId)
         .sort((a, b) => (b.executionGroup?.number ?? 1) - (a.executionGroup?.number ?? 1))[0];
-      const requestId = crypto.randomUUID();
+      // The reply ID survives retries and is persisted in the new execution's group metadata.
+      const requestId = discussionMessageId ?? crypto.randomUUID();
       const submit = (quiet = false) => run(async () => {
         const result = await window.electronAPI.rerunTask({ taskId: source?.id ?? workId, requestId, inputStrategy });
         if (notice.isCurrent() && result.success) {

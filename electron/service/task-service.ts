@@ -22,6 +22,7 @@ import type { JsonReadDiagnostic } from '../data/atomic-file'
 import { describeError } from '../common/redact'
 import { TaskCreationGate } from './task-creation-gate'
 import { WriteChain } from '../data/write-chain'
+import type { AttachmentInputPort } from '../domain/attachment-input'
 import { resolveWorkType } from './work-type'
 import { effectivePermissionPolicy } from '../domain/arrangement-plan'
 import { DEFAULT_WECHAT_PERMISSION } from '../../src/shared/wechat-connector'
@@ -34,7 +35,7 @@ import { needsRunSkillDisplay, runSkillDisplay } from '../common/run-skill-displ
 import type { MediaStore } from '../data/media-store'
 import { ConversationContextStore } from '../domain/conversation-context'
 import type { ArrangementDiscussionStorePort } from '../data/arrangement-discussion-store'
-import { arrangementDiscussionIntentSchema, type ArrangementDiscussionIntent, type ArrangementDiscussionView } from '../../src/shared/arrangement-discussion'
+import { arrangementDiscussionIntentSchema, type ArrangementDiscussionIntent, type ArrangementDiscussionView, type ArrangementDiscussionSend } from '../../src/shared/arrangement-discussion'
 import type { ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import { terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
 import { discussionExecutionDetails, discussionScheduledOperations, discussionToolAccess, type ArrangementDiscussionExecution, type ArrangementDiscussionInterpreterInput,
@@ -84,7 +85,7 @@ export interface TaskServiceDependencies {
     readScheduledRun?(occurrenceId: string): Promise<Pick<ScheduledOccurrence, 'id' | 'definitionId' | 'taskId' | 'status' | 'operations'> | undefined>
     authorization?: () => { revision: number; signal: AbortSignal }
     interpret(input: ArrangementDiscussionInterpreterInput, signal: AbortSignal, toolAccess: ArrangementDiscussionToolAccess | null,
-      owner: TaskOwnerScope, assertCurrent: () => void): Promise<ArrangementDiscussionIntent>
+      owner: TaskOwnerScope, assertCurrent: () => void, files?: AttachmentInputPort): Promise<ArrangementDiscussionIntent>
   }
   releaseTaskResources?: (taskId: string, scope: TaskOwnerScope) => Promise<void>
 }
@@ -102,6 +103,11 @@ export interface CreateTaskInput {
 export class TaskService {
   private readonly creationGate: TaskCreationGate
   private readonly groupWrites = new WriteChain()
+  private readonly discussionTurns = new WriteChain()
+  private readonly discussions = new Map<string, {
+    controller: AbortController
+    flights: Map<string, Promise<ArrangementDiscussionView>>
+  }>()
 
   constructor(private readonly deps: TaskServiceDependencies) {
     this.creationGate = deps.creationGate ?? new TaskCreationGate()
@@ -181,6 +187,10 @@ export class TaskService {
 
   /** 首次执行。是不是对话任务由元数据决定，而不是由调用方声明。 */
   async execute(taskId: string): Promise<void> {
+    return this.withTaskGroup(taskId, 'start', () => this.executeOnce(taskId))
+  }
+
+  private async executeOnce(taskId: string): Promise<void> {
     const task = await this.requireTask(taskId)
     if (task.wechatOrigin) throw new AppError('INVALID_STATE', { message: '微信会话只接收已绑定的微信消息。' })
     if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时任务由调度器执行，请在定时任务记录中处理。' })
@@ -205,6 +215,10 @@ export class TaskService {
 
   /** 重试。与 execute 一样要先确认任务归属与员工可用性。 */
   async retry(taskId: string, nodeId?: string, inputReply?: ArrangementInputReply): Promise<void> {
+    return this.withTaskGroup(taskId, 'start', () => this.retryOnce(taskId, nodeId, inputReply))
+  }
+
+  private async retryOnce(taskId: string, nodeId?: string, inputReply?: ArrangementInputReply): Promise<void> {
     const task = await this.requireTask(taskId)
     if (task.wechatOrigin) throw new AppError('INVALID_STATE', { message: '微信会话不能从桌面重试，请在微信中发送新消息。' })
     if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时任务不能直接重跑，请先核查本次已有成果和操作。' })
@@ -243,8 +257,10 @@ export class TaskService {
     const sourceMetadata = await this.deps.taskMetadataStore.load(scope, taskId)
     this.assertScope(scope)
     const rootTaskId = sourceMetadata?.executionGroup?.rootTaskId ?? taskId
-    return this.groupWrites.run(JSON.stringify([scope, rootTaskId]), async () => {
+    const group = this.groupKey(scope, rootTaskId)
+    return this.groupWrites.run(group, async () => {
       this.assertScope(scope)
+      this.assertNoDiscussion(group)
       const members = await this.executionMembers(scope, rootTaskId)
       this.assertScope(scope)
       if (!members.some(item => item.task.id === taskId)) throw new AppError('NOT_FOUND')
@@ -264,7 +280,7 @@ export class TaskService {
         this.assertScope(scope)
         return { task: projected }
       }
-      if (members.some(({ task }) => task.activeRunId || task.status === 'running' || task.status === 'waiting_approval' || (task.status === 'pending' && task.executionHealth !== 'start-failed'))) {
+      if (members.some(({ task }) => this.isExecutionActive(task))) {
         throw new AppError('INVALID_STATE', { message: '这项工作有尚未结束的运行，请先结束后再重新执行。' })
       }
       if (sourceMetadata?.kind !== 'arrangement' || !plan || plan.mode === 'conversation' || plan.nodes.length === 0) {
@@ -302,11 +318,39 @@ export class TaskService {
         }
         lease.finish(saved)
       }
-      await this.execute(createdId!)
+      // The rerun already owns this group's admission lock.
+      await this.executeOnce(createdId!)
       this.assertScope(scope)
       const projected = await this.projectTask(scope, await this.requireTask(createdId!))
       this.assertScope(scope)
       return { task: projected }
+    })
+  }
+
+  private groupKey(scope: TaskOwnerScope, rootTaskId: string): string {
+    return JSON.stringify([scope.enterpriseId, scope.memberId, rootTaskId])
+  }
+
+  private assertNoDiscussion(group: string): void {
+    if (this.discussions.has(group)) throw new AppError('INVALID_STATE', { message: '这项工作正在讨论中，请等待回复后再执行。' })
+  }
+
+  private cancelDiscussions(group: string): void {
+    this.discussions.get(group)?.controller.abort(new AppError('INVALID_STATE', { message: '工作已取消讨论。' }))
+  }
+
+  private async withTaskGroup(taskId: string, action: 'start' | 'delete', operation: () => Promise<void>): Promise<void> {
+    if (!this.deps.arrangementDiscussion) return operation()
+    const scope = this.scope()
+    const metadata = await this.deps.taskMetadataStore.load(scope, taskId)
+    this.assertScope(scope)
+    if (metadata?.kind !== 'arrangement') return operation()
+    const group = this.groupKey(scope, metadata.executionGroup?.rootTaskId ?? taskId)
+    return this.groupWrites.run(group, async () => {
+      this.assertScope(scope)
+      if (action === 'delete') this.cancelDiscussions(group)
+      else this.assertNoDiscussion(group)
+      return operation()
     })
   }
 
@@ -316,9 +360,27 @@ export class TaskService {
     return entries.filter(item => (item.metadata?.executionGroup?.rootTaskId ?? item.task.id) === rootTaskId)
   }
 
+  private isExecutionActive(task: ClientTask): boolean {
+    return !!task.activeRunId || task.status === 'running' || task.status === 'waiting_approval' ||
+      (task.status === 'pending' && task.executionHealth !== 'start-failed')
+  }
+
+  private async idleDiscussionGroup(scope: TaskOwnerScope, rootTaskId: string, taskId: string, check: () => void) {
+    const members = await this.executionMembers(scope, rootTaskId)
+    check()
+    const selected = members.find(member => member.task.id === taskId)
+    if (selected?.metadata?.kind !== 'arrangement') throw new AppError('INVALID_STATE')
+    if (members.some(({ task }) => this.isExecutionActive(task))) {
+      throw new AppError('INVALID_STATE', { message: '这项工作还有未结束的运行，请结束后再讨论。' })
+    }
+    return { members, task: selected.task, metadata: selected.metadata }
+  }
+
   async confirmArrangementNodes(taskId: string, nodeIds: string[]): Promise<void> {
-    await this.requireTask(taskId)
-    await (await this.deps.execution()).confirmArrangementNodes(taskId, nodeIds)
+    return this.withTaskGroup(taskId, 'start', async () => {
+      await this.requireTask(taskId)
+      await (await this.deps.execution()).confirmArrangementNodes(taskId, nodeIds)
+    })
   }
 
   async arrangementDiscussion(taskId: string): Promise<ArrangementDiscussionView> {
@@ -331,7 +393,7 @@ export class TaskService {
     return this.deps.arrangementDiscussion?.store.get(scope, rootTaskId) ?? { taskId: rootTaskId, messages: [] }
   }
 
-  async discussArrangement(input: { taskId: string; message: string; requestId: string }): Promise<ArrangementDiscussionView> {
+  async discussArrangement(input: ArrangementDiscussionSend): Promise<ArrangementDiscussionView> {
     const scope = this.scope()
     const discussion = this.deps.arrangementDiscussion
     if (!discussion) throw new AppError('INVALID_STATE')
@@ -341,10 +403,43 @@ export class TaskService {
       this.assertScope(scope)
       if (authorization && discussion.authorization?.().revision !== authorization.revision) throw new AppError('AUTH_REQUIRED')
     }
-    const task = await this.requireTask(input.taskId)
     const metadata = await this.deps.taskMetadataStore.load(scope, input.taskId)
-    if (metadata?.kind !== 'arrangement' || task.activeRunId || task.status === 'running' || task.status === 'waiting_approval') throw new AppError('INVALID_STATE')
+    assertCurrent()
+    if (metadata?.kind !== 'arrangement') throw new AppError('INVALID_STATE')
     const rootTaskId = metadata.executionGroup?.rootTaskId ?? input.taskId
+    const group = this.groupKey(scope, rootTaskId)
+    const key = JSON.stringify([authorization?.revision, input.requestId])
+    const deadline = AbortSignal.timeout(180_000)
+    // Return a handle so the group lock only covers admission, never the model or approvals.
+    const { flight } = await this.groupWrites.run(group, async () => {
+      assertCurrent()
+      const existing = this.discussions.get(group)?.flights.get(key)
+      if (existing) return { flight: existing }
+      await this.idleDiscussionGroup(scope, rootTaskId, input.taskId, assertCurrent)
+      const state = this.discussions.get(group) ?? {
+        controller: new AbortController(), flights: new Map<string, Promise<ArrangementDiscussionView>>(),
+      }
+      state.controller.signal.throwIfAborted()
+      if (state.flights.size >= 2) throw new AppError('INVALID_STATE', { message: '已有一条消息在等待回复，请稍后再发送。' })
+      const signal = AbortSignal.any([deadline, state.controller.signal, ...(authorization ? [authorization.signal] : [])])
+      const check = () => { signal.throwIfAborted(); assertCurrent() }
+      const turn = this.discussionTurns.run(group, () =>
+        this.discussOnce(scope, rootTaskId, input, discussion, check, signal)).finally(() => {
+        state.flights.delete(key)
+        if (!state.flights.size) this.discussions.delete(group)
+      })
+      state.flights.set(key, turn)
+      this.discussions.set(group, state)
+      return { flight: turn }
+    })
+    return flight
+  }
+
+  private async discussOnce(scope: TaskOwnerScope, rootTaskId: string, input: ArrangementDiscussionSend,
+    discussion: NonNullable<TaskServiceDependencies['arrangementDiscussion']>, assertCurrent: () => void,
+    signal: AbortSignal): Promise<ArrangementDiscussionView> {
+    assertCurrent()
+    const { members, task, metadata } = await this.idleDiscussionGroup(scope, rootTaskId, input.taskId, assertCurrent)
     const plan = await this.deps.workPlans?.get(scope, input.taskId)
     assertCurrent()
     if (!plan || !plan.nodes.length) throw new AppError('INVALID_STATE')
@@ -356,13 +451,25 @@ export class TaskService {
       throw new AppError('INVALID_STATE', { message: '本次定时执行尚未结束，或无法读取对应的执行记录。' })
     }
     let { subscriptionId } = plan.nodes[0]!
-    const { modelId } = plan.nodes[0]!
+    let { modelId } = plan.nodes[0]!
+    let vision: boolean | null | undefined
+    if (scheduledRun && (input.modelId || input.attachmentRefs || input.knowledge)) throw new AppError('INVALID_ARGUMENT')
     if (scheduledRun && plan.scheduledOrigin?.execution === 'general') {
       subscriptionId = (await this.deps.employees.authorizeScheduledModel(modelId)).subscriptionId
     } else if (scheduledRun) {
       await this.deps.employees.authorizeScheduled(subscriptionId, modelId)
     } else {
-      await this.requireAuthorizedEmployee(subscriptionId)
+      modelId = input.modelId ?? modelId
+      subscriptionId = input.subscriptionId ?? subscriptionId
+      const grant = input.subscriptionId === null
+        ? await this.deps.employees.authorizeModel(modelId)
+        : await this.deps.employees.authorize(subscriptionId, modelId)
+      if (!grant || grant.modelId !== modelId || (input.subscriptionId !== null && grant.subscriptionId !== subscriptionId)) {
+        throw new AppError('EMPLOYEE_UNAVAILABLE', { message: '当前员工或模型不可用，请重新选择。' })
+      }
+      subscriptionId = grant.subscriptionId
+      modelId = grant.modelId
+      vision = grant.vision
     }
     assertCurrent()
     const current = await discussion.store.get(scope, rootTaskId)
@@ -374,11 +481,10 @@ export class TaskService {
       if (reply) await this.deps.taskManager.recordArrangementDiscussionActivity(task.id, reply.createdAt, assertCurrent)
       return current
     }
+    const access = discussionToolAccess(plan, task.workDir ?? plan.workspace.path ?? null)
     const userMessage = { id: input.requestId, role: 'user' as const, content: input.message.trim(), createdAt: Date.now() }
-    const [members, execution] = await Promise.all([
-      this.executionMembers(scope, rootTaskId),
-      discussion.readExecution(task.id, plan.planHash),
-    ])
+    const execution = await discussion.readExecution(task.id, plan.planHash)
+    assertCurrent()
     const runGroups = await Promise.all(members.map(async ({ task: member, metadata: memberMetadata }) => {
       const records = await this.deps.taskRunStore.list(scope, member.id)
       const fileNames = member.id !== task.id ? member.files.slice(0, 12).map(file => file.split(/[\\/]/).at(-1) ?? file) : undefined
@@ -390,24 +496,36 @@ export class TaskService {
     const selectedRuns = byRecency.filter(run => run.taskId === task.id).slice(0, 20)
     const runs = [...selectedRuns, ...byRecency.filter(run => run.taskId !== task.id).slice(0, 20)]
     assertCurrent()
-    const deadline = AbortSignal.timeout(180_000)
-    const signal = authorization ? AbortSignal.any([deadline, authorization.signal]) : deadline
-    const intent = arrangementDiscussionIntentSchema.parse(await discussion.interpret({ taskId: task.id, subscriptionId, modelId,
+    const interpret = (files?: AttachmentInputPort) => discussion.interpret({ taskId: task.id, subscriptionId, modelId,
+      knowledge: input.knowledge, attachmentRefs: input.attachmentRefs, attachmentSessionId: input.attachmentSessionId, vision,
       title: plan.title, goal: plan.goal, userMessage: userMessage.content,
       selectedExecution: { taskId: task.id, number: metadata.executionGroup?.number ?? 1, status: scheduledRun?.status ?? execution?.status ?? task.status,
         workspace: task.workDir ?? plan.workspace.path ?? null, ...discussionExecutionDetails(plan, execution),
         ...(scheduledRun ? { scheduled: { operations: discussionScheduledOperations(scheduledRun.operations) } } : {}) },
       history: current.messages.slice(-8).map(item => ({ role: item.role, content: item.content })), runs }, signal,
-    discussionToolAccess(plan, task.workDir ?? plan.workspace.path ?? null), scope, assertCurrent))
+    access, scope, assertCurrent, files)
+    let result: ArrangementDiscussionIntent
+    if (input.attachmentRefs?.length) {
+      if (!access || !input.attachmentSessionId || !this.deps.attachments) {
+        throw new AppError('INVALID_STATE', { message: '当前工作无法读取附件，请检查工作目录或移除附件。' })
+      }
+      result = await this.deps.attachments.withDiscussionInputs(scope, task.id, input.attachmentSessionId,
+        input.attachmentRefs, signal, vision, interpret)
+    } else result = await interpret()
+    const intent = arrangementDiscussionIntentSchema.parse(result)
     signal.throwIfAborted()
     assertCurrent()
     const response = intent.kind === 'clarify' ? intent.question : intent.response
     const assistantMessage = { id: `${input.requestId}-reply`, role: 'assistant' as const, content: response, createdAt: Date.now(), action: intent }
     const view = { taskId: rootTaskId, messages: [...current.messages, userMessage, assistantMessage].slice(-200) }
-    await discussion.store.save(scope, view)
-    assertCurrent()
-    await this.deps.taskManager.recordArrangementDiscussionActivity(task.id, assistantMessage.createdAt, assertCurrent)
-    return view
+    return this.groupWrites.run(this.groupKey(scope, rootTaskId), async () => {
+      assertCurrent()
+      await this.idleDiscussionGroup(scope, rootTaskId, task.id, assertCurrent)
+      await discussion.store.save(scope, view)
+      assertCurrent()
+      await this.deps.taskManager.recordArrangementDiscussionActivity(task.id, assistantMessage.createdAt, assertCurrent)
+      return view
+    })
   }
 
   async pause(taskId: string): Promise<void> {
@@ -426,6 +544,10 @@ export class TaskService {
 
   /** Media records retain receipts; ordinary running-task deletion is guarded inside TaskManager's commit. */
   async delete(taskId: string): Promise<void> {
+    return this.withTaskGroup(taskId, 'delete', () => this.deleteOnce(taskId))
+  }
+
+  private async deleteOnce(taskId: string): Promise<void> {
     const scope = this.scope()
     if (await this.deps.media?.archiveIfMedia(taskId)) {
       this.assertScope(scope)
@@ -450,7 +572,8 @@ export class TaskService {
     const metadata = await this.deps.taskMetadataStore.load(scope, taskId)
     const rootTaskId = metadata?.executionGroup?.rootTaskId ?? taskId
     this.assertScope(scope)
-    return this.groupWrites.run(JSON.stringify([scope, rootTaskId]), async () => {
+    const group = this.groupKey(scope, rootTaskId)
+    return this.groupWrites.run(group, async () => {
       this.assertScope(scope)
       const members = await this.executionMembers(scope, rootTaskId)
       this.assertScope(scope)
@@ -459,6 +582,7 @@ export class TaskService {
         throw new AppError('INVALID_STATE', { message: '任务正在执行，无法删除。' })
       }
       const archived: string[] = []
+      this.cancelDiscussions(group)
       for (const { task } of members) {
         if (await this.deps.media?.archiveIfMedia(task.id)) archived.push(task.id)
         this.assertScope(scope)
@@ -623,7 +747,11 @@ export class TaskService {
       this.diagnose(plans?.diagnose ? () => plans.diagnose!(scope, task.id) : undefined),
     ])
     const group = metadata.state === 'found' ? metadata.value.executionGroup : undefined
-    return { ...task, ...(group ? { executionGroup: { rootTaskId: group.rootTaskId, number: group.number } } : {}), workType: resolveWorkType(metadata, plan, task.prompt, task.scheduledOrigin) }
+    const executionGroup = group && {
+      rootTaskId: group.rootTaskId, number: group.number,
+      ...(group.requestId.endsWith('-reply') ? { discussionMessageId: group.requestId } : {}),
+    }
+    return { ...task, ...(executionGroup ? { executionGroup } : {}), workType: resolveWorkType(metadata, plan, task.prompt, task.scheduledOrigin) }
   }
 
   private async requireTask(taskId: string): Promise<ClientTask> {

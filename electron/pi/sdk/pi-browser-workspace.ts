@@ -7,7 +7,8 @@ import { approvalBrowserOrigin, type WorkspaceBrowserAction } from '../../../src
 import { redactText } from '../../common/redact'
 import { validOutputName } from '../../common/conversation-output-name'
 import { browserWorkspaceAllowsRedirect } from '../../common/browser-workspace-navigation'
-import { BrowserWorkspaceActionDenied, BrowserWorkspaceDataResponse, BrowserWorkspaceNavigationFailed, BrowserWorkspacePolicyDenied, BrowserWorkspaceRedirectBlocked, type BrowserWorkspaceAgent, type BrowserWorkspacePage } from '../../domain/browser-workspace'
+import { BrowserWorkspaceActionDenied, BrowserWorkspaceDataResponse, BrowserWorkspaceNavigationFailed, BrowserWorkspacePolicyDenied, BrowserWorkspaceRedirectBlocked, BrowserWorkspaceWebsiteAuthRequired, type BrowserWorkspaceAgent, type BrowserWorkspacePage } from '../../domain/browser-workspace'
+import type { ScheduledToolExecution } from '../../domain/connectors'
 import { BrowserAssetStore } from '../../data/browser-asset-store'
 import type { BrowserHandoff } from './pi-browser-owner'
 import type { BrowserRateLimit } from './pi-browser-access-guard'
@@ -62,6 +63,7 @@ export function createEmbeddedBrowserRuntime(
   waitForHuman?: BrowserHandoff,
   outputs?: { path: string; taskId: string },
   connect = openWorkspaceMcp,
+  scheduled?: ScheduledToolExecution,
 ): McpRuntime {
   type Tool = McpRuntime['tools'][number]
   const tools: Tool[] = []
@@ -69,6 +71,9 @@ export function createEmbeddedBrowserRuntime(
   const snapshots = new Map<number, BrowserSnapshot>()
   const calls = new Map<string, (id: string, input: unknown, context: BrowserCallContext) => BrowserCallAdmission>()
   const permits = new Map<string, BrowserCallPermit>()
+  const inputVersions = new Map<number, number>()
+  let authRequired = false
+  let uncertain = false
   const limits = new Map<string, { value: BrowserRateLimit; until: number }>()
   let controlRevision = workspace.state().controlRevision
   let needsSnapshot = false
@@ -89,6 +94,8 @@ export function createEmbeddedBrowserRuntime(
   }
   function prepare(action: WorkspaceBrowserAction | 'set_mode', toolName: string, id: string, data: unknown, context: BrowserCallContext): BrowserCallAdmission {
     if (lifetime.signal.aborted || permits.has(id)) return { kind: 'blocked', reason: '当前浏览器调用不可用。' }
+    if (authRequired || uncertain) return { kind: 'blocked', reason: authRequired
+      ? new BrowserWorkspaceWebsiteAuthRequired().message : '上次网页操作结果无法确认，已停止浏览器操作。' }
     const state = workspace.state()
     if (state.controlRevision !== controlRevision) {
       controlRevision = state.controlRevision
@@ -152,6 +159,7 @@ export function createEmbeddedBrowserRuntime(
   }
   async function snapshot(page: BrowserWorkspacePage, signal: AbortSignal): Promise<unknown> {
     assertSite(page.url, page.status)
+    await assertWebsiteAuth(page)
     const generation = randomUUID()
     const revision = page.revision
     const url = page.url
@@ -183,6 +191,7 @@ export function createEmbeddedBrowserRuntime(
     assertSite(page.url, page.status)
     const revision = page.revision
     const mcp = await session(page, signal)
+    let paths: string[] = []
     // wait_for uses currentTabOrDie and does not initialize the MCP context itself.
     if (action === 'wait_for') await mcp.call('snapshot')
     if (referenceActions.has(action)) {
@@ -190,7 +199,7 @@ export function createEmbeddedBrowserRuntime(
       if (!previous || previous.revision !== page.revision || previous.url !== page.url) throw new BrowserWorkspaceActionDenied(staleTarget)
       const refs = action === 'fill_form' ? (input.fields as { target: string }[]).map(f => f.target) : [String(input.target)]
       const fresh = await mcp.call('snapshot')
-      const paths = []
+      paths = []
       for (const ref of refs) {
         const index = previous.references.get(ref)
         if (index === undefined) throw new BrowserWorkspaceActionDenied(staleTarget)
@@ -208,8 +217,36 @@ export function createEmbeddedBrowserRuntime(
       throw new BrowserWorkspaceActionDenied('输入目标已变化或需人工操作。')
     }
     if (revision !== page.revision) throw new BrowserWorkspaceActionDenied(staleTarget)
-    await mcp.call(action, input)
-    return { completed: true, message: '请核对操作结果。' }
+    const dispatch = async () => {
+      signal.throwIfAborted()
+      if (revision !== page.revision) throw new BrowserWorkspaceActionDenied(staleTarget)
+      await mcp.call(action, input)
+    }
+    if (scheduled && (action === 'click' || action === 'press_key' || action === 'type' && input.submit === true)) {
+      const { element: _label, target: _target, ...parameters } = input
+      const identity = [page.url, inputVersions.get(page.id) ?? 0, paths, parameters]
+      const outcome = await scheduled.submit(`mcp__playwright__browser_${action}`, { identity }, signal, async () => {
+        try {
+          await dispatch()
+          return { text: '网页操作已执行，请核对结果。', isError: false }
+        } catch (error) {
+          return { text: '网页操作未完成，请核对结果。', isError: true,
+            ...(error instanceof BrowserWorkspaceActionDenied ? { notExecuted: true } : { executionUncertain: true }) }
+        }
+      })
+      if (outcome.isError) throw new BrowserOperationDenied(outcome.text, outcome.executionUncertain === true)
+    } else {
+      await dispatch()
+      if (action === 'type' || action === 'fill_form' || action === 'select_option') {
+        inputVersions.set(page.id, (inputVersions.get(page.id) ?? 0) + 1)
+      }
+    }
+    await assertWebsiteAuth(page)
+    return { completed: true, url: browserWorkspaceDisplayUrl(page.url), message: '请核对操作结果。' }
+  }
+  async function assertWebsiteAuth(page: BrowserWorkspacePage): Promise<void> {
+    if (scheduled && browserWorkspaceUrl(page.url) && (page.status === 401 ||
+      await page.inspect({ action: 'authentication' }) === true)) throw new BrowserWorkspaceWebsiteAuthRequired()
   }
   const tool = <T extends z.ZodType>(
     name: WorkspaceBrowserAction | 'set_mode', description: string, schema: T,
@@ -239,6 +276,9 @@ export function createEmbeddedBrowserRuntime(
           if (!parsed.success || combined.aborted) return { ...result({ error: '浏览器参数无效或调用已取消。' }, true),
             details: { serverName: 'playwright', toolName, isError: true, notExecuted: true } }
           try {
+            if (authRequired || uncertain || scheduled?.isActive && !await scheduled.isActive(combined)) {
+              throw new BrowserWorkspaceActionDenied('定时任务浏览器操作已停止。')
+            }
             if (!permit?.approved || permit.operation !== toolOperationKey(toolName, parsed.data) || permit.scope !== scopeKey(name)) {
               return { ...result({ error: staleTarget }, true),
                 details: { serverName: 'playwright', toolName, isError: true, notExecuted: true } }
@@ -247,6 +287,8 @@ export function createEmbeddedBrowserRuntime(
               operation = await workspace.beginOperation(combined)
               combined = operation.signal
               if (permit.scope !== scopeKey(name)) throw new BrowserWorkspaceActionDenied(staleTarget)
+              const page = workspace.current()
+              if (page && name !== 'navigate') await assertWebsiteAuth(page)
             }
             const output = await execute(parsed.data, combined, permit.context)
             combined.throwIfAborted()
@@ -279,6 +321,14 @@ export function createEmbeddedBrowserRuntime(
             }
             return result(output)
           } catch (error) {
+            if (scheduled && (error instanceof BrowserWorkspaceWebsiteAuthRequired ||
+              error instanceof BrowserWorkspaceRedirectBlocked && error.authentication)) {
+              authRequired = true
+              await scheduled.recordBlocked?.(fullName, 'website-authentication-required')
+              const failure = result({ error: new BrowserWorkspaceWebsiteAuthRequired().message }, true)
+              failure.details.scheduledReadOnly = true
+              return failure
+            }
             if (error instanceof BrowserWorkspaceDataResponse && !combined.aborted) {
               if (error.status === 429 && name === 'navigate') {
                 const failure = result({ error: '站点正在限制访问，请停止自动访问该站点。' }, true)
@@ -301,6 +351,7 @@ export function createEmbeddedBrowserRuntime(
             else if (name !== 'set_mode' && mutatingActions.has(name) && operation &&
               (combined.aborted || !(error instanceof BrowserOperationDenied) || error.uncertain)) {
               failure.details.executionUncertain = true
+              if (scheduled) uncertain = true
               if (!lifetime.signal.aborted && operation.pauseForReview()) {
                 permits.clear()
                 snapshots.clear()
@@ -316,7 +367,13 @@ export function createEmbeddedBrowserRuntime(
             try { await session?.close() } finally { operation?.finish() }
           }
         }
-        const next = pending.then(run, run)
+        const executeInOrder = async () => {
+          const outcome = await run()
+          if (scheduled && ['navigate', 'snapshot', 'extract', 'scroll', 'wait_for', 'tabs', 'close', 'navigate_back'].includes(name)
+            && !outcome.details.executionUncertain) outcome.details.scheduledReadOnly = true
+          return outcome
+        }
+        const next = pending.then(executeInOrder, executeInOrder)
         pending = next
         return next
       },
@@ -338,16 +395,17 @@ export function createEmbeddedBrowserRuntime(
     })
     signal.throwIfAborted()
     assertSite(page.url, page.status)
+    await assertWebsiteAuth(page)
     if (page.status && page.status >= 400) throw new PageHttpError(page.status)
     const final = browserWorkspaceUrl(page.url)
     if (!final || !browserWorkspaceAllowsRedirect(requested.href, final.href)) {
-      return { initialized: true, message: '网页已跳转，如需读取请调用网页快照工具。' }
+      return { initialized: true, url: browserWorkspaceDisplayUrl(page.url), message: '网页已跳转，如需读取请调用网页快照工具。' }
     }
     return snapshot(page, signal)
   })
   tool('snapshot', '读取活动标签页的文字、链接和元素编号。', noInput, (_, signal) => snapshot(current(), signal))
-  tool('visual_snapshot', '文字无法覆盖目标信息时直接识别当前视口，适用于图片、Canvas 和复杂布局。不可用于登录、验证码或敏感信息。', noInput, () => undefined)
-  tool('download', '将当前快照中的同站文件直链保存到对话成果目录，最大 32 MiB。使用原文件格式，不覆盖已有文件。', z.object({
+  if (!scheduled) tool('visual_snapshot', '文字无法覆盖目标信息时直接识别当前视口，适用于图片、Canvas 和复杂布局。不可用于登录、验证码或敏感信息。', noInput, () => undefined)
+  if (!scheduled) tool('download', '将当前快照中的同站文件直链保存到对话成果目录，最大 32 MiB。使用原文件格式，不覆盖已有文件。', z.object({
     target, filename: downloadName,
   }).strict(), async ({ target, filename }, signal, context) => {
     const page = current()
@@ -422,7 +480,7 @@ export function createEmbeddedBrowserRuntime(
       return { found: false, message: 'DOM 提取失败，请核对当前网页和选择器。' }
     }
   })
-  if (outputs) {
+  if (outputs && !scheduled) {
     const store = new BrowserAssetStore(outputs.path, outputs.taskId)
     tool('take_screenshot', '将活动网页截图保存为当前对话成果。', noInput, async (_, signal) => {
       const page = current()
@@ -434,7 +492,7 @@ export function createEmbeddedBrowserRuntime(
       return store.save('网页截图', bytes, 'png', signal)
     })
   }
-  tool('set_mode', '按用户要求展开或收起当前对话的浏览器，收起后可继续操作。登录或验证时用 visible 和 handoff 请求人工接管。', z.object({
+  if (!scheduled) tool('set_mode', '按用户要求展开或收起当前对话的浏览器，收起后可继续操作。登录或验证时用 visible 和 handoff 请求人工接管。', z.object({
     mode: z.enum(['visible', 'background']), purpose: z.enum(['handoff', 'observe']).optional(),
   }).strict(), async ({ mode, purpose }, signal) => {
     if (mode === 'background') {
@@ -442,8 +500,8 @@ export function createEmbeddedBrowserRuntime(
       workspace.conceal()
       return { mode }
     }
-    const page = current()
-    const handoff = purpose === 'handoff'
+    const page = workspace.current()
+    const handoff = purpose !== 'observe'
     if (handoff && !waitForHuman) throw new BrowserOperationDenied('当前会话无法请求人工接管。')
     workspace.reveal(handoff)
     if (!handoff) return { mode }
@@ -455,7 +513,7 @@ export function createEmbeddedBrowserRuntime(
         throw new HandoffClosed()
       }
       const returned = workspace.current()
-      if (returned?.id !== page.id) return { mode, completed, message: '用户已切换标签页，请读取当前网页。' }
+      if (returned?.id !== page?.id) return { mode, completed, message: '用户已切换标签页，请读取当前网页。' }
       return { mode, completed }
     } finally {
       try { workspace.finishHandoff() } catch { /* Session was closed while waiting. */ }

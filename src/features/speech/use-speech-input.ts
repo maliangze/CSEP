@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { FocusEvent, KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { speechInput } from './speech-input'
@@ -27,6 +27,7 @@ export function useSpeechInput<T extends TextInput = HTMLTextAreaElement>(option
   const mountedOwner = useRef(owner)
   mountedOwner.current = owner
   const composing = useRef(false)
+  const [compositionActive, setCompositionActive] = useState(false)
   const requestingConsent = useRef(false)
   const snapshot = useSyncExternalStore(speechInput.subscribe, speechInput.getSnapshot, speechInput.getSnapshot)
   const owns = snapshot.owner === owner
@@ -145,6 +146,7 @@ export function useSpeechInput<T extends TextInput = HTMLTextAreaElement>(option
 
   return {
     owner, busy, active, available, phase: owns ? snapshot.phase : 'idle', seconds: owns ? snapshot.seconds : 0,
+    compositionActive,
     isComposing: () => composing.current,
     start: () => {
       input.current?.focus()
@@ -158,8 +160,8 @@ export function useSpeechInput<T extends TextInput = HTMLTextAreaElement>(option
       onKeyDown,
       onBlur,
       onPointerDown: () => gesture.current!.flush(),
-      onCompositionStart: () => { gesture.current!.flush(); composing.current = true },
-      onCompositionEnd: () => { composing.current = false },
+      onCompositionStart: () => { gesture.current!.flush(); composing.current = true; setCompositionActive(true) },
+      onCompositionEnd: () => { composing.current = false; setCompositionActive(false) },
     },
   }
 }

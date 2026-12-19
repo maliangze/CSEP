@@ -58,7 +58,8 @@ export function browserWorkspaceAllowsFrame(raw: string, mainFrame: boolean, fix
 }
 
 export function installBrowserWorkspaceNetworkGuard(partition: Session, active: () => boolean, fixture?: string,
-  report?: (id: number, message: string, jsonStatus?: number) => void): void {
+  report?: (id: number, message: string, jsonStatus?: number, url?: string) => void,
+  allowsDocument?: (id: number, url: string, mainFrame: boolean) => boolean): void {
   const pending = new Map<string, Promise<string | undefined>>()
   const permittedDns = (hostname: string): Promise<string | undefined> => {
     const existing = pending.get(hostname)
@@ -86,6 +87,8 @@ export function installBrowserWorkspaceNetworkGuard(partition: Session, active: 
     }
     if (!active()) { callback({ cancel: true }); return }
     const mainFrame = resourceType === 'mainFrame'
+    if ((mainFrame || resourceType === 'subFrame') && webContentsId !== undefined &&
+      allowsDocument?.(webContentsId, raw, mainFrame) === false) { deny('此站点超出了定时任务保存的网页来源。'); return }
     const url = parseUrl(raw)
     if (!url) { callback({ cancel: true }); return }
     const fixtureRequest = url.origin === fixture && !url.username && !url.password
@@ -109,7 +112,7 @@ export function installBrowserWorkspaceNetworkGuard(partition: Session, active: 
     const json = Object.entries(details.responseHeaders ?? {}).some(([key, values]) =>
       key.toLowerCase() === 'content-type' && values.some(value =>
         /^(?:application\/(?:json|[^;\s]+\+json|x-ndjson)|text\/json)$/i.test(value.split(';')[0].trim())))
-    if (json && details.webContentsId !== undefined) report?.(details.webContentsId, '此地址返回原始数据，请使用网页界面。', details.statusCode)
+    if (json && details.webContentsId !== undefined) report?.(details.webContentsId, '此地址返回原始数据，请使用网页界面。', details.statusCode, details.url)
     callback({ cancel: json })
   })
 }

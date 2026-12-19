@@ -258,13 +258,15 @@ function useBrowserSplit(expanded: boolean) {
     reset: () => change(defaultShare, true) }
 }
 
-export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed }: {
+export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed, fullWidth }: {
+  fullWidth?: boolean
   taskId: string
   browser: ReturnType<typeof useBrowserWorkspace>
   obscured: boolean
   onClosed?: () => void
 }) {
-  const { state, handoff, expanded, busy, error, command } = browser
+  const { state, handoff, busy, error, command } = browser
+  const expanded = fullWidth || browser.expanded
   const tab = state?.tabs.find(item => item.id === state.activeId)
   const split = useBrowserSplit(expanded)
   const panelId = useId()
@@ -279,6 +281,7 @@ export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed }: {
   const address = useRef<HTMLInputElement>(null)
   const { host, showing, attachFailed } = useNativeViewport(taskId, true, obscured)
   const handoffHost = tab?.url && browserWorkspaceUrl(tab.url)?.host
+  const scheduleLogin = handoff?.input && typeof handoff.input === 'object' && 'scheduleLogin' in handoff.input && handoff.input.scheduleLogin === true
   useEffect(() => { setDraft(null) }, [tab?.id])
   const move = (action: 'back' | 'forward' | 'reload' | 'stop') => {
     if (tab) void command({ action, tabId: tab.id })
@@ -333,10 +336,10 @@ export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed }: {
           <Plus size={14} aria-hidden />
         </button>
       </div>
-      <button type="button" className="ent-browser-icon" aria-label={expanded ? '恢复并排' : '展开浏览器'}
+      {!fullWidth && <button type="button" className="ent-browser-icon" aria-label={expanded ? '恢复并排' : '展开浏览器'}
         title={expanded ? '恢复并排' : '展开浏览器'} onClick={browser.expand}>
         {expanded ? <Minimize2 size={15} aria-hidden /> : <Maximize2 size={15} aria-hidden />}
-      </button>
+      </button>}
       <button type="button" className="ent-browser-icon" aria-label="收起浏览器" title="收起浏览器"
         disabled={browser.waiting} onClick={() => { browser.close(); onClosed?.() }}><X size={16} aria-hidden /></button>
     </header>
@@ -387,13 +390,17 @@ export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed }: {
       <button type="submit" className="ent-browser-icon" aria-label="打开网址" title="打开网址" disabled={busy || !(draft ?? tab?.url)?.trim()}><ArrowRight size={17} aria-hidden /></button>
     </form>
     {handoff && <section className="ent-browser-handoff" aria-label="浏览器人工接管">
-      <span role="status">{handoffHost ? `请在 ${handoffHost} 完成登录或验证，然后继续。` : '请打开要操作的网页。'}</span>
+      <span role="status">{scheduleLogin ? handoffHost ? `请核对 ${handoffHost} 的账号并进入业务页面，继续后定时任务将复用此站点登录态。` : '请打开定时任务要使用的网站，登录后进入业务页面。'
+        : handoffHost ? `请在 ${handoffHost} 完成登录或验证，然后继续。` : '请打开要操作的网页。'}</span>
       <button type="button" className="ent-btn sm" onClick={() => browser.resolveHandoff(false)}>取消</button>
-      <button type="button" className="ent-btn primary sm" disabled={!state?.handoff || !showing || busy}
+      <button type="button" className="ent-btn primary sm" disabled={!state?.handoff || !showing || busy || Boolean(scheduleLogin && (!handoffHost || tab?.loading || tab?.error))}
         onClick={() => browser.resolveHandoff(true)}>已完成，继续</button>
     </section>}
     {error && <p role="alert" className="ent-browser-error">{error}</p>}
-    {tab?.notice && <p role="status" className="ent-browser-error">{tab.notice}</p>}
+    {tab?.notice && <p role="status" className="ent-browser-error">{tab.notice}
+      {tab.loginOrigin && <button type="button" className="ent-btn sm" disabled={busy || state?.aiRunning}
+        onClick={() => void command({ action: 'continueLogin', tabId: tab.id, origin: tab.loginOrigin! })}>前往登录</button>}
+    </p>}
     <div className="ent-browser-viewport" ref={host}>
       {tab?.error ? <div className="ent-browser-empty" role="status"><strong>{tab.error}</strong>
         <button type="button" className="ent-btn sm" onClick={() => move('reload')}>重新加载</button>

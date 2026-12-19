@@ -2,7 +2,7 @@ import { endResponse, fixtureTranscript, writeResponseDelta } from '../../../scr
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { Module } from 'node:module'
+import { createRequire, Module } from 'node:module'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,6 +33,7 @@ import type { ModelTraceEntry } from '../../domain/model-trace'
 import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
 import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
 import { PDF_EXPORT_TOOL } from './pi-managed-file-tools'
+import { queryXlsx } from '../../runtime/xlsx-analyzer'
 
 const readOnlyPolicy = {
   allowedTools: ['read', 'grep', 'find', 'ls'],
@@ -585,6 +586,8 @@ print('Report written')`
       await writeFile(join(workspace, directory, 'input.csv'), 'team,amount\n\u7814\u53d1,3\n\u7814\u53d1,4\n')
     }, async () => { artifact = await readFile(join(root, directory, 'report.html'), 'utf8').catch(() => '') })
     assert.ok(bodies[0].tools?.some(tool => tool.function.name === RUN_PYTHON_TOOL))
+    const python = bodies[0].tools!.find(tool => tool.function.name === RUN_PYTHON_TOOL)!
+    assert.match(python.function.description, /WASI Python.*ZIP_STORED/)
     const approvedOutput = join(root, directory, 'report.html')
     assert.deepEqual(requests, Array.from({ length: 2 }, () => ({ toolName: RUN_PYTHON_TOOL, input: { purpose, timeoutSeconds: 60,
       inputScope: [`${directory}/input.csv`], outputScope: approvedOutput } })))
@@ -675,6 +678,43 @@ describe('conversation attachments through the real Pi SDK', () => {
     assert.match(text, /^\{/, text)
     assert.equal(JSON.parse(text).includedRows, 8000)
     assert.equal(approvals, 0)
+  })
+
+  it('advertises scheduled XLSX analysis and sums authorized workbooks', async t => {
+    const directory = await mkdtemp(join(await realpath(tmpdir()), 'sep-pi-xlsx-'))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    const snapshot = join(directory, 'source')
+    const unapproved = join(directory, 'unapproved.xlsx')
+    const ExcelJS = createRequire(import.meta.url)('exceljs') as typeof import('exceljs')
+    const workbook = new ExcelJS.Workbook()
+    const sheet = workbook.addWorksheet('Sales')
+    sheet.addRows([['Platform', 'Amount'], ['Shop', 20], ['Shop', 22]])
+    const contents = Buffer.from(await workbook.xlsx.writeBuffer())
+    await writeFile(snapshot, contents)
+    await writeFile(unapproved, contents)
+
+    const toolPolicy = { ...readOnlyPolicy, fileAccess: 'workspace' as const, unattended: true,
+      deniedPaths: ['private.xlsx'], readableAttachmentPaths: [snapshot],
+      attachmentNamesByPath: new Map([[snapshot, 'attachment.xlsx']]) }
+    const query = { operation: 'xlsx_analyze', sheet: 'Sales', range: 'A2:B3', kind: 'group_sum',
+      columns: ['A'], valueColumn: 'B' }
+    const calls = ['daily.xlsx', snapshot, unapproved, 'private.xlsx'].map(path => ({
+      name: 'xlsx_file', input: { path, ...query },
+    }))
+    const { bodies, approvals } = await mediaSession({ toolPolicy, mediaTools: undefined,
+      workspaceXlsx: async (bytes, input) => queryXlsx(bytes, input),
+    }, calls, undefined, async root => {
+      await writeFile(join(root, 'daily.xlsx'), contents)
+      await writeFile(join(root, 'private.xlsx'), contents)
+    })
+    assert.ok(bodies[0].tools?.some(tool => tool.function.name === 'xlsx_file'))
+    assert.equal(approvals, 0)
+    const results = bodies.slice(1).map(body => messageText(body.messages.filter(message => message.role === 'tool').at(-1)!.content))
+    for (const result of results.slice(0, 2)) {
+      assert.deepEqual(JSON.parse(result).groups, [{ key: ['Shop'], count: 2, sum: 42 }])
+    }
+    for (const result of results.slice(2)) assert.match(result, /File access denied/)
+    assert.equal(results.length, calls.length)
   })
 
   it('forwards a selected attachment image as image content, not an encoded text result', async () => {
@@ -1094,6 +1134,67 @@ it('exposes multiple connected tools and their descriptions alongside a fixed di
   assert.deepEqual(approvals, ['feishu_execute'])
 })
 
+it('discussion routes QQ mail and external writes through the approval broker even in auto mode', async () => {
+  const calls: string[] = [], approvals: string[] = []
+  const broker = new ToolApprovals({ onRequest: request => {
+    approvals.push(request.toolName)
+    broker.respond({ requestId: request.requestId, approved: approvals.length === 3 })
+  } })
+  await mediaSession({ requireConnectorApproval: true,
+    toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', approvalMode: 'auto-approve' },
+    connectorBinding: { revision: 'test', servers: [], fetch, commands: (['qqmail', 'feishu'] as const).map(id => ({
+      id, name: id, instructions: { reference: 'reference', schema: 'schema', execute: 'execute' },
+      reference: async () => '', schema: async () => ({ text: '', isError: false }),
+      evaluateCommand: args => args[1] === 'list' ? { kind: 'read' as const } : undefined,
+      execute: async args => { calls.push(id + ':' + args[1]); return { text: 'fixture', isError: false } },
+    })) },
+    authorizeTool: request => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' },
+      undefined, false, undefined, undefined, 'discussion'),
+  }, [
+    { name: 'qqmail_execute', input: { args: ['message', 'list'] } },
+    { name: 'qqmail_execute', input: { args: ['message', 'send'] } },
+    { name: 'feishu_execute', input: { args: ['message', 'send'] } },
+    { name: 'qqmail_execute', input: { args: ['message', 'reply'] } },
+  ])
+  assert.deepEqual(approvals, ['qqmail_execute', 'feishu_execute', 'qqmail_execute'])
+  assert.deepEqual(calls, ['qqmail:list', 'qqmail:reply'])
+})
+
+it('discussion mail reads stay available and every delivery needs explicit approval even in auto mode', async t => {
+  const owner = { enterpriseId: 'test', memberId: 'member' }
+  const executed: string[] = []
+  const approvals: string[] = []
+  let record: unknown
+  const runtime = new MailAssistantWorkspaceRuntime({ currentScope: () => owner,
+    store: { read: async () => record, write: async (_scope, value) => { record = value } },
+    api: { verify: async () => {}, execute: async (_account, request) => {
+      executed.push(request.method)
+      return { status: 'submitted', message_id: '<sent@example.com>', accepted: ['recipient@example.com'], rejected: [] }
+    } },
+  })
+  t.after(() => runtime.cancel())
+  await runtime.connect(owner, { email: 'me@163.com', authorizationCode: 'fixture-code' })
+  const to = ['recipient@example.com']
+  const original = { uid: 1, uid_validity: '7', to }
+  const commands: [string, unknown][] = [
+    ['list', {}], ['send', { to, subject: 'Report', text: 'test' }],
+    ['reply', { ...original, text: 'reply' }], ['forward', { ...original, text: 'forward' }],
+    ['send', { to, subject: 'Confirmed', text: 'approved' }],
+  ]
+  await mediaSession({ requireConnectorApproval: true, connectorBinding: await runtime.binding(owner),
+    toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', approvalMode: 'auto-approve', fileAccess: 'workspace' },
+    authorizeTool: async request => {
+      approvals.push(request.summary?.kind ?? 'missing')
+      return approvals.length === 4
+    },
+  }, step => {
+    const command = commands[step - 1]
+    return command ? { name: 'mail_assistant_execute', input: { args: ['message', command[0], '--json', JSON.stringify(command[1])] } } : undefined
+  })
+  assert.deepEqual(approvals, Array(4).fill('mail-send'))
+  assert.deepEqual(executed, ['message.list', 'message.send'])
+})
+
 for (const [preset, approvalMode] of [
   ['workspace-edit', 'confirm-each'], ['workspace-edit', 'auto-approve'],
   ['full-local', 'confirm-each'], ['full-local', 'auto-approve'],
@@ -1222,7 +1323,9 @@ describe('common Office skills with the real Pi SDK', () => {
     }
     const { bodies } = await mediaSession({ mcpServers: undefined, additionalSkillPaths: [],
       employeeProfile: { name: 'Office employee' } })
-    assert.ok(bodies[0].tools?.some(tool => tool.function.name === OFFICE_TOOL_NAME))
+    const office = bodies[0].tools?.find(tool => tool.function.name === OFFICE_TOOL_NAME)
+    assert.ok(office)
+    assert.match(office.function.description, /Call this tool directly.*load_skill/)
     const system = bodies[0].messages.filter(message => message.role === 'system').map(message => message.content).join('\n')
     assert.match(system, /<name>officecli<\/name>/)
   })

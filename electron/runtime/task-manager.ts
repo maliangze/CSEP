@@ -65,6 +65,7 @@ function cloneTask(task: Task): Task {
     ...(task.cloudDocuments ? { cloudDocuments: task.cloudDocuments.map(document => ({ ...document })) } : {}),
     ...(task.scheduledOrigin ? { scheduledOrigin: { ...task.scheduledOrigin } } : {}),
     ...(task.scheduledFollowup ? { scheduledFollowup: { ...task.scheduledFollowup } } : {}),
+    ...(task.scheduledFollowupHashes ? { scheduledFollowupHashes: { ...task.scheduledFollowupHashes } } : {}),
     ...(task.wechatOrigin ? { wechatOrigin: { ...task.wechatOrigin } } : {}),
     ...(task.scheduledAdmission ? { scheduledAdmission: { ...task.scheduledAdmission } } : {}),
     ...(task.fileSaveIntents ? { fileSaveIntents: structuredClone(task.fileSaveIntents) } : {}),
@@ -854,7 +855,7 @@ export class TaskManager {
   }
 
   async addTaskFile(taskId: string, filePath: string, beforeSave?: (task: Readonly<Task>, path: string, index: number) => Promise<import('../../src/shared/result-files').ResultSaveIntent | undefined>,
-    managed?: { runId: string; signal: AbortSignal; callId?: string; external?: import('../../src/shared/result-files').ExternalResultReceipt }): Promise<void> {
+    managed?: { runId: string; signal: AbortSignal; callId?: string; external?: import('../../src/shared/result-files').ExternalResultReceipt; followupHash?: string }): Promise<void> {
     let changed = false
     const generation = managed ? this.generation : undefined
     await this.commit(async nextTasks => {
@@ -878,6 +879,10 @@ export class TaskManager {
         }
         const position = index < 0 ? nextTask.files.length : index
         if (!row.fileIndexes.includes(position)) { row.fileIndexes.push(position); changed = true }
+      }
+      if (managed?.followupHash && nextTask.scheduledFollowup) {
+        nextTask.scheduledFollowupHashes = { ...nextTask.scheduledFollowupHashes, [path]: managed.followupHash }
+        changed = true
       }
       if (managed?.external) {
         nextTask.externalFileReceipts = { ...nextTask.externalFileReceipts, [path]: managed.external }

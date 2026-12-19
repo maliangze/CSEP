@@ -576,7 +576,7 @@ class BackendRuntime {
         readExecution: (id, planHash) => this.arrangements.getDiscussionExecution(id, planHash),
         readScheduledRun: async id => (await this.scheduledTasks.list()).occurrences.find(run => run.id === id),
         authorization: () => ({ revision: this.authSession.getSessionRevision(), signal: this.arrangementDiscussionLifetime.signal }),
-        interpret: async (input, signal, toolAccess, owner, assertCurrent) => {
+        interpret: async (input, signal, toolAccess, owner, assertCurrent, files) => {
           const { PiEmployeePlanner } = await import('../runtime/pi-employee-planner')
           signal.throwIfAborted()
           assertCurrent()
@@ -593,6 +593,18 @@ class BackendRuntime {
               return runtime.requestTaskToolApproval(request, detection, approvalSignal)
             },
             discussionTools: { assertCurrent, resolveConnectorBinding: () => this.connectors.binding(owner),
+              applicationDataRoot: userDataDir,
+              attachmentInputs: files ? { store: files, scope: owner } : undefined,
+              knowledgeSearch: Object.assign(
+                (request: import('../common/knowledge-context').KnowledgeSearchRequest, signal?: AbortSignal) => {
+                  assertCurrent()
+                  return this.knowledge.searchForRuntime(request, signal)
+                },
+                { describe: (ids: string[], signal?: AbortSignal) => {
+                  assertCurrent()
+                  return this.knowledge.describeForRuntime(ids, signal)
+                } },
+              ),
               wechatOutbound: turnSignal => this.wechat.outbound(owner, turnSignal) } })
             .interpretArrangementDiscussion(input, signal, toolAccess)
         },
@@ -607,7 +619,8 @@ class BackendRuntime {
       const scope = this.currentScope()
       const auth = this.authSession.getMeta()
       return scope && auth?.memberId === scope.memberId && auth.enterpriseId === scope.enterpriseId ? scope : null
-    }, this.tasks, () => this.authSession.getSessionRevision())
+    }, this.tasks, () => this.authSession.getSessionRevision(),
+    async id => (await this.scheduledTasks.list()).definitions.some(definition => definition.id === id && !definition.deleted))
     this.conversations = new ConversationService({ ...shared, tasks: this.tasks, workPlans: this.workPlans, queue: this.conversationQueue })
     const previewFiles = this.previewFiles = new DocumentPreviewStore(userDataDir, this.workPlans, this.arrangementCheckpoints)
     this.resultArchive = new ResultArchiveService(archiveStore, this, () => app.getPath('documents'), () => this.authSession.getSessionRevision())
@@ -1066,6 +1079,7 @@ class BackendRuntime {
       wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),
       wechatOutbound: (scope, signal) => this.wechat.outbound(scope, signal),
       wechatScheduledResults: this.previewFiles,
+      scheduledFollowupPaths: this.previewFiles.scheduledFollowupPaths.bind(this.previewFiles),
       localMedia,
       connectorBinding: owner => this.connectors.binding(owner),
       scheduledConnectorBinding: (owner, entry, signal) => this.connectors.scheduledBinding(owner, entry, signal),

@@ -113,7 +113,7 @@ export interface ConversationFileDelivery {
 export interface ClientTask {
   id: string
   /** Complete executions share a root; SDK retries remain inside one task. */
-  executionGroup?: { rootTaskId: string; number: number }
+  executionGroup?: { rootTaskId: string; number: number; discussionMessageId?: string }
   title: string
   /** Local pin order timestamp; null means the task is not pinned. */
   pinnedAt?: number | null
@@ -141,6 +141,7 @@ export interface ClientTask {
   wechatOrigin?: { bindingId: string; modelId: string }
   scheduledOrigin?: import('./scheduled-tasks').ScheduledOrigin
   scheduledFollowup?: import('./scheduled-output-requirements').ScheduledFollowup
+  scheduledFollowupHashes?: Record<string, string>
   scheduledAdmission?: { runId: string; admittedAt: number }
   stateRevision?: number
   queuedAt?: number | null

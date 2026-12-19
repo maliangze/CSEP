@@ -115,6 +115,7 @@ export interface PiAgentSessionConfig {
   isolatedImageInput?: boolean
   /** Revalidate a host-bound conversation turn before dispatching a tool. */
   assertToolCurrent?: () => void
+  requireConnectorApproval?: boolean
   /** Host grant: opt into only managed workspace tools in an otherwise isolated session. */
   isolatedWorkspace?: { signal: AbortSignal; assertCurrent(): void; allowWorkspaceWritesWithoutApproval?: boolean }
   /** Planner-only escape hatch: do not advertise any Pi tools. */

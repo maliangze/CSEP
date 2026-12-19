@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
 import { isScheduledCreationFinished, isScheduledCreationWorking, scheduledCreationProgressAction, scheduledCreationRequestSchema, scheduleInterpretationSchema, type ScheduledCreation, type ScheduledCreationRequest, type ScheduledCreationInterpreterInput, type ConversationScheduleDraft, type ConversationScheduleReceipt, type ScheduleInterpretation } from '../../src/shared/scheduled-creation'
 import { isWechatScheduledFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduledClientImagesMissing, type ModelScheduledInput, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
@@ -442,6 +443,10 @@ export class ScheduledCreationService {
         })
         return record
       }
+      const explicitSources = [...record.messages].reverse()
+        .map(message => browserWorkspaceSourceUrls(message.content)).find(urls => urls.length)
+      const browserSources = explicitSources ?? (review?.browserSource ? [review.browserSource] : savedGrant?.definitionInput?.browserSources)
+      if (browserSources?.length && !localIdentity && !workspaceIdentity) configured = { ...configured, browserSources }
       const snapshot = await this.options.repository.read(scope)
       guard()
       let definition = record.definitionId ? snapshot.definitions.find(item => item.id === record.definitionId) : undefined
@@ -485,13 +490,17 @@ export class ScheduledCreationService {
           await change(item => { item.stage = 'needs_confirmation'; item.confirmationOutcome = approved })
           return record
         }
-        if (approved !== true) {
+        if (typeof approved === 'object') {
+          const [url] = browserWorkspaceSourceUrls(approved.verifiedWebsite)
+          if (!url || url !== approved.verifiedWebsite || localIdentity || workspaceIdentity) throw new AppError('INVALID_ARGUMENT')
+          configured = { ...configured, browserSources: [...new Set([...(configured.browserSources ?? []), url])].slice(0, 8) }
+        } else if (approved !== true) {
           await change(item => { item.stage = 'cancelled' })
           return record
         }
       }
       if (transient) {
-        // Persist only after this exact proposal was approved. Until then, scope and lifetime are the active turn.
+        // Persist only after this exact proposal passed validation and remained bound to the active turn.
         if (configured.recurrence?.frequency === 'once' && configured.scheduledAt <= this.now()) {
           await change(item => { item.stage = 'needs_input'; item.interpretation = timeOnly(candidate) })
           return record

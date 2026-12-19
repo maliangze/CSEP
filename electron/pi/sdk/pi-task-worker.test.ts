@@ -376,7 +376,7 @@ describe('PiTaskWorker', () => {
     assert.ok(query)
     assert.ok('properties' in query.parameters)
     for (const input of [{ view: 'run' }, { view: 'tasks', runId: 'run-id' }, { view: 'run', runId: 'run-id', target: { id: 'task-id' } }]) {
-      await assert.rejects(query.execute('query', input, undefined, undefined, undefined as never))
+      assert.equal(((await query.execute('query', input, undefined, undefined, undefined as never)).details as { status: string }).status, 'needs_input')
     }
     assert.deepEqual(calls, [])
     const creationId = '3f274621-bd4e-4c5e-a268-3cdaeae7e519'
@@ -414,7 +414,7 @@ describe('PiTaskWorker', () => {
       { target, configuration, expectedRevision: 1, title: 'Unexpected mixed field' },
       { target, title: 'Task', timezone: 'Asia/Shanghai' },
     ]) {
-      await assert.rejects(update.execute('update', input, undefined, undefined, undefined as never))
+      assert.equal(((await update.execute('update', input, undefined, undefined, undefined as never)).details as { status: string }).status, 'needs_input')
     }
     assert.deepEqual(calls, [])
     const inputs = [{ target, title: 'Updated task' }, { target, inspect: true }, { target, configuration, expectedRevision: 1 }]

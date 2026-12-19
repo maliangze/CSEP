@@ -1,5 +1,5 @@
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduledOccurrence, ScheduledIssue } from '../../src/shared/scheduled-tasks'
-import { hasScheduledFullFileAccess, retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
+import { hasScheduledFullFileAccess, retiredScheduledExecutionMessage, scheduledWebsiteSources } from '../../src/shared/scheduled-tasks'
 import { scheduledCompletionIssue, scheduledOutcomeHasBlocker, scheduledOutcomesVerified, scheduledVerifiedWithWarnings } from '../../src/shared/scheduled-assessment'
 import { missingScheduledConnectors } from '../domain/scheduled-connector-intent'
 import { ScheduledConnectorError } from '../domain/connectors'
@@ -157,6 +157,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       ...(inputSnapshot ? { inputSnapshot } : {}),
       planHash: `${run.id}:${run.revision}`, createdAt: Date.now(), scheduledOrigin: { definitionId: run.definitionId, occurrenceId: run.id,
         requestedGoal: run.input.goal, connectorRevision: run.connectorRevision ?? null,
+        ...(scheduledWebsiteSources(run.input).length ? { browserSources: scheduledWebsiteSources(run.input) } : {}),
         ...(run.outputRequirements?.length ? { outputRequirements: structuredClone(run.outputRequirements) } : {}),
         ...(run.connectorCatalog ? { connectorCatalog: structuredClone(run.connectorCatalog) } : {}),
         ...(run.wechatIntent ? { wechatIntent: run.wechatIntent } : {}),

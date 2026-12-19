@@ -1602,8 +1602,22 @@ test('recurring definitions stay enabled, advance their deadline, and create one
   h.service.stop()
 })
 
+test('first follow-up retries a transient storage error once and still requires a verified source', async t => {
+  let attempts = 0
+  const h = harness({}, { repository: {
+    async read() {
+      if (++attempts !== 2) throw new AppError('PERSISTENCE_ERROR')
+      return { definitions: [], occurrences: [] }
+    },
+    async update() { throw new Error('unexpected write') },
+  } })
+  t.after(() => h.service.stop())
+  await assert.rejects(h.service.followupSource('missing'), { code: 'NOT_FOUND' })
+  await assert.rejects(h.service.followupSource('missing'), { code: 'PERSISTENCE_ERROR' })
+  assert.equal(attempts, 4)
+})
+
 test('applies confirmed output rules only to future recurring occurrences and preserves admitted work authorization', async t => {
-  let source: ScheduledFollowup | undefined
   const h = harness({}, { conversationFollowup: async taskId => taskId === 'followup' ? source : undefined })
   t.after(() => h.service.stop())
   const created = await h.service.create('daily-followup', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
@@ -1616,7 +1630,7 @@ test('applies confirmed output rules only to future recurring occurrences and pr
   await assert.rejects(h.service.followupSource(historical.taskId), { code: 'NOT_FOUND' })
   historical.status = 'completed'
   historical.finishedAt = historical.startedAt
-  source = await h.service.followupSource(historical.taskId)
+  const source = await h.service.followupSource(historical.taskId)
   assert.deepEqual(source, { taskId: historical.taskId, definitionId: enabled.id, occurrenceId: historical.id })
 
   h.advance(h.data.definitions[0]!.nextRunAt!)

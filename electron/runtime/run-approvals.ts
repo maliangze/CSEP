@@ -78,9 +78,11 @@ export class ToolApprovals {
 
   /** Called after the task's tool and resource policies have allowed the operation. */
   requestTaskTool(input: ApprovalInput, detection?: BrowserHandoffDetection, unattended = false,
-    confirm?: (input: ApprovalInput) => Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
+    confirm?: (input: ApprovalInput) => Promise<boolean>, signal?: AbortSignal, context?: 'discussion'): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false)
     if (input.toolName === NATIVE_FIXTURE_EXTERNAL_WRITE || input.toolName === MEDIA_QUOTE_CONFIRMATION) return Promise.resolve(false)
+    // The discussion adapter has already allowed verified connector reads.
+    if (context === 'discussion' && input.registeredTool) return this.request(input, detection, signal)
     if (!unattended && !detection && canExecuteDirectly(input)) return Promise.resolve(true)
     return !detection && confirm ? confirm(input) : this.request(input, detection, signal)
   }

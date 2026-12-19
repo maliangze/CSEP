@@ -151,9 +151,21 @@ const taskView = (item: ScheduledDefinition) => ({ id: item.id, revision: item.r
 const planView = (plan: ScheduledWorkPlan | null) => plan?.kind === 'arrangement'
   ? { title: safeText(plan.title), nodes: plan.nodes.slice(0, 10).map(node => ({ title: safeText(node.title), objective: safeText(node.objective ?? node.expectedOutput, 300) })), nodeCount: plan.nodes.length }
   : plan ? { objective: safeText(plan.objective, 500), expectedOutput: safeText(plan.expectedOutput, 500), deliverables: plan.deliverables.slice(0, 10).map(file => safeText(file.name)) } : null
+function recentOperations(operations: NonNullable<ScheduledOccurrence['operations']>) {
+  const issues = operations.filter(operation => operation.status !== 'succeeded').slice(-20)
+  const latest = operations.slice(-20)
+  const selected = new Set([...issues, ...latest.reverse()].slice(0, 20))
+  return operations.filter(operation => selected.has(operation))
+}
 const runView = (run: ScheduledOccurrence, detail = false) => ({ id: run.id, definitionId: run.definitionId, revision: run.revision,
   title: safeText(run.input.name), status: run.status, scheduledAt: run.scheduledAt, timezone: run.input.timezone, nextRetryAt: run.nextRetryAt,
   ...(detail ? { startedAt: run.startedAt, finishedAt: run.finishedAt, attemptCount: run.attempts.length,
+    attempts: run.attempts.slice(-10).map(({ number, startedAt, finishedAt, status, error }) => ({
+      number, startedAt, finishedAt, status, ...(error ? { issueCode: safeText(error.code, 100) } : {}),
+    })),
+    planSummary: planView(run.plan),
+    operationCount: run.operations?.length ?? 0,
+    operations: recentOperations(run.operations ?? []).map(({ tool, status, reason }) => ({ tool: safeText(tool, 120), status, reason })),
     issue: run.error ? { action: run.error.action, code: safeText(run.error.code, 100) } : null } : {}) })
 type Creation = NonNullable<ScheduledSnapshot['creations']>[number]
 const creationView = (item: Creation) => ({ id: item.id, revision: item.revision, title: item.definitionInput && safeText(item.definitionInput.name),

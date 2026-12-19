@@ -1,4 +1,4 @@
-import { browserWorkspaceDisplayUrl, browserWorkspaceState, type BrowserWorkspaceCommand, type BrowserWorkspaceHostCommand,
+import { browserWorkspaceDisplayUrl, browserWorkspaceState, scheduleLoginPrefix, type BrowserWorkspaceCommand, type BrowserWorkspaceHostCommand,
   type BrowserWorkspaceState, type BrowserWorkspaceViewport } from '../../src/shared/browser-workspace'
 import { redactText } from '../common/redact'
 import type { BrowserWorkspaceOwner } from '../domain/browser-workspace'
@@ -40,6 +40,7 @@ export class BrowserWorkspaceService {
     private readonly currentOwner: () => BrowserWorkspaceOwner | null,
     private readonly tasks: Pick<TaskService, 'get'>,
     private readonly currentGeneration: () => number,
+    private readonly ownsSchedule?: (id: string) => Promise<boolean>,
   ) {}
 
   async command({ taskId, command }: BrowserWorkspaceCommand, originCurrent: () => boolean = () => true): Promise<BrowserWorkspaceState> {
@@ -51,8 +52,8 @@ export class BrowserWorkspaceService {
       const binding = { ...authorization, taskId, token: command.token }
       this.pendingViewport = binding
       try {
-        const task = await this.tasks.get(taskId)
-        this.authorizeTask(authorization, taskId, task)
+        await this.authorizeTask(authorization, taskId)
+        if (!this.isCurrent(authorization)) throw appError('AUTH_REQUIRED')
         if (this.pendingViewport !== binding) throw appError('INVALID_STATE')
         const state = this.projectState(this.host.command(owner, { taskId, command: { action: 'state' } }))
         this.detachViewport()
@@ -62,8 +63,8 @@ export class BrowserWorkspaceService {
         if (this.pendingViewport === binding) this.pendingViewport = undefined
       }
     }
-    const task = await this.tasks.get(taskId)
-    this.authorizeTask(authorization, taskId, task)
+    await this.authorizeTask(authorization, taskId)
+    if (!this.isCurrent(authorization)) throw appError('AUTH_REQUIRED')
     return this.projectState(this.host.command(owner, { taskId, command }))
   }
 
@@ -103,7 +104,12 @@ export class BrowserWorkspaceService {
       && originCurrent() && sameOwner(owner, this.currentOwner())
   }
 
-  private authorizeTask(authorization: Authorization, taskId: string, task: TaskReadView): void {
+  private async authorizeTask(authorization: Authorization, taskId: string): Promise<void> {
+    if (taskId.startsWith(scheduleLoginPrefix)) {
+      if (!await this.ownsSchedule?.(taskId.slice(scheduleLoginPrefix.length))) throw appError('NOT_FOUND')
+      return
+    }
+    const task: TaskReadView = await this.tasks.get(taskId)
     if (!this.isCurrent(authorization)) throw appError('AUTH_REQUIRED')
     if (task.id !== taskId || task.ownerId !== authorization.owner.memberId
       || task.ownerEnterpriseId !== authorization.owner.enterpriseId) throw appError('NOT_FOUND')

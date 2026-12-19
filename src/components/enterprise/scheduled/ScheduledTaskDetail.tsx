@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { FileText, Pencil, RotateCcw, Trash2 } from 'lucide-react'
+import { FileText, Globe2, Pencil, RotateCcw, Trash2 } from 'lucide-react'
+import { scheduleLoginPrefix } from '../../../shared/browser-workspace'
+import { BrowserWorkspacePanel, useBrowserWorkspace } from '../BrowserWorkspace'
 import type { ScheduledWorkPlan, ScheduledDefinition, ScheduledOccurrence } from '../../../shared/scheduled-tasks'
-import { retiredScheduledExecutionMessage } from '../../../shared/scheduled-tasks'
+import { retiredScheduledExecutionMessage, scheduledWebsiteSources } from '../../../shared/scheduled-tasks'
 import { describeScheduledWechatIntent, previewScheduledWechatIntent } from '../../../shared/scheduled-wechat-delivery'
 import { describeScheduledDataRange } from '../../../shared/scheduled-data-range'
 import { isManualRetryStatus, manualRetryRestriction, scheduledRunRecordedAt, scheduledTaskState } from '../../../shared/scheduled-task-state'
@@ -63,6 +65,15 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   const operation = command?.pending ? command.action : undefined
   const { active, busyReason, editReason } = scheduledTaskRestrictions(runs, operation)
   const selected = runs.find(run => run.id === route.runId) ?? runs[0]
+  const needsLogin = tab === 'history' && selected?.operations?.some(item => item.reason === 'website-authentication-required')
+  const sourceInput = needsLogin ? selected.input : definition.input
+  const sources = scheduledWebsiteSources(sourceInput)
+  const loginId = scheduleLoginPrefix + definition.id
+  const browser = useBrowserWorkspace(!definition.deleted && !local && sources.length ? loginId : undefined)
+  const openWebsite = async (url: string) => {
+    browser.toggle()
+    await browser.command({ action: 'navigate', tabId: browser.state?.activeId ?? null, url })
+  }
   const topRetryId = selected?.manualRetry && selected.id === runs[0]?.id ? selected.id : null
   useEffect(() => { if (topRetryId && runListRef.current) runListRef.current.scrollTop = 0 }, [tab, topRetryId])
   const seenTime = runs.some(run => !run.manualRetry && run.scheduledAt === definition.input.scheduledAt)
@@ -95,6 +106,9 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
     if (result?.success) setConfirmedRun(null)
   }
 
+  if (browser.available && browser.open) return <div className="ent-sch-detail">
+    <BrowserWorkspacePanel taskId={loginId} browser={browser} fullWidth obscured={false} />
+  </div>
   return <div className="ent-sch-detail">
     <header className="ent-sch-detail-head"><div className="ent-sch-person">{!local && !general && <EmployeeFace employee={employee} size="md" round />}<div><h2>{definition.input.name}</h2><p>{executor} · {recurrenceLabel(definition)}</p></div></div><span className={`ent-sch-state ${status.group === 'enabled' ? 'enabled' : ''}`} role="status">{creation ? scheduledCreationLabels[creation.stage] : operation === 'plan' ? '正在生成计划' : definitionLabel(status)}</span></header>
     {creation ? <div className="ent-sch-actions"><button type="button" className="ent-btn sm" onClick={() => workspace.replaceRoute({ name: 'scheduled', view: 'creations' })}>查看创建进度</button></div> : null}
@@ -109,6 +123,10 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
       </div> : null}
     </div>
     {commandError ? <div className="ent-sch-notice error" role="alert">{commandError}</div> : null}
+    {browser.available && <div className="ent-sch-actions">
+      {sources.map(url => <button key={url} type="button" className="ent-btn sm" title={url} disabled={browser.busy}
+        onClick={() => void openWebsite(url)}><Globe2 size={14} aria-hidden />{needsLogin ? '重新登录' : '准备网站登录'} · {new URL(url).host}</button>)}
+    </div>}
     <div key={tab} className="ent-sch-detail-scroll" role="region" aria-label="定时任务详情内容" tabIndex={0}>
       {tab === 'configuration' ? <div className="ent-sch-config" role="tabpanel" aria-label="任务配置">
         {canConfirm && status.state === 'pending' && <p className="ent-sch-help">配置已保存，确认启用前不会执行。</p>}

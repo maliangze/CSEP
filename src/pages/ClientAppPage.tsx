@@ -108,6 +108,14 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
   const contentRoute = workspace.employeeBackgroundRoute;
   const contentWorkspace = route.name === 'employee' ? { ...workspace, route: contentRoute } : workspace;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [dismissedHandoff, setDismissedHandoff] = useState<string>();
+  const handoffElsewhere = pendingBrowserHandoff && pendingBrowserHandoff.requestId !== dismissedHandoff &&
+    (settingsOpen || route.name !== 'work' || route.workId !== pendingBrowserHandoff.taskId);
+  useEffect(() => {
+    if (!handoffElsewhere || !pendingBrowserHandoff) return;
+    const timer = window.setTimeout(() => setDismissedHandoff(pendingBrowserHandoff.requestId), 9000);
+    return () => window.clearTimeout(timer);
+  }, [handoffElsewhere, pendingBrowserHandoff?.requestId]);
   const [settingsSidebarCollapsed, setSettingsSidebarCollapsed] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
   const profile = profileWorkspace.profile;
@@ -214,6 +222,11 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
 
   return (
     <div className={`ent-shell${darkMode ? ' dark' : ''}${visibleSidebarCollapsed ? ' sidebar-collapsed' : ''}${settingsOpen ? ' ent-shell-settings' : ''}${['arrange', 'records', 'work'].includes(contentRoute.name) ? ' ent-work-shell' : ''}`} data-theme={darkMode ? 'dark' : 'light'}>
+      {handoffElsewhere && <div role="status" className="ent-browser-handoff-notice">
+        <button type="button" className="ent-btn sm" onClick={() => openWorkspacePage({ name: 'work', workId: pendingBrowserHandoff.taskId })}>
+          <Globe2 size={16} aria-hidden />浏览器等待登录或验证，返回对话
+        </button>
+      </div>}
       <AppSideNav
         enterpriseName={displayEnterpriseName}
         enterpriseMark={displayEnterpriseName.slice(0, 1) || overview.mark}

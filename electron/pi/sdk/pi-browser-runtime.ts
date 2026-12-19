@@ -484,7 +484,8 @@ export async function createHostMcpRuntime(
   let runtime = other
   try {
     const createBrowser = async (handoff?: BrowserHandoff, accessGuard?: BrowserAccessGuard) => embeddedWorkspace
-      ? createEmbeddedBrowserRuntime(embeddedWorkspace, handoff, browserArtifactTaskId ? { path: workspaceDir, taskId: browserArtifactTaskId } : undefined)
+      ? createEmbeddedBrowserRuntime(embeddedWorkspace, handoff, browserArtifactTaskId ? { path: workspaceDir, taskId: browserArtifactTaskId } : undefined,
+        undefined, scheduledExecution)
       : createBuiltinBrowserRuntime(browserServers.length ? browserServers : [createPlaywrightMcpServer()],
       workspaceDir, handoff, browserArtifactTaskId, browserProfileScopeDir, scheduledExecution, accessGuard,
       owner && (() => { void owner.close().catch(() => undefined) }))

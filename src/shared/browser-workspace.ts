@@ -3,6 +3,7 @@ import { z } from 'zod'
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const url = z.string().trim().min(1).max(4096)
 const tabId = z.number().int().positive()
+export const scheduleLoginPrefix = 'schedule-login-'
 
 export const browserWorkspaceCommand = z.object({
   taskId: id,
@@ -15,6 +16,7 @@ export const browserWorkspaceCommand = z.object({
     z.object({ action: z.literal('select'), tabId }).strict(),
     z.object({ action: z.literal('close'), tabId }).strict(),
     z.object({ action: z.literal('navigate'), tabId: tabId.nullable(), url }).strict(),
+    z.object({ action: z.literal('continueLogin'), tabId, origin: url }).strict(),
     z.object({ action: z.literal('zoom'), tabId, percent: z.number().int().min(50).max(150) }).strict(),
     z.object({ action: z.enum(['back', 'forward', 'reload', 'stop']), tabId }).strict(),
   ]),
@@ -53,6 +55,7 @@ export const browserWorkspaceState = z.object({
     loading: z.boolean(),
     error: z.string().max(240).nullable(),
     notice: z.string().max(240).optional(),
+    loginOrigin: z.string().refine(value => browserWorkspaceUrl(value)?.origin === value).optional(),
     canGoBack: z.boolean(),
     canGoForward: z.boolean(),
     zoomPercent: z.number().int().min(25).max(500),
@@ -85,11 +88,23 @@ function displayUrl(raw: string, depth: number): string {
       params.append(key, value)
     }
   }
-  address.hash = ''
+  // Keep ordinary SPA routes while omitting fragments used for credentials or callbacks.
+  if (!/^#\/[\p{L}\p{N}_/-]{0,240}$/u.test(address.hash) ||
+    /(?:^|\/)(?:oauth|callback|token|session|signature|reset|verify)(?:\/|$)/i.test(address.hash) ||
+    address.hash.split('/').some(part => /^[a-z0-9_-]{32,}$/i.test(part))) address.hash = ''
   if (params.toString() !== address.searchParams.toString()) address.search = params.toString()
   return address.href.length <= 4096 ? address.href : address.origin
 }
 
 export function browserWorkspaceDisplayUrl(raw: string): string {
   return displayUrl(raw, 0)
+}
+
+export function browserWorkspaceSourceUrls(text: string): string[] {
+  const urls = [...text.matchAll(/https:\/\/[^\s<>"'`，。；、！？（）【】《》]+/gi)].flatMap(([match]) => {
+    const raw = match.replace(/[),.;!?\]}]+$/, '')
+    const url = browserWorkspaceUrl(raw)
+    return url?.protocol === 'https:' ? [browserWorkspaceDisplayUrl(raw)].filter(Boolean) : []
+  })
+  return [...new Set(urls)].slice(0, 8)
 }

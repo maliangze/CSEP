@@ -105,7 +105,12 @@ export class ScheduledTaskService {
   }
   async followupSource(taskId: string): Promise<ScheduledFollowup> {
     const scope = this.scope(), generation = this.generation
-    const data = await this.options.repository.read(scope)
+    const data = await this.options.repository.read(scope).catch(async (error: unknown) => {
+      if (!(error instanceof AppError) || error.code !== 'PERSISTENCE_ERROR') throw error
+      await new Promise(resolve => setTimeout(resolve, 100))
+      this.assertScope(scope, generation)
+      return this.options.repository.read(scope)
+    })
     this.assertScope(scope, generation)
     const run = data.occurrences.find(item => item.taskId === taskId && item.status === 'completed')
     if (!run) throw new AppError('NOT_FOUND', { message: '未找到已完成的定时执行。' })
@@ -284,6 +289,7 @@ export class ScheduledTaskService {
       const clientImages = input.clientImages ?? (!goalChanged ? item.input.clientImages : undefined)
       if (goalChanged && !clientImages && mentionsCountedScheduledClientImages(input.goal)) throw new AppError('INVALID_ARGUMENT', { message: scheduledClientImagesMissing })
       const normalized = scheduleInputSchema.parse({ ...input, ...(clientImages ? { clientImages } : {}), ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
+        ...(!goalChanged && item.input.browserSources ? { browserSources: item.input.browserSources } : {}),
         ...(workspaceIdentity ? { workspaceIdentity } : {}),
         recurrence: input.recurrence ?? { frequency: 'once' as const, interval: 1 } })
       if (planInputKey(normalized) !== item.planInputKey || item.plan && (missingScheduledImageContract(normalized.goal, item.plan) || scheduledClientImageMismatch(normalized.clientImages, item.plan))) {
@@ -573,6 +579,7 @@ export class ScheduledTaskService {
       return item
     }
     const revisedInput = (item: ScheduledDefinition) => scheduleInputSchema.parse({ ...item.input,
+      ...(item.input.browserSources && changes.goal !== undefined && changes.goal !== item.input.goal ? { browserSources: undefined } : {}),
       name: changes.title ?? item.input.name, goal: changes.goal ?? item.input.goal, ...changes.timing })
     const commit = (data: ScheduledSnapshot, plan?: NonNullable<ScheduledDefinition['plan']>) => {
       const item = check(data)

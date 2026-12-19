@@ -187,7 +187,7 @@ export interface WorkItem {
   conversationFileDeliveries?: import('../../shared/types').ConversationFileDelivery[];
   cloudDocuments?: import('../../shared/cloud-document-result').CloudDocumentResult[];
   modelId?: string;
-  executionGroup?: { rootTaskId: string; number: number };
+  executionGroup?: { rootTaskId: string; number: number; discussionMessageId?: string };
   scheduledOrigin?: import('../../shared/scheduled-tasks').ScheduledOrigin;
   scheduledFollowup?: import('../../shared/scheduled-output-requirements').ScheduledFollowup;
   fromWechat?: true;

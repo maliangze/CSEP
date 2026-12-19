@@ -120,6 +120,7 @@ export interface McpRuntime {
   publicBrowserRead?: true
   readonly scheduledConnectorNames?: ReadonlySet<string>
   readonly readOnlyConnectorTool?: (name: string, input: Record<string, unknown>) => boolean
+  readonly isConnectorTool?: (name: string) => boolean
   readonly connectorWriteIdentity?: (name: string, input: Record<string, unknown>) => readonly unknown[] | undefined
   readonly evaluateConnectorCommand?: (toolName: string, input: unknown) => import('../../domain/connectors').ConnectorCommandDecision | undefined
   /** Executors with a host-side scheduled authorization boundary. Never sourced from MCP discovery. */

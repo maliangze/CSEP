@@ -20,7 +20,14 @@ const MIME: Record<string, string> = { txt: 'text/plain', md: 'text/markdown', c
 
 type InMemoryAttachment = { bytes: Uint8Array; displayName: string }
 
+export interface DiscussionFiles {
+  path(attachmentId: string): string
+  read(attachmentId: string): Promise<Buffer>
+}
+
 export interface AttachmentStorePort {
+  withDiscussionFiles<T>(scope: TaskOwnerScope, sessionId: string, files: readonly AttachmentView[],
+    check: () => void, use: (files: DiscussionFiles) => Promise<T>): Promise<T>
   copyTaskInputs?(scope: TaskOwnerScope, sourceTaskId: string, taskId: string, snapshot: InputSnapshotRef): Promise<InputSnapshotRef>
   begin(scope: TaskOwnerScope, target: AttachmentImportTarget, now?: number): Promise<AttachmentImportSession>
   get(scope: TaskOwnerScope, sessionId: string): Promise<AttachmentImportSession | null>
@@ -217,6 +224,33 @@ export class AttachmentStore implements AttachmentStorePort {
       await this.saveUnlocked(scope, session)
       return clone(session)
     })
+  }
+
+  async withDiscussionFiles<T>(scope: TaskOwnerScope, sessionId: string, files: readonly AttachmentView[],
+    check: () => void, use: (files: DiscussionFiles) => Promise<T>): Promise<T> {
+    check()
+    const turnId = `discussion-${randomUUID()}`
+    const dir = this.paths.attachmentImportDir(scope, turnId)
+    const path = (id: string) => this.paths.attachmentBlobFile(scope, turnId, id)
+    await this.checkImportSpace(scope, sessionId, files.reduce((sum, item) => sum + item.byteLength, 0))
+    await mkdir(dir, { mode: 0o700 })
+    try {
+      for (const item of files) {
+        check()
+        const bytes = await this.read(scope, sessionId, item.attachmentId)
+        check()
+        if (bytes.length !== item.byteLength || createHash('sha256').update(bytes).digest('hex') !== item.sha256) {
+          throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+        }
+        const target = path(item.attachmentId)
+        await mkdir(dirname(target), { recursive: true })
+        await writeFile(target, bytes, { flag: 'wx', mode: 0o600 })
+      }
+      check()
+      return await use({ path, read: id => readFile(path(id)) })
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+    }
   }
 
   async cancel(scope: TaskOwnerScope, sessionId: string): Promise<boolean> {

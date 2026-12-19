@@ -13,6 +13,10 @@ assert.equal(dirname(fixture), scratch)
 const server = createServer((request, response) => {
   response.setHeader('Content-Type', 'text/html; charset=utf-8')
   if (request.url === '/app') return response.end('<!doctype html><div id="root"></div>')
+  if (request.url === '/check-session') return response.end(`<main></main><script>
+    document.querySelector('main').textContent = document.cookie.includes('fixture=ok') && localStorage.ready === 'yes'
+      ? 'authenticated fixture' : 'anonymous fixture'
+  </script>`)
   if (request.url === '/limited') return response.writeHead(429).end('Too many requests')
   if (request.url === '/next') return response.end('<title>Next page</title><h1>Second page</h1>')
   if (request.url === '/cross-site') return response.writeHead(302, { Location: 'https://example.org/elsewhere' }).end()
@@ -50,6 +54,7 @@ try {
         import { join } from 'node:path'
         import { z } from 'zod'
         import { BrowserWorkspace } from './electron/bootstrap/browser-workspace'
+        import { prepareScheduledWebsite } from './electron/runtime/scheduled-website-login'
         import { RendererBridge } from './electron/bootstrap/renderer-bridge'
         import { createRendererDocument } from './electron/common/renderer-document'
         import { registerRoutes, route } from './electron/controller/router'
@@ -127,6 +132,52 @@ try {
             return decision?.kind
           }
           globalThis.browserTest = {
+            async confirmWebsite() {
+              const browser = host.agent(owner, 'chat')
+              const result = await prepareScheduledWebsite(browser, [], async () => browser.state().handoff, new AbortController().signal)
+              if (result) return result
+              const op = await browser.beginOperation(new AbortController().signal)
+              try {
+                const page = browser.current()
+                return { tab: browser.state().tabs.find(t => t.id === page.id), auth: await page.inspect({ action: 'authentication' }),
+                  status: page.status, error: browser.navigationError(page.url) }
+              } finally { op.finish() }
+            },
+            async scheduled(base) {
+              const chat = host.agent(owner, 'chat')
+              await nativeView().webContents.executeJavaScript("document.cookie='fixture=ok'; localStorage.ready='yes'")
+              const test = async (member, sources, run) => {
+                const background = host.scheduledAgent(member, run, sources)
+                const blocked = []
+                const worker = createEmbeddedBrowserRuntime(background, undefined, undefined, undefined, {
+                  recordBlocked: async (_, reason) => blocked.push(reason)
+                })
+                try {
+                  const navigate = async url => {
+                    const id = String(++call)
+                    const input = { url }
+                    if (prepare('navigate', id, input, worker) !== 'allow') throw new Error('navigation denied')
+                    return (await worker.tools.find(t => t.name === toolName('navigate')).execute(id, input)).content[0].text
+                  }
+                  const result = await navigate(base + '/check-session')
+                  background.reveal(true)
+                  if (host.backgroundWindow?.isVisible() !== false || background.state().handoff ||
+                    worker.tools.some(t => t.name === toolName('set_mode')) ||
+                    chat.current()?.id === background.current()?.id) throw new Error('scheduled view isolation')
+                  if (sources.length && !background.navigationError('https://other.example/')) throw new Error('origin not restricted')
+                  await navigate(base + '/')
+                  return { result, blocked }
+                } finally { await worker.dispose() }
+              }
+              ui.hide()
+              try {
+                const shared = await test(owner, [base], 'shared')
+                const anonymous = await test(owner, [], 'anonymous')
+                const separate = await test({ ...owner, memberId: 'b' }, [base], 'separate')
+                return { shared, anonymous, separate, released: !host.backgroundWindow }
+              } finally { ui.show(); host.refresh() }
+            },
+            tabState: () => host.agent(owner, 'chat').state().tabs.find(t => t.id === host.agent(owner, 'chat').current()?.id),
             async download(target, approved) {
               const name = toolName('download')
               const id = String(++call)
@@ -513,22 +564,34 @@ try {
   const concealed = await tool('set_mode', { mode: 'background' })
   assert.equal(JSON.parse(concealed.content[0].text).mode, 'background')
   await waitAttached(false)
-  const handoff = tool('set_mode', { mode: 'visible', purpose: 'handoff' })
+  const handoff = tool('set_mode', { mode: 'visible' })
   await panel.waitFor()
   assert.ok(Math.abs((await panel.boundingBox()).width - adjustedWidth) < 2, 'the saved split survives hiding and reopening')
   await panel.getByRole('button', { name: '已完成，继续' }).click()
   assert.equal((await handoff).details.isError, false)
   assert.equal((await page()).text, 'Confirmed Background', 'handoff preserves the live DOM')
+  const runs = await electron.evaluate((_, url) => globalThis.browserTest.scheduled(url), base)
+  assert.match(runs.shared.result, /authenticated fixture/)
+  assert.deepEqual(runs.shared.blocked, [])
+  assert.match(runs.anonymous.result, /anonymous fixture/)
+  assert.match(runs.separate.result, /anonymous fixture/)
+  assert.equal(runs.released, true)
   const redirect = await tool('navigate', { url: `${base}/cross-site` })
   assert.equal(redirect.details.isError, true)
   assert.match(redirect.content[0].text, /跨站跳转到 https:\/\/example\.org 已拦截/)
   assert.doesNotMatch(redirect.content[0].text, /elsewhere/)
+  await tool('navigate', { url: base + '/next' })
   const data = await tool('navigate', { url: base + '/data' })
   assert.equal(data.details.isError, true, data.content[0].text)
   assert.equal(data.details.browserWorkspacePaused, undefined, data.content[0].text)
   assert.match(data.content[0].text, /原始数据/)
+  const restored = await electron.evaluate(() => globalThis.browserTest.tabState())
+  assert.equal(restored.error, null)
+  assert.equal(restored.title, 'Next page')
   const canonical = await tool('navigate', { url: base + '/canonical' })
   assert.equal(canonical.details.isError, false)
+  const confirmation = await electron.evaluate(() => globalThis.browserTest.confirmWebsite())
+  assert.deepEqual(confirmation, { verifiedWebsite: base + '/next?ref=canonical' }, JSON.stringify(confirmation))
   assert.equal(JSON.parse(canonical.content[0].text).source, 'untrusted-web-page')
   assert.ok(await idleStamp() > previousActivity, 'navigation renews the idle deadline')
   const limited = await tool('navigate', { url: `${base}/limited` })

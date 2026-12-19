@@ -33,6 +33,7 @@ import { conversationScheduleDraftActionText, type ConversationScheduleDraftActi
 import { WECHAT_CONNECTOR_NAME } from '../../shared/wechat-connector';
 import { useWechatState } from '../../features/enterprise/use-wechat-state';
 import { WechatMediaButton } from './WechatMediaButton';
+import { ScheduledFollowupPrompts } from './scheduled/ScheduledFollowupPrompts';
 import '../../styles/video-artifacts.css';
 
 const FOLLOW_THRESHOLD_PX = 48;
@@ -65,6 +66,8 @@ interface ConversationProps {
   onSkippedChange?: (skipped: boolean) => void;
   beforeMessages?: ReactNode;
   beforeComposer?: ReactNode;
+  rerunDisabled?: boolean;
+  followupPermission?: 'workspace-edit' | 'full-local';
 }
 
 export function WorkConversation(props: ConversationProps): React.JSX.Element {
@@ -95,7 +98,7 @@ function WechatConversationRecord({ work, workspace, onClose }: ConversationProp
   </>;
 }
 
-function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef, beforeMessages, beforeComposer }: ConversationProps): React.JSX.Element {
+function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef, beforeMessages, beforeComposer, rerunDisabled = true, followupPermission }: ConversationProps): React.JSX.Element {
   const queued = useConversationQueue(work.id, workspace.attachmentScopeKey);
   const skipped = queued.queue.skipped === true;
   useEffect(() => { onSkippedChange?.(skipped); }, [onSkippedChange, skipped]);
@@ -306,6 +309,13 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
           </p>
           {canSkip ? <button type="button" className="ent-btn sm ent-conversation-skip" disabled={queued.busy || workspace.busy || sending} onClick={() => void queued.skip()}><SkipForward size={13} aria-hidden />跳过本轮，继续对话</button> : null}
           {unstarted ? <button type="button" className="ent-btn sm" disabled={queued.busy || workspace.busy} onClick={() => void queued.resume()}>开始执行</button> : null}
+          {work.scheduledFollowup && <ScheduledFollowupPrompts draft={draft} rerunDisabled={rerunDisabled || isReplying || queued.queue.paused || work.status === 'paused'}
+            filePermission={followupPermission ?? 'unknown'}
+            disabled={workspace.busy || queued.busy || sending || speech.busy || speech.compositionActive || canSkip} onSelect={message => {
+              setDraft(message);
+              setEditorVersion(version => version + 1);
+              speech.inputProps.ref.current?.focus();
+            }} />}
           <AttachmentDropZone className="ent-ask" composerId={composerId} disabled={workspace.busy || sending || speech.busy || attachmentsBusy || mention.pending || !attachmentSession}>
           <div className="ent-composer-attachments" ref={setAttachmentListContainer} />
           <FileMentionEditor mention={mention}
