@@ -17,6 +17,7 @@ const ownerKey = (owner: BrowserWorkspaceOwner) => JSON.stringify([owner.enterpr
 const workKey = (owner: BrowserWorkspaceOwner, taskId: string) => JSON.stringify([ownerKey(owner), taskId])
 
 interface Tab {
+  agentOpenedAt?: number
   loginBlocked?: boolean
   view: WebContentsView
   partition: Session
@@ -30,6 +31,8 @@ interface Tab {
 }
 
 interface Workspace {
+  lastAgentOpen?: number
+  autoHidden?: boolean
   owner: BrowserWorkspaceOwner
   scheduledSources?: readonly string[]
   taskId: string
@@ -192,6 +195,26 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     this.present()
   }
 
+  /** Snapshot the turn without allocating a browser for text-only conversations. */
+  beginConversationTurn(owner: BrowserWorkspaceOwner, taskId: string): () => void {
+    const key = workKey(owner, taskId)
+    const epoch = this.epoch
+    const start = this.revision
+    return () => {
+      const work = this.workspaces.get(key)
+      if (!work || epoch !== this.epoch || work.operation || work.paused || work.handoff) return
+      if ((work.lastAgentOpen ?? 0) <= start) return
+      for (const [id, tab] of work.tabs) {
+        if (tab.agentOpenedAt !== undefined && tab.agentOpenedAt > start) this.closeTab(work, id)
+      }
+      if (!work.tabs.size) {
+        work.autoHidden = true
+        work.reveal = -(Math.abs(work.reveal) + 1)
+        this.update(work)
+      }
+    }
+  }
+
   agent(owner: BrowserWorkspaceOwner, taskId: string): BrowserWorkspaceAgent {
     return this.createAgent(owner, taskId)
   }
@@ -215,6 +238,10 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         const target = ensure()
         if (target.paused || target.handoff) throw new BrowserWorkspaceActionDenied('浏览器已暂停或由用户接管，请等待用户点击“继续 AI”。')
         if (target.operation) throw new BrowserWorkspaceActionDenied('上一项浏览器操作仍在结束，请稍后重试。')
+        if (target.autoHidden) {
+          target.autoHidden = false
+          target.reveal = 0
+        }
         const operation = new AbortController()
         target.operation = operation
         const abort = () => operation.abort()
@@ -252,7 +279,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         this.keepAlive(current)
         return this.page(current, this.requireTab(current, current.activeId))
       },
-      open: () => { const target = ensure(); return this.page(target, this.open(target)) },
+      open: () => { const target = ensure(); return this.page(target, this.open(target, true)) },
       prepareLogin: url => {
         if (scheduledSources) throw new BrowserWorkspaceActionDenied('后台任务无法请求登录。')
         const target = ensure()
@@ -273,7 +300,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
           }
           return
         }
-        const tab = reusable?.[1] ?? this.open(target)
+        const tab = reusable?.[1] ?? this.open(target, true)
         if (url) void this.load(target, tab, url).catch(() => undefined)
       },
       select: id => this.select(ensure(), id),
@@ -399,7 +426,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close()
   }
 
-  private open(work: Workspace, contents?: WebContents): Tab {
+  private open(work: Workspace, agentOpened = false, contents?: WebContents): Tab {
     if (this.workspaces.get(workKey(work.owner, work.taskId)) !== work) throw appError('INVALID_STATE', { message: '浏览器会话已结束。' })
     if (['no-sandbox', 'disable-web-security', 'ignore-certificate-errors'].some(flag => app.commandLine.hasSwitch(flag))) {
       throw appError('INVALID_STATE', { message: '客户端安全配置不允许打开浏览器工作区。' })
@@ -422,6 +449,10 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     page.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
     const id = page.id
     const tab: Tab = { view, partition, revision: 0, error: null }
+    if (agentOpened) {
+      tab.agentOpenedAt = this.revision + 1
+      work.lastAgentOpen = tab.agentOpenedAt
+    }
     const changed = () => this.update(work)
     const notify = (message: string, jsonStatus?: number, url?: string) => {
       if (jsonStatus !== undefined && tab.agentNavigation) tab.agentNavigation.jsonStatus = jsonStatus
@@ -485,7 +516,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         // A renderer-created popup already has WebContents. Adopt it to keep the
         // original navigation and opener instead of substituting a new page.
         createWindow: (options: Electron.BrowserWindowConstructorOptions & { webContents?: WebContents }) =>
-          this.open(work, options.webContents).view.webContents,
+          this.open(work, !!work.operation && !work.handoff && !work.paused, options.webContents).view.webContents,
       }
     })
     page.on('will-attach-webview', event => event.preventDefault())

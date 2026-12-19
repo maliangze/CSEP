@@ -51,7 +51,7 @@ try {
   await Promise.all([
     build({
       stdin: source(`
-        import { app, BrowserWindow } from 'electron'
+        import { app, BrowserWindow, webContents } from 'electron'
         import { join } from 'node:path'
         import { z } from 'zod'
         import { BrowserWorkspace } from './electron/bootstrap/browser-workspace'
@@ -133,6 +133,26 @@ try {
             return decision?.kind
           }
           globalThis.browserTest = {
+            beginTurn() { this.finishTurn = host.beginConversationTurn(owner, 'chat') },
+            async openAgentTab() {
+              const browser = host.agent(owner, 'chat')
+              const operation = await browser.beginOperation(new AbortController().signal)
+              try {
+                const tab = browser.open()
+                if (!browser.state().reveal) browser.reveal(false)
+                await webContents.fromId(tab.id).loadURL(fixtureOrigin)
+              } finally { operation.finish() }
+            },
+            closeAgentTab() {
+              const browser = host.agent(owner, 'chat')
+              browser.close(browser.current().id)
+            },
+            completeTurn(handoff = false) {
+              const browser = host.agent(owner, 'chat')
+              if (handoff) browser.reveal(true)
+              this.finishTurn()
+              return browser.state()
+            },
             async confirmWebsite() {
               const browser = host.agent(owner, 'chat')
               const result = await prepareScheduledWebsite(browser, [], async () => ({ approved: browser.state().handoff, reason: 'user_response' }), new AbortController().signal)
@@ -392,12 +412,29 @@ try {
   const closedLayout = { chat: await chat.boundingBox(), composer: await composer.boundingBox(),
     header: await header.boundingBox(), workList: await workList.boundingBox() }
   assert.deepEqual(closedLayout.chat, await detail.boundingBox(), 'a closed workspace consumes no chat space')
+  for (const closeEarly of [false, true]) {
+    await electron.evaluate(() => globalThis.browserTest.beginTurn())
+    await electron.evaluate(() => globalThis.browserTest.openAgentTab())
+    await panel.waitFor()
+    await waitAttached(true)
+    if (closeEarly) await electron.evaluate(() => globalThis.browserTest.closeAgentTab())
+    const finished = await electron.evaluate(() => globalThis.browserTest.completeTurn())
+    assert.equal(finished.tabs.length, 0)
+    await panel.waitFor({ state: 'hidden' })
+    await waitAttached(false)
+  }
   await toggle.click()
   await panel.getByRole('textbox', { name: '网页地址' }).fill(base)
   await panel.getByRole('textbox', { name: '网页地址' }).press('Enter')
   await panel.getByRole('button', { name: 'Browser fixture', exact: true }).waitFor()
   assert.deepEqual(await page(), { text: 'Ready', preload: false, node: 'undefined' })
   await waitAttached(true)
+  await electron.evaluate(() => globalThis.browserTest.beginTurn())
+  await electron.evaluate(() => globalThis.browserTest.openAgentTab())
+  const retained = await electron.evaluate(() => globalThis.browserTest.completeTurn())
+  assert.equal(retained.tabs.length, 1, 'manual tab survives a completed browser turn')
+  await waitAttached(true)
+  process.stdout.write('PASS: completed turns close AI tabs and preserve manual tabs\n')
   assert.deepEqual(await electron.evaluate(() => globalThis.browserTest.security()), {
     sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, preload: false,
     webRTC: 'disable_non_proxied_udp',
@@ -634,6 +671,11 @@ try {
   const limited = await tool('navigate', { url: `${base}/limited` })
   assert.equal(limited.details.browserRateLimit?.trigger, 'http-429')
   assert.equal((await tool('navigate', { url: `${base}/next` })).details.browserRateLimit?.trigger, 'http-429')
+  await electron.evaluate(() => globalThis.browserTest.beginTurn())
+  await electron.evaluate(() => globalThis.browserTest.openAgentTab())
+  const beforeHandoff = await electron.evaluate(() => globalThis.browserTest.tabState())
+  const held = await electron.evaluate(() => globalThis.browserTest.completeTurn(true))
+  assert.ok(held.handoff && held.tabs.some(tab => tab.id === beforeHandoff.id), 'a handoff retains the active page')
   await electron.evaluate(() => globalThis.browserTest.clear())
   await panel.getByRole('button', { name: 'Browser fixture', exact: true }).waitFor({ state: 'hidden' })
   await waitAttached(false)

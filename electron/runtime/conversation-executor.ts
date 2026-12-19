@@ -869,6 +869,8 @@ export class ConversationExecutor {
         return
       }
       diagnosticPhase = 'model-execution'
+      const finishBrowserTurn = scope && interactiveConversation && !wechat
+        ? this.options.browserWorkspace?.beginConversationTurn?.(scope, taskId) : undefined
       if (scheduleDraftTurn && conversationSchedule) {
         const receipt = await conversationSchedule()
         if (receipt.status === 'needs_context') {
@@ -888,7 +890,7 @@ export class ConversationExecutor {
       await this.collectConversationArtifacts(taskId, runId, workspaceDir, artifactDirectory, startedAt, scope)
       artifactsScanned = true
       if (!this.options.workers.isCurrent(active)) return
-      await this.finalize(active, queued, scope, runCreated, undefined, false, sharedWechatScheduleReply(wechatReceipt))
+      await this.finalize(active, queued, scope, runCreated, undefined, false, sharedWechatScheduleReply(wechatReceipt), finishBrowserTurn)
     } catch (error) {
       const failedAt = Date.now()
       const diagnostics = this.options.workDiagnostics
@@ -1254,6 +1256,7 @@ export class ConversationExecutor {
     failure?: unknown,
     diagnosticAvailable = false,
     validatedReply?: string,
+    finishBrowserTurn?: () => void,
   ): Promise<void> {
     let outcome: TaskRunOutcome = active.control === 'cancel'
       ? 'cancelled'
@@ -1389,6 +1392,9 @@ export class ConversationExecutor {
             ? TaskStatus.FAILED
             : TaskStatus.COMPLETED
       await this.options.taskManager.settleTaskRun(active.taskId, active.runId, nextStatus, error)
+      if (outcome === 'completed' && finishBrowserTurn) {
+        await cleanupRun(active.taskId, active.runId, [['browser-turn', finishBrowserTurn]])
+      }
       if (outcome === 'failed' && active.control === 'none' && scope) {
         this.options.onFailure?.(runtimeFailureEvent({ taskId: active.taskId, runId: active.runId, subscriptionId: active.subscriptionId, owner: scope }, new Error(error)))
       }

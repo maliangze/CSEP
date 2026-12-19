@@ -73,6 +73,7 @@ export interface BrowserWorkspaceAgent {
 }
 
 export interface BrowserWorkspaceRuntimePort {
+  beginConversationTurn?(owner: BrowserWorkspaceOwner, taskId: string): () => void
   agent(owner: BrowserWorkspaceOwner, taskId: string): BrowserWorkspaceAgent
   scheduledAgent?(owner: BrowserWorkspaceOwner, runId: string, sources: readonly string[]): BrowserWorkspaceAgent
   close(owner: BrowserWorkspaceOwner, taskId: string): void
