@@ -20,7 +20,12 @@ export const wechatSharePreviewInputSchema = wechatShareActionSchema.extend({ se
 export const wechatShareFinishInputSchema = wechatShareOwnerSchema.extend({ sessionId: safeId, composerId: safeId, previewId: safeId, add: z.boolean() })
 export type WechatShareOwner = z.infer<typeof wechatShareOwnerSchema>
 export type WechatShareState = { shareId: string; requiresOpen: boolean; expiresAt: number }
-export const attachmentImportLimits = Object.freeze({ maxFiles: 128, maxImportFiles: 10, maxFileBytes: ATTACHMENT_MAX_FILE_MIB * 1024 * 1024, maxTotalBytes: 100 * 1024 * 1024 })
+const maxAttachmentsPerSession = 128
+export const attachmentImportLimits = Object.freeze({ maxFiles: maxAttachmentsPerSession, maxImportFiles: maxAttachmentsPerSession, maxFileBytes: ATTACHMENT_MAX_FILE_MIB * 1024 * 1024, maxTotalBytes: 100 * 1024 * 1024 })
+
+export function skippedAttachmentName(path: string): string {
+  return path.split(/[\\/]/).pop()?.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '').trim().slice(0, 255) || '未命名文件'
+}
 
 export interface AttachmentFolderPreview {
   previewId: string

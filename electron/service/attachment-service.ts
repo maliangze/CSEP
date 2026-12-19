@@ -12,11 +12,11 @@ import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES, type AttachmentExtractor } from '.
 import type { BoundOriginalFile, ResolvedAttachmentInput } from '../domain/attachment-input'
 import { PDF_MEDIA_TYPE, type RunPdfPage } from '../domain/pdf-page'
 import type { RunXlsxQuery, XlsxQuery } from '../domain/xlsx-analysis'
-import { localAttachment, scanAttachment, selectedAttachmentOriginal } from '../data/attachment-original'
+import { isEmptyAttachment, localAttachment, scanAttachment, selectedAttachmentOriginal } from '../data/attachment-original'
 import type { AttachmentStorageAction } from '../../src/shared/attachment-contracts'
 import { inspectMediaImage } from '../data/media-image'
 import { AppError } from '../errors/app-error'
-import { attachmentImportLimits, referenceAttachmentSelectionSchema, referenceTextLimit, XLSX_MEDIA_TYPE, type ReferenceAttachmentSelection, type ReferenceMaterials } from '../../src/shared/attachment-contracts'
+import { attachmentImportLimits, skippedAttachmentName, referenceAttachmentSelectionSchema, referenceTextLimit, XLSX_MEDIA_TYPE, type ReferenceAttachmentSelection, type ReferenceMaterials } from '../../src/shared/attachment-contracts'
 import { assertAttachmentFolderEntry, scanAttachmentFolder, type AttachmentFolderEntry } from '../data/attachment-folder'
 import type { WechatShareOwner, WechatTranscriptPreview } from '../../src/shared/attachment-contracts'
 import { WechatShareInbox } from './wechat-share-inbox'
@@ -25,6 +25,10 @@ import { WechatShareInbox } from './wechat-share-inbox'
 export interface AttachmentImportResult {
   item: AttachmentView
   session: AttachmentImportSession
+}
+
+function checkAttachmentCapacity(existing: number, incoming: number) {
+  if (existing + incoming > attachmentImportLimits.maxFiles) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'attachment-capacity', existing } })
 }
 
 export interface PlannerAttachmentMaterial {
@@ -200,40 +204,67 @@ export class AttachmentService {
 
   beginSession(target: AttachmentImportTarget): Promise<AttachmentImportSession> { return this.begin(this.currentScope(), target) }
   listSession(sessionId: string): Promise<AttachmentImportSession | null> { return this.get(this.currentScope(), sessionId) }
-  importFiles(sessionId: string, operationId: string, paths: readonly string[], source: AttachmentView['importSource'] = 'picker'): Promise<AttachmentImportResult[]> {
+  async importFiles(sessionId: string, operationId: string, paths: readonly string[], source: AttachmentView['importSource'] = 'picker'): Promise<AttachmentImportResult[]> {
+    const results: AttachmentImportResult[] = []
+    await this.importBatch(sessionId, operationId, paths, { source, results })
+    return results
+  }
+  importPastedFiles(sessionId: string, operationId: string, paths: readonly string[], additionalImages = 0) {
+    return this.importBatch(sessionId, operationId, paths, { source: 'paste-file', additionalImages })
+  }
+  importSelectedFiles(sessionId: string, operationId: string, paths: readonly string[]) {
+    return this.importBatch(sessionId, operationId, paths, { source: 'picker', bindOriginal: true })
+  }
+  importDroppedFiles(sessionId: string, operationId: string, composerId: string, paths: readonly string[]) {
+    return this.importBatch(sessionId, operationId, paths, { source: 'paste-file', bindOriginal: true, dropComposerId: composerId })
+  }
+  private async importBatch(sessionId: string, operationId: string, paths: readonly string[], options: {
+    source: AttachmentView['importSource']; bindOriginal?: boolean; dropComposerId?: string; additionalImages?: number; results?: AttachmentImportResult[]
+  }): Promise<string[]> {
     const scope = this.currentScope()
-    return Promise.all(paths.map(path => this.importFile(scope, sessionId, operationId, path, source)))
-  }
-  importSelectedFiles(sessionId: string, operationId: string, paths: readonly string[]): Promise<void> {
-    return this.importOriginalFiles(sessionId, operationId, paths)
-  }
-  importDroppedFiles(sessionId: string, operationId: string, composerId: string, paths: readonly string[]): Promise<void> {
-    return this.importOriginalFiles(sessionId, operationId, paths, composerId)
-  }
-  private async importOriginalFiles(sessionId: string, operationId: string, paths: readonly string[], dropComposerId?: string): Promise<void> {
-    const scope = this.currentScope()
-    const epoch = this.epoch
-    const assertOwner = () => {
-      if (epoch !== this.epoch || !this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
+    const assertOwner = this.taskAttachmentGuard(scope)
+    const session = await this.require(scope, sessionId)
+    assertOwner()
+    const { dropComposerId, additionalImages = 0 } = options
+    if (dropComposerId !== undefined && (session.target.kind !== 'compose' || session.target.composerId !== dropComposerId || session.status !== 'open' || session.expiresAt <= Date.now())) {
+      throw new AppError('INVALID_STATE')
     }
-    if (dropComposerId !== undefined) {
-      const session = await this.require(scope, sessionId)
-      assertOwner()
-      if (session.target.kind !== 'compose' || session.target.composerId !== dropComposerId || session.status !== 'open' || session.expiresAt <= Date.now()) {
-        throw new AppError('INVALID_STATE')
+    if (session.status !== 'open' || session.expiresAt <= Date.now()) throw new Error('ATTACHMENT_SESSION_EXPIRED')
+    const existing = session.attachments.length
+    const empty = new Set<string>()
+    // Only an otherwise oversized batch needs a metadata pass before the first write.
+    if (existing + paths.length + additionalImages > attachmentImportLimits.maxFiles) {
+      for (const path of paths) {
+        assertOwner()
+        if (await isEmptyAttachment(path)) empty.add(path)
       }
-    }
-    for (const path of paths) {
-      const original = await selectedAttachmentOriginal(path)
       assertOwner()
-      const { item } = await this.importFile(scope, sessionId, operationId, path, dropComposerId === undefined ? 'picker' : 'paste-file')
+      checkAttachmentCapacity(existing, paths.filter(path => !empty.has(path)).length + additionalImages)
+    }
+    const skipped: string[] = []
+    for (const path of paths) {
+      assertOwner()
+      if (empty.has(path)) { skipped.push(skippedAttachmentName(path)); continue }
+      const original = options.bindOriginal ? await selectedAttachmentOriginal(path) : undefined
+      assertOwner()
+      let result: AttachmentImportResult
+      try {
+        result = await this.importFile(scope, sessionId, operationId, path, options.source)
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'ATTACHMENT_EMPTY') throw error
+        skipped.push(skippedAttachmentName(path))
+        continue
+      }
+      options.results?.push(result)
       const after = original && await selectedAttachmentOriginal(path)
       assertOwner()
       if (original && after?.path === original.path && after.identity === original.identity) {
-        this.selectedOriginals.set(this.selectedOriginalKey(scope, item), original)
+        this.selectedOriginals.set(this.selectedOriginalKey(scope, result.item), original)
         if (this.selectedOriginals.size > 512) this.selectedOriginals.delete(this.selectedOriginals.keys().next().value!)
       }
     }
+    assertOwner()
+    return skipped
   }
   private selectedOriginalKey(scope: TaskOwnerScope, ref: AttachmentRef) {
     return JSON.stringify([scope.memberId, scope.enterpriseId, ref.attachmentId])
@@ -352,7 +383,7 @@ export class AttachmentService {
       if (candidate.unavailable === 'empty') throw new Error('ATTACHMENT_EMPTY')
       if (candidate.unavailable === 'too-large') throw new Error('ATTACHMENT_TOO_LARGE')
     }
-    if (session.attachments.length + entries.length > attachmentImportLimits.maxFiles) throw new Error('ATTACHMENT_TOTAL_TOO_LARGE')
+    checkAttachmentCapacity(session.attachments.length, entries.length)
     this.folderPreviews.delete(sessionId)
     for (const entry of entries) await assertAttachmentFolderEntry(entry)
     for (const entry of entries) {

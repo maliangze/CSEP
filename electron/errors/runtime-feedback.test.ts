@@ -45,6 +45,15 @@ it('keeps the vision restriction visible after SDK error flattening', () => {
   assert.deepEqual(sanitizeRuntimeErrorEvent(event).data, { message })
 })
 
+it('asks to reattach unavailable local inputs instead of showing a generic run failure', () => {
+  for (const reason of ['ATTACHMENT_ORIGINAL_MISSING', 'ATTACHMENT_SOURCE_CHANGED']) {
+    const result = runtimeFeedback(new Error(reason))
+    assert.equal(result.code, 'ATTACHMENT_SOURCE_UNAVAILABLE')
+    assert.match(result.message, /重新添加/)
+    assert.equal(runtimeFeedback(new Error(result.message)).code, result.code)
+  }
+})
+
 it('recognizes the SDK timeout after its error class has been flattened', () => {
   for (const error of [new Error('Request timed out.'), Object.assign(new Error('private'), { name: 'APIConnectionTimeoutError' }),
     new Error('fetch failed', { cause: Object.assign(new Error('private'), { code: 'UND_ERR_BODY_TIMEOUT' }) })]) {

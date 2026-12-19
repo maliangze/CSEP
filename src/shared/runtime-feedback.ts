@@ -32,6 +32,8 @@ export const RUNTIME_FAILURE_MESSAGES = {
   EMPLOYEE_UNAVAILABLE: '所选员工当前不可用，请重新选择员工',
   MODEL_NOT_ALLOWED: '当前员工没有所选模型的使用权限，请更换员工或模型；如需授权，请联系平台管理员。',
   MODEL_VISION_UNSUPPORTED: '所选模型不支持图片输入，请选择支持图片的模型，或新建不含图片的对话。',
+  ATTACHMENT_SOURCE_UNAVAILABLE: '附件原文件已变化、移动、删除或暂时不可用，请检查文件后重新添加。',
+  ATTACHMENT_SOURCE_UNREADABLE: '无法读取附件，请检查文件访问权限，或关闭占用文件的程序后重试。',
   DELIVERY_FAILED: '工作成果未满足计划中的交付要求，请检查交付清单、文件路径和文件内容后重试。',
   MEDIA_UNAVAILABLE: '当前流程暂不支持该媒体交付方式，请保留已生成的媒体资产，不要重复生成。',
   MEDIA_SUBMISSION_UNKNOWN: '图片或视频提交结果尚未确认，请查询原任务；暂时无法查询时请联系平台管理员，勿重复生成。',

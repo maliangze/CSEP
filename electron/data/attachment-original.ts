@@ -8,6 +8,11 @@ import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
 
 export interface LocalAttachment extends BoundOriginalFile { size: number; version: string }
 
+export async function isEmptyAttachment(path: string): Promise<boolean> {
+  const info = await lstat(path).catch(() => undefined)
+  return !!info?.isFile() && info.size === 0
+}
+
 export async function localAttachment(path: string): Promise<LocalAttachment> {
   const original = await selectedAttachmentOriginal(path)
   if (!original) throw new Error('ATTACHMENT_ORIGINAL_MISSING')
@@ -30,7 +35,7 @@ export async function scanAttachment(source: LocalAttachment, options: {
   if (options.capture && source.size > attachmentImportLimits.maxFileBytes) throw new Error('ATTACHMENT_TOO_LARGE')
   options.signal?.throwIfAborted()
   await verifyLocalAttachment(source)
-  const file = await open(source.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  const file = await open(source.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(attachmentSourceError)
   try {
     const check = async () => {
       const stat = await file.stat({ bigint: true })
@@ -57,6 +62,12 @@ export async function scanAttachment(source: LocalAttachment, options: {
     if (options.expected && sha256 !== options.expected) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
     return { sha256, bytes }
   } finally { await file.close() }
+}
+
+export function attachmentSourceError(error: NodeJS.ErrnoException): never {
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw new Error('ATTACHMENT_ORIGINAL_MISSING')
+  if (['EACCES', 'EPERM', 'EBUSY'].includes(error.code ?? '')) throw new Error('ATTACHMENT_SOURCE_UNREADABLE')
+  throw error
 }
 
 export async function selectedAttachmentOriginal(input: string): Promise<BoundOriginalFile | undefined> {

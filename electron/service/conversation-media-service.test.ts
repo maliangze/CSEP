@@ -89,7 +89,7 @@ async function fixture() {
     const item = (await attachments.importFiles(session.sessionId, 'import', [file]))[0]!.item!
     const snapshot = await attachments.claimTask(session.sessionId, task.id, [{ attachmentId: item.attachmentId, sha256: item.sha256 }])
     const resolved = await attachments.resolveTaskInputs(owner, task.id, snapshot.attachments)
-    return { item, snapshot, resolved }
+    return { item: { ...item, ...snapshot.attachments[0] }, snapshot, resolved }
   }
   async function tools(input: Partial<Parameters<ConversationMediaPort['prepareRun']>[0]> = {}) {
     const host = await video.prepareRun(runInput)
@@ -116,6 +116,7 @@ test('pasted video is listed without uploading and only the selected scoped atta
   const session = await f.attachments.beginSession({ kind: 'conversation', taskId: f.task.id })
   const { item } = await f.attachments.importFile(owner, session.sessionId, 'paste', path, 'paste-file')
   const snapshot = await f.attachments.claimTask(session.sessionId, f.task.id, [item])
+  await f.attachments.storage({ action: 'pin', file: { taskId: f.task.id, ...snapshot.attachments[0]! } })
   const { attachments } = await f.attachments.resolveTaskInputs(owner, f.task.id, snapshot.attachments)
   const store = new VideoReferenceStore(f.root)
   const scope = { ...owner, subscriptionId: f.employee.subscriptionId }
@@ -145,15 +146,26 @@ test('pasted video is listed without uploading and only the selected scoped atta
   await assert.rejects(store.bindAttachment(scope, foreign.id, attachment, new AbortController().signal, () => {}))
   const altered = Buffer.from(bytes)
   altered[altered.length - 1] ^= 1
-  await writeFile(attachment.readPath!, altered)
-  await assert.rejects(tools.execute('video_from_video', input))
-  assert.equal(submissions, 0)
-  assert.equal((await store.list(scope, f.task.id)).length, 0)
-  await writeFile(attachment.readPath!, bytes)
+  // The pinned snapshot must still provide the original bytes checked by execute().
+  await writeFile(path, altered)
   await tools.execute('video_from_video', input)
   await tools.execute('video_from_video', input)
   assert.equal((await store.list(scope, f.task.id)).length, 1)
   assert.equal(submissions, 2)
+})
+
+test('a changed video cannot be bound after its unpinned snapshot has been cleaned', async () => {
+  const f = await fixture()
+  const bytes = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex')
+  const { resolved } = await f.attach(bytes, 'clip.mp4')
+  const attachment = resolved.attachments[0]!
+  const store = new VideoReferenceStore(f.root)
+  const scope = { ...owner, subscriptionId: f.employee.subscriptionId }
+  assert.equal((await f.attachments.storage({ action: 'clean' })).usedBytes, 0)
+  bytes[bytes.length - 1] ^= 1
+  await writeFile(join(f.root, 'clip.mp4'), bytes)
+  await assert.rejects(store.bindAttachment(scope, f.task.id, attachment, new AbortController().signal, () => {}), /ATTACHMENT_ORIGINAL_MISSING/)
+  assert.equal((await store.list(scope, f.task.id)).length, 0)
 })
 const videoInput = (id: string) => ({ creativeBrief: 'Animate this product', localAssetIds: [id],
   parameters: { ...videoFixture.quoteRequest.parameters, resolution: '720p', outputFormat: 'video/mp4' } })

@@ -452,7 +452,7 @@ export interface ElectronAPI {
   disableWindowsWechatShare: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
   openWindowsWechatShareCertificate: () => Promise<IpcCommandResult & { data?: boolean }>
   cancelWindowsWechatShareSigning: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
-  selectAttachments: (input: { sessionId: string; operationId?: string; single?: boolean }) => Promise<IpcCommandResult & { cancelled?: boolean; data?: AttachmentImportSession | AttachmentView[] }>
+  selectAttachments: (input: { sessionId: string; operationId?: string; single?: boolean }) => Promise<IpcCommandResult & { cancelled?: boolean; skippedEmpty?: string[]; data?: AttachmentImportSession | AttachmentView[] }>
   previewAttachmentFolder: (input: { sessionId: string; composerId: string; pasteId: string }) => Promise<IpcCommandResult & { data?: AttachmentFolderPreview }>
   importAttachmentFolder: (input: { sessionId: string; previewId: string; candidateIds: string[] }) => Promise<IpcCommandResult & { data?: AttachmentImportSession }>
   listAttachments: (input: { sessionId: string }) => Promise<IpcCommandResult & { data?: AttachmentImportSession | AttachmentView[] }>
@@ -461,7 +461,7 @@ export interface ElectronAPI {
   attachmentStorage: (input: AttachmentStorageAction) => Promise<IpcCommandResult & { data?: AttachmentStorageState }>
   previewAttachment: (input: AttachmentPreviewRequest) => Promise<IpcCommandResult & { data?: AttachmentPreview }>
   bindAttachmentPaste: (input: { composerId: string; sessionId: string; target: AttachmentImportTarget; isEnabled?: () => boolean; onFolderPaste?: (pasteId: string | null) => void; onPasteEdit?: (input: { operationId: string; composerId: string; text: string; selectionStart: number; selectionEnd: number; editorVersion: number }) => boolean }) => () => void
-  onAttachmentPaste: (callback: (event: { composerId: string; sessionId: string; operationId: string; source?: 'paste' | 'drop'; text?: string; status?: 'started' | 'completed' | 'failed'; error?: string }) => void) => () => void
+  onAttachmentPaste: (callback: (event: { composerId: string; sessionId: string; operationId: string; source?: 'paste' | 'drop'; text?: string; status?: 'started' | 'completed' | 'failed'; error?: string; skippedEmpty?: string[] }) => void) => () => void
   login: (credentials: LoginRequest) => Promise<LoginResult>
   listRememberedAccounts: () => Promise<RememberedAccountsResult>
   getRememberedPassword: (email: string) => Promise<PasswordAvailabilityResult>

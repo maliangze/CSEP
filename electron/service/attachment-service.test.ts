@@ -5,6 +5,8 @@ import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { strToU8, zipSync } from 'fflate'
 import { AttachmentStore } from '../data/attachment-store'
+import type { AttachmentStorePort } from '../data/attachment-store'
+import { scanAttachmentFolder } from '../data/attachment-folder'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { AttachmentService } from './attachment-service'
 import { WechatShareInbox } from './wechat-share-inbox'
@@ -33,6 +35,60 @@ const motionPhoto = Buffer.concat([
   mp4Box('mdat', Buffer.from([1])),
   mp4Box('moov', Buffer.concat([mp4Box('mvhd', Buffer.alloc(0)), mp4Box('trak', Buffer.alloc(0))])),
 ])
+
+test('clipboard paths are imported in order without concurrent reads and stop after a rejected file', async t => {
+  const service = new AttachmentService({ get: async () => ({ status: 'open', expiresAt: Date.now() + 60_000, attachments: [] }) } as unknown as AttachmentStorePort, () => ownerA)
+  const paths = Array.from({ length: 128 }, (_, index) => `file-${index}.txt`)
+  let busy = false
+  const failure = new Error('ATTACHMENT_TOTAL_TOO_LARGE')
+  const importFile = t.mock.method(service, 'importFile', async (...[, , , path]: Parameters<AttachmentService['importFile']>) => {
+    assert.equal(busy, false)
+    busy = true
+    await new Promise<void>(resolve => setImmediate(resolve))
+    busy = false
+    if (path === paths[1]) throw failure
+    return {} as Awaited<ReturnType<AttachmentService['importFile']>>
+  })
+  await assert.rejects(service.importFiles('session-a', 'op-a', paths, 'paste-file'), failure)
+  assert.deepEqual(importFile.mock.calls.map(call => call.arguments),
+    paths.slice(0, 2).map(path => [ownerA, 'session-a', 'op-a', path, 'paste-file']))
+})
+
+test('picker, native drop and paste skip empty files in order without leaking paths or hiding other errors', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sep-empty-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const service = AttachmentService.fromUserData(root, () => ownerA)
+  const [a, empty, b, second] = ['a.txt', 'empty.txt', 'b.txt', '空\u202E.txt'].map(name => join(root, name))
+  await Promise.all([writeFile(a, 'first'), writeFile(empty, ''), writeFile(b, 'last'), writeFile(second, '')])
+  for (const add of [service.importSelectedFiles.bind(service), service.importPastedFiles.bind(service),
+    (id: string, op: string, paths: string[]) => service.importDroppedFiles(id, op, 'compose', paths)]) {
+    const { sessionId } = await service.beginSession({ kind: 'compose', composerId: 'compose' })
+    assert.deepEqual(await add(sessionId, 'empty', [empty, second]), ['empty.txt', '空.txt'])
+    assert.deepEqual((await service.listSession(sessionId))?.attachments, [])
+    assert.deepEqual(await add(sessionId, 'mix', [a, empty, b, second]), ['empty.txt', '空.txt'])
+    assert.deepEqual((await service.listSession(sessionId))?.attachments.map(item => item.displayName), ['a.txt', 'b.txt'])
+    await assert.rejects(add(sessionId, 'overflow', Array(127).fill(a)), /已添加 2 个附件.*126/)
+    await assert.rejects(add(sessionId, 'missing', [join(root, 'gone.txt'), b]), /ATTACHMENT_ORIGINAL_MISSING/)
+    assert.equal((await service.listSession(sessionId))?.attachments.length, 2)
+    await assert.rejects(service.importPastedFiles(sessionId, 'images', [a], 126), /还可添加 126/)
+    assert.deepEqual(await service.importPastedFiles(sessionId, 'fit', [a, empty], 125), ['empty.txt'])
+    assert.equal((await service.listSession(sessionId))?.attachments.length, 3)
+  }
+})
+
+test('folder scan exposes 128 eligible files and reports when further candidates are omitted', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sep-attachment-folder-limit-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  for (let index = 0; index < 128; index++) await writeFile(join(root, `clip-${index}.mp4`), 'fixture')
+  await writeFile(join(root, 'ignored.txt'), 'not media')
+  const complete = await scanAttachmentFolder(root)
+  assert.equal(complete.entries.length, 128)
+  assert.equal(complete.truncated, false)
+  await writeFile(join(root, 'extra.mp4'), 'fixture')
+  const limited = await scanAttachmentFolder(root)
+  assert.equal(limited.entries.length, 128)
+  assert.equal(limited.truncated, true)
+})
 
 test('only a cold activation can survive first login, and later workspace transitions invalidate in-flight shares', async () => {
   let active: TaskOwnerScope | null = null
@@ -369,7 +425,7 @@ test('folder preview lists first-level media and only imports the confirmed scop
   const preview = await service.previewFolder(session.sessionId, source)
   assert.equal(preview.folderName, '素材')
   assert.deepEqual(preview.candidates.map(({ name, kind, unavailable }) => [name, kind, unavailable]), [
-    ['clip.mp4', 'video', undefined], ['empty.wav', 'audio', 'empty'], ['large.mp4', 'video', 'too-large'],
+    ['clip.mp4', 'video', undefined], ['empty.wav', 'audio', 'empty'], ['large.mp4', 'video', undefined],
     ['product.png', 'image', undefined], ['track.mp3', 'audio', undefined],
   ])
   assert.equal(JSON.stringify(preview).includes(root), false)
@@ -379,14 +435,13 @@ test('folder preview lists first-level media and only imports the confirmed scop
   owner = ownerB
   await assert.rejects(service.importFolderSelection(session.sessionId, preview.previewId, [videoId]), /ATTACHMENT_SESSION_EXPIRED/)
   owner = ownerA
-  await assert.rejects(service.importFolderSelection(session.sessionId, preview.previewId, [preview.candidates[2].id]), /ATTACHMENT_TOO_LARGE/)
-  const imported = await service.importFolderSelection(session.sessionId, preview.previewId, [videoId, preview.candidates[3].id])
-  assert.deepEqual(imported.attachments.map(item => [item.displayName, item.mediaType]), [['clip.mp4', 'video/mp4'], ['product.png', 'image/png']])
+  const imported = await service.importFolderSelection(session.sessionId, preview.previewId, [videoId, preview.candidates[2].id, preview.candidates[3].id])
+  assert.deepEqual(imported.attachments.map(item => [item.displayName, item.mediaType]), [['clip.mp4', 'video/mp4'], ['large.mp4', 'video/mp4'], ['product.png', 'image/png']])
   await assert.rejects(service.importFolderSelection(session.sessionId, preview.previewId, [videoId]), /ATTACHMENT_FOLDER_PREVIEW_EXPIRED/)
   const updated = await service.previewFolder(session.sessionId, source)
   await writeFile(clip, 'source changed after preview')
   await assert.rejects(service.importFolderSelection(session.sessionId, updated.previewId, [updated.candidates[0].id]), /ATTACHMENT_FOLDER_CHANGED/)
-  assert.equal((await service.listSession(session.sessionId))?.attachments.length, 2)
+  assert.equal((await service.listSession(session.sessionId))?.attachments.length, 3)
 })
 
 test('resolves scoped reference excerpts from imported bytes and rejects stale digests and sessions', async () => {

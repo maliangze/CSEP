@@ -40,6 +40,8 @@ const unrecoverableSessionMessages = new Set([
 
 export function runtimeFeedback(error: unknown): RuntimeFailure {
   if (error instanceof Error) {
+    if (error.message === 'ATTACHMENT_SOURCE_UNREADABLE') return failure('ATTACHMENT_SOURCE_UNREADABLE')
+    if (error.message === 'ATTACHMENT_ORIGINAL_MISSING' || error.message === 'ATTACHMENT_SOURCE_CHANGED') return failure('ATTACHMENT_SOURCE_UNAVAILABLE')
     if ((error instanceof ConversationRecoveryError || error instanceof AppError) && error.code === 'SESSION_UNRECOVERABLE') return failure(error.code)
     if (error instanceof ImageDownloadDeferredError) return failure('IMAGE_DOWNLOAD_DEFERRED')
     if (error instanceof ArrangementMediaRecoveryError) {

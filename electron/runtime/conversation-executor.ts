@@ -366,7 +366,7 @@ export class ConversationExecutor {
           messages: mediaMessages,
           current: resolvedAttachments, assertActive: assertAttachmentScope, lifecycleSignal: mediaSignal, allowsImages: employee.vision !== false,
           canRead: item => !toolPolicy || (!!item.readPath && evaluateToolCall('read', { path: item.readPath }, {
-            ...toolPolicy, readableAttachmentPaths: [item.readPath],
+            ...toolPolicy, ...runtimeAttachmentReadScope([item]),
           }).allowed),
         }) : undefined
       const historicalAttachments = attachmentContext?.history ?? []

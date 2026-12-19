@@ -12,7 +12,9 @@ import { route } from '../router'
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const sessionInput = z.object({ sessionId: id }).strict()
 const operationInput = sessionInput.extend({ operationId: id })
-const localPaths = z.array(z.string().min(1).max(4096)).min(1).max(attachmentImportLimits.maxImportFiles)
+const localPaths = z.array(z.string().min(1).max(4096)).max(attachmentImportLimits.maxImportFiles)
+const pastedFiles = operationInput.extend({ paths: localPaths, additionalImages: z.number().int().positive().max(attachmentImportLimits.maxImportFiles).optional() }).strict()
+  .refine(({ paths, additionalImages = 0 }) => paths.length + additionalImages > 0 && paths.length + additionalImages <= attachmentImportLimits.maxImportFiles)
 const trusted = { trustedMainFrame: true }
 const trustedAttachmentPaths = { ...trusted, invalidFeedback: (issues: z.ZodError['issues']) =>
   issues.some(issue => issue.code === 'too_big' && issue.origin === 'array' && issue.path.length === 1 && issue.path[0] === 'paths')
@@ -81,16 +83,16 @@ export const attachmentRoutes = [
     if (selected.filePaths.length > (input.single ? 1 : attachmentImportLimits.maxImportFiles)) {
       throw new AppError('INVALID_ARGUMENT', { feedback: { reason: input.single ? 'attachment-single-limit' : 'attachment-import-limit' } })
     }
-    await ctx.attachments.importSelectedFiles(input.sessionId, randomUUID(), selected.filePaths)
-    return { success: true, data: await ctx.attachments.listSession(input.sessionId) }
+    const skippedEmpty = await ctx.attachments.importSelectedFiles(input.sessionId, randomUUID(), selected.filePaths)
+    return { success: true, data: await ctx.attachments.listSession(input.sessionId), ...(skippedEmpty.length && { skippedEmpty }) }
   }, trusted),
-  route(INVOKE_CHANNELS.ATTACHMENT_IMPORT_FILES, operationInput.extend({ paths: localPaths }).strict(), async (ctx, input) => {
-    await ctx.attachments.importFiles(input.sessionId, input.operationId, input.paths, 'paste-file')
-    return { success: true, data: await ctx.attachments.listSession(input.sessionId) }
+  route(INVOKE_CHANNELS.ATTACHMENT_IMPORT_FILES, pastedFiles, async (ctx, input) => {
+    const skippedEmpty = await ctx.attachments.importPastedFiles(input.sessionId, input.operationId, input.paths, input.additionalImages)
+    return { success: true, data: await ctx.attachments.listSession(input.sessionId), ...(skippedEmpty.length && { skippedEmpty }) }
   }, trustedAttachmentPaths),
-  route(INVOKE_CHANNELS.ATTACHMENT_IMPORT_DROP, operationInput.extend({ composerId: id, paths: localPaths }).strict(), async (ctx, input) => {
-    await ctx.attachments.importDroppedFiles(input.sessionId, input.operationId, input.composerId, input.paths)
-    return { success: true, data: await ctx.attachments.listSession(input.sessionId) }
+  route(INVOKE_CHANNELS.ATTACHMENT_IMPORT_DROP, operationInput.extend({ composerId: id, paths: localPaths.min(1) }).strict(), async (ctx, input) => {
+    const skippedEmpty = await ctx.attachments.importDroppedFiles(input.sessionId, input.operationId, input.composerId, input.paths)
+    return { success: true, data: await ctx.attachments.listSession(input.sessionId), ...(skippedEmpty.length && { skippedEmpty }) }
   }, trustedAttachmentPaths),
   route(INVOKE_CHANNELS.ATTACHMENT_FOLDER_PREVIEW, sessionInput.extend({ path: z.string().max(4096).refine(value => pastedAttachmentFolderPath(value) === value) }).strict(), async (ctx, input) => {
     if (process.platform !== 'win32') throw new AppError('INVALID_STATE')

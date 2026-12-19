@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
 import { AttachmentPool, type AttachmentBusy, type TaskAttachment } from './attachment-pool'
 import { attachmentWrites, taskManifest, taskView } from './legacy-attachments'
-import { localAttachment, scanAttachment, selectedAttachmentOriginal, verifyLocalAttachment, type LocalAttachment } from './attachment-original'
+import { attachmentSourceError, localAttachment, scanAttachment, selectedAttachmentOriginal, verifyLocalAttachment, type LocalAttachment } from './attachment-original'
 import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES } from '../domain/attachment-extraction'
 import { z } from 'zod'
 import type { BoundOriginalFile } from '../domain/attachment-input'
@@ -115,9 +115,12 @@ export class AttachmentStore implements AttachmentStorePort {
     let handle: Awaited<ReturnType<typeof open>> | undefined
     try {
       if (entry) await assertAttachmentFolderEntry(entry)
-      const original = entry ? undefined : await lstat(path)
+      const original = entry ? undefined : await lstat(path).catch(attachmentSourceError)
       if (original && !original.isFile()) throw new Error('ATTACHMENT_NOT_REGULAR_FILE')
-      handle = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0))
+      handle = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)).catch(error => {
+        if (entry && error.code === 'ENOENT') throw error
+        return attachmentSourceError(error)
+      })
       const info = await handle.stat()
       if (!info.isFile()) throw new Error('ATTACHMENT_NOT_REGULAR_FILE')
       if ((original && !sameAttachmentFile(info, original)) || (entry && (!sameAttachmentFile(info, entry.identity) || info.nlink !== 1))) {

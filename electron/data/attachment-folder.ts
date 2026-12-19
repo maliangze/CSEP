@@ -16,7 +16,6 @@ export interface AttachmentFolderEntry {
 }
 
 const maxEntries = 1000
-const maxCandidates = 100
 const images = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 const sameObject = (a: Pick<Stats, 'dev' | 'ino'>, b: Pick<Stats, 'dev' | 'ino'>) => a.dev === b.dev && a.ino === b.ino
 const comparePath = (path: string) => process.platform === 'win32' ? normalize(path).toLowerCase() : normalize(path)
@@ -41,7 +40,7 @@ export async function scanAttachmentFolder(path: string): Promise<{ folderName: 
   let truncated = false
   const dir = await opendir(root).catch(() => { throw new Error('ATTACHMENT_FOLDER_UNAVAILABLE') })
   for await (const item of dir) {
-    if (++scanned > maxEntries || entries.length >= maxCandidates) { truncated = true; break }
+    if (++scanned > maxEntries) { truncated = true; break }
     if (!item.isFile()) continue
     const extension = extname(item.name).toLowerCase()
     const type = attachmentAudioVideoType(extension)
@@ -50,8 +49,9 @@ export async function scanAttachmentFolder(path: string): Promise<{ folderName: 
     const file = join(root, item.name)
     const info = await lstat(file).catch(() => undefined)
     if (!info?.isFile() || info.nlink !== 1 || !samePath(file, await realpath(file).catch(() => ''))) continue
+    if (entries.length >= attachmentImportLimits.maxImportFiles) { truncated = true; break }
     entries.push({ path: file, root, rootIdentity, identity: info, candidate: { id: randomUUID(), name: item.name, byteLength: info.size, kind,
-      unavailable: info.size === 0 ? 'empty' : info.size > attachmentImportLimits.maxFileBytes ? 'too-large' : undefined } })
+      unavailable: info.size === 0 ? 'empty' : undefined } })
   }
   if (!sameObject(rootIdentity, await readFolder(root))) throw new Error('ATTACHMENT_FOLDER_CHANGED')
   entries.sort((a, b) => a.candidate.name.localeCompare(b.candidate.name, undefined, { numeric: true }))

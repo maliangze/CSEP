@@ -1304,6 +1304,13 @@ export class ArrangementService {
       const inputSnapshot = draft.attachmentCandidates?.length && this.deps.attachments
         ? await this.deps.attachments.freezeDraft(draft.id, task.id, draft.attachmentCandidates.map(item => item.attachment))
         : undefined
+      const nodes = structuredClone(draft.nodes)
+      if (inputSnapshot) {
+        const frozen = new Map(inputSnapshot.attachments.map(ref => [ref.attachmentId, ref]))
+        for (const node of nodes) for (const ref of node.inputRefs ?? []) {
+          if (ref.kind === 'attachment') ref.attachment = frozen.get(ref.attachment.attachmentId) ?? ref.attachment
+        }
+      }
       const plan: WorkPlan = {
         id: task.id,
         schemaVersion: 1 as const,
@@ -1316,7 +1323,7 @@ export class ArrangementService {
         conversation: draft.conversation?.kind === 'general'
           ? { ...structuredClone(draft.conversation), participants: [{ subscriptionId: primarySubscription, modelId: draft.conversation.modelId! }], activeSubscriptionId: primarySubscription }
           : draft.conversation ? structuredClone(draft.conversation) : null,
-        nodes: structuredClone(draft.nodes),
+        nodes,
         ...(draft.knowledge ? { knowledge: structuredClone(draft.knowledge) } : {}),
         workspace: { mode: 'shared' as const, path: task.workDir },
         permissions: preflight.permissionPolicy,

@@ -10,7 +10,7 @@ import type {
   TaskExecutionEvent,
   ToolAuthorizationRequest,
 } from '../src/shared/types';
-import { ATTACHMENT_MAX_FILE_MIB, attachmentImportLimits, pastedAttachmentFolderPath } from '../src/shared/attachment-contracts';
+import { ATTACHMENT_MAX_FILE_MIB, attachmentImportLimits, pastedAttachmentFolderPath, skippedAttachmentName } from '../src/shared/attachment-contracts';
 import { EVENT_CHANNELS, INVOKE_CHANNELS, SEND_CHANNELS } from './controller/channels';
 import { getWindowChromeConfig } from './common/window-layout';
 import { windowCloseRequestId } from '../src/shared/window-close';
@@ -39,7 +39,7 @@ ipcRenderer.on(EVENT_CHANNELS.WINDOW_CLOSE_REQUESTED, (_event, raw: unknown) => 
 
 type PasteTarget = Parameters<ElectronAPI['bindAttachmentPaste']>[0] & { folder?: { id: string; path: string } };
 type AttachmentTransferListener = Parameters<ElectronAPI['onAttachmentPaste']>[0];
-type AttachmentImportStatus = { status: 'started' | 'completed' | 'failed'; error?: string };
+type AttachmentImportStatus = { status: 'started' | 'completed' | 'failed'; error?: string; skippedEmpty?: string[] };
 const pasteTargets = new Map<string, PasteTarget>();
 const pasteListeners = new Set<AttachmentTransferListener>();
 const pasteDisposers = new Map<string, () => void>();
@@ -55,8 +55,6 @@ function registerPasteTarget(binding: Parameters<ElectronAPI['bindAttachmentPast
   const notify = (operationId: string, status: AttachmentImportStatus, source: 'paste' | 'drop', text?: string) => {
     for (const callback of pasteListeners) callback({ composerId: input.composerId, sessionId: input.sessionId, operationId, source, text, ...status });
   };
-  const importPaths = async (operationId: string, paths: string[]): Promise<{ success?: boolean; error?: { message?: string } }> =>
-    ipcRenderer.invoke(INVOKE_CHANNELS.ATTACHMENT_IMPORT_FILES, { sessionId: input.sessionId, operationId, paths });
   const handler = (event: Event) => {
     if (!event.isTrusted) return;
     const target = event.target as { closest?: (selector: string) => { getAttribute?: (name: string) => string | null } | null } | null;
@@ -95,17 +93,23 @@ function registerPasteTarget(binding: Parameters<ElectronAPI['bindAttachmentPast
     if (entries.length > attachmentImportLimits.maxImportFiles) { notifyPaste({ status: 'failed', error: `一次最多添加 ${attachmentImportLimits.maxImportFiles} 个附件` }); return; }
     void (async () => {
       const paths = entries.flatMap(entry => entry.path ? [entry.path] : []);
-      const imageEntries = entries.filter(entry => !entry.path);
-      const results: Array<{ success?: boolean; error?: { message?: string } }> = [];
-      if (paths.length) results.push(await importPaths(operationId, paths));
+      const imageEntries = entries.filter(entry => !entry.path && entry.file.size !== 0);
+      const skippedEmpty = entries.filter(entry => !entry.path && entry.file.size === 0).map(entry => skippedAttachmentName(entry.file.name));
+      const fail = (result: { error?: { message?: string } }) => notifyPaste({ status: 'failed', error: result.error?.message || '附件导入失败，请联系平台管理员' });
+      if (paths.length || imageEntries.length > 1) {
+        const result = await ipcRenderer.invoke(INVOKE_CHANNELS.ATTACHMENT_IMPORT_FILES, { sessionId: input.sessionId, operationId, paths,
+          ...(imageEntries.length && { additionalImages: imageEntries.length }) });
+        if (!result.success) { fail(result); return; }
+        if (result.skippedEmpty) skippedEmpty.push(...result.skippedEmpty);
+      }
       for (const { file } of imageEntries) {
         if (!file.type.startsWith('image/')) { notifyPaste({ status: 'failed', error: '剪贴板没有提供可读取的附件数据' }); return; }
         if (file.size > attachmentImportLimits.maxFileBytes) { notifyPaste({ status: 'failed', error: `粘贴图片不能超过 ${ATTACHMENT_MAX_FILE_MIB} MiB` }); return; }
         const bytes = new Uint8Array(await file.arrayBuffer());
-        results.push(await ipcRenderer.invoke(INVOKE_CHANNELS.ATTACHMENT_IMPORT_IMAGE, { sessionId: input.sessionId, operationId, name: file.name || 'pasted-image', type: file.type, bytes }));
+        const result = await ipcRenderer.invoke(INVOKE_CHANNELS.ATTACHMENT_IMPORT_IMAGE, { sessionId: input.sessionId, operationId, name: file.name || 'pasted-image', type: file.type, bytes });
+        if (!result.success) { fail(result); return; }
       }
-      const failed = results.find(result => !result.success);
-      notifyPaste(failed ? { status: 'failed', error: failed.error?.message || '附件导入失败，请联系平台管理员' } : { status: 'completed' });
+      notifyPaste({ status: 'completed', ...(skippedEmpty.length && { skippedEmpty }) });
     })().catch(() => notifyPaste({ status: 'failed', error: '附件导入失败，请联系平台管理员' }));
   };
   const handleDrop = (event: Event) => {
@@ -127,7 +131,7 @@ function registerPasteTarget(binding: Parameters<ElectronAPI['bindAttachmentPast
     // Only this native-drop handler may request original-file bindings; do not expose it through the bridge.
     void ipcRenderer.invoke(INVOKE_CHANNELS.ATTACHMENT_IMPORT_DROP, { sessionId: input.sessionId, composerId: input.composerId, operationId, paths }).then(result => {
       if (!result.success) fail(result.error?.message);
-      else notify(operationId, { status: 'completed' }, 'drop');
+      else notify(operationId, { status: 'completed', ...(result.skippedEmpty && { skippedEmpty: result.skippedEmpty }) }, 'drop');
     }).catch(() => fail());
   };
   const doc = (globalThis as unknown as { document: { addEventListener: (type: string, listener: (event: Event) => void, capture: boolean) => void; removeEventListener: (type: string, listener: (event: Event) => void, capture: boolean) => void } }).document;

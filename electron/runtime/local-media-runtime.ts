@@ -16,9 +16,10 @@ import { generateSubtitles, subtitleMaxSeconds, subtitleOutputLimit, subtitleSam
 import type { SubtitleRecognizer } from '../domain/timed-speech'
 import { logger } from '../common/logger'
 import { attachmentAudioVideoType } from '../../src/shared/attachment-media-formats'
-import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
 import type { LocalMediaReceipt } from '../../src/shared/result-files'
 import type { bindConversationMediaPath } from './conversation-media-path'
+import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
+import { localAttachment, verifyLocalAttachment, type LocalAttachment } from '../data/attachment-original'
 
 const log = logger.child('local-media')
 const MiB = 1024 ** 2
@@ -40,6 +41,7 @@ type MediaProbe = z.infer<typeof probeSchema> & { streamSignature: string }
 type SingleOperation = Exclude<LocalMediaOperation, { operation: 'list' | 'batch_transcode' }>
 type MediaResult = { file: string; durationSeconds: number | null; bytes: number }
 const unsupportedAttachment = '素材不属于本会话或格式不受支持。'
+const mediaTimeoutMessage = '音视频处理超时，请缩短素材时长或分批处理后重试。'
 
 function mediaError(error: unknown, writingTo: 'scratch' | 'output' = 'scratch'): string {
   if (error && typeof error === 'object' && 'code' in error) {
@@ -120,13 +122,6 @@ async function mediaDigest(path: string, signal: AbortSignal): Promise<string> {
   } finally { await handle.close() }
 }
 
-async function removePathSnapshot(directory: string, file: string): Promise<void> {
-  if (await realpath(directory).catch(() => '') !== directory) return
-  await releaseScratch(directory, true)
-  await unlink(file).catch(() => undefined)
-  await rmdir(directory).catch(() => undefined)
-}
-
 export function localMediaInput(input: ResolvedAttachmentInput): boolean {
   return !!input.readPath && inputKind(input) !== undefined
 }
@@ -144,14 +139,13 @@ export class LocalMediaRuntime {
     let privateDir: string | undefined
     let privateBytes = 0
     let disposed = false
-    const pathSnapshots = new Map<string, string>()
     let pendingImport: Promise<unknown> | undefined
     const assertActive = (signal?: AbortSignal) => {
       options.assertActive(AbortSignal.any([options.runSignal, ...(signal ? [signal] : [])]))
       if (disposed) throw new Error('素材所属的运行已结束。')
     }
     const versions = new Map<string, LocalMediaReceipt>()
-    const atCapacity = () => verifiers.size - versions.size >= 64
+    const atCapacity = () => enabled.size - versions.size >= attachmentImportLimits.maxImportFiles
     const addSavedInput: BoundLocalMedia['addSavedInput'] = (input, verify) => {
       assertActive()
       if (!inputKind(input) || enabled.has(input.attachmentId) || atCapacity()) return
@@ -188,32 +182,15 @@ export class LocalMediaRuntime {
     const readPathSource = options.readPathSource
     const importPath = readPathSource && (async (path: string, signal: AbortSignal) => {
       if (pendingImport) throw new Error('正在导入素材，请稍后重试。')
-      if (pathSnapshots.size >= attachmentImportLimits.maxImportFiles || atCapacity()) throw new Error('本轮导入素材数量已达上限。')
+      if (atCapacity()) throw new Error('本轮导入素材数量已达上限。')
       pendingImport = (async () => {
-        const { bytes, ext, displayName, mediaType } = await readPathSource(path, signal)
+        const { validate, ...input } = await readPathSource(path, signal)
         assertActive(signal)
-        const snapshot = await mkdtemp(join(await realpath(await this.prepareTemp()), 'csep-path-media-'))
-        await registerScratch(snapshot, this.scratchOwner?.())
-        const readPath = join(snapshot, `source${ext}`)
-        try {
-          assertActive(signal)
-          await writeFile(readPath, bytes, { flag: 'wx', signal })
-          assertActive(signal)
-          if (atCapacity()) throw new Error('本轮导入素材数量已达上限。')
-          const attachmentId = `path_${randomUUID().replace(/-/g, '')}`
-          const sha256 = createHash('sha256').update(bytes).digest('hex')
-          const source = { attachmentId, readPath, sha256, displayName, mediaType, byteLength: bytes.length, extractionStatus: 'not-required' }
-          addSavedInput(source, async bounded => {
-            if (await realpath(snapshot).catch(() => '') !== snapshot) return undefined
-            const stat = await lstat(readPath).catch(() => undefined)
-            return stat?.isFile() && stat.nlink === 1 && stat.size === source.byteLength && await mediaDigest(readPath, bounded) === sha256 ? source : undefined
-          })
-          pathSnapshots.set(snapshot, readPath)
-          return { attachmentId, displayName, kind: inputKind(source) }
-        } catch (error) {
-          await removePathSnapshot(snapshot, readPath)
-          throw error
-        }
+        if (atCapacity()) throw new Error('本轮导入素材数量已达上限。')
+        const attachmentId = `path_${randomUUID().replace(/-/g, '')}`
+        const source = { ...input, attachmentId, extractionStatus: 'not-required' }
+        addSavedInput(source, async () => { await validate(); return source })
+        return { attachmentId, displayName: input.displayName, kind: inputKind(source) }
       })()
       try { return await pendingImport } finally { pendingImport = undefined }
     })
@@ -262,8 +239,6 @@ export class LocalMediaRuntime {
       async dispose() {
         disposed = true
         await pendingImport?.catch(() => undefined)
-        await Promise.all([...pathSnapshots].map(([dir, file]) => removePathSnapshot(dir, file)))
-        pathSnapshots.clear()
         enabled.clear(); verifiers.clear(); versions.clear()
         if (privateDir && basename(privateDir).startsWith('csep-chain-') && await realpath(privateDir).catch(() => '') === privateDir) {
           await releaseScratch(privateDir)
@@ -370,17 +345,28 @@ export class LocalMediaRuntime {
       const probes: MediaProbe[] = []
       const images = originals.map(imageDemuxer)
       const probed = new Map<string, { path: string; probe: MediaProbe }>()
+      const sources: LocalAttachment[] = []
+      const checkSources = async () => {
+        for (const source of sources) {
+          ctx.assertActive(signal)
+          await verifyLocalAttachment(source).catch(() => { throw new Error('素材已发生变化，请重新添加。') })
+        }
+      }
       for (const [index, original] of originals.entries()) {
         const cached = probed.get(original.attachmentId)
         if (cached) { paths.push(cached.path); probes.push(cached.probe); continue }
         const item = await ctx.resolveInput(original.attachmentId, signal)
         ctx.assertActive(signal)
         if (!item?.readPath || !isAbsolute(item.readPath)) throw new Error('素材无法读取。')
+        const source = await localAttachment(item.readPath).catch(() => { throw new Error('素材已发生变化，请重新添加。') })
+        if (item.readVersion && item.readVersion !== source.version) throw new Error('素材已发生变化，请重新添加。')
+        sources.push(source)
         const probe = await this.probe(item.readPath, signal, images[index], op.operation !== 'join')
         probed.set(original.attachmentId, { path: item.readPath, probe })
         paths.push(item.readPath)
         probes.push(probe)
       }
+      await checkSources()
       const media = probes.map(({ streams }) => ({
         video: streams.find(item => item.codec_type === 'video' && item.disposition?.attached_pic !== 1),
         audio: streams.find(item => item.codec_type === 'audio'),
@@ -419,6 +405,7 @@ export class LocalMediaRuntime {
           ...soundArgs, ...pictureArgs, '-t', String(duration), '-f', 'null', '-'], signal, 5 * 60_000, undefined,
         { logLevel: 'info', onLogLine: collector.read })
         ctx.assertActive(signal)
+        await checkSources()
         return { durationSeconds: duration, silenceAnalyzed: !!audio, scenesAnalyzed: !!video, ...collector.result() }
       }
       const subtitle = op.operation === 'subtitle'
@@ -496,6 +483,7 @@ export class LocalMediaRuntime {
         const bytes = (await lstat(target)).size
         if (bytes !== Buffer.byteLength(result.srt)) throw new Error('字幕文件校验未通过。')
         writingTo = 'output'
+        await checkSources()
         const file = await this.publish(target, 'subtitle', 'srt', output, ctx, signal, onProgress)
         return { file, durationSeconds: duration, bytes, cueCount: result.cueCount, reviewRequired: true }
       }
@@ -543,7 +531,7 @@ export class LocalMediaRuntime {
       let size: number
       for (let attempt = 0; ; attempt++) {
         const timeLeft = deadline - Date.now()
-        if (timeLeft <= 0) throw new Error('音视频处理超时。')
+        if (timeLeft <= 0) throw new Error(mediaTimeoutMessage)
         await this.run('ffmpeg', ['-nostdin', '-n', '-xerror', '-filter_threads', '2', '-filter_complex_threads', '2', ...args,
           '-map_metadata', '-1', '-map_chapters', '-1', '-fs', String(maxBytes),
           ...(extension === 'm4a' || extension === 'mp4' ? ['-movflags', '+faststart'] : []), target], signal, timeLeft, work, { onTime: renderProgress })
@@ -572,6 +560,7 @@ export class LocalMediaRuntime {
       ctx.assertActive(signal)
       writingTo = 'output'
       const intermediate = 'intermediate' in op && op.intermediate === true
+      await checkSources()
       const file = intermediate ? undefined : await this.publish(target, op.operation, extension, output, ctx, signal, onProgress)
       const asset = await ctx.outputAsset(target, extension, size, file ? join(output, basename(file)) : output, intermediate, signal,
         { sourceIds: originals.map(item => item.attachmentId), operation: op.operation,
@@ -643,7 +632,7 @@ export class LocalMediaRuntime {
       let logLine = ''
       let failure: Error | undefined
       const cancel = () => { failure = new Error('音视频处理已取消。'); child.kill() }
-      const timer = setTimeout(() => { failure = new Error('音视频处理超时。'); child.kill() }, timeout)
+      const timer = setTimeout(() => { failure = new Error(mediaTimeoutMessage); child.kill() }, timeout)
       signal.addEventListener('abort', cancel, { once: true })
       if (signal.aborted) cancel()
       child.stdout.on('data', (chunk: Buffer) => {

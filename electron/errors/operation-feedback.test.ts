@@ -14,6 +14,17 @@ import { DOCUMENT_PREVIEW_FAILURES } from './document-preview-error'
 import { operationFailure } from '../../src/shared/arrangement-feedback'
 import { MEDIA_REPLAY_BLOCKED, MEDIA_RETRY_READ_FAILED } from '../../src/shared/media-retry'
 
+it('keeps attachment capacity, permissions and storage failures actionable through IPC', () => {
+  const feedback = (error: Error) => toEnvelope(error, { feedbackOperation: 'attachment' }).message
+  assert.match(feedback(appError('INVALID_ARGUMENT', { feedback: { reason: 'attachment-capacity', existing: 127 } })), /还可添加 1 个/)
+  assert.match(feedback(new Error('ATTACHMENT_ORIGINAL_MISSING')), /重新添加/)
+  assert.match(feedback(new Error('ATTACHMENT_DISK_FULL')), /释放空间/)
+  assert.match(feedback(new Error('ATTACHMENT_STORAGE_FULL')), /清理副本/)
+  const unreadable = new Error('ATTACHMENT_SOURCE_UNREADABLE')
+  assert.match(feedback(unreadable), /访问权限.*占用/)
+  assert.equal(runtimeFeedback(unreadable).message, feedback(unreadable))
+})
+
 it('preserves fixed oversized and missing attachment messages through the document-preview IPC envelope', () => {
   for (const [code, message] of [['INVALID_ARGUMENT', DOCUMENT_PREVIEW_FAILURES.ATTACHMENT_TOO_LARGE], ['NOT_FOUND', DOCUMENT_PREVIEW_FAILURES.ATTACHMENT_UNAVAILABLE]] as const) {
     assert.equal(toEnvelope(appError(code, { message }), { feedbackOperation: 'documentPreview' }).message, message)

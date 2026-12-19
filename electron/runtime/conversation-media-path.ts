@@ -1,8 +1,6 @@
-import { constants, type BigIntStats } from 'node:fs'
-import { lstat, open } from 'node:fs/promises'
+import { localAttachment, scanAttachment, verifyLocalAttachment } from '../data/attachment-original'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { managedFilePath } from '../../pi-extension/guard'
-import { ATTACHMENT_MAX_FILE_MIB, attachmentImportLimits } from '../../src/shared/attachment-contracts'
 import { attachmentAudioVideoType } from '../../src/shared/attachment-media-formats'
 import type { TaskToolPolicy } from './run-types'
 
@@ -30,11 +28,6 @@ export function userMentionedMediaPath(prompt: string, candidate: string, window
   return slash > 0 && mentioned(text, path.slice(0, slash)) && mentioned(text, path.slice(slash + 1))
 }
 
-function sameFile(a: BigIntStats, b: BigIntStats): boolean {
-  return b.isFile() && b.nlink === 1n && a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs &&
-    a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
-}
-
 function within(root: string, target: string): boolean {
   const rest = relative(root, target)
   return !isAbsolute(rest) && rest !== '..' && !rest.startsWith(`..${sep}`)
@@ -59,25 +52,14 @@ export function bindConversationMediaPath(prompt: string, policy: TaskToolPolicy
     const checkedPath = () => managedFilePath(supplied, pathPolicy)
     const path = checkedPath()
     if (!path) throw new Error(unavailable)
-    const before = await lstat(path, { bigint: true }).catch(() => undefined)
-    if (!before?.isFile() || before.nlink !== 1n || !before.ino) throw new Error(unavailable)
-    if (before.size <= 0n || before.size > attachmentImportLimits.maxFileBytes) throw new Error(`路径素材为空或超过 ${ATTACHMENT_MAX_FILE_MIB} MiB，请检查文件大小。`)
-    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(() => undefined)
-    if (!handle) throw new Error(unavailable)
-    try {
-      if (!sameFile(before, await handle.stat({ bigint: true })) || checkedPath() !== path) throw new Error(changed)
-      const bytes = Buffer.alloc(Number(before.size))
-      let offset = 0
-      while (offset < bytes.length) {
-        signal.throwIfAborted()
-        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
-        if (!bytesRead) throw new Error(changed)
-        offset += bytesRead
-      }
-      signal.throwIfAborted()
-      const after = await lstat(path, { bigint: true }).catch(() => undefined)
-      if (!after || !sameFile(before, after) || !sameFile(before, await handle.stat({ bigint: true })) || checkedPath() !== path) throw new Error(changed)
-      return { bytes, mediaType, displayName: basename(path), ext }
-    } finally { await handle.close() }
+    const source = await localAttachment(path).catch(() => { throw new Error(unavailable) })
+    const validate = async () => {
+      if (checkedPath() !== path) throw new Error(changed)
+      await verifyLocalAttachment(source).catch(() => { throw new Error(changed) })
+    }
+    await validate()
+    const { sha256 } = await scanAttachment(source, { signal }).catch(() => { signal.throwIfAborted(); throw new Error(changed) })
+    await validate()
+    return { readPath: path, readVersion: source.version, byteLength: source.size, sha256, mediaType, displayName: basename(path), validate }
   }
 }

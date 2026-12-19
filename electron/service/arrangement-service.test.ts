@@ -209,7 +209,11 @@ describe('arrangement attachment ownership', () => {
   })
 
   it('resumes a failed confirmation using the reserved task and serializes duplicate confirmations', async () => {
-    let stored = persisted(draft())
+    const attachment = { attachmentId: 'local-input', sha256: 'a'.repeat(64) }
+    const bound = { ...attachment, sha256: 'b'.repeat(64) }
+    const original = draft()
+    original.nodes[0].inputRefs = [{ kind: 'attachment', attachment, required: true, purpose: 'analysis' }]
+    let stored = persisted({ ...original, attachmentCandidates: [{ attachment, mustUse: true }], attachmentSessionId: 'session-a' })
     let record: unknown = null
     let task: { id: string; workDir: null } | null = null
     let plan: unknown = null
@@ -219,6 +223,10 @@ describe('arrangement attachment ownership', () => {
       employees: { async list() { return [employee()] } },
       drafts: { async get() { return stored }, async update(_s: unknown, _id: string, _rev: number, patch: typeof stored) { stored = { ...stored, ...patch, revision: 2 }; return stored } },
       confirmations: { async get() { return record }, async save(_s: unknown, value: unknown) { record = value } },
+      attachments: { async freezeDraft(_id: string, _taskId: string, refs: unknown) {
+        assert.deepEqual(refs, [attachment])
+        return { snapshotId: 'snapshot', attachments: [bound], inputDigest: 'c'.repeat(64) }
+      } },
       taskManager: { async getTask() { return task }, async createTask(_title: string, _prompt: string, _dir: unknown, _subscription: unknown, reservedId: string) { creates++; task = { id: reservedId, workDir: null }; return task } },
       workPlans: { async get() { return plan }, async save(_s: unknown, value: unknown) { if (fail) { fail = false; throw new Error('disk full') }; plan = value } },
     }))
@@ -226,6 +234,8 @@ describe('arrangement attachment ownership', () => {
     const results = await Promise.all([service.confirmDraft(stored.id, 1, 'same'), service.confirmDraft(stored.id, 1, 'same')])
     assert.equal(creates, 1)
     assert.equal(results[0].plan.id, results[1].plan.id)
+    assert.deepEqual(results[0].plan.nodes[0].inputRefs, [{ kind: 'attachment', attachment: bound, required: true, purpose: 'analysis' }])
+    assert.deepEqual(stored.attachmentCandidates?.[0]?.attachment, attachment)
     assert.equal((record as { state: string }).state, 'committed')
   })
 })

@@ -41,10 +41,15 @@ test('reads only the mentioned, permitted, unlinked media file within the worksp
   const sources = [inWorkspace, outside, internal, large, missing, hardLink]
   const read = bindConversationMediaPath(sources.map(path => `「${path}」`).join('\n'), policy)
   const signal = new AbortController().signal
-  assert.deepEqual(await read(inWorkspace, signal), { bytes: Buffer.from('test media'), ext: '.mp4', displayName: '正文.mp4', mediaType: 'video/mp4' })
+  const source = await read(inWorkspace, signal)
+  assert.equal(source.readPath, inWorkspace)
+  assert.equal(source.mediaType, 'video/mp4')
+  assert.equal('bytes' in source, false)
   await assert.rejects(read(outside, signal), /不在当前会话可访问的工作区内/)
   for (const path of [internal, hardLink, missing]) await assert.rejects(read(path, signal), /无法读取该素材/)
-  await assert.rejects(read(large, signal), /超过 90 MiB/)
+  assert.equal((await read(large, signal)).byteLength, attachmentImportLimits.maxFileBytes + 1)
+  await writeFile(inWorkspace, 'new source')
+  await assert.rejects(source.validate(), /变化/)
   await assert.rejects(read(original, signal), /明确给出素材路径/)
   await assert.rejects(read(inWorkspace, AbortSignal.abort()), { name: 'AbortError' })
   const denied = bindConversationMediaPath(inWorkspace, { ...policy, deniedPaths: [inWorkspace] })
@@ -79,7 +84,7 @@ test('imports the specified external file only with effective full access for th
   }
   const policy = runtimeFileToolPolicy(saved, workspace, { applicationDataRoot: appData, fullFileAccess: true })
   const read = bindConversationMediaPath(prompt, policy)
-  assert.equal((await read(input, signal)).bytes.toString(), 'original')
+  assert.equal((await read(input, signal)).readPath, input)
   assert.equal((await read(local, signal)).displayName, '本轮.mp4')
   await assert.rejects(read(sibling, signal), /明确给出素材路径/)
   await assert.rejects(read(otherTask, signal), /无法读取该素材/)
