@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
+import { sameLoginSite } from '../common/browser-workspace-navigation'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledConnectorCatalog, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { hasScheduledFullFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduleTimeRequestSchema, scheduleTimeResultSchema, scheduledClientImagesMissing, type ScheduleTimeRequest, type ScheduleTimeResult } from '../../src/shared/scheduled-tasks'
 import { occurrenceId, planInputKey, employeePlanSchema, employeePlanSchemaForGoal, missingScheduledImageContract, scheduledClientImageMismatch, scheduledClientImagePlanningRule, scheduledImagePlanMissing, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledWorkspaceGoal } from '../domain/scheduled-task'
@@ -25,6 +27,16 @@ import { manualExecutionConfigRestriction, manualRetryRestriction, scheduledRetr
 import { applyScheduledOutputRequirementsSchema, supportsScheduledOutputRequirement, type ApplyScheduledOutputRequirements, type ScheduledFollowup } from '../../src/shared/scheduled-output-requirements'
 
 const log = logger.child('scheduled-tasks')
+
+function retainedBrowserSources(previous: ScheduleInput, goal: string): string[] | undefined {
+  if (!previous.browserSources || goal === previous.goal) return previous.browserSources
+  const targets = browserWorkspaceSourceUrls(goal)
+  if (!targets.length) return previous.browserSources
+  // Body edits can narrow the existing session scope, never grant a new origin.
+  const retained = previous.browserSources.filter(source => targets.some(url => sameLoginSite(source, url)))
+  return retained.length ? retained : undefined
+}
+
 const planningTimeoutMs = 300_000
 const modelPlanningOperations = new Set(['employee-planning', 'scheduled-general-planning', 'scheduled-arrangement-planning'])
 type SelectOutputDirectory = (path: string) => Promise<string | null>
@@ -289,8 +301,9 @@ export class ScheduledTaskService {
       const goalChanged = input.goal !== item.input.goal
       const clientImages = input.clientImages ?? (!goalChanged ? item.input.clientImages : undefined)
       if (goalChanged && !clientImages && mentionsCountedScheduledClientImages(input.goal)) throw new AppError('INVALID_ARGUMENT', { message: scheduledClientImagesMissing })
+      const browserSources = creation ? input.browserSources : retainedBrowserSources(item.input, input.goal)
       const normalized = scheduleInputSchema.parse({ ...input, ...(clientImages ? { clientImages } : {}), ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
-        ...(!goalChanged && item.input.browserSources ? { browserSources: item.input.browserSources } : {}),
+        ...(browserSources || input.browserSources ? { browserSources } : {}),
         ...(workspaceIdentity ? { workspaceIdentity } : {}),
         recurrence: input.recurrence ?? { frequency: 'once' as const, interval: 1 } })
       if (planInputKey(normalized) !== item.planInputKey || item.plan && (missingScheduledImageContract(normalized.goal, item.plan) || scheduledClientImageMismatch(normalized.clientImages, item.plan))) {
@@ -581,7 +594,9 @@ export class ScheduledTaskService {
     }
     const revisedInput = (item: ScheduledDefinition) => {
       const input = { ...item.input, name: changes.title ?? item.input.name, goal: changes.goal ?? item.input.goal, ...changes.timing }
-      if (input.goal !== item.input.goal) delete input.browserSources
+      const browserSources = retainedBrowserSources(item.input, input.goal)
+      if (browserSources) input.browserSources = browserSources
+      else delete input.browserSources
       return scheduleInputSchema.parse(input)
     }
     const commit = (data: ScheduledSnapshot, plan?: NonNullable<ScheduledDefinition['plan']>) => {
