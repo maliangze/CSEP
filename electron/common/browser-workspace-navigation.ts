@@ -13,6 +13,15 @@ export function browserWorkspaceAllowsRedirect(from: string, to: string): boolea
     [domain, `www.${domain}`].includes(source.hostname) && [domain, `www.${domain}`].includes(destination.hostname)
 }
 
+/** Only for a user-reviewed landing page. Background redirects stay origin-bound. */
+export function sameLoginSite(from: string, to: string): boolean {
+  const source = browserWorkspaceUrl(from)
+  const target = browserWorkspaceUrl(to)
+  if (source?.protocol !== 'https:' || target?.protocol !== 'https:' || source.port !== target.port) return false
+  const domain = getDomain(source.hostname, { allowPrivateDomains: true })
+  return source.origin === target.origin || !!domain && domain === getDomain(target.hostname, { allowPrivateDomains: true })
+}
+
 export function browserWorkspaceLoadError(code: number): string {
   if (code === -105 || code === -137) return '域名解析失败，请检查网址或 DNS 设置。'
   if (code <= -200 && code >= -299) return '网页证书验证失败，请检查证书和系统时间。'

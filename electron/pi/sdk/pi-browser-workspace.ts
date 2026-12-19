@@ -241,8 +241,18 @@ export function createEmbeddedBrowserRuntime(
         inputVersions.set(page.id, (inputVersions.get(page.id) ?? 0) + 1)
       }
     }
-    await assertWebsiteAuth(page)
+    if (scheduled) {
+      try { await assertWebsiteAuth(page) }
+      catch (error) { return afterDispatchReadFailure(error, page, signal) }
+    }
     return { completed: true, url: browserWorkspaceDisplayUrl(page.url), message: '请核对操作结果。' }
+  }
+  // Only the follow-up read failed. Never replay a successfully dispatched action.
+  function afterDispatchReadFailure(error: unknown, page: BrowserWorkspacePage, signal: AbortSignal) {
+    if (!scheduled || signal.aborted || error instanceof BrowserWorkspaceWebsiteAuthRequired ||
+      error instanceof BrowserWorkspaceRedirectBlocked || error instanceof SiteLimited) throw error
+    snapshots.delete(page.id)
+    return { completed: true, url: browserWorkspaceDisplayUrl(page.url), message: '操作已完成，页面状态未能核对。请重新读取网页快照，不要重复操作。' }
   }
   async function assertWebsiteAuth(page: BrowserWorkspacePage): Promise<void> {
     if (scheduled && browserWorkspaceUrl(page.url) && (page.status === 401 ||
@@ -395,13 +405,15 @@ export function createEmbeddedBrowserRuntime(
     })
     signal.throwIfAborted()
     assertSite(page.url, page.status)
-    await assertWebsiteAuth(page)
-    if (page.status && page.status >= 400) throw new PageHttpError(page.status)
-    const final = browserWorkspaceUrl(page.url)
-    if (!final || !browserWorkspaceAllowsRedirect(requested.href, final.href)) {
-      return { initialized: true, url: browserWorkspaceDisplayUrl(page.url), message: '网页已跳转，如需读取请调用网页快照工具。' }
-    }
-    return snapshot(page, signal)
+    if (page.status && page.status >= 400 && !(scheduled && page.status === 401)) throw new PageHttpError(page.status)
+    try {
+      const final = browserWorkspaceUrl(page.url)
+      if (!final || !browserWorkspaceAllowsRedirect(requested.href, final.href)) {
+        await assertWebsiteAuth(page)
+        return { initialized: true, url: browserWorkspaceDisplayUrl(page.url), message: '网页已跳转，如需读取请调用网页快照工具。' }
+      }
+      return await snapshot(page, signal)
+    } catch (error) { return afterDispatchReadFailure(error, page, signal) }
   })
   tool('snapshot', '读取活动标签页的文字、链接和元素编号。', noInput, (_, signal) => snapshot(current(), signal))
   if (!scheduled) tool('visual_snapshot', '文字无法覆盖目标信息时直接识别当前视口，适用于图片、Canvas 和复杂布局。不可用于登录、验证码或敏感信息。', noInput, () => undefined)

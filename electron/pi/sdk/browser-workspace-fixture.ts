@@ -4,7 +4,8 @@ import { createEmbeddedBrowserRuntime } from './pi-browser-workspace'
 const name = (action: string) => `mcp__playwright__browser_${action}`
 
 export function browserWorkspaceFixture(visualSnapshot: () => Promise<Buffer> = async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
-  allowsPage: (url: string) => boolean = () => true, vision = true, extract: () => Promise<unknown> = async () => ({ found: false })) {
+  allowsPage: (url: string) => boolean = () => true, vision = true, extract: () => Promise<unknown> = async () => ({ found: false }),
+  scheduled?: import('../../domain/connectors').ScheduledToolExecution) {
   let activeId = 1
   let url = 'https://example.com/current'
   let revision = 1
@@ -51,7 +52,7 @@ export function browserWorkspaceFixture(visualSnapshot: () => Promise<Buffer> = 
     extension: extract,
     async references(_, paths) { return paths.length ? new Map([['e1', 0]]) : new Map() },
     async close() {},
-  }))
+  }), scheduled)
   const prepare = (action: string, id: string, input: Record<string, unknown> = {}) => runtime.prepareBrowserCall!(name(action), id, input, { vision })
   const execute = (action: string, id: string, input: Record<string, unknown> = {}) =>
     runtime.tools.find(tool => tool.name === name(action))!.execute(id, input, undefined)

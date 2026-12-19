@@ -6,11 +6,44 @@ import { SharedBrowserOwner } from './pi-browser-owner'
 import { browserWorkspaceAllowsPage } from '../../bootstrap/browser-workspace-network'
 import { buildExtensions } from './pi-coding-agent-adapter'
 import { BrowserWorkspaceDataResponse, BrowserWorkspacePolicyDenied } from '../../domain/browser-workspace'
-import { browserWorkspaceAllowsRedirect, browserWorkspaceLoadError } from '../../common/browser-workspace-navigation'
+import { browserWorkspaceAllowsRedirect, browserWorkspaceLoadError, sameLoginSite } from '../../common/browser-workspace-navigation'
+import { isScheduledWebsiteSource } from '../../../src/shared/browser-navigation'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
 
 const name = (action: string) => `mcp__playwright__browser_${action}`
 const fixture = (capture?: () => Promise<Buffer>) => browserWorkspaceFixture(capture, browserWorkspaceAllowsPage)
+
+test('reviewed login can land on a sibling host without widening background navigation', () => {
+  const source = 'https://www.example.com/'
+  const target = 'https://merchant.example.com/orders'
+  assert.equal(sameLoginSite(source, target), true)
+  assert.equal(browserWorkspaceAllowsRedirect(source, target), false)
+  assert.equal(sameLoginSite(source, 'https://example.com.other.org/'), false)
+  assert.equal(sameLoginSite('https://a.github.io/', 'https://b.github.io/'), false)
+  assert.equal(isScheduledWebsiteSource(target), true)
+  for (const path of ['/login/', '/login/?redirectUrl=reports', '/download', '/export', '/?next=reports', ':8443/']) {
+    assert.equal(isScheduledWebsiteSource('https://example.com' + path), false)
+  }
+})
+
+test('scheduled navigation can reread after a post-dispatch document change', async t => {
+  const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
+    async issue() { return undefined }, async submit(_tool, _operation, _signal, invoke) { return invoke() },
+  })
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const inspect = page.inspect
+  page.inspect = async () => { throw new Error('document changed') }
+  const input = { url: 'https://example.com/orders' }
+  assert.equal(f.prepare('navigate', 'go', input)?.kind, 'allow')
+  const result = await f.execute('navigate', 'go', input)
+  assert.equal(result.details.executionUncertain, undefined)
+  assert.equal(result.details.notExecuted, undefined)
+  assert.equal(result.details.isError, false)
+  page.inspect = inspect
+  assert.equal(f.prepare('snapshot', 'retry')?.kind, 'allow')
+  assert.equal((await f.execute('snapshot', 'retry')).details.isError, false)
+})
 
 for (const reason of ['timeout', 'cancel'] as const) test(`embedded snapshot ${reason} preserves the lease and tab`, async t => {
   const owner = new SharedBrowserOwner()
