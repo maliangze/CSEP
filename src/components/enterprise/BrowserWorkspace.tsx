@@ -105,7 +105,7 @@ export function useBrowserWorkspace(taskId?: string) {
     expand: () => setExpanded(value => !value),
     resolveHandoff: async (approved: boolean) => {
       if (!handoff) return
-      if (approved && !await command({ action: 'resume' })) return
+      if (approved && !await command({ action: 'resume', reviewRevision: state?.reviewRevision })) return
       handoffs?.resolve(handoff.requestId, approved)
     },
     command,
@@ -341,7 +341,7 @@ export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed, ful
         {expanded ? <Minimize2 size={15} aria-hidden /> : <Maximize2 size={15} aria-hidden />}
       </button>}
       <button type="button" className="ent-browser-icon" aria-label="收起浏览器" title="收起浏览器"
-        disabled={browser.waiting} onClick={() => { browser.close(); onClosed?.() }}><X size={16} aria-hidden /></button>
+        disabled={browser.waiting || (fullWidth && busy)} onClick={() => { browser.close(); onClosed?.() }}><X size={16} aria-hidden /></button>
     </header>
     {(state?.aiRunning || state?.paused || state?.handoff || !!handoff) && <div className="ent-browser-run-status" aria-label="浏览器运行状态">
       <span role="status">{state?.reviewRevision ? 'AI 已暂停，请核对上次操作结果'

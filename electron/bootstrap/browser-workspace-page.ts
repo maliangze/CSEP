@@ -35,16 +35,11 @@ export function browserPageScript(input: BrowserPageAction): string {
     if (input.action === 'verifyKey') return safeKeyTarget(document.activeElement);
     if (input.action === 'authentication') {
       const body = (document.body?.innerText || '').slice(0, 10000);
-      const loginText = /(?:login|sign[ -]?in|session has expired|\u767b\u5f55|\u8bf7\u5148\u767b\u5f55|\u767b\u5f55\u540e\u7ee7\u7eed)/i.test(body) &&
-        /(?:login|signin|passport|sso|auth)/i.test(location.hostname + location.pathname);
-      const controls = '[autocomplete~="one-time-code" i],iframe[title*="captcha" i],iframe[title*="challenge" i]';
-      const loginPath = /(?:login|signin|passport|sso|auth)/i.test(location.hostname + location.pathname);
-      if (!loginPath) return false;
+      const signIn = /(?:扫码登录|扫码登陆|请扫码|扫描二维码登录|登录已过期|登录已失效|请先登录|登录后继续|请完成安全验证|sign in to continue|session has expired)/i;
+      if (body.split(/\\n/).some(line => signIn.test(line.trim()) && line.length < 100)) return true;
+      const controls = 'input[type=password],[autocomplete~="one-time-code" i],iframe[title*="captcha" i],iframe[title*="challenge" i],iframe[src*="/login" i],iframe[src*="passport." i],iframe[title*="登录"]';
       if ([...document.querySelectorAll(controls)].some(visible)) return true;
-      return loginText && [...document.querySelectorAll('input[type=password],button,input[type=submit]')].some(visible);
-      /*
-        /^(?:请先登录|登录后继续|登录已过期|登录已失效|请拖动滑块.{0,20}|请完成安全验证|please (?:sign|log) in to continue|your session has expired|verify (?:that )?you are human)[。.!！]?$/i.test(line.trim()));
-      */
+      return body.length < 300 && /亲，请登录/.test(body) && /加载中/.test(body);
     }
     const path = element => {
       const parts = [];

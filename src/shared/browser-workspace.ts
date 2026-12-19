@@ -9,6 +9,8 @@ export const browserWorkspaceCommand = z.object({
   taskId: id,
   command: z.discriminatedUnion('action', [
     z.object({ action: z.literal('state') }).strict(),
+    z.object({ action: z.literal('openLogin'), url }).strict(),
+    z.object({ action: z.literal('releaseLogin') }).strict(),
     z.object({ action: z.literal('attach'), token: z.string().uuid() }).strict(),
     z.object({ action: z.literal('new') }).strict(),
     z.object({ action: z.literal('pause') }).strict(),

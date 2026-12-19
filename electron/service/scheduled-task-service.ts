@@ -75,6 +75,7 @@ function assertWechatFileMatch(plan: NonNullable<ScheduledDefinition['plan']>, f
 }
 
 export interface ScheduledServiceOptions {
+  closeWebsiteLogin?(scope: TaskOwnerScope, id: string): void
   source?: ScheduledWorkSource
   conversationFollowup?(taskId: string): Promise<ScheduledFollowup | undefined>
   repository: ScheduledRepository
@@ -578,9 +579,11 @@ export class ScheduledTaskService {
       }
       return item
     }
-    const revisedInput = (item: ScheduledDefinition) => scheduleInputSchema.parse({ ...item.input,
-      ...(item.input.browserSources && changes.goal !== undefined && changes.goal !== item.input.goal ? { browserSources: undefined } : {}),
-      name: changes.title ?? item.input.name, goal: changes.goal ?? item.input.goal, ...changes.timing })
+    const revisedInput = (item: ScheduledDefinition) => {
+      const input = { ...item.input, name: changes.title ?? item.input.name, goal: changes.goal ?? item.input.goal, ...changes.timing }
+      if (input.goal !== item.input.goal) delete input.browserSources
+      return scheduleInputSchema.parse(input)
+    }
     const commit = (data: ScheduledSnapshot, plan?: NonNullable<ScheduledDefinition['plan']>) => {
       const item = check(data)
       const input = revisedInput(item)
@@ -647,6 +650,7 @@ export class ScheduledTaskService {
     })
     this.planning.get(id)?.abort()
     this.timer.request()
+    if (remove) this.options.closeWebsiteLogin?.(scope, id)
     log.info(remove ? 'scheduled definition archived' : 'scheduled definition paused', { scheduledTaskId: id })
     return result
   }

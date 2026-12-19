@@ -65,6 +65,10 @@ export class BrowserWorkspaceService {
     }
     await this.authorizeTask(authorization, taskId)
     if (!this.isCurrent(authorization)) throw appError('AUTH_REQUIRED')
+    if (command.action === 'openLogin' || command.action === 'releaseLogin') {
+      if (!taskId.startsWith(scheduleLoginPrefix)) throw appError('INVALID_ARGUMENT')
+      if (command.action === 'releaseLogin') this.revokeTask(owner, taskId)
+    }
     return this.projectState(this.host.command(owner, { taskId, command }))
   }
 

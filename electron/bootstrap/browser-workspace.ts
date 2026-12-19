@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { app, session, WebContentsView, BrowserWindow, type Session, type WebContents } from 'electron'
+import { isWebsiteLoginUrl } from '../../src/shared/browser-navigation'
 import { browserWorkspaceDisplayUrl, browserWorkspaceUrl, type BrowserWorkspaceHostCommand, type BrowserWorkspaceState, type BrowserWorkspaceViewport } from '../../src/shared/browser-workspace'
 import type { BrowserPageAction, BrowserWorkspaceAgent, BrowserWorkspaceOwner, BrowserWorkspacePage, BrowserWorkspaceRuntimePort } from '../domain/browser-workspace'
 import { BrowserWorkspaceActionDenied, BrowserWorkspaceDataResponse, BrowserWorkspaceNavigationFailed, BrowserWorkspacePolicyDenied, BrowserWorkspaceRedirectBlocked } from '../domain/browser-workspace'
@@ -16,6 +17,7 @@ const ownerKey = (owner: BrowserWorkspaceOwner) => JSON.stringify([owner.enterpr
 const workKey = (owner: BrowserWorkspaceOwner, taskId: string) => JSON.stringify([ownerKey(owner), taskId])
 
 interface Tab {
+  loginBlocked?: boolean
   view: WebContentsView
   partition: Session
   revision: number
@@ -45,7 +47,7 @@ interface Workspace {
 
 const partitions = new WeakMap<Session, Set<number>>()
 const notices = new Map<number, (message: string, jsonStatus?: number, url?: string) => void>()
-const scheduledRequests = new Map<number, (url: string) => boolean>()
+const scheduledRequests = new Map<number, (url: string, mainFrame?: boolean) => boolean>()
 function workspaceSession(owner: BrowserWorkspaceOwner, fixtureOrigin?: string, anonymousRun?: string): Session {
   const hash = createHash('sha256').update(ownerKey(owner))
   // Test fixtures use a fresh memory-only partition; no session settings can
@@ -70,7 +72,7 @@ function workspaceSession(owner: BrowserWorkspaceOwner, fixtureOrigin?: string, 
     })
     installBrowserWorkspaceNetworkGuard(isolated, () => tabs.size > 0, fixtureOrigin,
       (id, message, jsonStatus, url) => notices.get(id)?.(message, jsonStatus, url),
-      (id, url) => scheduledRequests.get(id)?.(url) ?? true)
+      (id, url, mainFrame) => scheduledRequests.get(id)?.(url, mainFrame) ?? true)
   }
   return isolated
 }
@@ -119,6 +121,10 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   command(owner: BrowserWorkspaceOwner, { taskId, command }: BrowserWorkspaceHostCommand): BrowserWorkspaceState {
     const key = workKey(owner, taskId)
     if (command.action === 'state') return this.state(this.workspaces.get(key))
+    if (command.action === 'releaseLogin') {
+      this.close(owner, taskId)
+      return this.state()
+    }
     const work = this.getOrCreate(owner, taskId)
     this.keepAlive(work)
     switch (command.action) {
@@ -146,6 +152,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         void this.load(work, tab, target.href).catch(() => undefined)
         break
       }
+      case 'openLogin':
       case 'navigate': {
         const input = command.url
         const address = /^[a-z][a-z\d+.-]*:\/\//i.test(input) ? input : `https://${input}`
@@ -153,7 +160,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         if (!url || !browserWorkspaceAllowsPage(url.href, this.fixtureOrigin)) {
           throw appError('INVALID_ARGUMENT', { message: '浏览器工作区只允许打开公网 HTTPS 网页。' })
         }
-        if (command.tabId !== work.activeId) throw appError('INVALID_STATE', { message: '标签页已切换，请重试。' })
+        if (command.action === 'navigate' && command.tabId !== work.activeId) throw appError('INVALID_STATE', { message: '标签页已切换，请重试。' })
         const tab = work.activeId === null ? this.open(work) : this.requireTab(work, work.activeId)
         tab.agentNavigation = undefined
         void this.load(work, tab, url.href).catch(() => undefined)
@@ -250,7 +257,23 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         if (scheduledSources) throw new BrowserWorkspaceActionDenied('后台任务无法请求登录。')
         const target = ensure()
         if (url && !browserWorkspaceAllowsPage(url, this.fixtureOrigin)) throw new BrowserWorkspacePolicyDenied('登录网址不受支持。')
-        const tab = this.open(target)
+        const reusable = [...target.tabs.entries()].find(([, tab]) => {
+          const page = tab.view.webContents
+          return usable(page) && !!url && browserWorkspaceAllowsRedirect(url, page.getURL())
+        }) ?? [...target.tabs.entries()].find(([, tab]) => {
+          const page = tab.view.webContents
+          return usable(page) && !page.isLoading() && (!page.getURL() || page.getURL() === 'about:blank')
+        })
+        if (reusable) this.select(target, reusable[0])
+        if (!reusable && target.tabs.size >= maxTabs) {
+          const active = target.activeId && target.tabs.get(target.activeId)
+          if (active) {
+            active.notice = '标签页已满，请关闭闲置标签页并打开目标业务页面。'
+            this.update(target)
+          }
+          return
+        }
+        const tab = reusable?.[1] ?? this.open(target)
         if (url) void this.load(target, tab, url).catch(() => undefined)
       },
       select: id => this.select(ensure(), id),
@@ -409,10 +432,14 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     notices.set(id, notify)
     if (work.scheduledSources?.length) {
       const sources = work.scheduledSources
-      scheduledRequests.set(id, url => {
+      scheduledRequests.set(id, (url, mainFrame = true) => {
         if (url === 'about:blank' || url === 'about:srcdoc') return true
+        if (!mainFrame && (url.startsWith('data:') || url.startsWith('blob:null/'))) return true
         const destination = url.replace(/^blob:/, '')
-        return sources.some(source => browserWorkspaceAllowsRedirect(source, destination))
+        const allowed = sources.some(source => browserWorkspaceAllowsRedirect(source, destination))
+        const blocked = !allowed && mainFrame && browserWorkspaceUrl(url)
+        if (blocked && isWebsiteLoginUrl(blocked)) tab.loginBlocked = true
+        return allowed
       })
     }
     let lastInputAt = 0
@@ -442,7 +469,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
           return false
         }
       }
-      if (scheduledRequests.get(id)?.(url) === false) {
+      if (scheduledRequests.get(id)?.(url, mainFrame) === false) {
         notify('导航已拦截，此站点超出了定时任务保存的网页来源。')
         return false
       }
@@ -481,6 +508,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       tab.notice = undefined
       tab.blockedDataUrl = undefined
       tab.loginRedirect = undefined
+      tab.loginBlocked = false
       tab.revision++
       if (!inPlace) { tab.error = null; tab.status = undefined }
       changed()
@@ -572,7 +600,13 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
           signal.removeEventListener('abort', stop)
         }
       },
-      inspect: input => inspect(input, tab.revision),
+      inspect: async input => {
+        if (input.action !== 'authentication') return inspect(input, tab.revision)
+        assertActive()
+        if (tab.loginBlocked || isWebsiteLoginUrl(new URL(contents.getURL()))) return true
+        const result = await inspect(input, tab.revision)
+        return tab.loginBlocked || result
+      },
       download: async (raw, signal) => {
         const revision = tab.revision
         assertSameDocument(revision)
@@ -632,6 +666,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         const { width, height } = view.getBounds()
         if (background.scheduledSources) {
           backgroundNeeded = true
+          if (this.backgroundWindow?.isDestroyed()) this.backgroundWindow = undefined
           this.backgroundWindow ??= new BrowserWindow({ show: false, skipTaskbar: true, focusable: false,
             width: 1024, height: 768, webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true } })
           views.set(view, { parent: this.backgroundWindow, rect: { x: 0, y: 0, width, height } })

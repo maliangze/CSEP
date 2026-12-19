@@ -18,7 +18,8 @@ const server = createServer((request, response) => {
       ? 'authenticated fixture' : 'anonymous fixture'
   </script>`)
   if (request.url === '/limited') return response.writeHead(429).end('Too many requests')
-  if (request.url === '/next') return response.end('<title>Next page</title><h1>Second page</h1>')
+  if (request.url === '/next' || request.url === '/next?ref=canonical') return response.end('<title>Next page</title><h1>Second page</h1>')
+  if (request.url === '/qr') return response.end('<main>扫码登录</main>')
   if (request.url === '/cross-site') return response.writeHead(302, { Location: 'https://example.org/elsewhere' }).end()
   if (request.url === '/canonical') return response.writeHead(302, { Location: '/next?ref=canonical' }).end()
   if (request.url === '/data') return response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"sample":42}')
@@ -76,7 +77,7 @@ try {
         const service = new BrowserWorkspaceService(host, () => owner, {
           get: async id => ({ id, ownerId: owner.memberId, ownerEnterpriseId: owner.enterpriseId,
             workType: { state: 'resolved', kind: id === 'flow' ? 'flow' : 'conversation' } })
-        }, () => 0)
+        }, () => 0, async id => id === 'fixture')
         app.setPath('userData', join(__dirname, 'profile'))
         app.whenReady().then(async () => {
           const ui = new BrowserWindow({ width: 1080, height: 760, webPreferences: {
@@ -134,7 +135,7 @@ try {
           globalThis.browserTest = {
             async confirmWebsite() {
               const browser = host.agent(owner, 'chat')
-              const result = await prepareScheduledWebsite(browser, [], async () => browser.state().handoff, new AbortController().signal)
+              const result = await prepareScheduledWebsite(browser, [], async () => ({ approved: browser.state().handoff, reason: 'user_response' }), new AbortController().signal)
               if (result) return result
               const op = await browser.beginOperation(new AbortController().signal)
               try {
@@ -165,7 +166,7 @@ try {
                     worker.tools.some(t => t.name === toolName('set_mode')) ||
                     chat.current()?.id === background.current()?.id) throw new Error('scheduled view isolation')
                   if (sources.length && !background.navigationError('https://other.example/')) throw new Error('origin not restricted')
-                  await navigate(base + '/')
+                  await navigate(base + '/qr')
                   return { result, blocked }
                 } finally { await worker.dispose() }
               }
@@ -263,7 +264,7 @@ try {
     stdin: source(`
       import { createRoot } from 'react-dom/client'
       import { useEffect, useState } from 'react'
-      import { BrowserHandoffs } from './src/components/enterprise/BrowserWorkspace'
+      import { BrowserHandoffs, BrowserWorkspacePanel, useBrowserWorkspace } from './src/components/enterprise/BrowserWorkspace'
       import { FeedbackProvider } from './src/components/feedback/FeedbackProvider'
       import { WorkDetailPage } from './src/pages/enterprise/WorkDetailPage'
       const work = {
@@ -275,10 +276,25 @@ try {
         sharedContext: { goal: '读取测试网页', confirmedInputs: [], previousResults: [], userNotes: [] },
       }
       const workspace = { works: [work, { ...work, id: 'other', title: '新对话' }], employees: [], myEmployees: [], busy: false, canGoBack: false, attachmentScopeKey: 'fixture' }
+      function LoginFixture() {
+        const taskId = 'schedule-login-fixture'
+        const browser = useBrowserWorkspace(taskId)
+        return <div className="ent-sch-main-pane ent-sch-detail-pane" style={{ height: '100vh' }}>
+          {browser.open ? <div className="ent-sch-detail ent-sch-login">
+            <BrowserWorkspacePanel taskId={taskId} browser={browser} fullWidth obscured={false}
+              onClosed={() => browser.command({ action: 'releaseLogin' })} />
+          </div> : <button onClick={() => {
+            browser.toggle()
+            void browser.command({ action: 'openLogin', url: location.origin + '/next' })
+          }}>准备网站登录</button>}
+        </div>
+      }
       function Fixture() {
         const [workId, setWorkId] = useState(work.id)
+        window.showLoginFixture = show => setWorkId(show ? 'login' : 'chat')
         const [request, setRequest] = useState(null)
         useEffect(() => window.electronAPI.onToolApprovalRequest(setRequest), [])
+        if (workId === 'login') return <LoginFixture />
         return <BrowserHandoffs.Provider value={{ requests: request ? [request] : [], resolve: (requestId, approved) => {
           window.electronAPI.sendToolApprovalResponse({ requestId, approved })
           setRequest(null)
@@ -318,7 +334,7 @@ try {
   app.on('pageerror', error => process.stderr.write(`${error.stack ?? error.message}\n`))
   await app.waitForURL(`${base}/app`)
   for (const css of ['src/index.css', 'src/styles/enterprise.css', 'src/styles/work-hub.css',
-    'src/styles/browser-workspace.css', 'src/styles/work-detail.css']) {
+    'src/styles/browser-workspace.css', 'src/styles/work-detail.css', 'src/styles/scheduled-tasks.css']) {
     await app.addStyleTag({ path: css })
   }
   await app.addScriptTag({ content: renderer.outputFiles[0].text })
@@ -327,12 +343,33 @@ try {
   )
   const attached = () => electron.evaluate(() => globalThis.browserTest.attached())
   const waitAttached = async expected => {
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 100; i++) {
       if (await attached() === expected) return
       await delay(50)
     }
-    assert.equal(await attached(), expected, 'native view attachment')
+    assert.equal(await attached(), expected, JSON.stringify(await app.evaluate(() => ({
+      visible: document.visibilityState, viewport: document.querySelector('.ent-browser-viewport')?.getBoundingClientRect(),
+      modals: [...document.querySelectorAll('[aria-modal=true],dialog[open]')].map(d => d.className),
+    }))))
   }
+  await app.evaluate(() => window.showLoginFixture(true))
+  for (const [width, height] of [[1080, 760], [680, 460]]) {
+    await electron.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), [width, height])
+    await app.getByRole('button', { name: '准备网站登录' }).click()
+    await app.getByRole('button', { name: 'Next page', exact: true }).waitFor()
+    await waitAttached(true)
+    const viewport = await app.locator('.ent-sch-login .ent-browser-viewport').boundingBox()
+    assert.ok(viewport?.height > 100, JSON.stringify(viewport))
+    await app.getByRole('button', { name: '收起浏览器' }).click()
+    await waitAttached(false)
+    await app.waitForFunction(async () => {
+      const response = await window.electronAPI.browserWorkspaceCommand({ taskId: 'schedule-login-fixture', command: { action: 'state' } })
+      return response.success && response.data.tabs.length === 0
+    })
+  }
+  await app.evaluate(() => window.showLoginFixture(false))
+  await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1080, 760))
+  process.stdout.write('PASS: login viewport and release at both sizes\n')
   const page = () => electron.evaluate(async ({ webContents }) => {
     const page = webContents.getAllWebContents().find(contents => contents.getTitle() === 'Browser fixture')
     if (!page) return null
@@ -572,7 +609,7 @@ try {
   assert.equal((await page()).text, 'Confirmed Background', 'handoff preserves the live DOM')
   const runs = await electron.evaluate((_, url) => globalThis.browserTest.scheduled(url), base)
   assert.match(runs.shared.result, /authenticated fixture/)
-  assert.deepEqual(runs.shared.blocked, [])
+  assert.deepEqual(runs.shared.blocked, ['website-authentication-required'])
   assert.match(runs.anonymous.result, /anonymous fixture/)
   assert.match(runs.separate.result, /anonymous fixture/)
   assert.equal(runs.released, true)

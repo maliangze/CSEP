@@ -72,7 +72,7 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   const browser = useBrowserWorkspace(!definition.deleted && !local && sources.length ? loginId : undefined)
   const openWebsite = async (url: string) => {
     browser.toggle()
-    await browser.command({ action: 'navigate', tabId: browser.state?.activeId ?? null, url })
+    await browser.command({ action: 'openLogin', url })
   }
   const topRetryId = selected?.manualRetry && selected.id === runs[0]?.id ? selected.id : null
   useEffect(() => { if (topRetryId && runListRef.current) runListRef.current.scrollTop = 0 }, [tab, topRetryId])
@@ -106,8 +106,9 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
     if (result?.success) setConfirmedRun(null)
   }
 
-  if (browser.available && browser.open) return <div className="ent-sch-detail">
-    <BrowserWorkspacePanel taskId={loginId} browser={browser} fullWidth obscured={false} />
+  if (browser.available && browser.open) return <div className="ent-sch-detail ent-sch-login">
+    <BrowserWorkspacePanel taskId={loginId} browser={browser} fullWidth obscured={false}
+      onClosed={() => { void browser.command({ action: 'releaseLogin' }) }} />
   </div>
   return <div className="ent-sch-detail">
     <header className="ent-sch-detail-head"><div className="ent-sch-person">{!local && !general && <EmployeeFace employee={employee} size="md" round />}<div><h2>{definition.input.name}</h2><p>{executor} · {recurrenceLabel(definition)}</p></div></div><span className={`ent-sch-state ${status.group === 'enabled' ? 'enabled' : ''}`} role="status">{creation ? scheduledCreationLabels[creation.stage] : operation === 'plan' ? '正在生成计划' : definitionLabel(status)}</span></header>

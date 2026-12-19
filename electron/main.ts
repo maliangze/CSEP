@@ -9,7 +9,7 @@
  */
 import './common/undici-polyfill'; // Pi SDK 使用的网络兼容层，必须是第一个副作用 import。
 import { isIsolatedNativeCandidate } from './bootstrap/native-candidate-startup';
-import { app, BrowserWindow, dialog, powerMonitor, safeStorage } from 'electron';
+import { app, dialog, powerMonitor, safeStorage } from 'electron';
 import { createBackend } from './bootstrap/build-backend';
 import { createAppUpdater } from './bootstrap/create-app-updater';
 import { createMainWindow, mainRendererDocument } from './bootstrap/main-window';
@@ -180,7 +180,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
     });
     app.once('will-quit', () => deepLinks.dispose());
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) openMainWindow(backend.speech, skillImport);
+      if (!bridge.currentWindow()) openMainWindow(backend.speech, skillImport);
       else focusMainWindow();
     });
     updater.startAutomaticCheck();

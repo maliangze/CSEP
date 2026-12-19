@@ -116,6 +116,7 @@ import type { PdfPageRuntime } from '../runtime/pdf-page-runtime'
 import { randomUUID } from 'node:crypto'
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { ScheduledTaskService } from '../service/scheduled-task-service'
+import { scheduleLoginPrefix } from '../../src/shared/browser-workspace'
 import { ScheduledCreationService } from '../service/scheduled-creation-service'
 import { ScheduledTaskRunner } from '../service/scheduled-task-runner'
 import { ScheduledOperations } from '../service/scheduled-operations'
@@ -845,6 +846,10 @@ class BackendRuntime {
     }
     this.scheduledOperations = new ScheduledOperations(scheduledStorage, () => this.currentScope())
     this.scheduledTasks = new ScheduledTaskService({
+      closeWebsiteLogin: (scope, id) => {
+        this.browserWorkspace?.revokeTask(scope, scheduleLoginPrefix + id)
+        this.browserWorkspaceHost?.close(scope, scheduleLoginPrefix + id)
+      },
       conversationFollowup: async taskId => (await this.taskManager.getTask(taskId))?.scheduledFollowup,
       nativeScriptsForNewDefinitions: packagedNativeScripts()?.scheduled === true,
       connectorSnapshot: (scope, workspaceDir) => this.connectors.scheduledCatalog(scope, workspaceDir),
