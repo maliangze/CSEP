@@ -118,6 +118,8 @@ function createTool(config: McpServerConfig, client: Client, tool: Tool, adapter
 
 export interface McpRuntime {
   publicBrowserRead?: true
+  /** Static read-only grants from the host binding, never inferred from tool names or model input. */
+  readonly parallelReadTools?: ReadonlySet<string>
   readonly scheduledConnectorNames?: ReadonlySet<string>
   readonly readOnlyConnectorTool?: (name: string, input: Record<string, unknown>) => boolean
   readonly isConnectorTool?: (name: string) => boolean

@@ -103,6 +103,7 @@ import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-mod
 import { fetchWithModelDiagnostics } from './model-transport-diagnostics'
 import { guardGatewayResponse } from './gateway-response'
 import { callIdTrace, summarizeResponsesInput, validateResponsesInput } from './responses-call-id'
+import { ToolBatch } from './pi-tool-batch'
 import { gatewayDisallowsRetry } from '../../errors/gateway-response-error'
 import { evaluateOfficeCommand, OFFICE_TOOL_NAME } from './pi-office-policy'
 
@@ -1195,12 +1196,17 @@ class PiCodingAgentSession implements PiAgentSession {
   ) {
     const toolStarts = new Map<string, number>()
     const operationStarts = new Map<string, number>()
+    const configAtStart = this.diagnostics?.current()
+    const batch = configAtStart && !configAtStart.toolPolicy?.unattended && !configAtStart.scheduledTools &&
+      !configAtStart.disableTools && !configAtStart.requireConnectorApproval ? new ToolBatch() : undefined
+    if (batch) session.agent.state.tools = batch.wrap(session.agent.state.tools, mcp, configAtStart?.assertToolCurrent)
     this.unsubscribe = session.subscribe(event => {
       this.diagnostics?.observe(event)
       if (event.type === 'auto_retry_end' && event.success === true) retryWait.reset()
       const delayMs = event.type === 'auto_retry_start' || event.type === 'summarization_retry_scheduled'
         ? retryWait.schedule() : undefined
       const config = this.diagnostics?.current()
+      if (event.type === 'message_end' && event.message.role === 'assistant') batch?.start()
       if (config && (event.type === 'tool_execution_start' || event.type === 'tool_execution_end')) {
         const started = event.type === 'tool_execution_start'
         if (started) toolStarts.set(event.toolCallId, Date.now())
@@ -1228,6 +1234,11 @@ class PiCodingAgentSession implements PiAgentSession {
       if (event.type === 'turn_start') this.settledResponse = { text: '' }
       if (event.type === 'turn_end' && event.message.role === 'assistant') {
         const calls = new Map(event.message.content.flatMap(part => part.type === 'toolCall' ? [[part.id, part] as const] : []))
+        if (batch && config && calls.size) {
+          const summary = batch.summary([...calls.values()], event.toolResults)
+          log.info('tool batch completed', { runId: config.runId, ...summary })
+          void config.modelTrace?.({ phase: '', kind: 'status', text: '工具批次\n' + readableTraceValue(summary) }).catch(() => undefined)
+        }
         const failures = event.toolResults.map(result => {
           if (!result.isError) return undefined
           const call = calls.get(result.toolCallId)
@@ -1814,6 +1825,9 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             ...(mediaPrompt ? [mediaPrompt] : []),
             ...(browserPrompt ? [browserPrompt] : []),
             ...(executionPrompt ? [executionPrompt] : []),
+            ...(executionPrompt && !config.scheduledTools && !config.requireConnectorApproval && !config.arrangementNodeId
+              ? ['参数已知且互不依赖的只读操作（如读取多个文件、独立检索）请在同一轮发出多个工具调用，每组最多 4 个，逐项核对结果。优先使用已有批量读取工具。需要上一步结果的操作、同一浏览器页面的交互、写入、发送、付费及需要审批的操作应分步执行，先核对结果再继续。']
+              : []),
             ...(scheduledPolicy && boundSkills?.prompt ? [boundSkills.prompt] : []),
             ...(boundSkills?.directoryPrompt ? [boundSkills.directoryPrompt] : []),
             ...(common.unavailable.length ? ['The built-in Office capability is unavailable for this session. Do not claim it was used or install another executable.'] : [])]
