@@ -53,7 +53,8 @@ describe('current-time tool', () => {
 
 const chunk = writeResponseDelta
 
-for (const previousModel of ['test', 'older-model']) it(`resumes Chat from ${previousModel} and preserves distinct call IDs over two Responses tool rounds`, async t => {
+for (const [api, previousModel] of [['openai-completions', 'test'], ['openai-completions', 'older-model'],
+  ['openai-responses', 'older-model']] as const) it(`resumes ${api} from ${previousModel} and preserves distinct call IDs over two Responses tool rounds`, async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-responses-history-'))
   const sessionDir = join(root, '.pi-sessions')
   await mkdir(sessionDir)
@@ -62,14 +63,15 @@ for (const previousModel of ['test', 'older-model']) it(`resumes Chat from ${pre
   const args = { timezone: 'UTC' }
   const timestamp = Date.now()
   saved.appendMessage({ role: 'user', content: 'Previous question', timestamp })
-  saved.appendMessage({ role: 'assistant', api: 'openai-completions', provider: 'sep-gateway', model: previousModel, timestamp,
+  const savedIds = oldIds.map(id => api === 'openai-responses' ? id + '|fc_' + id : id)
+  saved.appendMessage({ role: 'assistant', api, provider: 'sep-gateway', model: previousModel, timestamp,
     stopReason: 'toolUse', content: [
       { type: 'thinking', thinking: 'private Chat reasoning', thinkingSignature: 'legacy-signature' },
-      ...oldIds.map(id => ({ type: 'toolCall' as const, name: CURRENT_TIME_TOOL_NAME, id, arguments: args })),
+      ...savedIds.map(id => ({ type: 'toolCall' as const, name: CURRENT_TIME_TOOL_NAME, id, arguments: args })),
     ],
     usage: { input: 1, output: 1, totalTokens: 2, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } })
-  for (const id of oldIds) saved.appendMessage({ role: 'toolResult', toolName: CURRENT_TIME_TOOL_NAME, toolCallId: id,
-    isError: false, timestamp, content: [{ type: 'text', text: 'saved result ' + id }] })
+  for (const [index, id] of savedIds.entries()) saved.appendMessage({ role: 'toolResult', toolName: CURRENT_TIME_TOOL_NAME, toolCallId: id,
+    isError: false, timestamp, content: [{ type: 'text', text: 'saved result ' + oldIds[index] }] })
   const requests: Array<{ url?: string; auth?: string; affinity?: string | string[]; body: { model: string; input: Array<{
     type?: string; call_id?: string; output?: string; id?: string }>; store: boolean } }> = []
   const server = createServer(async (request, response) => {
@@ -81,7 +83,9 @@ for (const previousModel of ['test', 'older-model']) it(`resumes Chat from ${pre
     if (n <= 2) {
       const item = { type: 'function_call', id: 'fc_new-' + n, call_id: 'new-' + n,
         name: CURRENT_TIME_TOOL_NAME, arguments: JSON.stringify(args) }
-      response.write(`event: response.output_item.done\ndata: ${JSON.stringify({ output_index: 0, item })}\n\n`)
+      const pending = { ...item, call_id: undefined }
+      response.write(`event: response.output_item.added\ndata: ${JSON.stringify({ output_index: 0, item: pending })}\n\n`)
+      response.write(`event: response.output_item.done\ndata: ${JSON.stringify({ output_index: 0, item: n === 1 ? item : pending })}\n\n`)
       const result = { object: 'response', status: 'completed', output: [item] }
       response.end(`event: response.done\ndata: ${JSON.stringify({ response: result })}\n\n`)
       return
@@ -120,6 +124,7 @@ for (const previousModel of ['test', 'older-model']) it(`resumes Chat from ${pre
     const outputs = request.body.input.filter(item => item.type === 'function_call_output')
     assert.deepEqual(calls.map(call => call.call_id), ids)
     assert.deepEqual(outputs.map(item => item.call_id), ids)
+    assert.ok(calls.slice(0, 2).every(call => !call.id))
     assert.doesNotMatch(JSON.stringify(request.body.input), /private Chat reasoning|legacy-signature/)
     assert.deepEqual(outputs.slice(0, 2).map(item => item.output), oldIds.map(id => 'saved result ' + id))
     assert.deepEqual(calls.slice(2).map(call => call.id), ids.slice(2).map(id => 'fc_' + id))

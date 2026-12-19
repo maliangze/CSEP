@@ -102,6 +102,7 @@ import { powerShellTool, powerShellToolAllowed, pythonFixtureTool, pythonTool, p
 import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-model-trace'
 import { fetchWithModelDiagnostics } from './model-transport-diagnostics'
 import { guardGatewayResponse } from './gateway-response'
+import { callIdTrace, summarizeResponsesInput, validateResponsesInput } from './responses-call-id'
 import { gatewayDisallowsRetry } from '../../errors/gateway-response-error'
 import { evaluateOfficeCommand, OFFICE_TOOL_NAME } from './pi-office-policy'
 
@@ -671,6 +672,7 @@ function safeToolValidationText(text: string): string {
 export function normalizeGatewayPayload(payload: unknown): unknown {
   if (!payload || typeof payload !== 'object' || !('input' in payload)) throw new Error('Invalid Responses request')
   const source = payload as Record<string, unknown>
+  validateResponsesInput(source.input)
   return {
     model: source.model, input: source.input, store: false,
     ...(typeof source.temperature === 'number' ? { temperature: source.temperature } : {}),
@@ -1476,17 +1478,29 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         }
         const systemPrompt = isolated ? config.systemPrompt : config.transformSystemPrompt && context.systemPrompt
           ? config.transformSystemPrompt(context.systemPrompt) : context.systemPrompt
+        const switchedCalls = new Map<string, string>()
         const requestContext = {
           ...context,
           messages: omitDuplicateAttachmentImages(context.messages).map(message => {
-            // Pi truncates cross-model call IDs to 64 characters and replays thinking as text.
-            // Adapt only the request copy of legacy SEP turns, even after a model switch.
+            // Pi normalizes cross-model IDs to 64 characters. Keep the original call_id
+            // on the request copy, without replaying another model's signed items.
+            if (message.role === 'assistant' && message.api === 'openai-responses' && message.provider === model.provider &&
+                message.model !== model.id && message.content.some(part => part.type === 'toolCall')) {
+              return { ...message, model: model.id, content: message.content.filter(part => part.type !== 'thinking').map(part => {
+                if (part.type === 'text') return { type: 'text' as const, text: part.text }
+                const [id] = part.id.split('|')
+                switchedCalls.set(part.id, id)
+                return { ...part, id }
+              }) }
+            }
             if (message.role === 'assistant' && message.api === 'openai-completions' && message.provider === model.provider) {
               return { ...message, api: 'openai-responses' as const, model: model.id,
                 content: message.content.filter(part => part.type !== 'thinking') }
             }
-            if (message.role !== 'toolResult' || !message.isError || classifyToolFailure(message.toolName, message) !== 'invalid-arguments') return message
-            return { ...message, content: [{ type: 'text' as const, text: safeToolValidationText(toolResultText(message)) }] }
+            if (message.role !== 'toolResult') return message
+            const toolCallId = switchedCalls.get(message.toolCallId) ?? message.toolCallId
+            if (!message.isError || classifyToolFailure(message.toolName, message) !== 'invalid-arguments') return { ...message, toolCallId }
+            return { ...message, toolCallId, content: [{ type: 'text' as const, text: safeToolValidationText(toolResultText(message)) }] }
           }),
           systemPrompt: config.modelRequestAwareness !== false && snapshot && snapshot.kind !== 'compaction'
             ? [systemPrompt, buildModelRequestAwareness(snapshot.progress, snapshot.kind)].filter(Boolean).join('\n\n')
@@ -1513,13 +1527,24 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
           onPayload: async (payload, requestModel) => {
             const replacement = await options?.onPayload?.(payload, requestModel)
             // Standalone summaries omit the Agent hooks; normalize once after any caller hook.
-            const normalized = normalizeGatewayPayload(replacement === undefined ? payload : replacement)
+            let normalized: unknown
+            try {
+              normalized = normalizeGatewayPayload(replacement === undefined ? payload : replacement)
+            } catch (error) {
+              settingsManager.setRetryEnabled(false)
+              throw error
+            }
             const wire = requestKind !== 'compaction' && config.jsonObjectResponse === true && config.disableTools === true &&
               !context.tools?.length && normalized && typeof normalized === 'object' &&
               this.verifiedJsonObjectModels.some(candidate => candidate.gatewayUrl === config.gatewayUrl && candidate.modelId === config.modelId)
               ? { ...normalized, text: { format: { type: 'json_object' } } } : normalized
             if (requestKind !== 'compaction') requestOverhead = estimateRequestOverhead(normalized)
             overview = buildGatewayRequestLogFields(normalized && typeof normalized === 'object' ? normalized as Record<string, unknown> : {}, number)
+            const input = (normalized as { input: unknown }).input
+            void requestRecord({ phase: '', kind: 'status',
+              text: `Responses 请求 call_id 摘要\n${readableTraceValue(summarizeResponsesInput(input))}` })
+            if (Array.isArray(input)) overview.callIdTraces = input.filter(item => item?.type === 'function_call')
+              .slice(-16).map(item => callIdTrace(item.call_id))
             void requestRecord({ phase: '', kind: 'input', text: modelPayloadText(wire) })
             return wire
           },
@@ -1559,6 +1584,16 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             if (!retryWait.inspect(response)) settingsManager.setRetryEnabled(false)
             return guardGatewayResponse(response, {
               signal: init?.signal, secrets: [accessToken],
+              onCallIdObservation: observation => {
+                void requestRecord({ phase: '', kind: 'status',
+                  text: `Responses 回执 call_id 观测\n${readableTraceValue({
+                    stage: observation.stage, outputIndex: observation.outputIndex,
+                    itemIdTrace: observation.itemId ? callIdTrace(observation.itemId) : undefined,
+                    callIdState: observation.callIdState,
+                    callIdTrace: observation.callId ? callIdTrace(observation.callId) : undefined,
+                    source: 'SEP 原始 SSE 回执经客户端边界校验',
+                  })}` })
+              },
               onFailure: ({ kind, diagnostic }) => {
                 retryWait.inspectDiagnostic(diagnostic)
                 if (gatewayDisallowsRetry(diagnostic) || diagnostic.headers?.['x-should-retry'] === 'false'
@@ -1587,7 +1622,9 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
           log.info('model response completed', { ...fields, requestId: number, traceRequestId: requestId, platformRequestId, providerStatus, elapsedMs, ...timings,
             stopReason: response.stopReason, usage, outputBudgetSource: 'platform',
             contentLength: response.content.filter(part => part.type === 'text').map(part => part.text).join('\n').length,
-            toolCount: response.content.filter(part => part.type === 'toolCall').length, ...buildGatewayThinkingLogFields(response.content) })
+            toolCount: response.content.filter(part => part.type === 'toolCall').length,
+            callIdTraces: response.content.filter(part => part.type === 'toolCall').slice(-16).map(part => callIdTrace(part.id.split('|')[0])),
+            ...buildGatewayThinkingLogFields(response.content) })
           await requestRecord({ phase: '', kind: 'status', completed: true,
             text: `响应结束；结束原因：${response.stopReason}${response.errorMessage ? `；错误：${response.errorMessage}` : ''}；耗时 ${elapsedMs} 毫秒`,
             metrics: { 总耗时毫秒: elapsedMs, 首个SDK流事件毫秒: timings.firstEventMs, 首次思考毫秒: timings.firstThinkingMs, 首次正文毫秒: timings.firstTextMs,

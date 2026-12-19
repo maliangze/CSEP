@@ -34,6 +34,7 @@ import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python
 import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
 import { PDF_EXPORT_TOOL } from './pi-managed-file-tools'
 import { queryXlsx } from '../../runtime/xlsx-analyzer'
+import { summarizeResponsesInput } from './responses-call-id'
 
 const readOnlyPolicy = {
   allowedTools: ['read', 'grep', 'find', 'ls'],
@@ -162,6 +163,31 @@ describe('provider thinking diagnostics', () => {
 })
 
 describe('SEP Responses request whitelist', () => {
+  it('summarizes request call IDs without retaining raw IDs', () => {
+    const summary = summarizeResponsesInput([
+      { type: 'function_call', call_id: 'call-a' },
+      { type: 'function_call_output', call_id: 'call-a' },
+      { type: 'function_call_output', call_id: 'orphan' },
+    ])
+    assert.equal(summary.functionCalls, 1)
+    assert.equal(summary.functionCallOutputs, 2)
+    assert.deepEqual(summary.unmatchedCallTraces, [])
+    assert.equal((summary.orphanOutputTraces as string[]).length, 1)
+    assert.equal(JSON.stringify(summary).includes('call-a'), false)
+    assert.equal(JSON.stringify(summary).includes('"orphan"'), false)
+  })
+  it('checks one-to-one function calls before sending, allowing parallel results in any order', () => {
+    const call = { type: 'function_call', call_id: 'private-id' }
+    const result = { type: 'function_call_output', call_id: call.call_id }
+    const input = [call, { ...call, call_id: 'second' }, { ...result, call_id: 'second' }, result]
+    assert.deepEqual(normalizeGatewayPayload({ input }), { model: undefined, input, store: false })
+    for (const invalid of [[result], [result, call], [call, call], [call, result, result], [call],
+      ...[null, undefined, '', ' ', 'undefined', 'null', 42].map(call_id => [{ ...call, call_id }, { ...result, call_id }])]) {
+      assert.throws(() => normalizeGatewayPayload({ input: invalid }),
+        (error: Error) => /call_id/.test(error.message) && !error.message.includes('private-id'))
+    }
+  })
+
   it('preserves protocol items and lets the gateway own reasoning, caching and output limits', () => {
     const base = { model: 'model', input: [{ role: 'user', content: 'Hello' }], stream: true, temperature: 0, tools: [] }
     assert.deepEqual(normalizeGatewayPayload({ ...base, store: true, max_output_tokens: 2048, include: ['reasoning.encrypted_content'],
