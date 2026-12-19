@@ -23,9 +23,9 @@ async function verifyLogin(
   browser: BrowserWorkspaceAgent, sources: readonly string[], request: () => Promise<{ approved: boolean; reason: string }>, signal: AbortSignal,
 ): Promise<ScheduleApprovalDecision> {
   const current = browser.current()
-  const source = sources[0]
+  const source = sources.find(url => current && sameLoginSite(url, current.url)) ?? sources[0]
   if (source && browser.navigationError(source)) return { loginError: '该登录地址不受支持，请提供业务页面的公网 HTTPS 网址。' }
-  if (!source || !current || !browserWorkspaceUrl(current.url) || !sameLoginSite(source, current.url)) {
+  if (!current || !browserWorkspaceUrl(current.url) || browser.navigationError(current.url) || (source && !sameLoginSite(source, current.url))) {
     browser.prepareLogin?.(source)
   }
   browser.reveal(true)
@@ -46,7 +46,7 @@ async function verifyLogin(
     if (!page || !tab || tab.error || page.status && page.status >= 400) return { loginError: '无法访问业务页面，请检查网址和登录状态后重试。' }
     const address = browserWorkspaceDisplayUrl(page.url)
     if (!address || browser.navigationError(address) || (address.startsWith('https:') && !isScheduledWebsiteSource(address))) {
-      return { loginError: '请登录后进入业务页面，避开登录、跳转或下载链接。' }
+      return { loginError: '请打开公网 HTTPS 业务页面，不能使用退出登录的网址。' }
     }
     if (sources.length && !sources.some(url => sameLoginSite(url, address))) return { loginError: '当前页面与指定网站不匹配，请提供登录后的业务网址。' }
     const revision = page.revision

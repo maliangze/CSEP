@@ -70,6 +70,7 @@ import { conversationScheduleRestart, conversationScheduleRetry } from '../domai
 import { bindConversationScheduleManagement, type ScheduleManagementServices } from './conversation-schedule-management'
 import { CONVERSATION_SCHEDULE_EVENT, CREATE_SCHEDULED_TASK_TOOL, formatScheduleReceiptTime, type ConversationScheduleDraftAction, type ConversationScheduleReceipt } from '../../src/shared/scheduled-creation'
 import { browserWorkspaceDisplayUrl, browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
+import { classifyBrowserNavigation, isScheduledWebsiteSource } from '../../src/shared/browser-navigation'
 import { prepareScheduledWebsite, requiresWebsiteLogin } from './scheduled-website-login'
 import { hasScheduledFullFileAccess, isWechatScheduledFileAccess, scheduledFollowupFilePermission, type ScheduledOccurrence, type ScheduleInput } from '../../src/shared/scheduled-tasks'
 import { redactText, redactValue } from '../common/redact'
@@ -584,7 +585,10 @@ export class ConversationExecutor {
             if (requiresWebsiteLogin(queued.prompt) || requiresWebsiteLogin(input.goal)) {
               const browser = this.options.browserWorkspace?.agent(scope, taskId)
               if (!browser) return false
-              return prepareScheduledWebsite(browser, input.browserSources ?? [], () => this.options.approvals.requestDecision({
+              const targets = input.browserSources?.length ? input.browserSources :
+                browserWorkspaceSourceUrls(input.goal).filter(isScheduledWebsiteSource).map(url =>
+                  classifyBrowserNavigation({ url }) === 'routine' ? url : new URL(url).origin + '/')
+              return prepareScheduledWebsite(browser, targets, () => this.options.approvals.requestDecision({
                 taskId, runId, subscriptionId: queued.subscriptionId, toolName: 'mcp__playwright__browser_set_mode',
                 input: { operation: 'manual-handoff', embedded: true, scheduleLogin: true },
               }, undefined, mediaSignal), mediaSignal)

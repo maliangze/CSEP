@@ -35,6 +35,9 @@ export function isWebsiteLoginUrl(url: URL): boolean {
 export function isScheduledWebsiteSource(url: string): boolean {
   try {
     const parsed = new URL(url)
-    return isOrdinaryBrowserOrigin(parsed) && parsed.protocol === 'https:'
+    const logout = /(?:^|[^a-z])(?:log[-_]?out|sign[-_]?out)(?:[^a-z]|$)/i
+    return isOrdinaryBrowserOrigin(parsed) && parsed.protocol === 'https:' &&
+      !logout.test(decodeURIComponent(parsed.pathname + parsed.hash)) &&
+      ![...parsed.searchParams].some(([key, value]) => logout.test(key) || /^(?:action|op|operation|method|cmd|do)$/i.test(key) && logout.test(value))
   } catch { return false }
 }

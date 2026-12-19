@@ -605,7 +605,8 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       inspect: async input => {
         if (input.action !== 'authentication') return inspect(input, tab.revision)
         assertActive()
-        if (tab.loginBlocked || isWebsiteLoginUrl(new URL(contents.getURL()))) return true
+        const current = browserWorkspaceUrl(contents.getURL())
+        if (!current || tab.loginBlocked || isWebsiteLoginUrl(current)) return true
         const result = await inspect(input, tab.revision)
         return tab.loginBlocked || result
       },
@@ -613,7 +614,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         const revision = tab.revision
         assertSameDocument(revision)
         const url = browserWorkspaceUrl(raw)
-        if (!url || !browserWorkspaceAllowsPage(raw, this.fixtureOrigin) || url.origin !== new URL(contents.getURL()).origin) {
+        if (!url || !browserWorkspaceAllowsPage(raw, this.fixtureOrigin) || url.origin !== browserWorkspaceUrl(contents.getURL())?.origin) {
           throw new BrowserWorkspacePolicyDenied('仅支持当前站点的文件链接。')
         }
         const response = await tab.partition.fetch(url.href, { redirect: 'error', signal })

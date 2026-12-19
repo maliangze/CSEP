@@ -219,7 +219,7 @@ const catalog = [
   { subscriptionId: 'writer', name: 'Writer', position: 'Report writer', description: 'Write reports from evidence', functionalCategory: 'reporting', allowedModels: [modelId] },
 ]
 
-for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextual-login-pending', 'contextual-website', 'confirm', 'clarify', 'deny', 'interrupt', 'contextual-reply', 'contextual-retry', 'contextual-elapsed', 'contextual-ambiguous', 'contextual-timeout', 'contextual-restart', 'contextual-restart-semantic', 'contextual-no-draft'] as const) {
+for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextual-login-pending', 'contextual-login-logout', 'contextual-login-mismatch', 'contextual-website', 'confirm', 'clarify', 'deny', 'interrupt', 'contextual-reply', 'contextual-retry', 'contextual-elapsed', 'contextual-ambiguous', 'contextual-timeout', 'contextual-restart', 'contextual-restart-semantic', 'contextual-no-draft'] as const) {
   test(`conversation schedule continuation (${scenario}) preserves task requirements`, { timeout: 15000 }, async t => {
     const login = scenario.startsWith('contextual-login')
     const website = scenario === 'contextual-website' || login
@@ -255,7 +255,8 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       execution: { mode: 'employee', subscriptionId: 'analyst' },
       schedule: { kind: 'cron', timezone: 'Asia/Shanghai', localDateTime: null, expression: '0 9 * * *', description: '每天 09:00' } }
     const contextualTask: ScheduleInterpretation['task'] = { title,
-      goal: restart ? '统计钉钉表格销售1的数据，生成统计文档，并将文档发给测试收件人。'
+      goal: login ? '进入 https://merchant.example.org/ 店铺后台导出对账明细'
+        : restart ? '统计钉钉表格销售1的数据，生成统计文档，并将文档发给测试收件人。'
         : scenario === 'contextual-timeout' ? '用钉钉给测试收件人发送“定时任务测试”。' : '在当前工作目录生成定时验收.md，内容为“通用助手定时执行成功”。',
       deliverables: restart ? ['统计文档及发送结果'] : scenario === 'contextual-timeout' ? ['核对发送结果'] : ['定时验收.md，正文为通用助手定时执行成功'],
       execution: { mode: 'general', subscriptionId: null }, schedule: restart
@@ -289,8 +290,10 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
     let finishedContextScript: (() => Promise<unknown>) | undefined
     const employee = { subscriptionId: 'analyst', modelId, gatewayUrl: 'http://gateway.invalid' }
     const browser = login ? (await import('../pi/sdk/browser-workspace-fixture')).browserWorkspaceFixture() : undefined
+    const prepared: (string | undefined)[] = []
     if (browser) {
-      browser.changeAddress('about:blank')
+      browser.changeAddress(scenario === 'contextual-login' ? 'https://merchant.example.org/dashboard' : 'https://search.example.net/')
+      browser.workspace.prepareLogin = url => { prepared.push(url); browser.changeAddress(url ?? 'about:blank') }
       browser.workspace.current()!.inspect = async () => scenario === 'contextual-login-pending'
       t.after(() => browser.runtime.dispose())
     }
@@ -399,8 +402,11 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       await wait(() => approvals.length === 1, 'website login handoff before enabling')
       assert.equal(approvals[0].toolName, 'mcp__playwright__browser_set_mode')
       assert.equal(browser.workspace.state().handoff, true)
+      assert.deepEqual(prepared, scenario === 'contextual-login' ? [] : ['https://merchant.example.org/'])
       assert.deepEqual((await storage.read(scope)).definitions, [])
-      browser.changeAddress('https://merchant.example.org/?token=private#/reports')
+      browser.changeAddress(scenario === 'contextual-login-logout' ? 'https://merchant.example.org/logout'
+        : scenario === 'contextual-login-mismatch' ? 'https://search.example.net/'
+        : 'https://merchant.example.org/?token=private#/reports')
       assert.ok(runtime.respondToApproval({ requestId: approvals[0].requestId, approved: scenario !== 'contextual-login-cancel' }))
       await idle()
       assert.equal(browser.workspace.state().handoff, false)
