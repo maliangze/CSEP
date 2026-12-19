@@ -460,8 +460,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         const destination = browserWorkspaceUrl(url)
         if (destination && !browserWorkspaceAllowsRedirect(tab.agentNavigation.origin, destination.href)) {
           tab.agentNavigation.blockedOrigin = destination.origin
-          tab.agentNavigation.authentication = /(?:^|[.-])(?:login|signin|passport|sso|accounts?|auth)(?:[.-]|$)/i.test(destination.hostname) ||
-            /(?:^|\/)(?:login|sign-in|signin|sso|oauth2?|authenticate)(?:\/|$)/i.test(destination.pathname)
+          tab.agentNavigation.authentication = isWebsiteLoginUrl(destination)
           if (!work.scheduledSources && tab.agentNavigation.authentication) {
             tab.loginRedirect = destination
             notify(`网站请求跳转到 ${destination.origin}，请核对登录站点。`)
@@ -508,9 +507,12 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       tab.notice = undefined
       tab.blockedDataUrl = undefined
       tab.loginRedirect = undefined
-      tab.loginBlocked = false
       tab.revision++
-      if (!inPlace) { tab.error = null; tab.status = undefined }
+      if (!inPlace) {
+        tab.error = null
+        tab.status = undefined
+        tab.loginBlocked = false
+      }
       changed()
     })
     page.on('did-navigate', (_event, _url, status) => { tab.status = status; changed() })

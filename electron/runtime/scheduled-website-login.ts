@@ -25,7 +25,7 @@ async function verifyLogin(
   const current = browser.current()
   const source = sources[0]
   if (source && browser.navigationError(source)) return { loginError: '该登录地址不受支持，请提供业务页面的公网 HTTPS 网址。' }
-  if (!current || !browserWorkspaceUrl(current.url) || source && !sameLoginSite(source, current.url)) {
+  if (!source || !current || !browserWorkspaceUrl(current.url) || !sameLoginSite(source, current.url)) {
     browser.prepareLogin?.(source)
   }
   browser.reveal(true)

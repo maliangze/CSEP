@@ -70,6 +70,12 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   const sources = scheduledWebsiteSources(sourceInput)
   const loginId = scheduleLoginPrefix + definition.id
   const browser = useBrowserWorkspace(!definition.deleted && !local && sources.length ? loginId : undefined)
+  useEffect(() => {
+    return () => {
+      if (!sources.length || !window.electronAPI?.browserWorkspaceCommand) return
+      void window.electronAPI.browserWorkspaceCommand({ taskId: loginId, command: { action: 'releaseLogin' } })
+    }
+  }, [loginId, sources.length])
   const openWebsite = async (url: string) => {
     browser.toggle()
     await browser.command({ action: 'openLogin', url })

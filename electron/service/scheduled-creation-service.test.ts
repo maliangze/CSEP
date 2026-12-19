@@ -119,7 +119,7 @@ test('keeps reviewed website sources across contextual creation rounds', async (
       { ...review, candidate: interpretation })
       assert.equal(next.status, 'created')
       assert.deepEqual(h.data.definitions[0]?.input.browserSources,
-        ['https://two.example.com/', 'https://one.example.com/', 'https://merchant.example.org/reports'])
+        ['https://two.example.com/', 'https://one.example.com/', 'https://two.example.com/download'])
     } finally { reopened.stop() }
   } finally { h.stop() }
 })

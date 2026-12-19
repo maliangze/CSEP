@@ -28,10 +28,13 @@ export function classifyBrowserNavigation(input: unknown): 'routine' | 'redirect
 }
 
 export function isWebsiteLoginUrl(url: URL): boolean {
-  return /^(?:login|sign-?in|passport|sso|auth)\./i.test(url.hostname) ||
+  return /^(?:login|sign-?in|passport|sso|auth|accounts?)\./i.test(url.hostname) ||
     /(?:^|[/#])(?:login|sign-?in|sso|oauth2?|authenticate|passport)(?:[/.?#]|$)/i.test(url.pathname + url.hash)
 }
 
 export function isScheduledWebsiteSource(url: string): boolean {
-  return url.startsWith('https://') && classifyBrowserNavigation({ url }) === 'routine' && !isWebsiteLoginUrl(new URL(url))
+  try {
+    const parsed = new URL(url)
+    return isOrdinaryBrowserOrigin(parsed) && parsed.protocol === 'https:'
+  } catch { return false }
 }

@@ -446,10 +446,17 @@ export class ScheduledCreationService {
         })
         return record
       }
+      const previousGoal = savedGrant?.definitionInput?.goal
+      const goalChanged = previousGoal !== undefined && configured.goal !== previousGoal
+      const latestMessage = record.messages.at(-1)?.content ?? input.message
+      const currentSources = browserWorkspaceSourceUrls(latestMessage)
+      const reviewedSource = review?.browserSource
+      const inheritedSources = !goalChanged && currentSources.length === 0 && !reviewedSource
+        ? savedGrant?.definitionInput?.browserSources ?? [] : []
       const browserSources = [...new Set([
-        ...[...record.messages].reverse().flatMap(message => browserWorkspaceSourceUrls(message.content)),
-        ...(record.browserSource ? [record.browserSource] : []),
-        ...(savedGrant?.definitionInput?.browserSources ?? []),
+        ...currentSources,
+        ...(reviewedSource ? [reviewedSource] : []),
+        ...inheritedSources,
       ])].filter(isScheduledWebsiteSource).slice(0, 8)
       if (browserSources.length && !localIdentity && !workspaceIdentity) configured = { ...configured, browserSources }
       const snapshot = await this.options.repository.read(scope)

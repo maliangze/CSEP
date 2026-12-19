@@ -35,7 +35,7 @@ export function browserPageScript(input: BrowserPageAction): string {
     if (input.action === 'verifyKey') return safeKeyTarget(document.activeElement);
     if (input.action === 'authentication') {
       const body = (document.body?.innerText || '').slice(0, 10000);
-      const signIn = /(?:扫码登录|扫码登陆|请扫码|扫描二维码登录|登录已过期|登录已失效|请先登录|登录后继续|请完成安全验证|sign in to continue|session has expired)/i;
+      const signIn = /(?:扫码登录|扫码登陆|扫描二维码登录|登录已过期|登录已失效|请先登录|登录后继续|请完成安全验证|sign in to continue|session has expired)/i;
       if (body.split(/\\n/).some(line => signIn.test(line.trim()) && line.length < 100)) return true;
       const controls = 'input[type=password],[autocomplete~="one-time-code" i],iframe[title*="captcha" i],iframe[title*="challenge" i],iframe[src*="/login" i],iframe[src*="passport." i],iframe[title*="登录"]';
       if ([...document.querySelectorAll(controls)].some(visible)) return true;

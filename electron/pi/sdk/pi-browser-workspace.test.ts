@@ -21,9 +21,12 @@ test('reviewed login can land on a sibling host without widening background navi
   assert.equal(sameLoginSite(source, 'https://example.com.other.org/'), false)
   assert.equal(sameLoginSite('https://a.github.io/', 'https://b.github.io/'), false)
   assert.equal(isScheduledWebsiteSource(target), true)
-  for (const path of ['/login/', '/login/?redirectUrl=reports', '/download', '/export', '/?next=reports', ':8443/']) {
-    assert.equal(isScheduledWebsiteSource('https://example.com' + path), false)
+  for (const path of ['/login/', '/login/?redirectUrl=reports', '/download', '/export', '/?next=reports']) {
+    assert.equal(isScheduledWebsiteSource('https://example.com' + path), true)
   }
+  assert.equal(isScheduledWebsiteSource('http://example.com/orders'), false)
+  assert.equal(isScheduledWebsiteSource('https://127.0.0.1/orders'), false)
+  assert.equal(isScheduledWebsiteSource('https://example.com:8443/orders'), false)
 })
 
 test('scheduled navigation can reread after a post-dispatch document change', async t => {
