@@ -40,7 +40,9 @@
 .ent-markdown ul, .ent-markdown ol { padding-left: 24px; margin: 8px 0; }
 .ent-markdown ul { list-style: disc; }
 .ent-markdown ol { list-style: decimal; }
-.ent-markdown a { color: var(--ent-brand-ink); text-decoration: underline; text-underline-offset: 3px; }
+.ent-markdown a, .ent-markdown .ent-document-link { color: var(--ent-brand-ink); text-decoration: underline; text-underline-offset: 3px; }
+.ent-markdown .ent-document-link { background: none; padding: 0; border: none; font: inherit; text-align: start; max-width: 100%; overflow-wrap: anywhere; cursor: pointer; }
+.ent-document-link svg { display: inline; margin-right: 4px; vertical-align: -2px; }
 .ent-markdown blockquote { margin: 12px 0; padding: 0 12px; border-left: 3px solid var(--ent-line-strong); color: var(--ent-ink-2); }
 .ent-markdown code { font-family: ui-monospace, monospace; font-size: .92em; }
 .ent-markdown :not(pre) > code { padding: 2px 4px; border-radius: 4px; background: var(--ent-line); }
