@@ -85,6 +85,10 @@ export class EventPipeline {
     this.responses.append(runId, text)
   }
 
+  applyResponseEvent(event: TaskExecutionEvent): void {
+    this.responses.applyTextEvent(event.runId, event)
+  }
+
   markResponseBoundary(runId: string): void {
     this.responses.markToolBoundary(runId)
   }

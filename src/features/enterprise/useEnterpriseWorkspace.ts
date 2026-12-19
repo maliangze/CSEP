@@ -679,12 +679,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
       latestRunByTask.current.set(event.taskId, event.runId);
       const key = runtimeKey(event.taskId, event.runId);
       if (event.type === 'tool_execution_start') streamingText.current.markToolBoundary(key);
-      if (event.type === 'text_delta') {
-        const data = event.data as { text?: unknown };
-        if (typeof data.text === 'string') {
-          streamingText.current.append(key, data.text);
-        }
-      }
+      streamingText.current.applyTextEvent(key, event);
       const previous = runtimeActivities.current.get(key) ?? [];
       const next = applyRuntimeEvent(previous, event);
       if (next !== previous) runtimeActivities.current.set(key, next);

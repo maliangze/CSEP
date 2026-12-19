@@ -3,7 +3,7 @@ import { CreationProgress } from './scheduled/CreationProgress'
 import { ArrowRight, CalendarClock, Clock, FileText, LoaderCircle, MessageCircle, Paperclip, RotateCcw, X } from 'lucide-react'
 import type { SiliconEmployee, WorkItem, WorkMessage } from '../../features/enterprise/types'
 import { useArrangementTranscript } from '../../features/enterprise/use-arrangement-transcript'
-import { buildConversationReplies, buildConversationTranscript, type ConversationRunTranscript } from '../../features/enterprise/conversation-transcript'
+import { buildConversationReplies, buildConversationTranscript, selectConversationTranscriptEvent, type ConversationRunTranscript } from '../../features/enterprise/conversation-transcript'
 import { ConversationProcessView } from './ConversationProcess'
 import { DiagnosticExport } from './DiagnosticExport'
 import type { ElectronAPI } from '../../shared/ipc'
@@ -43,7 +43,7 @@ export const ConversationMessages = React.memo(function ConversationMessages(pro
 })
 
 function ConversationMessagesContent({ work, employees, scopeKey, preparing, mediaState: media, onOpenSchedule, onScheduleAction, scheduleActionDisabled, openScriptPanel }: Props) {
-  const transcript = useArrangementTranscript(work.id, scopeKey)
+  const transcript = useArrangementTranscript(work.id, scopeKey, selectConversationTranscriptEvent)
   const activeRunId = work.isActive ? work.activeRunId : null
   const runs = useMemo(() => buildConversationTranscript(transcript.events, activeRunId), [transcript.events, activeRunId])
   return <><ConversationMessagesView work={work} employees={employees} preparing={preparing} runs={runs} media={media.results} onOpenSchedule={onOpenSchedule}

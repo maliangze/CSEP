@@ -22,6 +22,16 @@ describe('run response projection', () => {
       event('tool_execution_start', {}), event('text_delta', { text: '' })]), 'Working.')
   })
 
+  it('removes only the block reclassified as commentary, with or without a tool boundary', () => {
+    const stream = [event('text_delta', { text: 'Before. ', blockId: 'a:0' }),
+      event('text_delta', { text: 'Working ', blockId: 'a:1' }), event('text_delta', { text: 'now.', blockId: 'a:1' }),
+      event('model_commentary', { text: 'Working now.', blockId: 'a:1' })]
+    assert.equal(finalResponseFromEvents([...stream, event('text_delta', { text: 'Finished.', blockId: 'a:2' })]), 'Before. Finished.')
+    assert.equal(finalResponseFromEvents([...stream, event('tool_execution_start', {}), event('text_delta', { text: 'Finished.', blockId: 'b:0' })]), 'Finished.')
+    assert.equal(finalResponseFromEvents([stream[1], stream[2], event('tool_execution_start', {}), stream[3]]), '')
+    assert.equal(finalResponseFromEvents([event('text_delta', { text: 'Legacy reply' }), event('model_commentary', { text: 'Unlinked progress' })]), 'Legacy reply')
+  })
+
   it('isolates runs and cleans up tool-only buffers', () => {
     const buffer = new RunResponseBuffer()
     buffer.append('a', 'before')
