@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -38,6 +38,21 @@ const server = createServer((request, response) => {
     <button onclick="document.querySelector('p').textContent='Page 2'">Next</button>
     <select aria-label="City"><option>A</option><option>B</option></select>
     <canvas width="80" height="40"></canvas><a href="/download">Download</a>
+    <span class="tab-item" onclick="document.querySelector('#active').hidden=false">报名记录</span><div role="menuitem">活动中</div>
+    <span id="active" role="tab" hidden onclick="document.querySelector('#report').textContent='已打开'">报名详情</span><strong id="report"></strong>
+    <span onclick="const link = document.createElement('a'); link.download = 'orders.csv';
+      link.href = window.URL.createObjectURL(new Blob(['order,amount'], {type:'text/csv'})); link.click()">导出 CSV</span>
+    <div>订单甲 <b>甲****01</b><button title="查看完整信息" onclick="this.previousElementSibling.textContent='wrong'">查看</button></div>
+    <div>订单乙 <b>乙****02</b><i class="icon-eye" style="display:inline-block;width:24px;height:24px"></i></div>
+    <div><span id="period">2026-11-01 至 2026-11-30</span> <button onclick="window.open('/download', '_blank')">下载账单</button></div>
+    <div>2026-12-19 至 2026-12-19 <button onclick="window.open('/next', '_blank')">下载账单</button></div>
+    <script>
+      let views = 0
+      document.querySelector('.icon-eye').addEventListener('click', function () {
+        views++
+        setTimeout(() => { this.previousElementSibling.textContent = '乙测试02 次数' + views }, 350)
+      })
+    </script>
     <script>const chart = document.querySelector('canvas').getContext('2d')
       chart.fillStyle = '#00cc00'
       chart.fillRect(0, 0, 80, 40)</script>`)
@@ -47,6 +62,7 @@ const main = join(fixture, 'main.cjs')
 let electron
 try {
   await mkdir(join(fixture, 'profile'))
+  await mkdir(join(fixture, 'downloads'))
   await mkdir(join(fixture, 'outputs', '成果', 'chat'), { recursive: true })
   await Promise.all([
     build({
@@ -79,6 +95,7 @@ try {
             workType: { state: 'resolved', kind: id === 'flow' ? 'flow' : 'conversation' } })
         }, () => 0, async id => id === 'fixture')
         app.setPath('userData', join(__dirname, 'profile'))
+        app.setPath('downloads', join(__dirname, 'downloads'))
         app.whenReady().then(async () => {
           const ui = new BrowserWindow({ width: 1080, height: 760, webPreferences: {
             preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: false,
@@ -128,7 +145,7 @@ try {
             && view.getBounds().x + view.getBounds().width > 0)
           const toolName = name => 'mcp__playwright__browser_' + name
           const prepare = (name, id, input, browser = runtime) => {
-            const decision = browser.prepareBrowserCall(toolName(name), id, input, { vision: true })
+            const decision = browser.prepareBrowserCall(toolName(name), id, input, { vision: true, allowExtract: true })
             if (decision?.kind === 'confirm') throw new Error('Unexpected browser approval request')
             return decision?.kind
           }
@@ -258,9 +275,14 @@ try {
             nativeWidth: () => nativeView()?.getBounds().width,
             pageZoom: () => nativeView()?.webContents.getZoomFactor(),
             idleStamp: () => [...host.workspaces.values()].find(work => work.taskId === 'chat')?.idle?._idleStart,
-            input: kind => nativeView()?.webContents.sendInputEvent(kind === 'mouse'
-              ? { type: 'mouseDown', x: 5, y: 5, button: 'left', clickCount: 1 }
-              : { type: 'keyDown', keyCode: 'Escape' }),
+            input: kind => {
+              const contents = nativeView().webContents
+              ui.focus()
+              contents.focus()
+              contents.sendInputEvent(kind === 'mouse'
+                ? { type: 'mouseDown', x: 5, y: 5, button: 'left', clickCount: 1 }
+                : { type: 'keyDown', keyCode: 'Escape' })
+            },
             follow: url => nativeView()?.webContents.executeJavaScript('location.href = ' + JSON.stringify(url)),
             security: () => {
               const contents = nativeView()?.webContents
@@ -367,12 +389,18 @@ try {
       if (await attached() === expected) return
       await delay(50)
     }
+    console.log('Attachment state', await electron.evaluate(() => globalThis.browserTest.tabState()))
     assert.equal(await attached(), expected, JSON.stringify(await app.evaluate(() => ({
-      visible: document.visibilityState, viewport: document.querySelector('.ent-browser-viewport')?.getBoundingClientRect(),
-      modals: [...document.querySelectorAll('[aria-modal=true],dialog[open]')].map(d => d.className),
+      visible: globalThis.document.visibilityState, viewport: globalThis.document.querySelector('.ent-browser-viewport')?.getBoundingClientRect(),
+      modals: [...globalThis.document.querySelectorAll('[aria-modal=true],dialog[open]')].filter(d => d.checkVisibility()).map(d => d.className),
+      corners: Array.from(globalThis.document.querySelectorAll('.ent-browser-viewport'), el => {
+        const { left, top, right, bottom } = el.getBoundingClientRect()
+        return [Math.ceil(left), Math.floor(right) - 1].flatMap(x => [Math.ceil(top), Math.floor(bottom) - 1]
+          .map(y => globalThis.document.elementFromPoint(x, y)?.className))
+      }),
     }))))
   }
-  await app.evaluate(() => window.showLoginFixture(true))
+  await app.evaluate(() => globalThis.window.showLoginFixture(true))
   for (const [width, height] of [[1080, 760], [680, 460]]) {
     await electron.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), [width, height])
     await app.getByRole('button', { name: '准备网站登录' }).click()
@@ -383,11 +411,11 @@ try {
     await app.getByRole('button', { name: '收起浏览器' }).click()
     await waitAttached(false)
     await app.waitForFunction(async () => {
-      const response = await window.electronAPI.browserWorkspaceCommand({ taskId: 'schedule-login-fixture', command: { action: 'state' } })
+      const response = await globalThis.window.electronAPI.browserWorkspaceCommand({ taskId: 'schedule-login-fixture', command: { action: 'state' } })
       return response.success && response.data.tabs.length === 0
     })
   }
-  await app.evaluate(() => window.showLoginFixture(false))
+  await app.evaluate(() => globalThis.window.showLoginFixture(false))
   await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1080, 760))
   process.stdout.write('PASS: login viewport and release at both sizes\n')
   const page = () => electron.evaluate(async ({ webContents }) => {
@@ -396,6 +424,21 @@ try {
     return page.executeJavaScript(`({ text: document.querySelector('p').textContent, preload: !!window.electronAPI, node: typeof require })`)
   })
   const panel = app.getByRole('complementary', { name: '浏览器工作区' })
+  const pointer = () => electron.evaluate(async ({ webContents }) => {
+    const contents = webContents.fromId(globalThis.browserTest.tabState().id)
+    return contents.executeJavaScriptInIsolatedWorld(1001, [{ code: `(() => {
+      const cue = globalThis.__csepPointer
+      if (!cue?.node.isConnected) return null
+      const matrix = new DOMMatrix(cue.canvas.style.transform)
+      const x = matrix.e + 22, y = matrix.f + 22
+      const target = document.elementFromPoint(x, y)
+      const rect = target.getBoundingClientRect()
+      return { target: target.getAttribute('aria-label') || target.innerText,
+        centered: Math.abs(rect.left + rect.width / 2 - x) < 2 && Math.abs(rect.top + rect.height / 2 - y) < 2,
+        click: cue.ring.getAnimations().length > 0 || matchMedia('(prefers-reduced-motion: reduce)').matches,
+        pixel: [...cue.canvas.getContext('2d').getImageData(54, 58, 1, 1).data] }
+    })()` }])
+  })
   const toggle = app.getByRole('button', { name: '浏览器工作区' })
   const chat = app.locator('.ent-wk-detail-main')
   const composer = app.locator('.ent-ask-input')
@@ -475,7 +518,12 @@ try {
   await zoomReset.waitFor()
   assert.ok(Math.abs((await electron.evaluate(() => globalThis.browserTest.pageZoom())) - 0.9) < 0.01)
   assert.ok(Math.abs((await panel.boundingBox()).width - adjustedWidth) < 2, 'page zoom leaves the chat split in place')
+  const readStart = performance.now()
+  assert.equal(await pointer(), null, 'manual browsing starts without a pointer')
+  await electron.evaluate(() => globalThis.browserTest.beginTurn())
   const snapshot = await tool('snapshot')
+  assert.ok(await pointer(), 'AI pointer appears with the first read before any clicks')
+  console.log('Fixture snapshot ms', Math.round(performance.now() - readStart))
   assert.equal(snapshot.details.isError, false, snapshot.content[0].text)
   assert.doesNotMatch(snapshot.content[0].text, /fixture-private-value/)
   const { controls } = JSON.parse(snapshot.content[0].text)
@@ -483,15 +531,20 @@ try {
     assert.equal(controls.some(control => control.label === label), false, 'sensitive fields are excluded')
   }
   const name = controls.find(control => control.label === 'Name').ref
+  assert.ok(controls.some(c => c.label === '报名记录'))
+  assert.ok(controls.some(c => c.label === '活动中'))
   const button = controls.find(control => control.label === 'Confirm').ref
   const waiting = tool('wait_for', { time: 10 })
   await panel.locator('.ent-browser-run-status').getByRole('status').filter({ hasText: 'AI 正在操作' }).waitFor()
   await panel.getByRole('button', { name: '暂停并接管' }).click()
   assert.equal((await waiting).details.isError, true, 'taking over aborts the active browser call')
   await panel.getByRole('button', { name: '继续 AI' }).waitFor()
+  assert.equal(await pointer(), null, 'manual takeover hides the pointer')
   assert.equal((await tool('snapshot')).details.notExecuted, true, 'AI cannot continue while paused')
   assert.equal((await page()).text, 'Ready')
   await panel.getByRole('button', { name: '继续 AI' }).click()
+  await panel.getByRole('button', { name: '暂停并接管' }).waitFor()
+  assert.ok(await pointer(), 'resume restores the pointer before the next call')
   assert.equal((await tool('snapshot')).details.isError, false)
   const screenshot = await tool('take_screenshot')
   assert.equal(screenshot.details.isError, false, screenshot.content[0].text)
@@ -502,6 +555,27 @@ try {
   assert.equal((await download(false)).details.notExecuted, true)
   const downloaded = await download(true)
   assert.equal(JSON.parse(downloaded.content[0].text).saved, 'fixture download', downloaded.content[0].text)
+  const bills = controls.filter(control => control.label === '下载账单')
+  assert.equal(bills.length, 2)
+  const bill = bills.find(c => c.downloadRowDates?.join(',') === '2026-11-01,2026-11-30').ref
+  const billDownload = approved => electron.evaluate((_electron, args) => globalThis.browserTest.download(...args), [bill, approved])
+  assert.equal((await billDownload(false)).details.notExecuted, true)
+  const changePeriod = value => electron.evaluate(({ webContents }, date) =>
+    webContents.fromId(globalThis.browserTest.tabState().id).executeJavaScript('document.querySelector("#period").textContent = ' + JSON.stringify(date)), value)
+  await changePeriod('2026-12-19 至 2026-12-19')
+  assert.equal((await billDownload(true)).details.notExecuted, true, 'stale bill period blocks a reused button')
+  await changePeriod('2026-11-01 至 2026-11-30')
+  const billResult = await billDownload(true)
+  assert.equal(JSON.parse(billResult.content[0].text).saved, 'fixture download', billResult.content[0].text)
+  assert.equal((await readdir(join(fixture, 'downloads'))).length, 0, 'no duplicate native download')
+  assert.equal(JSON.parse((await tool('tabs', { action: 'list' })).content[0].text).length, 1)
+  const nativeBill = await tool('click', { target: bill })
+  assert.equal(nativeBill.details.isError, false, nativeBill.content[0].text)
+  await panel.getByRole('status').filter({ hasText: 'fixture.txt' }).waitFor({ timeout: 5000 })
+  const nativeFile = (await readdir(join(fixture, 'downloads'))).find(name => name.endsWith('-fixture.txt'))
+  assert.equal(await readFile(join(fixture, 'downloads', nativeFile), 'utf8'), 'fixture download')
+  assert.equal(JSON.parse((await tool('tabs', { action: 'list' })).content[0].text).length, 1)
+  console.log('PASS: popup bill, approval, native download and opener restoration')
   const htmlTarget = controls.find(control => control.label === 'New page').ref
   const html = await electron.evaluate((_electron, target) => globalThis.browserTest.download(target, true), htmlTarget)
   assert.match(html.content[0].text, /未取得可保存的文件/)
@@ -518,31 +592,135 @@ try {
   const nextButtons = controls.filter(control => control.label === 'Next')
   assert.equal(nextButtons.length, 2)
   const second = nextButtons.sort((a, b) => Number(a.ref.slice(1)) - Number(b.ref.slice(1)))[1]
-  assert.equal((await tool('click', { target: second.ref })).details.isError, false)
+  const clickStart = performance.now()
+  const nextReceipt = await tool('click', { target: second.ref })
+  console.log('Fixture click with inline snapshot ms', Math.round(performance.now() - clickStart))
+  assert.equal(nextReceipt.details.isError, false)
+  const cue = await pointer()
+  assert.equal(cue?.target, 'Next', JSON.stringify(cue))
+  assert.ok(cue.centered && cue.click, JSON.stringify(cue))
+  assert.deepEqual(cue.pixel, [24, 100, 220, 255])
+  const pointerPixels = await electron.evaluate(async ({ webContents }) => {
+    const contents = webContents.fromId(globalThis.browserTest.tabState().id)
+    const [left, top] = await contents.executeJavaScript(`(() => {
+      const rect = document.querySelectorAll('button')[2].getBoundingClientRect()
+      return [(rect.x + rect.width / 2) / innerWidth, (rect.y + rect.height / 2) / innerHeight]
+    })()`)
+    const image = await contents.capturePage()
+    const { width, height } = image.getSize()
+    const pixels = image.toBitmap()
+    let blue = 0
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 36; x++) {
+      const offset = ((Math.floor(top * height) + y) * width + Math.floor(left * width) + x) * 4
+      if (pixels[offset] > 180 && pixels[offset + 1] < 145 && pixels[offset + 2] < 75) blue++
+    }
+    return blue
+  })
+  assert.ok(pointerPixels > 35, 'visible pointer near button, blue pixels=' + pointerPixels)
+  assert.equal((await tool('take_screenshot')).details.isError, false)
+  assert.ok(await pointer(), 'capture restores the AI cursor')
+  const afterClick = JSON.parse(nextReceipt.content[0].text).observed
+  assert.match(afterClick.text, /Page 2/)
+  assert.ok(afterClick.controls.some(control => control.label === '导出 CSV'))
   assert.equal((await page()).text, 'Page 2')
+  const reveal = afterClick.controls.find(c => c.maskedContext?.includes('订单乙'))
+  assert.equal(reveal.label, '查看完整信息')
+  const revealed = await tool('click', { target: reveal.ref })
+  const details = JSON.parse(revealed.content[0].text).observed
+  assert.match(details.detailText, /乙测试02 次数1/)
+  assert.ok(details.controls.some(c => c.maskedContext?.includes('甲****01')))
+  assert.ok(!details.controls.some(c => c.maskedContext?.includes('订单乙')))
+  const oldTarget = details.controls.find(c => c.maskedContext?.includes('订单甲'))
+  await electron.evaluate(({ webContents }) => webContents.fromId(globalThis.browserTest.tabState().id)
+    .executeJavaScript('document.querySelector("b").textContent = "丙****03"'))
+  assert.equal((await tool('click', { target: oldTarget.ref })).details.notExecuted, true, 'reused row rejected')
+  const exportButton = details.controls.find(c => c.label === '导出 CSV')
+  const exported = await tool('click', { target: exportButton.ref })
+  assert.equal(exported.details.isError, false, exported.content[0].text)
+  await panel.getByRole('status').filter({ hasText: 'orders.csv' }).waitFor({ timeout: 5000 })
+  const csv = (await readdir(join(fixture, 'downloads'))).find(name => name.endsWith('-orders.csv'))
+  assert.equal(await readFile(join(fixture, 'downloads', csv), 'utf8'), 'order,amount')
   assert.equal((await tool('wait_for', { text: 'Page 2' })).details.isError, false)
   const extracted = await tool('extract', { container: 'body', item: 'p', fields: [{ key: 'page', kind: 'text' }] })
+  assert.equal(extracted.details.browserTiming.reuses, 1)
   assert.deepEqual(JSON.parse(extracted.content[0].text).rows, [{ page: 'Page 2' }])
+  const steps = [{ label: '报名记录' }, { label: '报名详情' }]
+  const protectedSequence = await tool('click_sequence', { steps })
+  assert.equal(protectedSequence.details.isError, true)
+  assert.match(JSON.stringify(protectedSequence.content), /登录或验证/)
+  await electron.evaluate(({ webContents }) => webContents.fromId(globalThis.browserTest.tabState().id)
+    .executeJavaScript("document.querySelectorAll('input:not(:first-of-type)').forEach(el => el.hidden = true)"))
+  const seq = await tool('click_sequence', { steps })
+  assert.equal(seq.details.isError, false, JSON.stringify(seq.content))
+  assert.equal(JSON.parse(seq.content[0].text).completedSteps, 2)
+  const fixtureScript = code => electron.evaluate(({ webContents }, script) =>
+    webContents.fromId(globalThis.browserTest.tabState().id).executeJavaScript(script), code)
+  await fixtureScript(`(() => {
+    const picker = document.createElement('section')
+    picker.id = 'dates'
+    picker.innerHTML = '<input readonly placeholder="开始日期-结束日期"><div class="calendar" hidden><button data-date="2026-01-01">1</button><button data-date="2026-02-01">1</button></div><input placeholder="请选择时间"><input placeholder="请选择时间">'
+    document.body.append(picker)
+    picker.firstChild.onclick = () => setTimeout(() => picker.querySelector('div').hidden = false, 300)
+    picker.querySelector('button').onclick = () => picker.dataset.day = 'January'
+  })()`)
+  const dateControls = JSON.parse((await tool('snapshot')).content[0].text).controls
+  const range = dateControls.find(c => c.label === '开始日期-结束日期')
+  assert.equal(range.readOnly, true)
+  const blocked = await tool('fill_form', { fields: [{ target: name, type: 'textbox', value: 'must not be written' },
+    { target: range.ref, type: 'textbox', value: '2026-01-01' }] })
+  assert.equal(blocked.details.notExecuted, true)
+  assert.match(blocked.content[0].text, /只读/)
+  assert.notEqual(await fixtureScript('document.querySelector("input").value'), 'must not be written')
+  const dates = await tool('click_sequence', { steps: [{ label: range.label }, { label: '2026-01-01' },
+    { label: '请选择时间', occurrence: 1, value: '2026-01-01' }, { label: '请选择时间', occurrence: 2, value: '2026-01-31' }] })
+  assert.equal(dates.details.isError, false, dates.content[0].text)
+  assert.equal(JSON.parse(dates.content[0].text).completedSteps, 4)
+  assert.deepEqual(await fixtureScript('[document.querySelector("#dates").dataset.day, ...Array.from(document.querySelectorAll("#dates input"), el => el.value)]'),
+    ['January', '', '2026-01-01', '2026-01-31'])
+  await fixtureScript(`(() => {
+    const filter = document.createElement('button')
+    filter.textContent = '筛选'
+    filter.onclick = () => setTimeout(() => document.querySelector('#dates').innerText = '筛选完成 14 条', 350)
+    document.querySelector('#dates').append(filter)
+  })()`)
+  await tool('snapshot')
+  const filtered = await tool('click_sequence', { steps: [{ label: '筛选' }], waitForText: '筛选完成', resultContainer: '#dates' })
+  assert.equal(filtered.details.isError, false, filtered.content[0].text)
+  assert.equal(filtered.details.browserTiming.reuses, 1)
+  assert.deepEqual(JSON.parse(filtered.content[0].text).region.rows, [{ text: '筛选完成 14 条' }])
+  assert.equal(JSON.parse(filtered.content[0].text).observed, undefined)
+  await fixtureScript('document.querySelector("#dates").remove()')
+  await tool('snapshot')
+  const queries = ['p', '#report'].map(container => ({ container, fields: [{ key: 'data', kind: 'text' }] }))
+  const batch = await tool('extract_batch', { queries })
+  assert.deepEqual(JSON.parse(batch.content[0].text).results.map(r => r.rows[0].data), ['Page 2', '已打开'])
+  const denied = await tool('click_sequence', { steps: [{ label: '导出 CSV' }, { label: '报名详情' }] })
+  assert.equal(denied.details.notExecuted, true)
+  assert.equal((await readdir(join(fixture, 'downloads'))).length, 2)
+  await electron.evaluate(({ webContents }) => webContents.fromId(globalThis.browserTest.tabState().id)
+    .executeJavaScript("document.querySelectorAll('input').forEach(el => el.hidden = false)"))
   assert.equal(JSON.parse((await tool('scroll', { container: 'body' })).content[0].text).found, true)
   assert.equal((await tool('select_option', { target: controls.find(c => c.label === 'City').ref, values: ['B'] })).details.isError, false)
   assert.equal((await tool('fill_form', { fields: [{ target: name, type: 'textbox', name: 'Name', value: 'Test' }] })).details.isError, false)
+  assert.equal((await pointer())?.target, 'Name')
+  await delay(1200)
+  assert.equal((await pointer())?.target, 'Name', 'pointer stays during model thinking')
+  await electron.evaluate(() => globalThis.browserTest.completeTurn())
+  assert.equal(await pointer(), null, 'turn completion removes pointer on manual tab')
   await electron.evaluate(() => globalThis.browserTest.failNextType())
   const uncertain = await tool('type', { target: name, text: 'Yuanji' })
   assert.equal(uncertain.details.executionUncertain, true)
-  assert.equal(uncertain.details.browserWorkspacePaused, true)
-  const reviewed = panel.getByRole('button', { name: '已核对，继续 AI' })
-  await reviewed.waitFor()
-  assert.equal((await tool('snapshot')).details.notExecuted, true)
-  await reviewed.click()
-  await reviewed.waitFor({ state: 'hidden' })
-  assert.equal((await tool('press_key', { key: 'Enter' })).details.notExecuted, true)
-  assert.equal((await tool('snapshot')).details.isError, false)
-  assert.equal((await tool('click', { target: button })).details.isError, false)
+  assert.equal(uncertain.details.browserWorkspaceRetained, true)
+  const recovered = JSON.parse(uncertain.content[0].text).observed.controls
+  assert.ok(recovered.some(c => c.label === 'Confirm'))
+  assert.equal(await panel.getByRole('button', { name: '已核对，继续 AI' }).count(), 0)
+  assert.equal((await tool('click', { target: button })).details.notExecuted, true)
+  assert.equal((await tool('click', { target: recovered.find(c => c.label === 'Confirm').ref })).details.isError, false)
   assert.equal((await page()).text, 'Confirmed Yuanji', 'AI input changes the page presented to the user')
   assert.equal(await electron.evaluate(() => globalThis.browserTest.approvalCount()), 0, 'browser tools never request modal approval')
   await zoomReset.click()
   await panel.getByRole('button', { name: '网页缩放 100%，恢复 100%' }).waitFor()
-  const newPage = controls.find(control => control.label === 'New page').ref
+  const newPage = recovered.find(control => control.label === 'New page').ref
   assert.equal((await tool('click', { target: newPage })).details.isError, false)
   await panel.getByRole('button', { name: 'Next page', exact: true }).waitFor()
   assert.equal(await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1,
@@ -554,7 +732,7 @@ try {
   await app.getByRole('dialog').waitFor()
   await waitAttached(false)
   await app.keyboard.press('Escape')
-  await app.getByRole('dialog').waitFor({ state: 'hidden' })
+  await app.locator('dialog.ent-wk-inspector[open]').waitFor({ state: 'detached', timeout: 5000 })
   await waitAttached(true)
 
   assert.equal(await electron.evaluate((_electron, target) => globalThis.browserTest.claim('click', { target }), button), 'allow')
@@ -582,11 +760,13 @@ try {
   assert.equal(await address.inputValue(), 'http://127.0.0.1:1/rejected', 'rejected navigation preserves the typed URL')
   assert.equal((await page()).text, 'Confirmed Yuanji')
   await address.press('Escape')
+  await waitAttached(true)
   const idleStamp = () => electron.evaluate(() => globalThis.browserTest.idleStamp())
   let previousActivity = await idleStamp()
   for (const kind of ['key', 'mouse']) {
     await delay(1100)
     await electron.evaluate((_electron, kind) => globalThis.browserTest.input(kind), kind)
+    for (let attempt = 0; attempt < 20 && await idleStamp() <= previousActivity; attempt++) await delay(25)
     assert.ok(await idleStamp() > previousActivity, kind + ' interaction renews the idle deadline')
     previousActivity = await idleStamp()
   }
@@ -594,7 +774,10 @@ try {
   await panel.getByRole('status').filter({ hasText: '导航已拦截' }).waitFor()
   assert.equal((await page()).text, 'Confirmed Yuanji', 'a blocked link leaves the existing page usable')
   await electron.evaluate((_electron, url) => globalThis.browserTest.follow(url), base + '/download')
-  await panel.getByRole('status').filter({ hasText: '下载已拦截' }).waitFor()
+  await panel.getByRole('status').filter({ hasText: '已保存到下载目录' }).waitFor()
+  const file = (await readdir(join(fixture, 'downloads'))).find(name => name.endsWith('-fixture.txt'))
+  assert.match(file, /-fixture\.txt$/)
+  assert.equal(await readFile(join(fixture, 'downloads', file), 'utf8'), 'fixture download')
   const running = panel.locator('.ent-browser-run-status').getByText('AI 正在操作此网页')
   const closing = tool('wait_for', { time: 1 })
   await running.waitFor()
@@ -624,6 +807,7 @@ try {
   const typed = await tool('type', { target: ref('Name'), text: 'Background' })
   assert.equal(typed.details.isError, false, typed.content[0].text)
   const clicked = await tool('click', { target: ref('Confirm') })
+  assert.equal(await pointer(), null, 'background actions do not draw a cursor')
   assert.equal(clicked.details.isError, false, clicked.content[0].text)
   assert.equal((await page()).text, 'Confirmed Background')
   assert.equal(await composer.evaluate(input => input === input.ownerDocument.activeElement), true)
@@ -657,7 +841,7 @@ try {
   await tool('navigate', { url: base + '/next' })
   const data = await tool('navigate', { url: base + '/data' })
   assert.equal(data.details.isError, true, data.content[0].text)
-  assert.equal(data.details.browserWorkspacePaused, undefined, data.content[0].text)
+  assert.equal(data.details.browserWorkspaceRetained, undefined, data.content[0].text)
   assert.match(data.content[0].text, /原始数据/)
   const restored = await electron.evaluate(() => globalThis.browserTest.tabState())
   assert.equal(restored.error, null)
