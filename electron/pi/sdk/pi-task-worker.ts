@@ -51,6 +51,7 @@ export interface PiTaskWorkerContext {
   localMedia?: PiAgentSessionConfig['localMedia']
   browserArtifactTaskId?: PiAgentSessionConfig['browserArtifactTaskId']
   browserProfileScopeDir?: PiAgentSessionConfig['browserProfileScopeDir']
+  browserWorkspace?: PiAgentSessionConfig['browserWorkspace']
   employeeProfile?: PiAgentSessionConfig['employeeProfile']
   fixedSystemPrompt?: string
   arrangementNodeId?: string
@@ -79,6 +80,7 @@ export interface PiTaskWorkerContext {
   isolatedImageInput?: PiAgentSessionConfig['isolatedImageInput']
   isolatedWorkspace?: PiAgentSessionConfig['isolatedWorkspace']
   assertToolCurrent?: PiAgentSessionConfig['assertToolCurrent']
+  requireConnectorApproval?: PiAgentSessionConfig['requireConnectorApproval']
   sendWechatFile?: PiAgentSessionConfig['sendWechatFile']
   sendWechat?: PiAgentSessionConfig['sendWechat']
   mcpServers?: PiAgentSessionConfig['mcpServers']
@@ -218,6 +220,7 @@ export class PiTaskWorker {
         localMedia: this.context.localMedia,
         browserArtifactTaskId: this.context.browserArtifactTaskId,
         browserProfileScopeDir: this.context.browserProfileScopeDir,
+        browserWorkspace: this.context.browserWorkspace,
         employeeProfile: this.context.employeeProfile,
         fixedSystemPrompt: this.context.fixedSystemPrompt,
         arrangementNodeId: this.context.arrangementNodeId,
@@ -252,6 +255,7 @@ export class PiTaskWorker {
         isolatedImageInput: this.context.isolatedImageInput,
         isolatedWorkspace: this.context.isolatedWorkspace,
         assertToolCurrent: this.context.assertToolCurrent,
+        requireConnectorApproval: this.context.requireConnectorApproval,
         sendWechatFile: this.context.sendWechatFile,
         sendWechat: this.context.sendWechat,
         mcpServers: this.context.mcpServers,

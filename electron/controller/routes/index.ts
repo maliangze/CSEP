@@ -27,8 +27,10 @@ import { skillImportRoutes } from './skill-import'
 import { scheduledRoutes } from './scheduled'
 import { connectorRoutes } from './connectors'
 import { multimediaRoutes } from './multimedia'
+import { browserWorkspaceListeners, browserWorkspaceRoutes } from './browser-workspace'
 
 export const routes: readonly Route[] = [
+  ...browserWorkspaceRoutes,
   ...multimediaRoutes,
   ...connectorRoutes,
   ...skillImportRoutes,
@@ -53,4 +55,4 @@ export const routes: readonly Route[] = [
   ...videoRoutes,
 ]
 
-export const listeners: readonly Listener[] = [...systemListeners]
+export const listeners: readonly Listener[] = [...systemListeners, ...browserWorkspaceListeners]

@@ -11,6 +11,8 @@ import * as windowLayout from '../common/window-layout'
 import { INVOKE_CHANNELS, SEND_CHANNELS } from './channels'
 import type { SelectDirectoryResult } from '../../src/shared/ipc'
 import { windowCloseCommand } from '../../src/shared/window-close'
+import { fileStorageCommand } from '../../src/shared/file-storage'
+import { windowsWechatShareStatusSchema } from '../../src/shared/windows-wechat-share-contracts'
 import { FORGOT_PASSWORD_OPEN_ERROR } from '../../src/shared/login-feedback'
 import type { Listener } from './router'
 
@@ -42,6 +44,8 @@ function harness(result = { canceled: false, filePaths: [join(process.cwd(), 'se
     '../../errors/app-error': { appError },
     '../../../src/shared/login-feedback': { FORGOT_PASSWORD_OPEN_ERROR },
     '../../../src/shared/window-close': { windowCloseCommand },
+    '../../../src/shared/file-storage': { fileStorageCommand },
+    '../../../src/shared/windows-wechat-share-contracts': { windowsWechatShareStatusSchema },
     '../../common/window-layout': windowLayout,
     '../channels': { INVOKE_CHANNELS, SEND_CHANNELS },
     '../router': {
@@ -78,6 +82,20 @@ it('accepts only fixed renderer failure categories from the trusted main frame',
   assert.equal(route.schema.safeParse('TypeError: private user input').success, false)
   assert.equal(route.schema.safeParse({ message: 'secret' }).success, false)
   assert.equal((await route.handle(ctx, 'Error')).success, true)
+})
+
+it('forwards valid Windows WeChat installation progress and rejects invalid progress', async () => {
+  const { routes } = harness()
+  const route = routes.find(entry => entry.channel === INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_STATUS)
+  assert.ok(route)
+  assert.equal(route.trustedMainFrame, true)
+  const progress = { phase: 'downloading', receivedBytes: 2, totalBytes: 3 }
+  const status = { status: 'busy', installed: false, certificateAvailable: false, message: 'Downloading', progress }
+  const request = (data: unknown) => route.handle({ windowsWechatShare: { status: async () => data } }, undefined)
+  const result = await request(status)
+  assert.equal(result.success, true)
+  assert.deepEqual((result as { data?: unknown }).data, status)
+  await assert.rejects(() => request({ ...status, progress: { ...progress, receivedBytes: 4 } }), z.ZodError)
 })
 
 it('fixed-path Save As approval authorizes the pending path without opening another picker', async () => {

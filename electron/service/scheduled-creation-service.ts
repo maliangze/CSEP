@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
+import { isScheduledWebsiteSource } from '../../src/shared/browser-navigation'
 import { isScheduledCreationFinished, isScheduledCreationWorking, scheduledCreationProgressAction, scheduledCreationRequestSchema, scheduleInterpretationSchema, type ScheduledCreation, type ScheduledCreationRequest, type ScheduledCreationInterpreterInput, type ConversationScheduleDraft, type ConversationScheduleReceipt, type ScheduleInterpretation } from '../../src/shared/scheduled-creation'
 import { isWechatScheduledFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduledClientImagesMissing, type ModelScheduledInput, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
@@ -19,6 +21,24 @@ import { assertWechatWorkspace } from '../data/wechat-workspace'
 import { scheduledWechatRequestText } from '../../src/shared/scheduled-wechat-delivery'
 
 type CreationReview = ConversationCreationReview & { reissueSource?: ScheduledCreation; turnId?: string }
+
+function draftWebsiteSources(record: ScheduledCreation, previous: ScheduledCreation | undefined,
+  candidate: ScheduleInterpretation, reviewedSource?: string): string[] {
+  const current = browserWorkspaceSourceUrls(record.messages.at(-1)?.content ?? record.request.message)
+  if (reviewedSource) current.push(reviewedSource)
+  if (current.length) return [...new Set(current)].filter(isScheduledWebsiteSource).slice(0, 8)
+
+  // Compare raw goals. The persisted definition also includes formatted deliverables.
+  const previousGoal = record.interpretation?.task.goal
+  if (previousGoal && candidate.task.goal && previousGoal !== candidate.task.goal) return []
+  // An empty checkpoint deliberately supersedes all sites from earlier turns.
+  const saved = previous?.definitionInput?.browserSources ?? previous?.draftBrowserSources ?? record.draftBrowserSources
+  if (saved) return saved.filter(isScheduledWebsiteSource)
+  const history = record.messages.slice(0, -1).reverse().flatMap(message => browserWorkspaceSourceUrls(message.content))
+  if (record.browserSource) history.push(record.browserSource)
+  return [...new Set(history)].filter(isScheduledWebsiteSource).slice(0, 8)
+}
+
 const draftRef = (item: ScheduledCreation): ConversationScheduleDraft => ({ id: item.id, revision: item.revision })
 const awaiting = (item: ScheduledCreation) => item.stage === 'needs_input' || item.stage === 'needs_confirmation'
 const verifiedLegacy = (item: ScheduledCreation, records: ScheduledCreation[], sources?: ReadonlyMap<string, string>) =>
@@ -183,7 +203,7 @@ export class ScheduledCreationService {
       ...(savedDraft ? { draft: savedDraft } : {}),
       ...(record.interpretation?.questions.length && record.interpretation.questions.every(question => question.field === 'schedule') ? { timeOnly: true } : {}) }
     if (record.stage === 'blocked') return { status: 'blocked', message: record.interpretation?.reasons.map(item => item.message).join('\n').slice(0, 3800) || '当前请求不能创建定时任务。' }
-    if (record.stage === 'cancelled') return { status: 'cancelled', message: '未获确认，定时任务未启用。' }
+    if (record.stage === 'cancelled') return { status: 'cancelled', message: record.error ?? '未获确认，定时任务未启用。' }
     return { status: 'failed', message: record.error ?? '定时任务未启用，请查看后重试。' }
   }
   private start(raw: ScheduledCreationRequest, review?: CreationReview): Promise<ScheduledCreation> {
@@ -270,6 +290,7 @@ export class ScheduledCreationService {
         if (existing.messages.length >= 20) throw new AppError('INVALID_ARGUMENT', { message: '补充次数已达上限，请重新描述并新建任务。' })
         const input = review ? { ...existing.request, message: submitted.message } : submitted
         Object.assign(existing, { request: input, submissionKey, ...(review?.conversationId ? { conversationId: review.conversationId } : {}),
+          ...(review?.browserSource ? { browserSource: review.browserSource } : {}),
           ...(workspaceIdentity ? { workspaceIdentity } : {}),
           ...(review?.turnId ? { conversationTurnId: review.turnId } : {}),
           ...(sourceIds.length ? { contextSourceTurns: [...new Set([...(existing.contextSourceTurns ?? []), ...sourceIds])].slice(-19) } : {}),
@@ -286,6 +307,7 @@ export class ScheduledCreationService {
         ...sources, messageWithReferences].slice(-20) : reissue ? history : [messageWithReferences]
       const created: ScheduledCreation = { id: requestId, revision: 1, request: reissue?.request ?? submitted, submissionKey,
         ...(review ? { fromConversation: true } : {}),
+        ...(review?.browserSource || reissue?.browserSource ? { browserSource: review?.browserSource ?? reissue?.browserSource } : {}),
         ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
         ...(workspaceIdentity ? { workspaceIdentity } : {}),
         ...(review?.conversationId ? { conversationId: review.conversationId } : {}),
@@ -418,7 +440,12 @@ export class ScheduledCreationService {
           (mentionsCountedScheduledClientImages(input.message) || mentionsCountedScheduledClientImages([parsed.task.goal, ...parsed.task.deliverables].join('，')))
           ? { ...parsed, status: 'needs_input', questions: [{ field: 'deliverables', question: scheduledClientImagesMissing }], reasons: [] }
           : parsed
-        await change(item => { item.interpretation = candidate; item.parsedSubmissionKey = submissionKey; item.stage = candidate.status === 'ready' ? 'planning' : candidate.status })
+        await change(item => {
+          if (!identity) item.draftBrowserSources = draftWebsiteSources(item, savedGrant, candidate, review?.browserSource)
+          item.interpretation = candidate
+          item.parsedSubmissionKey = submissionKey
+          item.stage = candidate.status === 'ready' ? 'planning' : candidate.status
+        })
         if (candidate.status !== 'ready') return record
       }
       const candidate = scheduleInterpretationSchema.parse(record.interpretation)
@@ -462,6 +489,8 @@ export class ScheduledCreationService {
         })
         return record
       }
+      const browserSources = record.draftBrowserSources ?? draftWebsiteSources(record, savedGrant, candidate, review?.browserSource)
+      if (browserSources.length && !localIdentity && !workspaceIdentity) configured = { ...configured, browserSources }
       const snapshot = await this.options.repository.read(scope)
       guard()
       let definition = record.definitionId ? snapshot.definitions.find(item => item.id === record.definitionId) : undefined
@@ -505,13 +534,25 @@ export class ScheduledCreationService {
           await change(item => { item.stage = 'needs_confirmation'; item.confirmationOutcome = approved })
           return record
         }
-        if (approved !== true) {
+        if (typeof approved === 'object') {
+          if ('loginError' in approved) {
+            await change(item => {
+              delete item.confirmationOutcome
+              item.stage = approved.cancelled ? 'cancelled' : 'failed'
+              item.error = approved.loginError
+            })
+            return record
+          }
+          const [url] = browserWorkspaceSourceUrls(approved.verifiedWebsite)
+          if (!url || url !== approved.verifiedWebsite || !isScheduledWebsiteSource(url) || localIdentity || workspaceIdentity) throw new AppError('INVALID_ARGUMENT')
+          configured = { ...configured, browserSources: [...new Set([url, ...(configured.browserSources ?? [])])].slice(0, 8) }
+        } else if (approved !== true) {
           await change(item => { item.stage = 'cancelled' })
           return record
         }
       }
       if (transient) {
-        // Persist only after this exact proposal was approved. Until then, scope and lifetime are the active turn.
+        // Persist only after this exact proposal passed validation and remained bound to the active turn.
         if (configured.recurrence?.frequency === 'once' && configured.scheduledAt <= this.now()) {
           await change(item => { item.stage = 'needs_input'; item.interpretation = timeOnly(candidate) })
           return record

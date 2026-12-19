@@ -58,6 +58,22 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
   const api = (typeof window === 'undefined' ? undefined : window.electronAPI) as AttachmentApi
   const folderEnabled = allowFolderPaste && api?.platform === 'win32' && !!api.previewAttachmentFolder && !!api.importAttachmentFolder
   const retention = useRef(retainedState)
+  const sending = useRef(new Map<string, { detached: boolean }>())
+  const holdSession = (sessionId: string) => {
+    const hold = { detached: false }
+    const sessions = sending.current
+    sessions.set(sessionId, hold)
+    return () => {
+      if (sessions.get(sessionId) !== hold) return
+      sessions.delete(sessionId)
+      if (hold.detached) void api.cancelAttachmentImport({ sessionId })
+    }
+  }
+  const releaseSession = useCallback((sessionId: string) => {
+    const hold = sending.current.get(sessionId)
+    if (hold) hold.detached = true
+    else void api.cancelAttachmentImport({ sessionId })
+  }, [api])
   retention.current = retainedState
   useLayoutEffect(() => {
     if (retainedState) { retainedState.session = session; retainedState.attachments = attachments }
@@ -285,14 +301,14 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
     bindDispose.current = null
     const current = sessionRef.current
     sessionRef.current = null
-    if (current?.status === 'open') void api.cancelAttachmentImport({ sessionId: current.sessionId })
+    if (current?.status === 'open') releaseSession(current.sessionId)
     setSession(null)
     setAttachments([])
     setFolderPaste(null)
     setFolderPreview(null)
     setBusy(false)
     attempted.current = false
-  }, [api, identityKey])
+  }, [api, identityKey, releaseSession])
   useEffect(() => () => {
     attempted.current = false
     generation.current += 1
@@ -302,8 +318,8 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
     bindDispose.current?.()
     bindDispose.current = null
     const current = sessionRef.current
-    if (!retention.current && current?.status === 'open') void api.cancelAttachmentImport({ sessionId: current.sessionId })
-  }, [api])
+    if (!retention.current && current?.status === 'open') releaseSession(current.sessionId)
+  }, [releaseSession])
 
   const applyWechatShareAttachment = (updated: AttachmentImportSession) => {
     if (session?.sessionId !== updated.sessionId || identityRef.current !== identityKey) return
@@ -311,7 +327,7 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
     setAttachments(updated.attachments)
   }
 
-  return { session, attachments, busy, select, remove, composerId, addFile, applyWechatShareAttachment, folderPaste: !!folderPaste, folderPreview,
+  return { session, attachments, busy, select, remove, composerId, addFile, holdSession, applyWechatShareAttachment, folderPaste: !!folderPaste, folderPreview,
     viewFolder, importFolder, closeFolder: () => setFolderPreview(null) }
 }
 

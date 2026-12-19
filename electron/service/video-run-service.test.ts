@@ -1,3 +1,4 @@
+import { endResponse, writeResponseDelta } from '../../scripts/responses-test-fixture'
 import { afterEach, test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
@@ -130,14 +131,11 @@ test('real SDK handoff and finishRun preserve pending video output saving withou
     request.on('end', () => {
       requests++
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      const chunk = (delta: unknown, finishReason: string | null = null) => response.write(`data: ${JSON.stringify({
-        id: 'video-handoff', object: 'chat.completion.chunk', created: 1, model: 'model-a',
-        choices: [{ index: 0, delta, finish_reason: finishReason }],
-      })}\n\n`)
+      const chunk = (delta: unknown, finishReason: string | null = null) => writeResponseDelta(response, delta, finishReason)
       chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'generate-video', type: 'function',
         function: { name: 'video_from_image', arguments: JSON.stringify({ creativeBrief: 'Product movement', localAssetIds: ['asset-a'], parameters: input().parameters }) } }] })
       chunk({}, 'tool_calls')
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))

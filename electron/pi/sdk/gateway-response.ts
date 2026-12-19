@@ -5,6 +5,33 @@ import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 import { gatewayDecision, gatewaySdkErrorBody, gatewaySdkStreamFailureMessage, type GatewayRetryMetadata } from '../../errors/gateway-response-error'
 
+const MAX_FRAME_BYTES = 8 * 1024 * 1024
+const errorEvents = new Set(['error', 'response.failed', 'response.error', 'response.cancelled', 'response.canceled'])
+const terminalEvents = new Set(['response.completed', 'response.incomplete', 'response.done'])
+
+// eventsource-parser bounds buffered characters. SEP limits raw UTF-8 bytes per
+// frame, including the SSE fields and delimiters, even for a single read.
+function frameByteLimit() {
+  let size = 0
+  let lineEmpty = true
+  let previousCR = false
+  let endedFrame = false
+  return (chunk: Uint8Array): number => {
+    for (let index = 0; index < chunk.length; index++) {
+      const byte = chunk[index]
+      const continuation = previousCR && byte === 10
+      if (endedFrame && !continuation) size = 0
+      if (++size > MAX_FRAME_BYTES) return index
+      previousCR = byte === 13
+      if (continuation) continue
+      const newline = previousCR || byte === 10
+      endedFrame = newline && lineEmpty
+      lineEmpty = newline
+    }
+    return chunk.length
+  }
+}
+
 export interface GatewayResponseFailure {
   kind: 'http' | 'sse' | 'json' | 'incomplete'
   diagnostic: ApiDiagnostic
@@ -59,7 +86,7 @@ export async function guardGatewayResponse(response: Response, options: {
     return new Error(prefix + gatewaySdkStreamFailureMessage(decision))
   }
   if (!response.ok) {
-    const diagnostic = await readApiDiagnostic(response, 'gateway.chat', { secrets: options.secrets, signal: options.signal ?? undefined })
+    const diagnostic = await readApiDiagnostic(response, 'gateway.responses', { secrets: options.secrets, signal: options.signal ?? undefined })
     const decision = report('http', diagnostic)
     const { request } = decision
     const headers = new Headers(response.headers)
@@ -74,7 +101,7 @@ export async function guardGatewayResponse(response: Response, options: {
     })
   }
   if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream' || !response.body) {
-    const diagnostic = await readApiDiagnostic(response, 'gateway.chat', { secrets: options.secrets, signal: options.signal ?? undefined })
+    const diagnostic = await readApiDiagnostic(response, 'gateway.responses', { secrets: options.secrets, signal: options.signal ?? undefined })
     const evidence = jsonFailureEvidence(diagnostic)
     if (!evidence) report('incomplete', diagnostic, {})
     const error = evidence ? streamError('json', diagnostic, evidence) : new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
@@ -84,10 +111,12 @@ export async function guardGatewayResponse(response: Response, options: {
   }
 
   const reader = response.body.getReader()
+  const allowedBytes = frameByteLimit()
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   const queue: string[] = []
   let complete = false
+  let sawTrailer = false
   let ended = false
   let failure: Error | undefined
   let failedFrame: string | undefined
@@ -100,7 +129,7 @@ export async function guardGatewayResponse(response: Response, options: {
     reader.releaseLock()
   }
   const parser = createParser({
-    maxBufferSize: 1024 * 1024,
+    maxBufferSize: MAX_FRAME_BYTES,
     onError(error) {
       if (error.type === 'max-buffer-size-exceeded') {
         failure ??= new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
@@ -110,24 +139,48 @@ export async function guardGatewayResponse(response: Response, options: {
       if (failure || failedFrame !== undefined) return
       let value: unknown
       try { value = JSON.parse(event.data) } catch { /* Named error events may contain plain text. */ }
-      const item = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-      if (['error', 'response.failed', 'response.error'].includes(event.event ?? '')
-        || isErrorPayload(item) || errorRecord(item.response)?.error != null) {
+      const isObject = value !== null && typeof value === 'object' && !Array.isArray(value)
+      const item = isObject ? value as Record<string, unknown> : {}
+      const name = event.event?.trim() ?? ''
+      let type = typeof item.type === 'string' ? item.type : name
+      const nested = item.response && typeof item.response === 'object' ? item.response as Record<string, unknown> : {}
+      const terminal = terminalEvents.has(type)
+      if (errorEvents.has(name) || errorEvents.has(type) || isErrorPayload(item) || nested.error != null ||
+          terminal && ['failed', 'cancelled', 'canceled'].includes(String(nested.status))) {
         failedFrame = event.data
         failedValue = item
         complete = false
         return
       }
-      if (event.data.trim() === '[DONE]') { complete = true; return }
+      // The SDK logs raw data on JSON parse failure. Reject damaged Responses
+      // events here before adding a missing type or forwarding their contents.
+      if (!isObject && name.startsWith('response.')) {
+        failure = new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
+        return
+      }
+      if (event.data.trim() === '[DONE]') { sawTrailer = true; return }
+      if (terminal) {
+        const status = nested.status
+        if (complete || (status !== 'completed' && status !== 'incomplete') ||
+            (type !== 'response.done' && type !== 'response.' + status)) {
+          failure = new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
+          return
+        }
+        // Pi 0.83 only recognizes the status-specific terminal event names.
+        type = 'response.' + status
+        complete = true
+      }
       // The SDK consumes OpenAI data events. Reframing also separates an error from
       // preceding text in the same network chunk so that partial text is retained.
-      queue.push(`data: ${event.data.replace(/\n/g, '\ndata: ')}\n\n`)
+      const data = type.startsWith('response.') && type !== item.type
+        ? JSON.stringify({ ...item, type }) : event.data
+      queue.push(`data: ${data.replace(/\n/g, '\ndata: ')}\n\n`)
     },
   })
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        while (!queue.length && !failure && !complete && !ended) {
+        while (!queue.length && !failure && !ended) {
           options.signal?.throwIfAborted()
           const part = await new Promise<Awaited<ReturnType<typeof reader.read>>>((resolve, reject) => {
             const abort = () => { cleanup(); reject(options.signal?.reason) }
@@ -140,8 +193,13 @@ export async function guardGatewayResponse(response: Response, options: {
           if (part.done) {
             ended = true
             parser.feed(decoder.decode())
-            if (!complete && failedFrame === undefined) failure = new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
-          } else parser.feed(decoder.decode(part.value, { stream: true }))
+            // A trailer alone leaves the SDK to report its retryable missing-terminal error.
+            if (!complete && !sawTrailer && failedFrame === undefined) failure = new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
+          } else {
+            const length = allowedBytes(part.value)
+            parser.feed(decoder.decode(part.value.subarray(0, length), { stream: true }))
+            if (length < part.value.length) failure = new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
+          }
           if (failedFrame !== undefined) {
             const item = failedValue as Record<string, unknown>
             const nested = item.response && typeof item.response === 'object' ? item.response as Record<string, unknown> : {}
@@ -149,7 +207,7 @@ export async function guardGatewayResponse(response: Response, options: {
             // Content-Length describes the whole event stream, not the failed frame.
             const frameHeaders = new Headers(response.headers)
             frameHeaders.delete('content-length')
-            const diagnostic = await readApiDiagnostic(new Response(data, { headers: frameHeaders }), 'gateway.chat', { secrets: options.secrets })
+            const diagnostic = await readApiDiagnostic(new Response(data, { headers: frameHeaders }), 'gateway.responses', { secrets: options.secrets })
             diagnostic.httpStatus = response.status
             const rawError = item.error ?? nested.error
             const error = rawError && typeof rawError === 'object' ? rawError as Record<string, unknown> : {}
@@ -157,14 +215,13 @@ export async function guardGatewayResponse(response: Response, options: {
             if (embedded?.headers) diagnostic.headers = { ...embedded.headers, ...diagnostic.headers }
             failure = streamError('sse', diagnostic)
           } else if (failure) {
-            const diagnostic = await readApiDiagnostic(new Response(null, { headers: response.headers }), 'gateway.chat', { secrets: options.secrets })
+            const diagnostic = await readApiDiagnostic(new Response(null, { headers: response.headers }), 'gateway.responses', { secrets: options.secrets })
             report('incomplete', { ...diagnostic, httpStatus: response.status, message: 'SSE ended without a complete response',
-              readError: 'Unexpected SSE EOF or frame limit exceeded' })
+              readError: 'Invalid SSE frame, missing terminal event or frame limit exceeded' })
           }
         }
         if (queue.length) { controller.enqueue(encoder.encode(queue.shift()!)); return }
         if (failure) throw failure
-        if (complete) controller.enqueue(encoder.encode('data: [DONE]\n\n'))
         controller.close()
         release()
       } catch (error) {

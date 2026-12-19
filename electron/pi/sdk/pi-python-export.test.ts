@@ -585,6 +585,38 @@ test('WASI saves a complete UTF-8 text file above the write limit with NUL intac
     assert.deepEqual(await readFile(join(workspaceDir, 'report.txt')), bytes)
   })
 
+test('WASI returns a recovery hint for missing ZIP compression and leaves declared outputs unpublished',
+  { skip: !process.env.SEP_PYTHON_DEV_RESOURCES }, async t => {
+    const executable = bundledPythonExecutable()
+    assert.ok(executable)
+    const { config, workspaceDir } = await fixture(t)
+    const tool = pythonTool(config, executable)
+    assert.match(tool.description, /zlib.*openpyxl.*ZIP_STORED/)
+    const input = {
+      purpose: 'Save archive',
+      output: { name: 'report.zip', path: 'report.zip' },
+      code: `from zipfile import ZipFile, ZIP_DEFLATED
+with ZipFile('outputs/report.zip', 'w', ZIP_DEFLATED) as archive:
+    archive.writestr('report.txt', 'ready')
+`,
+    }
+    const failure = await tool.execute('compression-failure', input, undefined, undefined, {} as never)
+    assert.equal(failure.details.isError, true)
+    const content = failure.content[0]
+    assert.equal(content.type, 'text')
+    const result = JSON.parse(content.text)
+    assert.equal(result.execution.wasiFailure, 'ZIP_COMPRESSION_UNAVAILABLE')
+    assert.match(result.recovery, /ZIP_STORED/)
+    assert.deepEqual({ status: result.export.status, files: result.export.files }, { status: 'not_attempted', files: [] })
+    assert.equal(result.exportReceipt, undefined)
+    await assert.rejects(readFile(join(workspaceDir, 'report.zip')), { code: 'ENOENT' })
+
+    const retry = await invoke(tool, { ...input, code: input.code.replaceAll('ZIP_DEFLATED', 'ZIP_STORED') }, 'stored')
+    assert.equal(retry.export.status, 'saved')
+    const archive = unzipSync(await readFile(join(workspaceDir, 'report.zip')))
+    assert.equal(strFromU8(archive['report.txt']!), 'ready')
+  })
+
 test('WASI exports an XLSX and nested binary bytes without write permission in the tool list',
   { skip: !process.env.SEP_PYTHON_DEV_RESOURCES }, async t => {
     const native = bundledPythonExecutable()

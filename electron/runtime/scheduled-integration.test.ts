@@ -1,3 +1,4 @@
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../scripts/responses-test-fixture'
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -677,7 +678,7 @@ for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'go
           const round = ++requests
           if (textDelivery && round === 1 && payload.includes(`"name":"${SCHEDULED_TEXT_DELIVERY_TOOL}"`) && payload.includes('定时文本交付绑定')) textDeliveryRequests++
           if (textDelivery && round === 2) {
-            const body = JSON.parse(payload) as { messages: { role: string; content: unknown }[] }
+            const body = fixtureTranscript(JSON.parse(payload)) as { messages: { role: string; content: unknown }[] }
             textDeliveryToolResults.push(body.messages.filter(message => message.role === 'tool').map(message => message.content))
           }
           if (round === 1) {
@@ -689,7 +690,7 @@ for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'go
           if (payload.includes('Unique skill instruction: include verified findings.')) readSkillContent = true
           if (payload.includes('File not found in the task workspace.')) sawMissingFile = true
           if (dailyReport && round >= 2 && round <= 4) {
-            const body = JSON.parse(payload) as { messages: { role: string; content: string }[] }
+            const body = fixtureTranscript(JSON.parse(payload)) as { messages: { role: string; content: string }[] }
             readResponses.push(body.messages.filter(message => message.role === 'tool').at(-1)?.content ?? '')
           }
           const submission = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: dateDirectory ? dateManifest : [{ id: 'report', path: reportPath }] })
@@ -718,9 +719,9 @@ for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'go
           const delta = toolCalls.length ? { role: 'assistant', tool_calls: toolCalls.map(({ name, args }, index) => ({ index, id: `call-${requests}-${index}`,
             type: 'function', function: { name, arguments: JSON.stringify(args) } })) } : { role: 'assistant', content: submission }
           for (const [value, reason] of [[delta, null], [{}, toolCalls.length ? 'tool_calls' : 'stop']] as const) {
-            response.write(`data: ${JSON.stringify({ id: 'response', object: 'chat.completion.chunk', created: 1, model: 'model', choices: [{ index: 0, delta: value, finish_reason: reason }] })}\n\n`)
+            writeResponseDelta(response, value, reason as string | null)
           }
-          response.end('data: [DONE]\n\n')
+          endResponse(response)
         })
       })
       await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))

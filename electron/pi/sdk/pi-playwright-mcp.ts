@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
-import { isIP } from 'node:net'
+import { classifyBrowserNavigation } from '../../../src/shared/browser-navigation'
+export { classifyBrowserNavigation, isOrdinaryBrowserOrigin } from '../../../src/shared/browser-navigation'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import { approvalBrowserOrigin, type ToolApprovalSummary } from '../../../src/shared/tool-approval'
@@ -48,35 +49,10 @@ const BROWSER_TOOLS = [
   'browser_handle_dialog', 'browser_close',
 ] as const
 
-const navigationInput = z.object({ url: z.string().max(4096) }).strict()
 const inlineSnapshotInput = z.object({ target: z.string().min(1).max(500).optional(), depth: z.number().int().min(0).max(100).optional(), boxes: z.boolean().optional() }).strict()
 const listTabsInput = z.object({ action: z.literal('list') }).strict()
 const waitInput = z.object({ time: z.number().min(0).max(10).optional(), text: z.string().max(500).optional(), textGone: z.string().max(500).optional() }).strict()
-const actionRoute = /(?:^|[^a-z])(?:logout|log[-_]?out|sign[-_]?out|delete|remove|destroy|revoke|unsubscribe|submit|confirm|approve|reject|authorize|pay|checkout|purchase|download|export)(?:[^a-z]|$)/i
-const redirectParameter = /^(?:redirect(?:_?uri|_?url|_?to)?|returnto|return_?url|next|callback|continue|url|target)$/i
 
-export function isOrdinaryBrowserOrigin(url: URL): boolean {
-  const host = url.hostname.replace(/\.$/, '')
-  return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.port && host.includes('.') &&
-    !isIP(host) && !/\.(?:localhost|local|internal|lan|home|corp)$/i.test(host)
-}
-
-export function classifyBrowserNavigation(input: unknown): 'routine' | 'redirect-unverified' | 'restricted' {
-  const parsed = navigationInput.safeParse(input)
-  if (!parsed.success || !/^https?:\/\//i.test(parsed.data.url) || /[\\\s\p{Cc}]/u.test(parsed.data.url)) return 'restricted'
-  try {
-    const url = new URL(parsed.data.url)
-    if (!isOrdinaryBrowserOrigin(url)) return 'restricted'
-    const route = decodeURIComponent(`${url.pathname}${url.hash}`)
-    if (actionRoute.test(route) || /(?:^|\/)oauth2?\//i.test(route)) return 'restricted'
-    let redirect = false
-    for (const [key, value] of url.searchParams) {
-      if (actionRoute.test(key) || /^(?:action|op|operation|method|cmd|do)$/i.test(key) && actionRoute.test(value)) return 'restricted'
-      if (redirectParameter.test(key)) redirect = true
-    }
-    return redirect ? 'redirect-unverified' : 'routine'
-  } catch { return 'restricted' }
-}
 
 /** Built-in browser only; model-provided intent does not authorize an operation. */
 export function isRoutineBrowserCall(toolName: string, input: unknown): boolean {

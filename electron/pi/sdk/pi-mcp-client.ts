@@ -10,6 +10,7 @@ import { logger } from '../../common/logger'
 import { redactText } from '../../common/redact'
 import { withTimeout } from '../../common/with-timeout'
 import type { ConnectorBinding, ConnectorToolAdapter } from '../../domain/connectors'
+import type { ToolApprovalSummary } from '../../../src/shared/tool-approval'
 import type { McpServerConfig } from './pi-agent-runtime'
 import { parseMcpServers, YUTONG_HTTP_ENDPOINT } from './pi-mcp-config'
 import { utf8ChildEnvironment } from './pi-text-encoding'
@@ -30,7 +31,10 @@ export type BrowserToolFailure = 'browser-launch-failed' | 'browser-session-time
 
 export interface McpToolResult {
   content: Array<{ type: 'text'; text: string }>
+  /** Host-only, removed before the result reaches Pi session events and storage. */
+  browserImage?: { type: 'image'; mimeType: 'image/jpeg'; data: string }
   details: { serverName: string; toolName: string; isError: boolean; executionUncertain?: true; notExecuted?: true; browserSessionClosed?: true; scheduledReadOnly?: true; scheduledAttachmentSha256?: string;
+    browserWorkspacePaused?: true
     browserRateLimit?: { origin: string; trigger: 'http-429' | 'page-message' }; browserHttpStatus?: number; browserFailure?: BrowserToolFailure;
     connectorFailure?: import('../../domain/connectors').ScheduledConnectorFailure }
 }
@@ -116,6 +120,7 @@ export interface McpRuntime {
   publicBrowserRead?: true
   readonly scheduledConnectorNames?: ReadonlySet<string>
   readonly readOnlyConnectorTool?: (name: string, input: Record<string, unknown>) => boolean
+  readonly isConnectorTool?: (name: string) => boolean
   readonly connectorWriteIdentity?: (name: string, input: Record<string, unknown>) => readonly unknown[] | undefined
   readonly evaluateConnectorCommand?: (toolName: string, input: unknown) => import('../../domain/connectors').ConnectorCommandDecision | undefined
   /** Executors with a host-side scheduled authorization boundary. Never sourced from MCP discovery. */
@@ -124,6 +129,8 @@ export interface McpRuntime {
   readonly builtinBrowser?: true
   readonly browserUnavailable?: true
   readonly beginBrowserLease?: () => void
+  /** Host-only admission for operations on a browser workspace that may contain a signed-in session. */
+  readonly prepareBrowserCall?: (toolName: string, callId: string, input: unknown, context?: BrowserCallContext) => BrowserCallAdmission | undefined
   readonly browserRoutineAccess?: {
     canReadCurrentPage(): boolean
     claimLink(toolCallId: string, input: unknown, signal?: AbortSignal): Promise<boolean>
@@ -139,6 +146,16 @@ export interface McpRuntime {
   readonly permissions: RegisteredToolPermissions
   dispose(): Promise<void>
 }
+
+export interface BrowserCallContext {
+  vision: boolean
+  output?: import('../../domain/connectors').ConnectorWorkspaceOutput
+}
+
+export type BrowserCallAdmission =
+  | { kind: 'allow' }
+  | { kind: 'blocked'; reason: string }
+  | { kind: 'confirm'; summary: ToolApprovalSummary; settle(approved: boolean): void }
 
 export interface LocalMcpConnection {
   client: Client

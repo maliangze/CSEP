@@ -29,9 +29,9 @@ const scheduledPlanSubmission = planSubmission.extend({
 
 function submissionTool(schema: typeof planSubmission | typeof scheduledPlanSubmission) {
   const { $schema: _schema, ...parameters } = z.toJSONSchema(schema, { target: 'draft-7', io: 'input' })
-  return { type: 'function', function: {
+  return { type: 'function', strict: false,
     name: 'submit_plan', description: '提交本阶段完整草稿供程序校验和用户确认。不会执行任务。', parameters,
-  } } as const
+  } as const
 }
 export const submitPlanTool = submissionTool(planSubmission)
 export const scheduledSubmitPlanTool = submissionTool(scheduledPlanSubmission)

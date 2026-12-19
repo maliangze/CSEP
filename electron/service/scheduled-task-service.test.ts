@@ -264,6 +264,20 @@ function harness(overrides: Partial<ScheduledRunnerPort> = {}, serviceOverrides:
   return { service, get data() { return data }, get starts() { return starts }, get plans() { return plans }, advance(value: number) { now = value } }
 }
 
+test('editing the body keeps existing website access without granting a replacement origin', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const browserSources = ['https://merchant.example.org/reports']
+  const original = await h.service.create('website', { ...input, browserSources })
+  const edited = await h.service.edit(original.id, original.revision, { ...input, goal: 'Produce an Excel report' })
+  assert.deepEqual(edited.input.browserSources, browserSources)
+  const revised = await h.service.updateConversationSchedule(edited.id, edited.revision,
+    { goal: 'Summarize https://merchant.example.org/orders' }, () => {})
+  assert.deepEqual(revised.input.browserSources, browserSources)
+  const replaced = await h.service.edit(revised.id, revised.revision, { ...revised.input, goal: 'Visit https://other.example.net/' })
+  assert.equal(replaced.input.browserSources, undefined)
+})
+
 test('native policy is assigned only to new candidate two-tier definitions and is not restored for legacy tasks', async t => {
   const legacy = harness()
   const candidate = harness({}, { nativeScriptsForNewDefinitions: true })
@@ -1664,6 +1678,21 @@ test('recurring definitions stay enabled, advance their deadline, and create one
   assert.equal(h.data.definitions[0]!.enabled, true)
   assert.equal(h.data.definitions[0]!.nextRunAt, Date.parse('1970-01-03T00:00:02.000Z'))
   h.service.stop()
+})
+
+test('first follow-up retries a transient storage error once and still requires a verified source', async t => {
+  let attempts = 0
+  const h = harness({}, { repository: {
+    async read() {
+      if (++attempts !== 2) throw new AppError('PERSISTENCE_ERROR')
+      return { definitions: [], occurrences: [] }
+    },
+    async update() { throw new Error('unexpected write') },
+  } })
+  t.after(() => h.service.stop())
+  await assert.rejects(h.service.followupSource('missing'), { code: 'NOT_FOUND' })
+  await assert.rejects(h.service.followupSource('missing'), { code: 'PERSISTENCE_ERROR' })
+  assert.equal(attempts, 4)
 })
 
 test('applies confirmed output rules only to future recurring occurrences and preserves admitted work authorization', async t => {

@@ -219,8 +219,10 @@ const catalog = [
   { subscriptionId: 'writer', name: 'Writer', position: 'Report writer', description: 'Write reports from evidence', functionalCategory: 'reporting', allowedModels: [modelId] },
 ]
 
-for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-reply', 'contextual-retry', 'contextual-elapsed', 'contextual-ambiguous', 'contextual-timeout', 'contextual-restart', 'contextual-restart-semantic', 'contextual-no-draft'] as const) {
-  test(`conversation schedule continuation (${scenario}) preserves task requirements and requires approval`, { timeout: 15000 }, async t => {
+for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextual-login-pending', 'contextual-login-logout', 'contextual-login-mismatch', 'contextual-website', 'confirm', 'clarify', 'deny', 'interrupt', 'contextual-reply', 'contextual-retry', 'contextual-elapsed', 'contextual-ambiguous', 'contextual-timeout', 'contextual-restart', 'contextual-restart-semantic', 'contextual-no-draft'] as const) {
+  test(`conversation schedule continuation (${scenario}) preserves task requirements`, { timeout: 15000 }, async t => {
+    const login = scenario.startsWith('contextual-login')
+    const website = scenario === 'contextual-website' || login
     const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-conversation-schedule-')))
     const contextual = scenario.startsWith('contextual-')
     const noDraft = scenario === 'contextual-no-draft'
@@ -243,7 +245,9 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
       } : { prepare: forbidden, launch: forbidden, inspect: forbidden, cancel: forbidden }, now: () => schedulerNow })
     const title = contextual ? '定时验收' : '金价日报'
     const editGoalPrompt = '把这个定时任务的产出从 TXT 改为 Markdown，其他要求不变'
-    const original = restart ? '每天北京时间17:15统计钉钉表格销售1的数据，生成统计文档，再把文档发给测试收件人。'
+    const original = login ? '今天14:40进店铺后台导出对账中心的货款明细表'
+      : website ? '14:40 访问 https://reports.example.com/?token=private&id=42#/report/list，生成定时验收.md'
+      : restart ? '每天北京时间17:15统计钉钉表格销售1的数据，生成统计文档，再把文档发给测试收件人。'
       : scenario === 'contextual-timeout' ? '请在北京时间 14:40 用钉钉给测试收件人发送“定时任务测试”。'
       : contextual ? '请在北京时间 14:34 执行一次：在工作目录生成 定时验收.md，内容为“通用助手定时执行成功”'
       : '请 Analyst 每天生成金价日报，保存到 report.txt，并注明数据时间和来源。'
@@ -251,7 +255,8 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
       execution: { mode: 'employee', subscriptionId: 'analyst' },
       schedule: { kind: 'cron', timezone: 'Asia/Shanghai', localDateTime: null, expression: '0 9 * * *', description: '每天 09:00' } }
     const contextualTask: ScheduleInterpretation['task'] = { title,
-      goal: restart ? '统计钉钉表格销售1的数据，生成统计文档，并将文档发给测试收件人。'
+      goal: login ? '进入 https://merchant.example.org/ 店铺后台导出对账明细'
+        : restart ? '统计钉钉表格销售1的数据，生成统计文档，并将文档发给测试收件人。'
         : scenario === 'contextual-timeout' ? '用钉钉给测试收件人发送“定时任务测试”。' : '在当前工作目录生成定时验收.md，内容为“通用助手定时执行成功”。',
       deliverables: restart ? ['统计文档及发送结果'] : scenario === 'contextual-timeout' ? ['核对发送结果'] : ['定时验收.md，正文为通用助手定时执行成功'],
       execution: { mode: 'general', subscriptionId: null }, schedule: restart
@@ -284,13 +289,34 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
     let contextScriptCalls = 0
     let finishedContextScript: (() => Promise<unknown>) | undefined
     const employee = { subscriptionId: 'analyst', modelId, gatewayUrl: 'http://gateway.invalid' }
-    const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs,
+    const browser = login ? (await import('../pi/sdk/browser-workspace-fixture')).browserWorkspaceFixture() : undefined
+    const prepared: (string | undefined)[] = []
+    if (browser) {
+      browser.changeAddress(scenario === 'contextual-login' ? 'https://merchant.example.org/dashboard' : 'https://search.example.net/')
+      browser.workspace.prepareLogin = url => { prepared.push(url); browser.changeAddress(url ?? 'about:blank') }
+      browser.workspace.current()!.inspect = async () => scenario === 'contextual-login-pending'
+      t.after(() => browser.runtime.dispose())
+    }
+    const runtime: TaskRuntime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs,
+      browserWorkspace: browser ? { agent: () => browser.workspace, close() {} } : undefined,
       resolveEmployee: id => id === employee.subscriptionId ? employee : null, authorizeEmployee: authorize,
       getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest(request) { approvals.push(request) },
       submitConversationSchedule: async (request, review) => {
         submissions.push(request)
-        // Exercise legacy persisted-draft continuations separately from the new default.
-        return creations.submitConversation(request, noDraft ? review : { ...review, transient: false })
+        if (website) return creations.submitConversation(request, review)
+        // Simulate the old review client for legacy confirmation, expiry and revision cases.
+        return creations.submitConversation(request, { ...review, transient: noDraft && review.transient, approve: async input => {
+          if (!await review.approve(input)) return false
+          const decision = await runtime.requestMediaApprovalDecision({ taskId: chat.id, runId: request.requestId,
+            subscriptionId: 'analyst', toolName: 'create_scheduled_task', input: {
+              title: input.name, goal: input.goal, timezone: input.timezone, firstRunAt: input.scheduledAt,
+              recurrence: input.recurrence?.frequency === 'cron' ? input.recurrence.expression : null, fullFileAccess: input.permissions.preset === 'full-local',
+              executor: input.mode === 'general' ? '通用助手' : `指定员工：${input.subscriptionId}`,
+            } }, review.signal)
+          if (decision.approved) return true
+          if (decision.reason === REVISE_CONVERSATION_SCHEDULE_TIME) return 'revise_time'
+          return decision.reason === 'timeout' ? 'timeout' : 'dismissed'
+        } })
       },
       hasConversationScheduleDrafts: scenario === 'contextual-timeout' ? (taskId, legacySources) => creations.hasConversationDrafts(taskId, legacySources) : undefined,
       scheduledTaskManagement: schedules,
@@ -314,7 +340,7 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
           if (workerPrompts.length === 1 || userText === otherRequest) {
             sourceRunId ??= options.context.runId
             const task = userText === otherRequest ? { ...contextualTask, title: '另一份验收', goal: '生成另一份验收.md', deliverables: ['另一份验收.md'] } : contextualTask
-            const candidate = scenario === 'contextual-timeout' || restart ? { status: 'ready', task, questions: [], reasons: [] } : { status: 'needs_input', task: { ...task,
+            const candidate = website || scenario === 'contextual-timeout' || restart ? { status: 'ready', task, questions: [], reasons: [] } : { status: 'needs_input', task: { ...task,
               schedule: { ...task.schedule, localDateTime: null } }, questions: [{ field: 'schedule', question: '请确认执行日期。' }],
               reasons: [{ code: 'MISSING_INFORMATION', message: '已指定北京时间和执行时刻，但未指定执行日期。' }] }
             await tool.execute('first', { action: 'new', candidate }, undefined, undefined, {} as never)
@@ -372,6 +398,32 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
       return conversationScheduleReceiptSchema.parse(timeline.filter(event => event.type === CONVERSATION_SCHEDULE_EVENT).at(-1)?.data)
     }
     await runtime.executeTask(chat.id, { conversation: true })
+    if (login && browser) {
+      await wait(() => approvals.length === 1, 'website login handoff before enabling')
+      assert.equal(approvals[0].toolName, 'mcp__playwright__browser_set_mode')
+      assert.equal(browser.workspace.state().handoff, true)
+      assert.deepEqual(prepared, scenario === 'contextual-login' ? [] : ['https://merchant.example.org/'])
+      assert.deepEqual((await storage.read(scope)).definitions, [])
+      browser.changeAddress(scenario === 'contextual-login-logout' ? 'https://merchant.example.org/logout'
+        : scenario === 'contextual-login-mismatch' ? 'https://search.example.net/'
+        : 'https://merchant.example.org/?token=private#/reports')
+      assert.ok(runtime.respondToApproval({ requestId: approvals[0].requestId, approved: scenario !== 'contextual-login-cancel' }))
+      await idle()
+      assert.equal(browser.workspace.state().handoff, false)
+      const saved = (await storage.read(scope)).definitions
+      if (scenario === 'contextual-login') {
+        assert.equal(saved[0]?.enabled, true)
+        assert.deepEqual(saved[0]?.input.browserSources, ['https://merchant.example.org/#/reports'])
+      } else assert.deepEqual(saved, [])
+      return
+    }
+    if (website) {
+      await idle()
+      assert.deepEqual(approvals, [])
+      assert.equal((await receipt()).status, 'created')
+      assert.deepEqual((await storage.read(scope)).definitions[0]?.input.browserSources, ['https://reports.example.com/?id=42#/report/list'])
+      return
+    }
     if (noDraft) {
       await wait(() => approvals.length === 1, 'initial confirmation')
       assert.deepEqual((await storage.read(scope)).creations ?? [], [])

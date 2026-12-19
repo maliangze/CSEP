@@ -35,6 +35,21 @@ it('redacts structured credential keys without losing token usage diagnostics', 
   assert.match(result, /"totalTokens": 42/)
 })
 
+it('keeps Responses Python calls, orphaned outputs, images and encrypted reasoning out of traces', () => {
+  const text = modelPayloadText({ input: [
+    { type: 'function_call_output', call_id: 'compacted', output: 'PRIVATE_ORPHAN' },
+    { type: 'reasoning', summary: [], encrypted_content: 'PRIVATE_REASONING' },
+    { type: 'function_call', call_id: 'py', name: 'run_python', arguments: 'PRIVATE_SOURCE' },
+    { type: 'function_call_output', call_id: 'py', output: 'PRIVATE_OUTPUT' },
+    { type: 'function_call', call_id: 'read', name: 'read', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'read', output: [{ type: 'input_text', text: 'visible receipt' },
+      { type: 'input_image', image_url: 'data:image/png;base64,PRIVATE_IMAGE' }] },
+  ] })
+  assert.doesNotMatch(text, /PRIVATE_/)
+  assert.match(text, /visible receipt/)
+  assert.match(text, /run_python/)
+})
+
 it('omits Python source and output from model diagnostics', async () => {
   const call = { type: 'toolCall' as const, id: 'py-call', name: 'run_python', arguments: { code: 'PRIVATE_SOURCE' } }
   const assistant = { ...message(''), content: [call], stopReason: 'toolUse' as const }

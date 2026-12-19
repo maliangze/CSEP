@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { TaskStatus } from '../../src/shared/types'
 import { TaskRuntime } from './task-runtime'
+import { AppError } from '../errors/app-error'
 import { LocalMediaRuntime } from './local-media-runtime'
 import { localMediaExecutable } from '../domain/local-media-platform'
 import type { EmployeeRuntimeConfig } from './run-types'
@@ -21,6 +22,8 @@ import type { VideoHostTools, VideoRunPort } from '../domain/video-tools'
 import { ImageDownloadDeferredError } from '../domain/arrangement-media-runtime'
 import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 import type { ToolAuthorizationRequest } from '../../src/shared/types'
+import { scheduledFollowupFilePermission, type ScheduledDefinition, type ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
+import { SCHEDULE_QUERY_TOOL } from '../../src/shared/scheduled-management'
 
 const temporaryDirectories: string[] = []
 
@@ -425,6 +428,144 @@ describe('SEP platform-shaped conversation fixture', () => {
 })
 
 describe('conversation task lifecycle', () => {
+  it('queries the linked task and historical run from a scheduled follow-up window', async t => {
+    const userData = await makeUserDataDir()
+    const manager = new TaskManager(userData)
+    const runStore = new TaskRunStore(userData)
+    const owner = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
+    await manager.initialize()
+    await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+    const task = await manager.createTask('定时日报', '这个任务是什么？本次执行结果如何？', userData, 'employee-a', {
+      id: 'followup-chat', followup: { taskId: 'source-work', definitionId: 'linked-task', occurrenceId: 'linked-run' },
+    })
+    const definition: ScheduledDefinition = {
+      id: 'linked-task', revision: 1, enabled: true, deleted: false, nextRunAt: 3000, createdAt: 1, updatedAt: 1,
+      plan: null, planInputKey: null, input: {
+        mode: 'general', modelId: 'model-a', name: '定时日报', goal: '汇总销售数据', workDir: userData,
+        scheduledAt: 1000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' },
+      },
+    }
+    assert.equal(definition.input.mode, 'general')
+    const sourceRun: ScheduledOccurrence = {
+      id: 'linked-run', taskId: 'source-work', definitionId: definition.id, revision: 1,
+      input: { ...definition.input, permissions: { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true as const } },
+      plan: { status: 'ready', objective: '日报', instruction: '汇总数据', expectedOutput: '日报', deliverables: [] },
+      status: 'completed', scheduledAt: 1000, firstEligibleAt: 1000, startDeadline: 1500, startedAt: 1001, finishedAt: 1002,
+      nextRetryAt: null, error: null, attempts: [], stopReason: null,
+    }
+    const source = task.scheduledFollowup!
+    const current = { ...definition, input: sourceRun.input }
+    assert.equal(scheduledFollowupFilePermission(source, [sourceRun], [current]), 'full-local')
+    for (const definitions of [[], [definition], [{ ...current, deleted: true }]]) {
+      assert.equal(scheduledFollowupFilePermission(source, [sourceRun], definitions), 'workspace-edit')
+    }
+    for (const change of [{ id: 'other' }, { taskId: 'other' }, { definitionId: 'other' }, { status: 'failed' as const }]) {
+      assert.equal(scheduledFollowupFilePermission(source, [{ ...sourceRun, ...change }], [current]), 'workspace-edit')
+    }
+    assert.equal(scheduledFollowupFilePermission(source, [{ ...sourceRun, input: definition.input }], [current]), 'workspace-edit')
+    assert.equal(scheduledFollowupFilePermission(source, [{ ...sourceRun, input: { ...definition.input,
+      permissions: { preset: 'full-local', approvalMode: 'auto-approve' } } }], [current]), 'workspace-edit')
+    const plan: WorkPlan = {
+      schemaVersion: 1, id: task.id, owner, sourceDraftId: 'draft', sourceDraftRevision: 1, planHash: 'hash', createdAt: Date.now(),
+      mode: 'conversation', title: task.title, goal: task.prompt, confirmedInputs: [],
+      conversation: { participants: [{ subscriptionId: 'employee-a', modelId: 'model-a' }], activeSubscriptionId: 'employee-a' },
+      nodes: [], workspace: { mode: 'shared', path: userData },
+      permissions: effectivePermissionPolicy({ preset: 'workspace-edit' }),
+    }
+    const access: unknown[] = []
+    const report = join(await makeUserDataDir(), '订单退款结算分析总结.md')
+    let readError: Error | undefined
+    let empty = false
+    await writeFile(report, 'report contents')
+    const resolved: string[] = []
+    const unexpected = async (): Promise<never> => assert.fail('query must not change a schedule')
+    const runtime = new TaskRuntime({
+      scheduledFollowupPaths: async (scope, run, canRead, _signal, edits) => {
+        assert.deepEqual(scope, owner)
+        assert.equal(run.id, sourceRun.id)
+        assert.ok(canRead(report))
+        if (empty) return []
+        if (access.length) assert.match(edits?.[report] ?? '', /^[a-f0-9]{64}$/)
+        return [report]
+      },
+      workPlanStore: { get: async () => plan, save: async () => {} },
+      authorizeEmployee: async (subscriptionId, modelId) => ({ subscriptionId, modelId: modelId ?? 'model-a', gatewayUrl: 'http://gateway' }),
+      taskManager: manager, taskRunStore: runStore, getRefreshToken: () => 'fixture',
+      onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest: () => assert.fail('query should not require approval'),
+      resolveEmployee: subscriptionId => ({ subscriptionId, modelId: 'model-a', gatewayUrl: 'http://gateway' }),
+      scheduledTaskManagement: {
+        list: async () => {
+          if (readError) throw readError
+          return {
+            definitions: [{ ...definition, id: 'other-task' }, current],
+            occurrences: [{ ...sourceRun, id: 'newer-run', taskId: 'other-work', scheduledAt: 2000, status: 'failed' }, sourceRun],
+          }
+        },
+        updateConversationSchedule: unexpected, pause: unexpected, plan: unexpected, confirm: unexpected,
+        interpretTime: unexpected, workSource: unexpected, create: unexpected, edit: unexpected, createFromWork: unexpected,
+        editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
+        runScheduledTaskNow: unexpected, rerunScheduledRun: unexpected,
+      },
+      createWorker: ({ context, onSessionCreated }) => ({
+        async run(prompt) {
+          access.push(context.toolPolicy?.fileAccess)
+          if (readError || empty) {
+            assert.doesNotMatch(prompt, /【本次定时执行的原文件】|\n\[\]/)
+            return
+          }
+          assert.equal(context.toolPolicy?.confirmFileWrites, true)
+          assert.ok(prompt.includes(JSON.stringify([report])))
+          if (access.length === 1) {
+            await writeFile(report, 'updated')
+            await context.registerWrittenFile!(report)
+          } else assert.match(prompt, /【本会话追问修改后的文件】/)
+          assert.ok(!prompt.includes('report contents'))
+          resolved.push(report)
+          await mkdir(context.sessionDir, { recursive: true })
+          const sessionFile = join(context.sessionDir, 'session.jsonl')
+          await writeFile(sessionFile, '{}\n', 'utf8')
+          await onSessionCreated?.({ sessionId: 'session', sessionFile })
+          const manage = context.conversationScheduleManagement!
+          const detail = await manage({ tool: SCHEDULE_QUERY_TOOL, input: { view: 'task', target: { fromConversation: true }, includeGoal: true } })
+          assert.equal(detail.status, 'ok')
+          assert.partialDeepStrictEqual(detail.data, { id: 'linked-task', title: '定时日报', goal: '汇总销售数据', nextRunAt: 3000 })
+          assert.ok(prompt.includes('target={"id":"linked-task"}'))
+          const runId = /runId="([^"]+)"/u.exec(prompt)?.[1]
+          assert.ok(runId)
+          const run = await manage({ tool: SCHEDULE_QUERY_TOOL, input: { view: 'run', runId } })
+          assert.equal(run.status, 'ok')
+          assert.partialDeepStrictEqual(run.data, { id: 'linked-run', definitionId: 'linked-task', status: 'completed' })
+        },
+        async abort() {},
+        async dispose() {},
+      }),
+    })
+    t.after(() => runtime.stopAll())
+    await runtime.executeTask(task.id, { conversation: true })
+    await waitFor(() => !runtime.hasConversationRun(task.id), 6000)
+    assert.equal((await manager.getTask(task.id))?.status, TaskStatus.COMPLETED)
+    await runtime.continueConversation(task.id, '再看一次')
+    await waitFor(() => !runtime.hasConversationRun(task.id), 6000)
+    assert.equal((await manager.getTask(task.id))?.status, TaskStatus.COMPLETED)
+    assert.deepEqual(access, ['local', 'local'])
+    assert.deepEqual(resolved, [report, report])
+    empty = true
+    await runtime.continueConversation(task.id, '没有原件')
+    await waitFor(() => !runtime.hasConversationRun(task.id), 6000)
+    assert.equal((await manager.getTask(task.id))?.status, TaskStatus.COMPLETED)
+    readError = new AppError('PERSISTENCE_ERROR')
+    await runtime.continueConversation(task.id, '继续讨论')
+    await waitFor(() => !runtime.hasConversationRun(task.id), 6000)
+    assert.equal((await manager.getTask(task.id))?.status, TaskStatus.COMPLETED)
+    assert.deepEqual(access, ['local', 'local', 'local', 'workspace'])
+    readError = new AppError('AUTH_REQUIRED')
+    await runtime.continueConversation(task.id, '已切换用户')
+    await waitFor(() => !runtime.hasConversationRun(task.id), 6000)
+    assert.equal((await manager.getTask(task.id))?.status, TaskStatus.FAILED)
+    assert.equal(access.length, 4)
+    assert.equal(plan.permissions.preset, 'workspace-edit')
+  })
+
   for (const control of ['pause', 'cancel', 'shutdown'] as const) {
     it(`does not start a worker when knowledge retrieval resolves after ${control}`, async () => {
       const userData = await makeUserDataDir()

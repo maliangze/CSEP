@@ -85,6 +85,7 @@ export interface PiAgentSessionConfig {
   /** Host-only conversation ID, bound after validating the conversation result directory. */
   browserArtifactTaskId?: string
   browserProfileScopeDir?: string
+  browserWorkspace?: import('../../domain/browser-workspace').BrowserWorkspaceAgent
   employeeProfile?: import('../../domain/employee-profile').EmployeeProfile
   /** Host-owned instructions retained outside compacted conversation history. */
   fixedSystemPrompt?: string
@@ -124,6 +125,7 @@ export interface PiAgentSessionConfig {
   isolatedImageInput?: boolean
   /** Revalidate a host-bound conversation turn before dispatching a tool. */
   assertToolCurrent?: () => void
+  requireConnectorApproval?: boolean
   /** Host grant: opt into only managed workspace tools in an otherwise isolated session. */
   isolatedWorkspace?: { signal: AbortSignal; assertCurrent(): void; allowWorkspaceWritesWithoutApproval?: boolean }
   /** Planner-only escape hatch: do not advertise any Pi tools. */

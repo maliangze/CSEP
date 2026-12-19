@@ -1,3 +1,4 @@
+import { endResponse, writeResponseDelta } from '../../../scripts/responses-test-fixture'
 import { createServer, type ServerResponse } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -12,16 +13,8 @@ import { applyRuntimeEvent } from '../../../src/shared/work-activity'
 
 function success(response: ServerResponse, toolPath?: string): void {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' })
-  for (const chunk of [
-    { choices: [{ index: 0, delta: toolPath
-      ? { role: 'assistant', tool_calls: [{ index: 0, id: 'read-recovery', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: toolPath }) } }] }
-      : { role: 'assistant', content: 'ok' }, finish_reason: null }] },
-    { choices: [{ index: 0, delta: {}, finish_reason: toolPath ? 'tool_calls' : 'stop' }] },
-    { choices: [], usage: { prompt_tokens: 20, completion_tokens: 2, total_tokens: 22 } },
-  ]) {
-    response.write(`data: ${JSON.stringify({ id: 'reply', object: 'chat.completion.chunk', model: 'model-a', ...chunk })}\n\n`)
-  }
-  response.end('data: [DONE]\n\n')
+  writeResponseDelta(response, toolPath ? { tool_calls: [{ index: 0, id: 'read-recovery', function: { name: 'read', arguments: JSON.stringify({ path: toolPath }) } }] } : { content: 'ok' }, toolPath ? 'tool_calls' : 'stop')
+  endResponse(response, 20, 2)
 }
 
 for (const scenario of [500, 502, 503, 504, 524, 'server-15-seconds', 'backoff-reset'] as const) {
@@ -79,10 +72,11 @@ for (const scenario of [500, 502, 503, 504, 524, 'server-15-seconds', 'backoff-r
   })
 }
 
-const recoverScenarios = ['recover', 'body-hint', 'sse-rate-limit', 'token-rotation', 'nested-hint']
+const recoverScenarios = ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limit-code', 'token-rotation', 'nested-hint']
 const cancelScenarios = ['cancel', 'long-wait-cancel', 'member-admission']
-for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'token-rotation', 'cancel', 'long-wait-cancel', 'non-retryable', 'beyond-five', 'next-turn', 'nested-hint', 'member-admission'] as const) {
+for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limit-code', 'token-rotation', 'cancel', 'long-wait-cancel', 'non-retryable', 'beyond-five', 'next-turn', 'nested-hint', 'member-admission'] as const) {
   it(`real gateway: ${scenario}`, { timeout: 10000 }, async () => {
+    const recoversOnRetry = ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limit-code', 'token-rotation'].includes(scenario)
     const root = await mkdtemp(join(tmpdir(), 'sep-gateway-retry-'))
     const requests: Array<{ time: number; payload: Record<string, unknown>; authorization: string | undefined }> = []
     let token = 'test-token'
@@ -113,6 +107,11 @@ for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'token-rotatio
         if (scenario === 'member-admission') {
           response.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '710' })
           response.end(JSON.stringify({ error: { code: 'PLATFORM_ADMISSION_REJECTED', rule: 'member-concurrency', count: 4, limit: 4, message: 'private reason', rateLimit: { retryAfterSeconds: 1 } } }))
+          return
+        }
+        if (scenario === 'sse-rate-limit-code') {
+          response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+          response.end('event: response.failed\ndata: {"response":{"status":"failed","error":{"code":"rate_limit_exceeded","message":"Too many requests"}}}\n\n')
           return
         }
         response.writeHead(429, {
@@ -152,7 +151,7 @@ for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'token-rotatio
       for (const { payload } of requests) {
         assert.equal('max_tokens' in payload, false)
         assert.equal('max_completion_tokens' in payload, false)
-        assert.deepEqual(payload.stream_options, { include_usage: true })
+        assert.equal('stream_options' in payload || 'max_output_tokens' in payload, false)
       }
       const retries = events.filter(event => event.type === 'auto_retry_start')
       assert.equal(retries.length, scenario === 'beyond-five' ? 7 : [...recoverScenarios, ...cancelScenarios, 'next-turn'].includes(scenario) ? 1 : 0)
@@ -175,10 +174,10 @@ for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'token-rotatio
         assert.ok(requests[1]!.time - requests[0]!.time >= 300)
         assert.equal(events.filter(event => event.type === 'agent_end').at(-1)?.failure, undefined)
       }
-      if (['recover', 'body-hint', 'sse-rate-limit', 'next-turn'].includes(scenario)) {
-        const start = 0
-        assert.ok(requests[start + 1]!.time - requests[start]!.time >= 50)
-        assert.equal((retries[0]!.data as { delayMs: number }).delayMs, 50)
+      if ((recoversOnRetry && scenario !== 'token-rotation') || scenario === 'next-turn') {
+        const expectedDelay = scenario === 'sse-rate-limit-code' ? 2000 : 50
+        assert.ok(requests[1]!.time - requests[0]!.time >= expectedDelay)
+        assert.equal((retries[0]!.data as { delayMs: number }).delayMs, expectedDelay)
         const endings = events.filter(event => event.type === 'agent_end')
         assert.equal(endings.at(-1)?.failure, undefined)
         const finalMessage = events.filter(event => event.type === 'message_end').at(-1)?.data as { message: { usage: { input: number; output: number } } }

@@ -1,7 +1,7 @@
-import { extname } from 'node:path'
+import { extname, resolve } from 'node:path'
 import { Type } from 'typebox'
 import { z } from 'zod'
-import { managedFilePath } from '../../../pi-extension/guard'
+import { isManagedReadException, managedFilePath } from '../../../pi-extension/guard'
 import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES } from '../../domain/attachment-extraction'
 import { xlsxColumnPattern, xlsxComparisons, xlsxKinds, xlsxQuerySchema, xlsxRangePattern } from '../../domain/xlsx-analysis'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
@@ -61,14 +61,22 @@ export function workspaceXlsxTool(config: PiAgentSessionConfig): PiToolDefinitio
       if (!workspaceXlsxEnabled(config)) throw new Error('Workspace XLSX analysis is unavailable.')
       if (!raw || typeof raw !== 'object') throw new Error('Invalid XLSX request.')
       const { path, ...args } = raw as Record<string, unknown>
-      if (typeof path !== 'string' || path.length > 1024 || extname(path).toLowerCase() !== '.xlsx') throw new Error('Specify an authorized .xlsx path.')
+      if (typeof path !== 'string' || !path || path.length > 1024) throw new Error('Specify an authorized .xlsx path.')
       const query = parseXlsxToolQuery(args)
-      const approved = managedFilePath(path, config.toolPolicy!)
+      const policy = config.toolPolicy!
+      const attachmentPath = resolve(policy.workspaceDir, path)
+      const attachmentName = policy.attachmentNamesByPath?.get(attachmentPath)
+      if (extname(attachmentName ?? path).toLowerCase() !== '.xlsx') throw new Error('Specify an authorized .xlsx path.')
+      const checkedPath = () => {
+        if (attachmentName && policy.readableAttachmentPaths?.includes(attachmentPath) && isManagedReadException(attachmentPath, policy)) return attachmentPath
+        return managedFilePath(path, policy)
+      }
+      const approved = checkedPath()
       if (!approved) throw new Error('File access denied by task policy.')
       const bytes = await readManagedFileContents(approved, ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES, true)
         .catch(() => { throw new Error('Cannot read the workbook. The file may have changed or exceeded the 20 MiB limit.') })
       signal?.throwIfAborted()
-      if (managedFilePath(path, config.toolPolicy!) !== approved) throw new Error('File access denied by task policy.')
+      if (checkedPath() !== approved) throw new Error('File access denied by task policy.')
       const result = await config.workspaceXlsx!(bytes, query, signal)
       signal?.throwIfAborted()
       return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} }

@@ -66,6 +66,24 @@ test('restores and rebinds retained attachments without starting or cancelling t
   restored.unmount()
 })
 
+test('switching work during discussion defers cancellation until submission settles', async () => {
+  const cancelled: string[] = []
+  const api = {
+    beginAttachmentImport: async () => ({ success: true, data: { sessionId: 'turn', status: 'open', attachments: [] } }),
+    cancelAttachmentImport: async ({ sessionId }: { sessionId: string }) => { cancelled.push(sessionId) },
+  }
+  const hook = mountHook(api, { target: { kind: 'compose', composerId: 'discussion' } })
+  hook.render()
+  await Promise.resolve()
+  const composer = hook.render()
+  const release = composer.holdSession(composer.session!.sessionId)
+  hook.unmount()
+  assert.deepEqual(cancelled, [])
+  release()
+  release()
+  assert.deepEqual(cancelled, ['turn'])
+})
+
 test('ordinary composers still cancel their open import session on unmount', async () => {
   const cancelled: string[] = []
   const api = { beginAttachmentImport: async () => ({ success: true, data: { sessionId: 'ordinary', status: 'open', attachments: [] } }), cancelAttachmentImport: async (input: { sessionId: string }) => { cancelled.push(input.sessionId) } }

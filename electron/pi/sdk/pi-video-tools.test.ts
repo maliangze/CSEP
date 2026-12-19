@@ -728,7 +728,7 @@ describe('isolated streaming video model fixture with the actual Pi SDK', () => 
       const requests: unknown[] = []
       let session: Awaited<ReturnType<PiCodingAgentAdapter['createSession']>> | undefined
       globalThis.fetch = async (url, options) => {
-        assert.equal(String(url), 'http://127.0.0.1:1/pi-video-model-mock/chat/completions')
+        assert.equal(String(url), 'http://127.0.0.1:1/pi-video-model-mock/responses')
         assert.equal(typeof options?.body, 'string')
         const body: unknown = JSON.parse(options!.body as string)
         requests.push(body)

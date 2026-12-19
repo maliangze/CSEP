@@ -52,8 +52,11 @@ export function runtimeFeedback(error: unknown): RuntimeFailure {
       }
       return failure(codes[error.phase])
     }
-    const statusPrefix = /^(?:HTTP\s+)?([45]\d{2})(?:\s+|:\s*|$)/i.exec(error.message)
-    let publicMessage = error.message.slice(statusPrefix?.[0].length ?? 0)
+    // Responses wraps the OpenAI error, which may already include its HTTP status.
+    const providerPrefix = /^OpenAI API error \(([45]\d{2})\):\s*/.exec(error.message)
+    const providerMessage = error.message.slice(providerPrefix?.[0].length ?? 0)
+    const statusPrefix = /^(?:HTTP\s+)?([45]\d{2})(?:\s+|:\s*|$)/i.exec(providerMessage)
+    let publicMessage = providerMessage.slice(statusPrefix?.[0].length ?? 0)
     let sdkBody: unknown
     try {
       sdkBody = JSON.parse(publicMessage)
@@ -64,7 +67,8 @@ export function runtimeFeedback(error: unknown): RuntimeFailure {
     } catch { /* SDK errors may contain either plain text or a serialized error object. */ }
     const known = (Object.keys(RUNTIME_FAILURE_MESSAGES) as RuntimeFailureCode[]).find(code => RUNTIME_FAILURE_MESSAGES[code] === publicMessage)
     if (known) return failure(known)
-    const status = error instanceof AuthApiError ? error.statusCode : httpFailureStatus(error) ?? (statusPrefix ? Number(statusPrefix[1]) : undefined)
+    const prefix = providerPrefix ?? statusPrefix
+    const status = error instanceof AuthApiError ? error.statusCode : httpFailureStatus(error) ?? (prefix ? Number(prefix[1]) : undefined)
     if ((status === 401 || status === 403) && error instanceof AuthApiError && error.error.diagnostic?.source === 'upstream') return failure('MODEL_PROVIDER_AUTH_FAILED')
     if (status === 401) return failure('AUTH_REQUIRED')
     if (status === 403) return failure('REQUEST_DENIED')
@@ -72,7 +76,7 @@ export function runtimeFeedback(error: unknown): RuntimeFailure {
     // Live SDK errors carry their evidence on the error object; history may only retain the serialized body.
     if (validation || error.name === 'BadRequestError' || status !== undefined && status >= 400 && status < 600) {
       // Don't match the raw HTTP-prefixed JSON again as plain text once its envelope has been decoded.
-      const evidence = statusPrefix ? { ...error, message: undefined, cause: error.cause } : error
+      const evidence = prefix ? { ...error, message: undefined, cause: error.cause } : error
       const request = modelRequestFailure({ httpStatus: status, body: sdkBody ?? publicMessage, error: evidence })
       if (request) return failure(request)
       if (validation || error.name === 'BadRequestError') return failure('MODEL_INVALID_REQUEST')
@@ -84,8 +88,11 @@ export function runtimeFeedback(error: unknown): RuntimeFailure {
     if (transport === 'timeout') return failure('MODEL_TIMEOUT')
     if (transport === 'network' || error.name === 'APIConnectionError' || error.message === 'Connection error.') return failure('NETWORK_ERROR')
     // Pi can flatten a response-stream failure to this message without its transport cause.
-    if (error.message === 'terminated') return failure('MODEL_RESPONSE_INTERRUPTED')
+    if (error.message === 'terminated' || error.message === 'OpenAI Responses stream ended before a terminal response event') {
+      return failure('MODEL_RESPONSE_INTERRUPTED')
+    }
     if (error instanceof AuthenticationRequiredError || error instanceof AppError && error.code === 'AUTH_REQUIRED') return failure('AUTH_REQUIRED')
+    if (status === 404 && providerPrefix) return failure('SERVICE_UNAVAILABLE')
     if (typeof status === 'number' && status >= 500 && status <= 599) return failure('SERVICE_UNAVAILABLE')
     if (error instanceof AuthApiError && status === 0) return failure('NETWORK_ERROR')
     if (error instanceof AppError) {

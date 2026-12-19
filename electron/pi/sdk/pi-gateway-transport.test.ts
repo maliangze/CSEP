@@ -1,3 +1,4 @@
+import { endResponse, writeResponseDelta } from '../../../scripts/responses-test-fixture'
 import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -24,10 +25,10 @@ it('records the underlying stream failure in console and model traces without ch
     request.on('end', () => {
       requests++
       response.writeHead(200, { 'Content-Type': 'text/event-stream', 'x-request-id': `platform-${requests}` })
-      response.write(`data: ${JSON.stringify({ id: 'reply', model: 'model-a', choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: null }] })}\n\n`)
+      writeResponseDelta(response, { role: 'assistant', content: 'ok' }, null)
       if (requests === 1) { setTimeout(() => response.destroy(), 30); return }
-      response.write(`data: ${JSON.stringify({ id: 'reply', model: 'model-a', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
-      response.end('data: [DONE]\n\n')
+      writeResponseDelta(response, {}, 'stop')
+      endResponse(response)
     })
   })
   let session: PiAgentSession | undefined
@@ -108,7 +109,7 @@ for (const scenario of ['sse-error-done', 'sse-failed-eof', 'partial-eof', 'upst
           return
         }
         response.writeHead(200, { ...headers, 'Content-Type': 'text/event-stream' })
-        response.write(`data: ${JSON.stringify({ id: 'reply', model: 'model-a', choices: [{ index: 0, delta: { role: 'assistant', content: 'kept partial output' }, finish_reason: null }] })}\n\n`)
+        writeResponseDelta(response, { role: 'assistant', content: 'kept partial output' }, null)
         if (scenario !== 'partial-eof') response.write(`event: ${scenario === 'sse-error-done' ? 'error' : 'response.failed'}\ndata: ${JSON.stringify({ error: { code: scenario === 'sse-error-done' ? 'UPSTREAM_INCOMPLETE_STREAM' : 'UPSTREAM_INVALID_COMPLETION', message: 'Private provider message transport-secret' } })}\n\n`)
         response.end(scenario === 'sse-error-done' ? 'data: [DONE]\n\n' : '')
       })

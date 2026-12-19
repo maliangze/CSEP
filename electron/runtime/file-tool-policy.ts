@@ -28,7 +28,7 @@ export function conversationOriginalWriteDecision(policy: TaskToolPolicy | undef
 
 export function runtimeOriginalFiles(policy: TaskToolPolicy | undefined, attachments: readonly ResolvedAttachmentInput[], conversation = false) {
   const editable = !policy || !canRequestManagedFileWrite(policy) || policy.unattended ? [] : attachments.filter(item => item.originalFile)
-  const approval = policy?.fileAccess === 'local' ? '本次已获完全访问授权，无需另行确认。' : '每次实际改动仍需用户批准。'
+  const approval = policy?.fileAccess === 'local' && !policy.confirmFileWrites ? '本次已获完全访问授权，无需另行确认。' : '每次实际改动仍需用户批准。'
   const documentApproval = !conversation || policy?.confirmFileWrites ? '始终单独审批并保留备份' : policy?.fileAccess === 'local'
     ? '本轮无需再确认，仍保留备份' : '工作区内直接写回，区外每次都需确认，均保留备份'
   const catalog = editable.map(item => ({ name: item.displayName, path: `@original/${item.attachmentId}` }))

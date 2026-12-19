@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
+import { sameLoginSite } from '../common/browser-workspace-navigation'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledConnectorCatalog, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { hasScheduledFullFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduleTimeRequestSchema, scheduleTimeResultSchema, scheduledClientImagesMissing, type ScheduleTimeRequest, type ScheduleTimeResult } from '../../src/shared/scheduled-tasks'
 import { occurrenceId, planInputKey, employeePlanSchema, employeePlanSchemaForGoal, missingScheduledImageContract, scheduledClientImageMismatch, scheduledClientImagePlanningRule, scheduledImagePlanMissing, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledReadOnlyOutputDenied, scheduledReadOnlyOutputIssue, scheduledWorkspacePathCheck, scheduledWorkspaceGoal } from '../domain/scheduled-task'
@@ -24,6 +26,16 @@ import { manualExecutionConfigRestriction, manualRetryRestriction, scheduledRetr
 import { applyScheduledOutputRequirementsSchema, supportsScheduledOutputRequirement, type ApplyScheduledOutputRequirements, type ScheduledFollowup } from '../../src/shared/scheduled-output-requirements'
 
 const log = logger.child('scheduled-tasks')
+
+function retainedBrowserSources(previous: ScheduleInput, goal: string): string[] | undefined {
+  if (!previous.browserSources || goal === previous.goal) return previous.browserSources
+  const targets = browserWorkspaceSourceUrls(goal)
+  if (!targets.length) return previous.browserSources
+  // Body edits can narrow the existing session scope, never grant a new origin.
+  const retained = previous.browserSources.filter(source => targets.some(url => sameLoginSite(source, url)))
+  return retained.length ? retained : undefined
+}
+
 const planningTimeoutMs = 300_000
 const modelPlanningOperations = new Set(['employee-planning', 'scheduled-general-planning', 'scheduled-arrangement-planning'])
 type CreationReference = { id: string; revision: number; guard?: () => void }
@@ -73,6 +85,7 @@ function assertWechatFileMatch(plan: NonNullable<ScheduledDefinition['plan']>, f
 }
 
 export interface ScheduledServiceOptions {
+  closeWebsiteLogin?(scope: TaskOwnerScope, id: string): void
   source?: ScheduledWorkSource
   conversationFollowup?(taskId: string): Promise<ScheduledFollowup | undefined>
   repository: ScheduledRepository
@@ -103,7 +116,12 @@ export class ScheduledTaskService {
   }
   async followupSource(taskId: string): Promise<ScheduledFollowup> {
     const scope = this.scope(), generation = this.generation
-    const data = await this.options.repository.read(scope)
+    const data = await this.options.repository.read(scope).catch(async (error: unknown) => {
+      if (!(error instanceof AppError) || error.code !== 'PERSISTENCE_ERROR') throw error
+      await new Promise(resolve => setTimeout(resolve, 100))
+      this.assertScope(scope, generation)
+      return this.options.repository.read(scope)
+    })
     this.assertScope(scope, generation)
     const run = data.occurrences.find(item => item.taskId === taskId && item.status === 'completed')
     if (!run) throw new AppError('NOT_FOUND', { message: '未找到已完成的定时执行。' })
@@ -268,7 +286,9 @@ export class ScheduledTaskService {
       const goalChanged = input.goal !== item.input.goal
       const clientImages = input.clientImages ?? (!goalChanged ? item.input.clientImages : undefined)
       if (goalChanged && !clientImages && mentionsCountedScheduledClientImages(input.goal)) throw new AppError('INVALID_ARGUMENT', { message: scheduledClientImagesMissing })
+      const browserSources = creation ? input.browserSources : retainedBrowserSources(item.input, input.goal)
       const normalized = scheduleInputSchema.parse({ ...input, ...(clientImages ? { clientImages } : {}), ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
+        ...(browserSources || input.browserSources ? { browserSources } : {}),
         ...(workspaceIdentity ? { workspaceIdentity } : {}),
         recurrence: input.recurrence ?? { frequency: 'once' as const, interval: 1 } })
       if (planInputKey(normalized) !== item.planInputKey || item.plan && (missingScheduledImageContract(normalized.goal, item.plan) || scheduledClientImageMismatch(normalized.clientImages, item.plan))) {
@@ -559,8 +579,13 @@ export class ScheduledTaskService {
       }
       return item
     }
-    const revisedInput = (item: ScheduledDefinition) => scheduleInputSchema.parse({ ...item.input,
-      name: changes.title ?? item.input.name, goal: changes.goal ?? item.input.goal, ...changes.timing })
+    const revisedInput = (item: ScheduledDefinition) => {
+      const input = { ...item.input, name: changes.title ?? item.input.name, goal: changes.goal ?? item.input.goal, ...changes.timing }
+      const browserSources = retainedBrowserSources(item.input, input.goal)
+      if (browserSources) input.browserSources = browserSources
+      else delete input.browserSources
+      return scheduleInputSchema.parse(input)
+    }
     const commit = (data: ScheduledSnapshot, plan?: NonNullable<ScheduledDefinition['plan']>) => {
       const item = check(data)
       const input = revisedInput(item)
@@ -627,6 +652,7 @@ export class ScheduledTaskService {
     })
     this.planning.get(id)?.abort()
     this.timer.request()
+    if (remove) this.options.closeWebsiteLogin?.(scope, id)
     log.info(remove ? 'scheduled definition archived' : 'scheduled definition paused', { scheduledTaskId: id })
     return result
   }

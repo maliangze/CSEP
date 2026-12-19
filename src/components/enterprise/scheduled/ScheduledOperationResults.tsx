@@ -20,6 +20,7 @@ const reasons: Record<NonNullable<ScheduledOperation['reason']>, string> = {
   'file-not-published': '文件未发布到指定目录，已生成的工作产物仍可查看',
   'interaction-required': '该步骤需要登录、验证码或人工接管，定时任务不等待',
   'authentication-required': '钉钉登录已失效，请重新连接',
+  'website-authentication-required': '网站需要登录或人工验证，请在客户端浏览器完成后重试',
   'resource-not-found': '钉钉未找到目标资源，请核对资源及访问权限',
 }
 

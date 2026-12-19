@@ -37,7 +37,7 @@ export async function* planSubmissionStream(source: AsyncIterable<PiAssistantMes
     const raw = args.get(index)
     if (calls.length > 1 || args.size > 1) submit({ kind: 'multiple' })
     else if (!call) submit({ kind: 'missing' })
-    else if (call.name !== submitPlanTool.function.name) submit({ kind: 'unexpected' })
+    else if (call.name !== submitPlanTool.name) submit({ kind: 'unexpected' })
     else if (event.reason !== 'toolUse' || !call.id || !ended.has(index) || !raw) submit({ kind: 'incomplete' })
     else submit({ kind: 'submitted', raw })
     const reason = event.reason === 'toolUse' ? 'stop' : event.reason

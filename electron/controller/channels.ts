@@ -7,6 +7,7 @@
 
 /** renderer -> main，`ipcRenderer.invoke` / `ipcMain.handle`。 */
 export const INVOKE_CHANNELS = {
+  BROWSER_WORKSPACE_COMMAND: 'browser-workspace:command',
   MARKETPLACE_OPEN: 'marketplace:open',
   AUTH_OPEN_FORGOT_PASSWORD: 'auth:open-forgot-password',
   MULTIMEDIA_GET_SETTINGS: 'multimedia:get-settings',
@@ -232,11 +233,13 @@ export const INVOKE_CHANNELS = {
 
 /** renderer -> main，单向 `ipcRenderer.send` / `ipcMain.on`。 */
 export const SEND_CHANNELS = {
+  BROWSER_WORKSPACE_VIEWPORT: 'browser-workspace:viewport',
   TOOL_APPROVAL_RESPONSE: 'pi:tool-approval-response',
 } as const
 
 /** main -> renderer，`webContents.send` / `ipcRenderer.on`。 */
 export const EVENT_CHANNELS = {
+  BROWSER_WORKSPACE_CHANGED: 'browser-workspace:changed',
   WINDOW_EXPANDED_CHANGED: 'window:expanded-changed',
   WINDOW_CLOSE_REQUESTED: 'window:close-requested',
   SKILL_IMPORT_STATE_CHANGED: 'skill-import:state-changed',

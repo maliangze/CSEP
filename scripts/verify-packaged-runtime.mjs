@@ -8,7 +8,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 
 const require = createRequire(import.meta.url)
 const provider = '@earendil-works/pi-ai'
-const providerModule = `${provider}/api/openai-completions`
+const providerModule = `${provider}/api/openai-responses`
 const expectedVersion = '0.83.0'
 const documentWorker = 'out/main/document-preview-worker.js'
 const xlsxMarker = 'packaged-xlsx-probe'

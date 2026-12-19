@@ -73,6 +73,29 @@ export class DocumentPreviewStore {
     return readRegisteredDeliveryFile(delivery.workspace, delivery.file, this.paths.taskDir(scope, taskId), signal, limit)
   }
 
+  async scheduledFollowupPaths(scope: TaskOwnerScope, run: ScheduledOccurrence, canRead: (path: string) => boolean,
+    signal: AbortSignal, edits: Readonly<Record<string, string>> = {}): Promise<string[]> {
+    signal.throwIfAborted()
+    const paths = new Set<string>()
+    for (const { workspace, file } of await this.scheduledDeliveries(scope, run)) {
+      signal.throwIfAborted()
+      try {
+        const { path, stat } = await resolveWorkspaceResult(workspace, file.path)
+        const expected = file.snapshot ?? file
+        const edit = edits[path]
+        if ((!edit && stat.size !== expected.size) || stat.nlink !== 1 || !canRead(path)) continue
+        // An edit supersedes the delivery only in this conversation. Never fall back to an older version.
+        const bytes = await readWorkspaceFile(workspace, file.path, signal, !!edit || file.contentPolicy === 'empty', edit ? stat.size : expected.size)
+        if (bytes.length === stat.size && createHash('sha256').update(bytes).digest('hex') === (edit ?? expected.sha256)) paths.add(path)
+      } catch {
+        signal.throwIfAborted()
+        // Missing or inaccessible outputs do not invalidate other deliveries.
+      }
+    }
+    signal.throwIfAborted()
+    return [...paths]
+  }
+
   async getDeliveryPath(scope: TaskOwnerScope, taskId: string, nodeId: string, deliverableId: string) {
     const delivery = await this.getDelivery(scope, taskId, nodeId, deliverableId)
     if (!delivery || delivery.status !== 'completed') return null

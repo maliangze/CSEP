@@ -8,7 +8,8 @@ import type { RememberedAccount, ToolAuthorizationRequest } from './shared/types
 import { useWorkspaceEmployees } from './features/enterprise/use-workspace-employees';
 import { FeedbackProvider, useFeedback } from './components/feedback/FeedbackProvider';
 import { LOGIN_FEEDBACK } from './shared/login-feedback';
-import { removeResolvedBrowserHandoff, removeResolvedFileApproval, removeResolvedNativeFixtureApproval } from './shared/tool-approval';
+import { isEmbeddedBrowserHandoff, removeResolvedBrowserHandoff, removeResolvedFileApproval, removeResolvedNativeFixtureApproval } from './shared/tool-approval';
+import { BrowserHandoffs } from './components/enterprise/BrowserWorkspace';
 import { removeResolvedMediaQuote } from './shared/media-quote-confirmation';
 import { useUpdate } from './features/update/use-update';
 import { useSkillImport } from './features/skill-import/use-skill-import';
@@ -130,14 +131,16 @@ function AppContent() {
   return <>
     <div className="electron-window-chrome electron-drag-region" aria-hidden="true" />
     <InlineFileApprovals.Provider value={{ requests: toolApprovalRequests.filter(request => isInlineFileApproval(request.toolName)), resolve: resolveApproval }}>
-      <div hidden={skillImport.state.visible}>{renderRoute()}</div>
+      <BrowserHandoffs.Provider value={{ requests: toolApprovalRequests.filter(isEmbeddedBrowserHandoff), resolve: resolveApproval }}>
+        <div hidden={skillImport.state.visible}>{renderRoute()}</div>
+      </BrowserHandoffs.Provider>
     </InlineFileApprovals.Provider>
     {skillImport.state.visible && <SkillImportPage state={skillImport.state} busy={skillImport.loading} error={skillImport.error}
       onClose={() => { void skillImport.setSkillImportVisible(false); }}
       onConfirm={input => { void skillImport.confirmConsent(input); }} onSelectRoot={() => { void skillImport.selectRoot(); }}
       onRemoveRoot={id => { void skillImport.removeRoot(id); }} onCancel={() => { void skillImport.cancel(); }}
       onRevoke={(id, instanceId) => { void skillImport.revoke(id, instanceId); }} onCheckForUpdate={() => { void update.check(); }} />}
-    {toolApprovalRequests.filter(request => !isInlineFileApproval(request.toolName)).map(request => <Approval key={request.requestId} request={request} onResolve={resolveApproval} />)}
+    {toolApprovalRequests.filter(request => !isInlineFileApproval(request.toolName) && !isEmbeddedBrowserHandoff(request)).map(request => <Approval key={request.requestId} request={request} onResolve={resolveApproval} />)}
   </>;
 }
 

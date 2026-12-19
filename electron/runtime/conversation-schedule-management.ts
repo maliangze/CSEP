@@ -168,6 +168,11 @@ function runView(run: ScheduledOccurrence, detail = false) {
     title: safeText(run.input.name), status: run.status, scheduledAt: run.scheduledAt, timezone: run.input.timezone, nextRetryAt: run.nextRetryAt,
     operationCounts: counts, sendProblems: scheduledSendProblems(rows),
     ...(detail ? { startedAt: run.startedAt, finishedAt: run.finishedAt, attemptCount: run.attempts.length, operationMeaning, operations,
+      attempts: run.attempts.slice(-10).map(({ number, startedAt, finishedAt, status, error }) => ({
+        number, startedAt, finishedAt, status, ...(error ? { issueCode: safeText(error.code, 100) } : {}),
+      })),
+      planSummary: planView(run.plan),
+      operationCount: run.operations?.length ?? 0,
       issue: run.error ? { action: run.error.action, code: safeText(run.error.code, 100) } : null } : {}) }
 }
 type Creation = NonNullable<ScheduledSnapshot['creations']>[number]

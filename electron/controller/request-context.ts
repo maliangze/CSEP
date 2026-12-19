@@ -9,8 +9,11 @@ import type { AppUpdater } from '../bootstrap/app-updater'
 import type { WindowCloseController } from '../bootstrap/window-close'
 import type { Backend } from '../bootstrap/build-backend'
 import type { MockVideoHostService } from '../service/mock-video-host-service'
+import type { RendererDocument } from '../common/renderer-document'
 
 export interface RequestContext {
+  readonly rendererDocument?: RendererDocument
+  readonly browserWorkspace?: Backend['browserWorkspace']
   readonly connectors: Backend['connectors']
   readonly wechat: Backend['wechat']
   readonly knowledge: Backend['knowledge']
@@ -53,6 +56,7 @@ export function createRequestContext(
   video?: MockVideoHostService,
 ): RequestContext {
   return {
+    browserWorkspace: backend.browserWorkspace,
     connectors: backend.connectors,
     wechat: backend.wechat,
     knowledge: backend.knowledge,

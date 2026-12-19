@@ -9,11 +9,17 @@ import type { StagedScriptBroker } from './windows-script-broker'
 import * as lock from './mac-native-python.lock.json'
 
 const exec = promisify(execFile)
-const profile = `
+export const macPythonProfile = `
 (version 1)
 (deny default)
+(deny process-fork)
 (allow process-exec (literal (param "PYTHON")))
 (allow file-read-metadata)
+; dyld opens the root directory during startup, not its descendants.
+(allow file-read-data (literal "/"))
+; CPython ctypes imports call Darwin uname(3), which requires all five queries.
+(allow sysctl-read (sysctl-name "kern.ostype") (sysctl-name "kern.hostname")
+  (sysctl-name "kern.osrelease") (sysctl-name "kern.version") (sysctl-name "hw.machine"))
 (allow file-read* file-map-executable
   (subpath (param "RUNTIME"))
   (subpath "/usr/lib")
@@ -69,7 +75,7 @@ export function macPythonBroker(resourcesPath: string, timeoutMs = PYTHON_TIMEOU
     } catch (error) { return { state: 'not-started', error } }
     try {
       // Only the bundled image can exec, and fork is denied. Do not publish until the launcher exits.
-      const execution = await runPythonProcess(launcher, ['-p', profile,
+      const execution = await runPythonProcess(launcher, ['-p', macPythonProfile,
         '-D', `PYTHON=${python}`, '-D', `RUNTIME=${runtime}`, '-D', `WORK=${layout.work}`,
         '-D', `INPUTS=${layout.inputs}`, '-D', `OUTPUTS=${layout.outputs}`, '-D', `SCRATCH=${layout.scratch}`,
         python, '-I', '-S', '-B', '-X', 'utf8', '-'], { cwd: layout.work, env, signal, timeoutMs, input: code })

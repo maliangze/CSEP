@@ -70,10 +70,12 @@ const dependencies: Record<string, unknown> = {
   '../../components/enterprise/arrange/ArrangementSteps': { ArrangementSteps },
   '../../components/enterprise/arrange/ArrangementTranscript': { ArrangementTranscript: (props: React.ComponentProps<typeof ArrangementTranscriptView>) =>
     React.createElement(ArrangementTranscriptView, { ...props, nodes: buildArrangementTranscript(props.work.steps, []) }) },
-  '../../components/enterprise/arrange/ArrangementDiscussion': { ArrangementDiscussion: () => React.createElement('section', { 'aria-label': '编排会话' }) },
+  '../../components/enterprise/arrange/ArrangementDiscussion': { ArrangementDiscussion: ({ execution }: { execution: React.ReactNode }) =>
+    React.createElement('section', { 'aria-label': '编排会话' }, execution) },
   '../../components/enterprise/WorkPlanDrawer': { WorkPlanDrawer: () => null },
   '../../components/enterprise/WorkTalkDrawer': { WorkConversation: ({ beforeComposer }: { beforeComposer?: React.ReactNode }) => beforeComposer ?? null, WorkTalkDrawer: () => null },
   '../../components/enterprise/WorkScriptJobs': { WorkScriptJobs },
+  '../../components/enterprise/BrowserWorkspace': { useBrowserWorkspace: () => ({ available: false }), BrowserWorkspacePanel: () => null },
   '../../components/enterprise/WechatConversationAttachments': { WechatConversationAttachments: () => null },
   '../../components/enterprise/IconHint': { IconHint: ({ children, label }: { children: React.ReactNode; label: string }) => React.createElement('span', { 'data-hint': label }, children) },
   '../../components/enterprise/WorkIndicators': { WorkStatusIcon: ({ work }: { work: WorkItem }) => <span data-work-status={work.status} />, WorkTypeTag: () => null },
@@ -273,12 +275,13 @@ it('associates each final media file with its original delivery identity only on
   assert.doesNotMatch(html, /正在读取媒体|复制路径/);
 });
 
-it('places the arrangement discussion at the bottom of a regular arrangement detail', () => {
+it('embeds the execution record in the discussion for a regular arrangement', () => {
   const html = renderDetail({ ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' } })
   assert.match(html, /aria-label="编排会话"/)
   const transcript = html.indexOf('aria-label="编排执行过程"')
   const discussion = html.indexOf('aria-label="编排会话"')
-  assert.ok(transcript >= 0 && discussion > transcript)
+  assert.ok(discussion >= 0 && transcript > discussion)
+  assert.match(html, /class="ent-arrangement-transcript embedded"/)
 });
 
 it('keeps pending media visible but removes delivery status after final acceptance including historical files', () => {
@@ -686,7 +689,7 @@ describe('WorkDetailPage media entry', () => {
     assert.match(renderDetail(completed), /20261120-1659\.txt/);
   });
 
-  it('shows an inline composer only for the matching completed occurrence with registered deliverables', () => {
+  it('shows an inline composer only for the matching completed occurrence with or without registered deliverables', () => {
     const source: WorkItem = {
       ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' },
       scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' },
@@ -705,7 +708,7 @@ describe('WorkDetailPage media entry', () => {
       assert.doesNotMatch(completed, /继续对话|aria-label="编排会话"/);
 
       const unregistered = { ...source, deliverables: [{ id: 'loose-file', name: '草稿.md', path: 'reports/草稿.md', note: '', category: 'unverified' as const }] };
-      assert.doesNotMatch(renderDetail(unregistered), /本次定时执行的对话/);
+      assert.match(renderDetail(unregistered), /本次定时执行的对话/);
 
       scheduledRecord = { ...occurrence, status: 'running', finishedAt: null };
       assert.doesNotMatch(renderDetail(source), /本次定时执行的对话/);

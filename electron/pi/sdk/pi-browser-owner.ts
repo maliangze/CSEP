@@ -54,7 +54,15 @@ export class SharedBrowserOwner {
       const routineAccess = active.browserRoutineAccess
       snapshotApproval?.reset()
       routineAccess?.reset()
-      return { ...active, browserRoutineAccess: routineAccess && {
+      return { ...active, prepareBrowserCall: active.prepareBrowserCall && ((name, id, input, context) => {
+        if (!active.tools.some(tool => tool.name === name)) return undefined
+        assertLease()
+        const admission = active.prepareBrowserCall!(name, id, input, context)
+        if (admission?.kind !== 'confirm') return admission
+        return { ...admission, settle: approved => {
+          if (this.lease === lease && !lease.cancellation.signal.aborted) admission.settle(approved)
+        } }
+      }), browserRoutineAccess: routineAccess && {
         canReadCurrentPage() { assertLease(); return routineAccess.canReadCurrentPage() },
         async claimLink(id, input, signal) {
           assertLease()
@@ -72,11 +80,15 @@ export class SharedBrowserOwner {
         try {
           const result = await tool.execute(id, input, operationSignal, ...rest)
           assertLease()
-          operationSignal.throwIfAborted()
-          if (result.details.executionUncertain || result.details.browserSessionClosed) await this.close()
+          if (result.details.browserSessionClosed || (result.details.executionUncertain && !result.details.browserWorkspacePaused)) {
+            await this.close()
+          } else {
+            // A settled embedded call has already detached its per-operation transport.
+            operationSignal.throwIfAborted()
+          }
           return result
         } catch (error) {
-          if (operationSignal.aborted && this.lease === lease) await this.close()
+          if (operationSignal.aborted && this.lease === lease && !active.prepareBrowserCall) await this.close()
           throw error
         } finally { lease.pending-- }
       } })), dispose: async () => {

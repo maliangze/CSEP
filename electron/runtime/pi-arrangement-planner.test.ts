@@ -1,4 +1,5 @@
-import { createServer, type ServerResponse } from 'node:http'
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../scripts/responses-test-fixture'
+import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -576,9 +577,7 @@ describe('PiArrangementPlanner JSON compatibility', () => {
   })
 })
 
-function sendChunk(response: ServerResponse, delta: Record<string, unknown>, finishReason: string | null = null): void {
-  response.write(`data: ${JSON.stringify({ id: 'planner-response', object: 'chat.completion.chunk', created: 1, model: 'model-research', choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`)
-}
+const sendChunk = writeResponseDelta
 
 describe('submit_plan with the installed SDK and a local simulated gateway', () => {
   const task = { id: 'research', stepId: 'step', title: 'Research', subscriptionId: 'sub-research', modelId: 'model-research',
@@ -605,7 +604,7 @@ describe('submit_plan with the installed SDK and a local simulated gateway', () 
       const chunks: Buffer[] = []
       for await (const chunk of request) chunks.push(Buffer.from(chunk))
       const reply = replies[requests.length]
-      requests.push(JSON.parse(Buffer.concat(chunks).toString()))
+      requests.push(fixtureTranscript(JSON.parse(Buffer.concat(chunks).toString())) as Request)
       if (!reply || reply.reject) {
         response.writeHead(400, { 'Content-Type': 'application/json' })
         response.end(JSON.stringify({ error: { code: 'unsupported_parameter', param: reply?.reject, message: 'Unsupported parameter' } }))
@@ -622,7 +621,7 @@ describe('submit_plan with the installed SDK and a local simulated gateway', () 
         if (reply.duplicate) sendChunk(response, { tool_calls: [{ index: 1, id: 'call_2', type: 'function', function: { name, arguments: valid } }] })
       }
       sendChunk(response, {}, reply.finish ?? (reply.args !== undefined ? 'tool_calls' : 'stop'))
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const address = server.address()
@@ -823,7 +822,7 @@ for (const scenario of ['thinking-stop', 'thinking-length', 'long-final', 'netwo
       let body = ''
       request.on('data', chunk => { body += String(chunk) })
       request.on('end', () => {
-        requests.push(JSON.parse(body))
+        requests.push(fixtureTranscript(JSON.parse(body)) as typeof requests[number])
         if (scenario === 'network-retry' && requests.length === 1) {
           response.writeHead(503, { 'Content-Type': 'application/json' })
           response.end(JSON.stringify({ error: { message: 'temporary unavailable' } }))
@@ -834,7 +833,7 @@ for (const scenario of ['thinking-stop', 'thinking-length', 'long-final', 'netwo
         if (valid) sendChunk(response, { role: 'assistant', content: output })
         else sendChunk(response, { role: 'assistant', reasoning_content: 'Considering the requested plan.' })
         sendChunk(response, {}, !valid && scenario === 'thinking-length' ? 'length' : 'stop')
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -886,7 +885,7 @@ for (const invalidTools of [false, true]) {
       let body = ''
       request.on('data', chunk => { body += String(chunk) })
       request.on('end', () => {
-        requests.push(JSON.parse(body))
+        requests.push(fixtureTranscript(JSON.parse(body)) as typeof requests[number])
         response.writeHead(200, { 'Content-Type': 'text/event-stream' })
         if (invalidTools && requests.length === 1) {
           // Reproduce the persisted failing session: empty bash arguments plus unknown "tool".
@@ -903,7 +902,7 @@ for (const invalidTools of [false, true]) {
           }] }) })
           sendChunk(response, {}, 'stop')
         }
-        response.end('data: [DONE]\n\n')
+        endResponse(response)
       })
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))

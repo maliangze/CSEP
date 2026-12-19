@@ -1,7 +1,8 @@
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../../scripts/responses-test-fixture'
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { Module } from 'node:module'
+import { createRequire, Module } from 'node:module'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,6 +19,8 @@ import { OFFICE_TOOL_NAME } from './pi-office-policy'
 import { translatePiNativeSystemPrompt } from './pi-native-system-prompt'
 import { BROWSER_MODE_TOOL, BrowserModeSession } from './pi-browser-runtime'
 import { SharedBrowserOwner } from './pi-browser-owner'
+import { browserWorkspaceFixture } from './browser-workspace-fixture'
+import { BROWSER_VISUAL_SNAPSHOT } from './pi-browser-workspace'
 import { BROWSER_READ_PUBLIC_PAGES } from './pi-public-browser-tool'
 import { BROWSER_EXTRACT, BROWSER_SAVE_ASSETS, BROWSER_SCROLL } from './pi-browser-page-tools'
 import { createPlaywrightMcpServer, isRoutineBrowserCall, PLAYWRIGHT_GUIDELINES, PLAYWRIGHT_HANDOFF_GUIDELINES, PLAYWRIGHT_TOOL_SNIPPETS } from './pi-playwright-mcp'
@@ -30,6 +33,7 @@ import type { ModelTraceEntry } from '../../domain/model-trace'
 import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
 import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
 import { PDF_EXPORT_TOOL } from './pi-managed-file-tools'
+import { queryXlsx } from '../../runtime/xlsx-analyzer'
 
 const readOnlyPolicy = {
   allowedTools: ['read', 'grep', 'find', 'ls'],
@@ -157,90 +161,13 @@ describe('provider thinking diagnostics', () => {
   })
 })
 
-describe('SEP gateway payload compatibility', () => {
-  it('preserves tool call IDs and tool roles across gateway turns', () => {
-    const result = normalizeGatewayPayload({
-      model: 'gpt-5.2',
-      messages: [
-        { role: 'user', content: 'list files' },
-        {
-          role: 'assistant',
-          content: null,
-          reasoning_content: 'Need to inspect the workspace.',
-          tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }],
-        },
-        { role: 'tool', content: 'file-a.txt', tool_call_id: 'call-1' },
-      ],
-    }) as { messages: Array<Record<string, unknown>> }
-
-    assert.deepEqual(result.messages, [
-      { role: 'user', content: 'list files' },
-      { role: 'assistant', content: null, reasoning_content: 'Need to inspect the workspace.', tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }] },
-      { role: 'tool', content: 'file-a.txt', tool_call_id: 'call-1' },
-    ])
-  })
-
-  it('omits SDK output budgets so the platform controls the output limit', () => {
-    const base = { model: 'deepseek', messages: [{ role: 'user', content: 'hello' }] }
-    for (const limit of [1, 4096, 16384, 32768, 0, -1, 1.5, '4096', NaN]) {
-      assert.deepEqual(normalizeGatewayPayload({ ...base, max_completion_tokens: limit }), base)
-      assert.deepEqual(normalizeGatewayPayload({ ...base, max_tokens: limit }), base)
-    }
-  })
-
-  it('leaves ordinary requests unchanged', () => {
-    const payload = { model: 'gpt-5.2', messages: [{ role: 'user', content: 'hello' }] }
-    assert.deepEqual(normalizeGatewayPayload(payload), {
-      model: 'gpt-5.2',
-      messages: [{ role: 'user', content: 'hello' }],
-    })
-  })
-
-  it('removes provider-only fields and converts content parts to strings', () => {
-    const result = normalizeGatewayPayload({
-      model: 'gpt-5.2',
-      messages: [{ role: 'assistant', content: [{ type: 'text', text: 'hello' }], extra: true }],
-      stream: true,
-      stream_options: { include_usage: true },
-      tool_choice: 'auto',
-    })
-    assert.deepEqual(result, {
-      model: 'gpt-5.2',
-      messages: [{ role: 'assistant', content: 'hello' }],
-      stream: true,
-      stream_options: { include_usage: true },
-    })
-  })
-
-  it('removes the SDK summary budget rather than imposing it on the gateway', () => {
-    assert.deepEqual(normalizeGatewayPayload({
-      model: 'model-a', messages: [], max_completion_tokens: 16384,
-    }), { model: 'model-a', messages: [] })
-  })
-
-  it('removes both budget fields even when both are present', () => {
-    const base = { model: 'model-a', messages: [] }
-    assert.deepEqual(normalizeGatewayPayload({ ...base, max_tokens: 128, max_completion_tokens: 4096 }),
-      base)
-    assert.deepEqual(normalizeGatewayPayload({ ...base, max_tokens: 0, max_completion_tokens: 16384 }),
-      base)
-  })
-
-  for (const includeUsage of [true, false]) {
-    it(`preserves valid usage option ${includeUsage} without unknown streaming fields`, () => {
-      assert.deepEqual(normalizeGatewayPayload({
-        model: 'model-a', messages: [], stream_options: { include_usage: includeUsage, unknown: true },
-      }), { model: 'model-a', messages: [], stream_options: { include_usage: includeUsage } })
-    })
-  }
-
-  it('does not forward invalid output limits or usage options', () => {
-    for (const limit of [0, -1, 1.5, '16384', null]) {
-      assert.deepEqual(normalizeGatewayPayload({
-        model: 'model-a', messages: [], max_completion_tokens: limit,
-        stream_options: { include_usage: 'true' },
-      }), { model: 'model-a', messages: [] })
-    }
+describe('SEP Responses request whitelist', () => {
+  it('preserves protocol items and lets the gateway own reasoning, caching and output limits', () => {
+    const base = { model: 'model', input: [{ role: 'user', content: 'Hello' }], stream: true, temperature: 0, tools: [] }
+    assert.deepEqual(normalizeGatewayPayload({ ...base, store: true, max_output_tokens: 2048, include: ['reasoning.encrypted_content'],
+      reasoning: { effort: 'none' }, prompt_cache_key: 'internal', text: { format: {} }, previous_response_id: 'other' }),
+    { ...base, store: false })
+    assert.throws(() => normalizeGatewayPayload({ model: 'model', messages: [] }), /Responses/)
   })
 })
 
@@ -400,7 +327,7 @@ function messageText(value: unknown): string {
   return value
 }
 
-type FixtureCall = { name: string; input: unknown }
+type FixtureCall = { name: string; input: unknown; additionalCalls?: FixtureCall[] }
 async function mediaSession(
   overrides: Partial<PiAgentSessionConfig>,
   call?: FixtureCall | Array<FixtureCall | undefined> | ((step: number, lastToolResult: string) => FixtureCall | undefined),
@@ -412,23 +339,26 @@ async function mediaSession(
 ) {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'sep-pi-media-'))
   await prepare?.(root)
-  const bodies: Array<{ messages: Array<{ role: string; content: string | unknown[] | null }>; tools?: Array<{ function: { name: string; description: string; parameters: Record<string, unknown> } }> }> = []
+  const bodies: Array<{ input: Array<{ content?: unknown; output?: unknown }>; messages: Array<{ role: string; content: string | unknown[] | null }>; tools?: Array<{ function: { name: string; description: string; parameters: Record<string, unknown> } }> }> = []
   const executions: Array<{ name: MediaToolName; input: unknown; signal?: AbortSignal }> = []
   let approvals = 0
   const server = createServer((request, response) => {
     let body = ''
     request.on('data', chunk => { body += String(chunk) })
     request.on('end', () => {
-      bodies.push(JSON.parse(body))
+      bodies.push(fixtureTranscript(JSON.parse(body)) as typeof bodies[number])
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const toolCall = typeof call === 'function' ? call(bodies.length, String(bodies.at(-1)?.messages.filter(message => message.role === 'tool').at(-1)?.content ?? ''))
         : Array.isArray(call) ? call[bodies.length - 1] : bodies.length === 1 && call
-      const delta = toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: Array.isArray(call) || typeof call === 'function' ? `call-${bodies.length}` : 'call-media', type: 'function', function: { name: toolCall.name, arguments: JSON.stringify(toolCall.input) } }] }
+      const delta = toolCall ? { role: 'assistant', tool_calls: [toolCall, ...toolCall.additionalCalls ?? []].map(({ name, input }, index) => ({
+        index, id: index ? `extra-${bodies.length}-${index}` : Array.isArray(call) || typeof call === 'function' ? `call-${bodies.length}` : 'call-media',
+        type: 'function', function: { name, arguments: JSON.stringify(input) },
+      })) }
         : { role: 'assistant', content: 'done' }
       for (const [current, reason] of [[delta, null], [{}, toolCall ? 'tool_calls' : 'stop']] as const) {
-        response.write(`data: ${JSON.stringify({ id: 'response-a', object: 'chat.completion.chunk', created: 1, model: 'model-a', choices: [{ index: 0, delta: current, finish_reason: reason }] })}\n\n`)
+        writeResponseDelta(response, current, reason as string | null)
       }
-      response.end('data: [DONE]\n\n')
+      endResponse(response)
     })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -656,6 +586,8 @@ print('Report written')`
       await writeFile(join(workspace, directory, 'input.csv'), 'team,amount\n\u7814\u53d1,3\n\u7814\u53d1,4\n')
     }, async () => { artifact = await readFile(join(root, directory, 'report.html'), 'utf8').catch(() => '') })
     assert.ok(bodies[0].tools?.some(tool => tool.function.name === RUN_PYTHON_TOOL))
+    const python = bodies[0].tools!.find(tool => tool.function.name === RUN_PYTHON_TOOL)!
+    assert.match(python.function.description, /WASI Python.*ZIP_STORED/)
     const approvedOutput = join(root, directory, 'report.html')
     assert.deepEqual(requests, Array.from({ length: 2 }, () => ({ toolName: RUN_PYTHON_TOOL, input: { purpose, timeoutSeconds: 60,
       inputScope: [`${directory}/input.csv`], outputScope: approvedOutput } })))
@@ -748,6 +680,43 @@ describe('conversation attachments through the real Pi SDK', () => {
     assert.equal(approvals, 0)
   })
 
+  it('advertises scheduled XLSX analysis and sums authorized workbooks', async t => {
+    const directory = await mkdtemp(join(await realpath(tmpdir()), 'sep-pi-xlsx-'))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    const snapshot = join(directory, 'source')
+    const unapproved = join(directory, 'unapproved.xlsx')
+    const ExcelJS = createRequire(import.meta.url)('exceljs') as typeof import('exceljs')
+    const workbook = new ExcelJS.Workbook()
+    const sheet = workbook.addWorksheet('Sales')
+    sheet.addRows([['Platform', 'Amount'], ['Shop', 20], ['Shop', 22]])
+    const contents = Buffer.from(await workbook.xlsx.writeBuffer())
+    await writeFile(snapshot, contents)
+    await writeFile(unapproved, contents)
+
+    const toolPolicy = { ...readOnlyPolicy, fileAccess: 'workspace' as const, unattended: true,
+      deniedPaths: ['private.xlsx'], readableAttachmentPaths: [snapshot],
+      attachmentNamesByPath: new Map([[snapshot, 'attachment.xlsx']]) }
+    const query = { operation: 'xlsx_analyze', sheet: 'Sales', range: 'A2:B3', kind: 'group_sum',
+      columns: ['A'], valueColumn: 'B' }
+    const calls = ['daily.xlsx', snapshot, unapproved, 'private.xlsx'].map(path => ({
+      name: 'xlsx_file', input: { path, ...query },
+    }))
+    const { bodies, approvals } = await mediaSession({ toolPolicy, mediaTools: undefined,
+      workspaceXlsx: async (bytes, input) => queryXlsx(bytes, input),
+    }, calls, undefined, async root => {
+      await writeFile(join(root, 'daily.xlsx'), contents)
+      await writeFile(join(root, 'private.xlsx'), contents)
+    })
+    assert.ok(bodies[0].tools?.some(tool => tool.function.name === 'xlsx_file'))
+    assert.equal(approvals, 0)
+    const results = bodies.slice(1).map(body => messageText(body.messages.filter(message => message.role === 'tool').at(-1)!.content))
+    for (const result of results.slice(0, 2)) {
+      assert.deepEqual(JSON.parse(result).groups, [{ key: ['Shop'], count: 2, sum: 42 }])
+    }
+    for (const result of results.slice(2)) assert.match(result, /File access denied/)
+    assert.equal(results.length, calls.length)
+  })
+
   it('forwards a selected attachment image as image content, not an encoded text result', async () => {
     const image = { data: 'aW1hZ2UtZGF0YQ==', mimeType: 'image/png' }
     const { bodies } = await mediaSession({ vision: true, mediaTools: undefined, conversationAttachments: {
@@ -769,22 +738,56 @@ describe('conversation attachments through the real Pi SDK', () => {
       } }, { name: 'conversation_attachment', input: { operation: 'read', attachmentId: receipt.attachmentId } },
       undefined, undefined, undefined, true)
       assert.equal(bodies.length, 2)
-      const images = (body: typeof bodies[number]) => body.messages.flatMap(message => Array.isArray(message.content)
-        ? message.content.flatMap(part => {
-          if (!part || typeof part !== 'object' || !('image_url' in part)) return []
-          const image = part.image_url
-          return image && typeof image === 'object' && 'url' in image ? [image.url] : []
-        }) : [])
+      const images = (body: typeof bodies[number]) => body.input.flatMap(item => {
+        const content = item.output ?? item.content
+        return Array.isArray(content) ? content.filter(part => part.type === 'input_image').map(part => part.image_url) : []
+      })
       const originalUrl = `data:image/png;base64,${original}`
       assert.deepEqual(images(bodies[0]!), [originalUrl])
       assert.deepEqual(images(bodies[1]!), sameImage ? [originalUrl] : [originalUrl, `data:image/png;base64,${data}`])
       const result = bodies[1]!.messages.find(message => message.role === 'tool')!
-      assert.deepEqual(JSON.parse(messageText(result.content)), receipt)
+      const content = Array.isArray(result.content) ? result.content.flatMap(part =>
+        part && typeof part === 'object' && 'text' in part ? [part.text] : [])[0] : result.content
+      assert.deepEqual(JSON.parse(messageText(content)), receipt)
     })
   }
 })
 
 describe('browser instructions in real provider requests', () => {
+  it('sends automatic and explicit browser frames once without approval and omits pixels from traces', async () => {
+    const browserOwner = new SharedBrowserOwner()
+    const { workspace } = browserWorkspaceFixture()
+    const traces: ModelTraceEntry[] = []
+    const snapshot = { name: 'mcp__playwright__browser_snapshot', input: {} }
+    const visual = { name: BROWSER_VISUAL_SNAPSHOT, input: {} }
+    const overrides = { browserOwner, browserWorkspace: workspace, mcpServers: undefined, disableSkills: true,
+      toolPolicy: readOnlyPolicy, mediaTools: undefined }
+    try {
+      // Seed the shared lease with the test page instead of creating a CDP connection.
+      const acquire = browserOwner.acquire.bind(browserOwner)
+      browserOwner.acquire = (key, _factory, handoff) => acquire(key, async () => browserWorkspaceFixture().runtime, handoff)
+      for (const vision of [false, null, true]) {
+        const { bodies, approvals } = await mediaSession({ ...overrides, vision, modelTrace: async entry => { traces.push(entry) } },
+          vision ? [snapshot, visual, snapshot] : undefined)
+        assert.equal(approvals, 0)
+        assert.equal(bodies[0].tools?.some(tool => tool.function.name === visual.name), vision === true)
+        assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_download'), false)
+        if (vision) {
+          assert.deepEqual(bodies.map(body => JSON.stringify(body.input).includes('data:image/jpeg;base64,/9j/2Q==')), [false, false, true, false],
+            JSON.stringify(bodies[2].input.slice(-4)))
+          assert.doesNotMatch(JSON.stringify(traces), /\/9j\/2Q==/)
+        }
+      }
+      const extract = { name: 'mcp__playwright__browser_extract', input: { container: 'main', fields: [{ key: 'value', kind: 'text' }] } }
+      const automatic = await mediaSession({ ...overrides, vision: true, modelTrace: async entry => { traces.push(entry) },
+        toolPolicy: { ...readOnlyPolicy, allowedTools: [...readOnlyPolicy.allowedTools, extract.name] } },
+        [{ ...extract, additionalCalls: [{ ...extract, input: { ...extract.input, container: 'canvas' } }] }, snapshot])
+      assert.equal(automatic.approvals, 0)
+      assert.deepEqual(automatic.bodies.map(body => JSON.stringify(body.input).split('data:image/jpeg;base64,/9j/2Q==').length - 1), [0, 2, 0])
+      assert.doesNotMatch(JSON.stringify(traces), /\/9j\/2Q==/)
+    } finally { await browserOwner.dispose() }
+  })
+
   it('routes an interactive chat through the public batch tool and rejects non-public targets', async t => {
     if (process.env.SEP_MCP_CONFIG || process.env.SEP_PLAYWRIGHT_MCP === '0') {
       t.skip('Requires default browser configuration.'); return
@@ -1131,6 +1134,67 @@ it('exposes multiple connected tools and their descriptions alongside a fixed di
   assert.deepEqual(approvals, ['feishu_execute'])
 })
 
+it('discussion routes QQ mail and external writes through the approval broker even in auto mode', async () => {
+  const calls: string[] = [], approvals: string[] = []
+  const broker = new ToolApprovals({ onRequest: request => {
+    approvals.push(request.toolName)
+    broker.respond({ requestId: request.requestId, approved: approvals.length === 3 })
+  } })
+  await mediaSession({ requireConnectorApproval: true,
+    toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', approvalMode: 'auto-approve' },
+    connectorBinding: { revision: 'test', servers: [], fetch, commands: (['qqmail', 'feishu'] as const).map(id => ({
+      id, name: id, instructions: { reference: 'reference', schema: 'schema', execute: 'execute' },
+      reference: async () => '', schema: async () => ({ text: '', isError: false }),
+      evaluateCommand: args => args[1] === 'list' ? { kind: 'read' as const } : undefined,
+      execute: async args => { calls.push(id + ':' + args[1]); return { text: 'fixture', isError: false } },
+    })) },
+    authorizeTool: request => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' },
+      undefined, false, undefined, undefined, 'discussion'),
+  }, [
+    { name: 'qqmail_execute', input: { args: ['message', 'list'] } },
+    { name: 'qqmail_execute', input: { args: ['message', 'send'] } },
+    { name: 'feishu_execute', input: { args: ['message', 'send'] } },
+    { name: 'qqmail_execute', input: { args: ['message', 'reply'] } },
+  ])
+  assert.deepEqual(approvals, ['qqmail_execute', 'feishu_execute', 'qqmail_execute'])
+  assert.deepEqual(calls, ['qqmail:list', 'qqmail:reply'])
+})
+
+it('discussion mail reads stay available and every delivery needs explicit approval even in auto mode', async t => {
+  const owner = { enterpriseId: 'test', memberId: 'member' }
+  const executed: string[] = []
+  const approvals: string[] = []
+  let record: unknown
+  const runtime = new MailAssistantWorkspaceRuntime({ currentScope: () => owner,
+    store: { read: async () => record, write: async (_scope, value) => { record = value } },
+    api: { verify: async () => {}, execute: async (_account, request) => {
+      executed.push(request.method)
+      return { status: 'submitted', message_id: '<sent@example.com>', accepted: ['recipient@example.com'], rejected: [] }
+    } },
+  })
+  t.after(() => runtime.cancel())
+  await runtime.connect(owner, { email: 'me@163.com', authorizationCode: 'fixture-code' })
+  const to = ['recipient@example.com']
+  const original = { uid: 1, uid_validity: '7', to }
+  const commands: [string, unknown][] = [
+    ['list', {}], ['send', { to, subject: 'Report', text: 'test' }],
+    ['reply', { ...original, text: 'reply' }], ['forward', { ...original, text: 'forward' }],
+    ['send', { to, subject: 'Confirmed', text: 'approved' }],
+  ]
+  await mediaSession({ requireConnectorApproval: true, connectorBinding: await runtime.binding(owner),
+    toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', approvalMode: 'auto-approve', fileAccess: 'workspace' },
+    authorizeTool: async request => {
+      approvals.push(request.summary?.kind ?? 'missing')
+      return approvals.length === 4
+    },
+  }, step => {
+    const command = commands[step - 1]
+    return command ? { name: 'mail_assistant_execute', input: { args: ['message', command[0], '--json', JSON.stringify(command[1])] } } : undefined
+  })
+  assert.deepEqual(approvals, Array(4).fill('mail-send'))
+  assert.deepEqual(executed, ['message.list', 'message.send'])
+})
+
 for (const [preset, approvalMode] of [
   ['workspace-edit', 'confirm-each'], ['workspace-edit', 'auto-approve'],
   ['full-local', 'confirm-each'], ['full-local', 'auto-approve'],
@@ -1259,7 +1323,9 @@ describe('common Office skills with the real Pi SDK', () => {
     }
     const { bodies } = await mediaSession({ mcpServers: undefined, additionalSkillPaths: [],
       employeeProfile: { name: 'Office employee' } })
-    assert.ok(bodies[0].tools?.some(tool => tool.function.name === OFFICE_TOOL_NAME))
+    const office = bodies[0].tools?.find(tool => tool.function.name === OFFICE_TOOL_NAME)
+    assert.ok(office)
+    assert.match(office.function.description, /Call this tool directly.*load_skill/)
     const system = bodies[0].messages.filter(message => message.role === 'system').map(message => message.content).join('\n')
     assert.match(system, /<name>officecli<\/name>/)
   })
@@ -1363,7 +1429,7 @@ describe('trusted media host tools with the real Pi SDK', () => {
     assert.ok(Array.isArray(userContent))
     assert.deepEqual(userContent, [
       { type: 'text', text: 'Run the requested operation.' },
-      { type: 'image_url', image_url: { url: 'data:image/png;base64,aW1hZ2UtZGF0YQ==' } },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,aW1hZ2UtZGF0YQ==', detail: 'auto' } },
     ])
   })
 

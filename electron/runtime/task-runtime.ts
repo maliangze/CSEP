@@ -93,9 +93,11 @@ function filePathFromInput(input: unknown): string | null {
 
 export interface TaskRuntimeOptions {
   wechatFullFileAccess?: ConversationExecutorOptions['wechatFullFileAccess']
+  browserWorkspace?: ConversationExecutorOptions['browserWorkspace']
   wechatFiles?: ConversationExecutorOptions['wechatFiles']
   wechatOutbound?: ConversationExecutorOptions['wechatOutbound']
   wechatScheduledResults?: ConversationExecutorOptions['wechatScheduledResults']
+  scheduledFollowupPaths?: ConversationExecutorOptions['scheduledFollowupPaths']
   scheduledOperations?: { bind: import('../domain/connectors').BindScheduledTools }
   beforeArtifact?: ConversationExecutorOptions['beforeArtifact']
   onArtifact?: ConversationExecutorOptions['onArtifact']
@@ -199,6 +201,7 @@ export class TaskRuntime {
   private readonly createWorker: (options: PiTaskWorkerOptions) => TaskWorkerPort
   private readonly createModelTrace: ModelTraceFactory | undefined
   private readonly conversationExecutor: ConversationExecutor
+  private readonly browserWorkspace: TaskRuntimeOptions['browserWorkspace']
   private readonly pendingFileTools = new Map<string, PendingFileToolState>()
   private readonly nodeParticipations = new Map<string, { taskId: string; parentRunId: string; participation: MonitorParticipation }>()
   private readonly pendingArrangementApprovals = new Map<string, Set<string>>()
@@ -207,6 +210,7 @@ export class TaskRuntime {
   private readonly startingRuns = new Map<string, string>()
 
   constructor(options: TaskRuntimeOptions) {
+    this.browserWorkspace = options.browserWorkspace
     this.scheduledScriptBackends = options.scheduledScriptBackends
     this.conversationPythonBackend = options.conversationPythonBackend
     this.conversationPowerShellBackend = options.conversationPowerShellBackend
@@ -290,6 +294,7 @@ export class TaskRuntime {
     this.scriptJobs = options.enableScriptJobs && options.userDataDir ? new ScopedScriptJobs(options.userDataDir, this.taskManager, options.onScriptJobsChanged) : undefined
     this.scriptJobs?.enable()
     this.conversationExecutor = new ConversationExecutor({
+      browserWorkspace: options.browserWorkspace,
       taskManager: this.taskManager,
       taskRunStore: this.taskRunStore,
       conversationArtifacts: options.conversationArtifactStore ?? new ConversationArtifactStore(),
@@ -348,6 +353,7 @@ export class TaskRuntime {
       wechatFiles: options.wechatFiles,
       wechatOutbound: options.wechatOutbound,
       wechatScheduledResults: options.wechatScheduledResults,
+      scheduledFollowupPaths: options.scheduledFollowupPaths,
     })
     this.startLifecycleAudit()
   }
@@ -1013,7 +1019,7 @@ export class TaskRuntime {
 
   requestTaskToolApproval(request: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, detection?: BrowserHandoffDetection,
     signal?: AbortSignal): Promise<boolean> {
-    return this.approvals.requestTaskTool(request, detection, false, undefined, signal)
+    return this.approvals.requestTaskTool(request, detection, false, undefined, signal, 'discussion')
   }
 
   pendingApproval(requestId: string): ToolAuthorizationRequest | undefined {
@@ -1195,6 +1201,7 @@ export class TaskRuntime {
       const wechatOutbound = scope && this.wechatOutbound && scheduledTools
         ? this.wechatOutbound(scope, queued.signal) : undefined
       arrangement = new ArrangementExecutor({
+        browserWorkspace: this.browserWorkspace,
         scheduledScripts,
         interactiveScripts,
         remainingScheduledTime: queued.remainingScheduledTime,

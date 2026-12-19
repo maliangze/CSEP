@@ -388,6 +388,7 @@ export function planInputKey(input: ScheduleInput): string {
   if (input.clientImages) values.push('clientImages', String(input.clientImages.generate), String(input.clientImages.edit))
   if (input.dataRange) values.push('dataRange', JSON.stringify(input.dataRange))
   if (input.requiredFiles?.length) values.push('requiredFiles', JSON.stringify(input.requiredFiles))
+  if (input.browserSources?.length) values.push('browserSources', JSON.stringify(input.browserSources))
   return createHash('sha256').update(JSON.stringify(input.mode === 'empty-text' ? [...values, input.emptyText] : values)).digest('hex')
 }
 type ZonedParts = { year: number; month: number; day: number; hour: number; minute: number; second: number }

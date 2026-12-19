@@ -100,12 +100,32 @@ it('keeps live SDK errors, platform diagnostics and serialized HTTP failures con
   assert.equal(runtimeFeedback(new Error('private', { cause: { status: 402 } })).code, 'INTERNAL_ERROR')
 })
 
+it('maps Responses SDK status prefixes and only forwards controlled validation feedback', () => {
+  for (const [status, code] of [
+    [401, 'AUTH_REQUIRED'], [403, 'REQUEST_DENIED'], [404, 'SERVICE_UNAVAILABLE'], [413, 'MODEL_REQUEST_TOO_LARGE'],
+    [429, 'RATE_LIMITED'], [503, 'SERVICE_UNAVAILABLE'],
+  ] as const) {
+    const error = new Error('OpenAI API error (' + status + '): {"message":"private upstream response"}')
+    assert.deepEqual(runtimeFeedback(error), { code, message: RUNTIME_FAILURE_MESSAGES[code] })
+  }
+  const message = '模型请求参数无效：工具定义不符合要求'
+  const error = new Error('OpenAI API error (400): ' + JSON.stringify({ message }))
+  assert.deepEqual(runtimeFeedback(error), { code: 'MODEL_INVALID_REQUEST', message: RUNTIME_FAILURE_MESSAGES.MODEL_INVALID_REQUEST })
+  const wrapped = new Error('OpenAI API error (400): 400 {"error":{"message":"Invalid schema for function privateTool"}}')
+  assert.deepEqual(runtimeFeedback(wrapped), { code: 'MODEL_TOOL_SCHEMA_INCOMPATIBLE', message: RUNTIME_FAILURE_MESSAGES.MODEL_TOOL_SCHEMA_INCOMPATIBLE })
+})
+
+const streamTerminations = ['terminated', 'OpenAI Responses stream ended before a terminal response event']
+
 it('recognizes a flattened response termination without guessing unrelated failures', () => {
-  assert.deepEqual(runtimeFeedback(new Error('terminated')), {
-    code: 'MODEL_RESPONSE_INTERRUPTED', message: '模型响应中断，请稍后重试',
-  })
+  for (const message of streamTerminations) {
+    assert.deepEqual(runtimeFeedback(new Error(message)), {
+      code: 'MODEL_RESPONSE_INTERRUPTED', message: '模型响应中断，请稍后重试',
+    })
+  }
   assert.equal(runtimeFeedback(new Error('模型响应中断，请稍后重试')).code, 'MODEL_RESPONSE_INTERRUPTED')
-  for (const message of ['process terminated with exit code 1', 'unterminated string', 'Request was aborted']) {
+  for (const message of ['process terminated with exit code 1', 'unterminated string', 'Request was aborted',
+    '404 local file missing', 'Other stream ended before a terminal response event']) {
     assert.equal(runtimeFeedback(new Error(message)).code, 'INTERNAL_ERROR')
   }
 })
@@ -155,17 +175,17 @@ it('translates model validation without exposing unrecognized parameter values o
   assert.equal(runtimeFeedback(upstream).code, 'MODEL_PROVIDER_AUTH_FAILED')
 })
 
-it('uses the interrupted response message in normalized retry and session error events', () => {
+for (const error of streamTerminations) it(`uses the interrupted response message for retry and session events after "${error}"`, () => {
   for (const type of ['session_error', 'auto_retry_start', 'auto_retry_end', 'retry_budget_exhausted']) {
     const event: TaskExecutionEvent = { taskId: 't', runId: 'r', subscriptionId: 's', sequence: 1, occurredAt: 1,
-      type, data: { error: 'terminated', attempt: 3, success: false } }
+      type, data: { error, attempt: 3, success: false } }
     const safe = sanitizeRuntimeErrorEvent(event)
     assert.deepEqual(safe.data, {
       attempt: 3, success: false,
       ...(type === 'auto_retry_start' ? { reasonCode: 'MODEL_RESPONSE_INTERRUPTED' } : {}),
       ...(type === 'session_error' ? { message: '模型响应中断，请稍后重试' } : { error: '模型响应中断，请稍后重试' }),
     })
-    assert.equal((event.data as { error: string }).error, 'terminated')
+    assert.equal((event.data as { error: string }).error, error)
   }
 })
 

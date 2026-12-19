@@ -1,3 +1,4 @@
+import { writeResponseDelta, endResponse } from '../scripts/responses-test-fixture'
 /**
  * poc/fake-gateway.ts — OpenAI-compatible fake gateway for PoC ② and ④.
  *
@@ -5,7 +6,7 @@
  *   npx tsx poc/fake-gateway.ts          # start on port 9999
  *
  * Endpoints:
- *   POST /v1/chat/completions  — streams a minimal SSE response, logs auth header
+ *   POST /v1/responses  — streams a minimal SSE response, logs auth header
  *   GET  /log                  — returns captured Authorization headers as JSON
  *   POST /control              — { "mode": "ok" | "401" | "500" } switch response mode
  *   GET  /control              — current mode + captured token count
@@ -21,8 +22,8 @@ type GatewayMode = 'ok' | '401' | '500';
 let mode: GatewayMode = 'ok';
 const capturedTokens: string[] = [];
 
-// POST /v1/chat/completions
-app.post('/v1/chat/completions', (req: Request, res: Response) => {
+// POST /v1/responses
+app.post('/v1/responses', (req: Request, res: Response) => {
   const auth = req.headers['authorization'] ?? '(none)';
   capturedTokens.push(String(auth));
   console.log(`[fake-gateway] ${mode.toUpperCase()} | auth: ${String(auth).slice(0, 48)}`);
@@ -41,21 +42,8 @@ app.post('/v1/chat/completions', (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
 
-  const id = `chatcmpl-poc-${Date.now()}`;
-  const model = ((req.body as Record<string, unknown>)['model'] as string | undefined) ?? 'poc-model';
-  const text = `[gateway-ok] auth=${String(auth).slice(7, 28)}`;
-
-  const chunks = [
-    { id, object: 'chat.completion.chunk', model, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] },
-    { id, object: 'chat.completion.chunk', model, choices: [{ index: 0, delta: { content: text }, finish_reason: null }] },
-    { id, object: 'chat.completion.chunk', model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
-  ];
-
-  for (const chunk of chunks) {
-    res.write(`data: ${JSON.stringify(chunk)}\n\n`);
-  }
-  res.write('data: [DONE]\n\n');
-  res.end();
+  writeResponseDelta(res, { content: 'ok' }, 'stop');
+  endResponse(res);
 });
 
 // GET /log — inspect captured tokens
@@ -82,7 +70,7 @@ app.get('/control', (_req: Request, res: Response) => {
 const PORT = 9999;
 app.listen(PORT, () => {
   console.log(`\n[fake-gateway] listening on http://localhost:${PORT}`);
-  console.log('  POST /v1/chat/completions  LLM endpoint');
+  console.log('  POST /v1/responses  LLM endpoint');
   console.log('  POST /control { mode }     switch ok|401|500');
   console.log('  GET  /log                  inspect captured tokens\n');
 });

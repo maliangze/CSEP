@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { INVOKE_CHANNELS } from './channels'
 import * as knowledgeSelection from '../../src/shared/knowledge-selection'
 import * as arrangementInput from '../../src/shared/arrangement-input'
+import * as arrangementDiscussion from '../../src/shared/arrangement-discussion'
 import * as attachmentContracts from '../../src/shared/attachment-contracts'
 import * as conversationQueue from '../../src/shared/conversation-queue'
 import * as scheduledCreation from '../../src/shared/scheduled-creation'
@@ -30,6 +31,7 @@ function updateRoute(channel: string = INVOKE_CHANNELS.TASK_UPDATE_DETAILS, modu
       route: (channel: string, schema: z.ZodType, handle: TestRoute['handle'], options?: Pick<TestRoute, 'trustedMainFrame'>) => ({ channel, schema, handle, ...options }),
     },
     '../../../src/shared/attachment-contracts': attachmentContracts,
+    '../../../src/shared/arrangement-discussion': arrangementDiscussion,
     '../../../src/shared/knowledge-selection': knowledgeSelection,
     '../../../src/shared/arrangement-input': arrangementInput,
     '../../../src/shared/conversation-queue': conversationQueue,

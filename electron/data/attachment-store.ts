@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { AttachmentPool, type AttachmentBusy, type TaskAttachment } from './attachment-pool'
 import { attachmentWrites, taskManifest, taskView } from './legacy-attachments'
 import { attachmentSourceError, localAttachment, scanAttachment, selectedAttachmentOriginal, verifyLocalAttachment, type LocalAttachment } from './attachment-original'
@@ -7,7 +7,7 @@ import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES } from '../domain/attachment-extrac
 import { z } from 'zod'
 import type { BoundOriginalFile } from '../domain/attachment-input'
 import { constants as fsConstants } from 'node:fs'
-import { basename, extname } from 'node:path'
+import { basename, dirname, extname } from 'node:path'
 import type { AttachmentImportSession, AttachmentImportTarget, AttachmentRef, AttachmentView } from '../../src/shared/attachment-contracts'
 import { attachmentImportSessionSchema, attachmentImportLimits } from '../../src/shared/attachment-contracts'
 import type { TaskOwnerScope } from './scope-path'
@@ -30,8 +30,15 @@ function draftDigest(source: LocalAttachment, id: string) {
   return createHash('sha256').update(JSON.stringify([id, source.path, source.identity, source.size, source.version])).digest('hex')
 }
 
+export interface DiscussionFiles {
+  path(attachmentId: string): string
+  read(attachmentId: string): Promise<Buffer>
+}
+
 export interface AttachmentStorePort {
   pool?: AttachmentPool
+  withDiscussionFiles<T>(scope: TaskOwnerScope, sessionId: string, files: readonly AttachmentView[],
+    check: () => void, use: (files: DiscussionFiles) => Promise<T>): Promise<T>
   copyTaskInputs?(scope: TaskOwnerScope, sourceTaskId: string, taskId: string, snapshot: InputSnapshotRef): Promise<InputSnapshotRef>
   begin(scope: TaskOwnerScope, target: AttachmentImportTarget, now?: number): Promise<AttachmentImportSession>
   get(scope: TaskOwnerScope, sessionId: string): Promise<AttachmentImportSession | null>
@@ -313,6 +320,33 @@ export class AttachmentStore implements AttachmentStorePort {
       await this.pool.release(scope, { session: sessionId, id: attachmentId })
       return clone(session)
     })
+  }
+
+  async withDiscussionFiles<T>(scope: TaskOwnerScope, sessionId: string, files: readonly AttachmentView[],
+    check: () => void, use: (files: DiscussionFiles) => Promise<T>): Promise<T> {
+    check()
+    const turnId = `discussion-${randomUUID()}`
+    const dir = this.paths.attachmentImportDir(scope, turnId)
+    const path = (id: string) => this.paths.attachmentBlobFile(scope, turnId, id)
+    await this.checkImportSpace(scope, sessionId, files.reduce((sum, item) => sum + item.byteLength, 0))
+    await mkdir(dir, { mode: 0o700 })
+    try {
+      for (const item of files) {
+        check()
+        const bytes = await this.read(scope, sessionId, item.attachmentId)
+        check()
+        if (bytes.length !== item.byteLength || createHash('sha256').update(bytes).digest('hex') !== item.sha256) {
+          throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+        }
+        const target = path(item.attachmentId)
+        await mkdir(dirname(target), { recursive: true })
+        await writeFile(target, bytes, { flag: 'wx', mode: 0o600 })
+      }
+      check()
+      return await use({ path, read: id => readFile(path(id)) })
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+    }
   }
 
   async cancel(scope: TaskOwnerScope, sessionId: string): Promise<boolean> {

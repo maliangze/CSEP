@@ -97,6 +97,9 @@ export function scheduledOperationIssue(run: ScheduledOccurrence, workCompleted 
   if (run.operations?.some(item => item.status === 'unknown' || item.status === 'submitting')) {
     return { code: 'SCHEDULED_OPERATION_UNKNOWN', action: 'fail', outcomeUncertain: true, message: '外部操作结果无法确认，本次未自动重发。' }
   }
+  if (run.operations?.some(item => item.reason === 'website-authentication-required')) {
+    return { code: 'SCHEDULED_WEBSITE_AUTH_REQUIRED', action: 'fail', message: '网站需要登录或人工验证。请在客户端浏览器完成后重试本次执行。' }
+  }
   const sent = new Set(run.operations?.filter(item => item.tool === WECHAT_SEND_TOOL && item.status === 'succeeded').map(item => item.wechatItem).filter(Boolean))
   const unresolved = run.operations?.filter(item => item.tool !== WECHAT_SEND_TOOL || !sent.has(item.wechatItem)) ?? []
   if (unresolved.some(item => item.status === 'failed')) {
@@ -124,7 +127,8 @@ export class ScheduledOperations {
       const run = occurrence(data)
       const definition = data.definitions.find(item => item.id === origin.definitionId)
       if (!currentOwner() || signal?.aborted || !run || run.stopReason || !['launching', 'running'].includes(run.status) ||
-          !definition || !scheduledEffectsAuthorized(run, definition)) return undefined
+          !definition || !scheduledEffectsAuthorized(run, definition) ||
+          run.operations?.some(item => item.reason === 'website-authentication-required')) return undefined
       if (tool === WECHAT_SEND_TOOL && (run.input.mode === 'empty-text' || definition.input.mode === 'empty-text' ||
           !run.wechatIntent || run.input.goal !== definition.input.goal || JSON.stringify(run.wechatIntent) !== JSON.stringify(definition.wechatIntent))) return undefined
       return run

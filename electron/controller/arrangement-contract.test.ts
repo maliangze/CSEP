@@ -93,7 +93,10 @@ describe('arrangement work contract IPC', () => {
     const calls: unknown[] = []
     const context = { arrangements: { createAndPlan: async (...args: unknown[]) => { calls.push(args); return { draft: {}, progress: null } } } }
     await route.handle(context as never, route.schema.parse(input) as never)
-    assert.deepEqual(calls, [[{ ...input.document, schemaVersion: 1, status: 'editing' }, input.requestId, input.modelId]])
+    await route.handle(context as never, route.schema.parse({ ...input, probeSubmission: true }) as never)
+    assert.deepEqual(calls, [undefined, true].map(probe => [
+      { ...input.document, schemaVersion: 1, status: 'editing' }, input.requestId, input.modelId, probe,
+    ]))
   })
 
   it('returns validated public preflight reasons without exposing internal diagnostics', async () => {

@@ -1,4 +1,6 @@
 import { NotificationService } from '../service/notification-service'
+import type { BrowserWorkspace } from './browser-workspace'
+import { BrowserWorkspaceService } from '../service/browser-workspace-service'
 import { NotificationSocket } from '../common/platform/notification-socket'
 import { SkillSubmissionStore } from '../data/skill-submission-store'
 import { SkillLibraryService } from '../service/skill-library-service'
@@ -117,6 +119,7 @@ import type { PdfPageRuntime } from '../runtime/pdf-page-runtime'
 import { randomUUID } from 'node:crypto'
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { ScheduledTaskService } from '../service/scheduled-task-service'
+import { scheduleLoginPrefix } from '../../src/shared/browser-workspace'
 import { ScheduledCreationService } from '../service/scheduled-creation-service'
 import { ScheduledTaskRunner } from '../service/scheduled-task-runner'
 import { ScheduledOperations } from '../service/scheduled-operations'
@@ -146,6 +149,7 @@ const log = logger.child('build-backend')
 export const AUTH_CLEANUP_BUDGET_MS = 5_000
 
 export interface BackendOptions {
+  browserWorkspace?: BrowserWorkspace
   skillImport?: SkillImportService
   /** Electron 的 userData 目录。所有持久化路径都从它派生。 */
   userDataDir: string
@@ -163,6 +167,8 @@ export interface BackendOptions {
  * 用 `createBackend()` 创建——这个类不导出，避免出现第二个装配入口。
  */
 class BackendRuntime {
+  readonly browserWorkspace?: BrowserWorkspaceService
+  private readonly browserWorkspaceHost?: BrowserWorkspace
   private arrangementDiscussionLifetime = new AbortController()
   readonly connectors: ConnectorService
   readonly wechat: WechatBindingService
@@ -224,7 +230,8 @@ class BackendRuntime {
   private authenticationCleanup: Promise<void> | null = null
   private readonly sessionRecovery: SessionRecovery
 
-  constructor({ userDataDir, renderer, isEncryptionAvailable = () => true, mediaGateway, mediaCapabilities, skillImport }: BackendOptions) {
+  constructor({ userDataDir, renderer, isEncryptionAvailable = () => true, mediaGateway, mediaCapabilities, skillImport, browserWorkspace }: BackendOptions) {
+    this.browserWorkspaceHost = browserWorkspace
     this.skillImport = skillImport
     this.userDataDir = userDataDir
     const devShareResources = app.isPackaged ? '' : process.env.SEP_WINDOWS_SHARE_TARGET_DEV_RESOURCES?.trim() ?? ''
@@ -578,7 +585,7 @@ class BackendRuntime {
         readExecution: (id, planHash) => this.arrangements.getDiscussionExecution(id, planHash),
         readScheduledRun: async id => (await this.scheduledTasks.list()).occurrences.find(run => run.id === id),
         authorization: () => ({ revision: this.authSession.getSessionRevision(), signal: this.arrangementDiscussionLifetime.signal }),
-        interpret: async (input, signal, toolAccess, owner, assertCurrent) => {
+        interpret: async (input, signal, toolAccess, owner, assertCurrent, files) => {
           const { PiEmployeePlanner } = await import('../runtime/pi-employee-planner')
           signal.throwIfAborted()
           assertCurrent()
@@ -595,11 +602,25 @@ class BackendRuntime {
               return runtime.requestTaskToolApproval(request, detection, approvalSignal)
             },
             discussionTools: { assertCurrent, resolveConnectorBinding: () => this.connectors.binding(owner),
+              applicationDataRoot: userDataDir,
+              attachmentInputs: files ? { store: files, scope: owner } : undefined,
+              knowledgeSearch: Object.assign(
+                (request: import('../common/knowledge-context').KnowledgeSearchRequest, signal?: AbortSignal) => {
+                  assertCurrent()
+                  return this.knowledge.searchForRuntime(request, signal)
+                },
+                { describe: (ids: string[], signal?: AbortSignal) => {
+                  assertCurrent()
+                  return this.knowledge.describeForRuntime(ids, signal)
+                } },
+              ),
               wechatOutbound: turnSignal => this.wechat.outbound(owner, turnSignal) } })
             .interpretArrangementDiscussion(input, signal, toolAccess)
         },
       },
       releaseTaskResources: async (taskId, scope) => {
+        this.browserWorkspace?.revokeTask(scope, taskId)
+        this.browserWorkspaceHost?.close(scope, taskId)
         await this.runtime.peek()?.releaseTaskResources(taskId, scope)
         await this.attachmentStore.pool.release(scope, { task: taskId })
       },
@@ -613,6 +634,12 @@ class BackendRuntime {
         await runtime?.stopScriptJobs(taskId, scope)
       },
       media: this.media, runSnapshots: mediaStore, conversationQueue: this.conversationQueue })
+    if (browserWorkspace) this.browserWorkspace = new BrowserWorkspaceService(browserWorkspace, () => {
+      const scope = this.currentScope()
+      const auth = this.authSession.getMeta()
+      return scope && auth?.memberId === scope.memberId && auth.enterpriseId === scope.enterpriseId ? scope : null
+    }, this.tasks, () => this.authSession.getSessionRevision(),
+    async id => (await this.scheduledTasks.list()).definitions.some(definition => definition.id === id && !definition.deleted))
     this.conversations = new ConversationService({ ...shared, tasks: this.tasks, workPlans: this.workPlans, queue: this.conversationQueue, wechat: this.wechat })
     const previewFiles = this.previewFiles = new DocumentPreviewStore(userDataDir, this.workPlans, this.arrangementCheckpoints)
     this.resultArchive = new ResultArchiveService(archiveStore, this, () => app.getPath('documents'), () => this.authSession.getSessionRevision())
@@ -852,6 +879,10 @@ class BackendRuntime {
     }
     this.scheduledOperations = new ScheduledOperations(scheduledStorage, () => this.currentScope())
     this.scheduledTasks = new ScheduledTaskService({
+      closeWebsiteLogin: (scope, id) => {
+        this.browserWorkspace?.revokeTask(scope, scheduleLoginPrefix + id)
+        this.browserWorkspaceHost?.close(scope, scheduleLoginPrefix + id)
+      },
       conversationFollowup: async taskId => (await this.taskManager.getTask(taskId))?.scheduledFollowup,
       nativeScriptsForNewDefinitions: packagedNativeScripts()?.scheduled === true,
       connectorSnapshot: (scope, workspaceDir) => this.connectors.scheduledCatalog(scope, workspaceDir),
@@ -909,6 +940,8 @@ class BackendRuntime {
 
   /** 收干净所有在跑的 run。运行时没加载过就没有 run。 */
   async stopAll(options?: { forLogin: boolean }): Promise<void> {
+    this.browserWorkspace?.suspend()
+    this.browserWorkspaceHost?.clear()
     const discussionLifetime = this.arrangementDiscussionLifetime
     discussionLifetime.abort()
     this.attachments.wechatShares.changingWorkspace(options?.forLogin === true)
@@ -1089,6 +1122,7 @@ class BackendRuntime {
       enableScriptJobs: this.scriptJobsEnabled(),
       onScriptJobsChanged: () => this.renderer.scriptJobsChanged?.(),
       admitScriptSummary: (taskId, start) => this.conversationQueue.admitScriptSummary(taskId, start),
+      browserWorkspace: this.browserWorkspaceHost,
       conversationPythonBackend: devBackends?.conversation.python ?? scriptBackends?.conversation.python ?? macPythonBackend,
       conversationPowerShellBackend: devBackends?.conversation.powershell ?? scriptBackends?.conversation.powershell,
       scheduledScriptBackends: devBackends?.scheduled ?? scriptBackends?.scheduled,
@@ -1096,6 +1130,7 @@ class BackendRuntime {
       wechatFullFileAccess: (owner, taskId, workspace) => this.wechat.hasConversationFullFileAccess(owner, taskId, workspace),
       wechatOutbound: (scope, signal) => this.wechat.outbound(scope, signal),
       wechatScheduledResults: this.previewFiles,
+      scheduledFollowupPaths: this.previewFiles.scheduledFollowupPaths.bind(this.previewFiles),
       localMedia,
       connectorBinding: owner => this.connectors.binding(owner),
       scheduledConnectorBinding: (owner, entry, signal) => this.connectors.scheduledBinding(owner, entry, signal),
