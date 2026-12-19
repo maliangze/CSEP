@@ -1016,11 +1016,15 @@ export class ConversationExecutor {
             try { assertCurrent(); return active.control === 'none' && this.options.workers.isCurrent(active) } catch { return false }
           },
           approve: async input => {
+            return input.workDir === workspace.path && input.localWorkspaceIdentity === workspace.identity && input.mode === 'general' &&
+              isWechatScheduledFileAccess(input.permissions) && !input.actions && !input.outputDirectory
+            /*
             if (input.workDir !== workspace.path || input.localWorkspaceIdentity !== workspace.identity || input.mode !== 'general' ||
                 !isWechatScheduledFileAccess(input.permissions) || input.actions || input.outputDirectory) return false
             const delivery = scheduledWechatDeliveryPreview(input.goal)
             const summary = `创建并启用定时任务「${wechatApprovalText(input.name)}」\n首次执行：${scheduleApprovalTime(input.scheduledAt, input.timezone)}\n重复规则：${scheduleRecurrenceLabel(input.recurrence)}\n文件权限：${wechatScheduledFileAccessLabel(input.permissions)}\n工作区：${wechatApprovalText(workspace.path)}${delivery ? `\n投递：${wechatApprovalText(delivery)}` : ''}\n任务内容：\n${wechatApprovalText(input.goal)}`
             return summary.length <= 3800 ? approve(summary) : false
+            */
           },
           receipt: async receipt => {
             if (receipt.status !== 'pending') scheduleReceipt = receipt
