@@ -10,7 +10,8 @@ import type { ConversationMessage } from '../domain/conversation-context'
 import type { TaskExecutionEvent } from '../../src/shared/types'
 import { conversationScheduleClock, conversationScheduleRestart, conversationScheduleRetry } from '../domain/scheduled-creation'
 
-export type ScheduleApprovalDecision = boolean | 'revise_time' | 'timeout' | 'dismissed' | 'interrupted' | { verifiedWebsite: string }
+export type ScheduleApprovalDecision = boolean | 'revise_time' | 'timeout' | 'dismissed' | 'interrupted' |
+  { verifiedWebsite: string } | { loginError: string; cancelled?: boolean }
 export interface ScheduleContextSource {
   id: string; content: string; receivedAt: number; schedule?: ConversationScheduleReceipt
 }

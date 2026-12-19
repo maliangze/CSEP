@@ -101,6 +101,29 @@ test('homepage creation plans and enables without confirmation, then repeated re
   } finally { h.stop() }
 })
 
+test('keeps reviewed website sources across contextual creation rounds', async () => {
+  const h = harness()
+  const review = { signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00:00Z'),
+    conversationId: 'chat', approve: async () => true }
+  try {
+    const result = await h.creation.submitConversation({ ...request, message: 'Researcher 请汇总 https://one.example.com/ 和当前网页' }, {
+      ...review, browserSource: 'https://merchant.example.org/reports',
+      candidate: { ...interpretation, status: 'needs_input', questions: [{ field: 'schedule', question: 'What time?' }] },
+    })
+    assert.equal(result.status, 'needs_input')
+    const draft = h.data.creations![0]!
+    const reopened = h.make()
+    try {
+      const next = await reopened.submitConversation({ ...request, expectedRevision: draft.revision,
+        message: '每天九点，增加 https://two.example.com/ 和 https://one.example.com/ 以及 https://two.example.com/download' },
+      { ...review, candidate: interpretation })
+      assert.equal(next.status, 'created')
+      assert.deepEqual(h.data.definitions[0]?.input.browserSources,
+        ['https://two.example.com/', 'https://one.example.com/', 'https://merchant.example.org/reports'])
+    } finally { reopened.stop() }
+  } finally { h.stop() }
+})
+
 test('unreviewed homepage goals save only the original user WeChat request and preserve it on resume', async t => {
   for (const explicit of [false, true]) {
     const h = harness()

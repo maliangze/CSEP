@@ -584,7 +584,7 @@ export class ConversationExecutor {
             if (requiresWebsiteLogin(queued.prompt) || requiresWebsiteLogin(input.goal)) {
               const browser = this.options.browserWorkspace?.agent(scope, taskId)
               if (!browser) return false
-              return prepareScheduledWebsite(browser, input.browserSources ?? [], () => this.options.approvals.request({
+              return prepareScheduledWebsite(browser, input.browserSources ?? [], () => this.options.approvals.requestDecision({
                 taskId, runId, subscriptionId: queued.subscriptionId, toolName: 'mcp__playwright__browser_set_mode',
                 input: { operation: 'manual-handoff', embedded: true, scheduleLogin: true },
               }, undefined, mediaSignal), mediaSignal)

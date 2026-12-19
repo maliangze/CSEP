@@ -1,9 +1,10 @@
 import { z } from 'zod'
-import { browserWorkspaceDisplayUrl, browserWorkspaceSourceUrls } from './browser-workspace'
+import { browserWorkspaceDisplayUrl } from './browser-workspace'
+import { isScheduledWebsiteSource } from './browser-navigation'
 
 export function scheduledWebsiteSources(input: ScheduleInput): string[] {
   if (input.mode === 'empty-text' || input.localWorkspaceIdentity || input.workspaceIdentity) return []
-  return input.browserSources ?? browserWorkspaceSourceUrls(input.goal)
+  return input.browserSources?.filter(isScheduledWebsiteSource) ?? []
 }
 import type { ArrangementDeliverable, ArrangementMediaRequirement } from './types'
 import type { ImageRequestedSpec } from './media-spec-contract'
