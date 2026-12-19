@@ -72,6 +72,25 @@ const bin = process.env.SEP_LOCAL_MEDIA_DEV_DIR
 const skipNative = !bin || !localMediaTarget(process.platform, process.arch)
 const ffmpegName = localMediaExecutable('ffmpeg')
 
+test('path imports can exceed ten inputs but still obey the shared run capacity', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-path-capacity-')))
+  const runtime = new LocalMediaRuntime(root, async () => root)
+  let reads = 0
+  const host = runtime.bind({ attachments: [], resolveAttachment: async () => undefined,
+    assertActive: signal => signal?.throwIfAborted(), checkArtifact: async () => true,
+    runSignal: new AbortController().signal, artifactPath: root, artifactRelativePath: '.', authorize: async () => true,
+    readPathSource: async () => { reads++; return { readPath: join(root, 'clip.mp4'), readVersion: 'fixture', byteLength: 7, sha256: 'a'.repeat(64), validate: async () => {}, displayName: 'clip.mp4', mediaType: 'video/mp4' } },
+  })
+  t.after(async () => { await host.dispose(); await rm(root, { recursive: true, force: true }) })
+  const input = { operation: 'import_path', path: 'clip.mp4' }
+  for (let index = 0; index < 128; index++) await host.execute(input)
+  await assert.rejects(host.execute(input), /素材数量已达上限/)
+  assert.equal(reads, 128)
+  assert.deepEqual(await readdir(root), [])
+  await host.dispose()
+  assert.deepEqual(await readdir(root), [])
+})
+
 test('a path-only message can import, probe and edit a video outside the workspace with full file access', { skip: skipNative }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-media-test-')))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -97,12 +116,15 @@ test('a path-only message can import, probe and edit a video outside the workspa
   const { attachmentId, displayName, kind } = await host.execute({ operation: 'import_path', path: pasted }) as { attachmentId: string; displayName: string; kind: string }
   assert.equal(displayName, '有声 正文.mp4')
   assert.equal(kind, 'video')
+  assert.deepEqual(await readdir(scratch), [], 'path import does not stage a full copy')
   assert.equal(await host.resolveInput(attachmentId, options.runSignal), undefined, 'cannot use imported paths as cloud references')
   assert.equal((await host.execute({ operation: 'probe', attachmentId }) as { durationSeconds: number }).durationSeconds, 5)
   const { file, durationSeconds } = await host.execute({ operation: 'trim', attachmentId, start: 2, end: 5 }) as { file: string; durationSeconds: number }
   assert.ok(Math.abs(durationSeconds - 3) < 0.05)
   assert.deepEqual(await store.scan(workspace, 'path-test'), [file])
   assert.deepEqual(await readFile(source), original)
+  await writeFile(source, Buffer.concat([original, Buffer.from('new version')]))
+  await assert.rejects(host.execute({ operation: 'probe', attachmentId }), /素材.*变化/)
   const nextTurn = runtime.bind(options)
   t.after(() => nextTurn.dispose())
   await assert.rejects(nextTurn.execute({ operation: 'import_path', path: pasted }), /不允许从路径导入/)

@@ -19,6 +19,7 @@ import * as scheduledCreation from '../../shared/scheduled-creation'
 import * as wechatConnector from '../../shared/wechat-connector'
 import { useWechatState } from './use-wechat-state'
 import { AttachmentDropZone } from '../../components/enterprise/attachments/AttachmentDropZone'
+import { ScheduledFollowupPrompts } from '../../components/enterprise/scheduled/ScheduledFollowupPrompts'
 import type { WorkItem } from './types'
 import type { EnterpriseWorkspace } from './useEnterpriseWorkspace'
 
@@ -54,6 +55,7 @@ const dependencies: Record<string, unknown> = {
   '../../shared/wechat-connector': wechatConnector,
   '../../features/enterprise/use-wechat-state': { useWechatState },
   './WechatMediaButton': { WechatMediaButton: empty },
+  './scheduled/ScheduledFollowupPrompts': { ScheduledFollowupPrompts },
   '../../features/enterprise/use-conversation-queue': { useConversationQueue: () => ({ queue, busy: false, async refresh() {}, async resume() {}, async prioritize() {} }) },
   './ConversationMessages': { ConversationMessages: empty },
   '../workspace/ContextUsageIndicator': { ContextUsageIndicator: empty },
@@ -70,9 +72,9 @@ compileFunction(source, ['require', 'exports', 'module'], { filename })((id: str
 }, componentModule.exports, componentModule)
 const { WorkConversation } = componentModule.exports as typeof import('../../components/enterprise/WorkTalkDrawer')
 
-function render(status: WorkItem['status'] = 'completed', employeeId = 'employee', mediaRetryState?: mediaRetry.MediaRetryState, goal = '原始消息') {
+function render(status: WorkItem['status'] = 'completed', employeeId = 'employee', mediaRetryState?: mediaRetry.MediaRetryState, goal = '原始消息', scheduledFollowup?: WorkItem['scheduledFollowup']) {
   const work = { id: 'task', title: '测试', goal, currentEmployeeId: 'employee', currentEmployeeName: '电商员工',
-    kind: 'conversation', status, modelId: 'model-a', isActive: status === 'running', messages: [] } as unknown as WorkItem
+    kind: 'conversation', status, modelId: 'model-a', isActive: status === 'running', messages: [], scheduledFollowup } as unknown as WorkItem
   work.currentEmployeeId = employeeId
   const workspace = { employees: [], myEmployees: [{ id: 'employee', name: '电商员工', allowedModels: ['model-a', 'model-b'] }], busy: false, attachmentScopeKey: 'account' } as unknown as EnterpriseWorkspace
   const previousReact = Object.getOwnPropertyDescriptor(globalThis, 'React')
@@ -96,6 +98,26 @@ test('conversation shows persisted pending text and attachment names, count and 
   assert.match(html, /补充信息将排队依次处理/)
   assert.match(html, /data-attachment-drop-zone="conversation-task"/)
   assert.doesNotMatch(html, /重试并继续|继续处理<\/button>/)
+})
+
+test('linked scheduled chats show quick prompts above the existing message input', () => {
+  queue = { paused: false, failed: null, items: [] }
+  const html = render('completed', 'employee', undefined, '原始消息', { taskId: 'source', definitionId: 'schedule', occurrenceId: 'run' })
+  assert.match(html, /定时任务快捷操作.*>总结成果<.*>查看执行过程<.*>重新执行<.*给员工的下一句话/u)
+  assert.match(html, /追问文件权限 · 待确认/u)
+  assert.doesNotMatch(html, /不继承原定时任务权限/u)
+  assert.doesNotMatch(render(), /定时任务快捷操作|追问文件权限/u)
+
+  let selected = ''
+  const group = ScheduledFollowupPrompts({ draft: '', disabled: false, onSelect: message => { selected = message } })
+  const rerun = React.Children.toArray(group.props.children).find((child): child is React.ReactElement<React.ComponentProps<'button'>> =>
+    React.isValidElement<React.ComponentProps<'button'>>(child) && child.type === 'button' &&
+    React.Children.toArray(child.props.children).includes('重新执行'))
+  assert.ok(rerun?.props.onClick)
+  rerun.props.onClick({} as React.MouseEvent<HTMLButtonElement>)
+  assert.match(selected, /立即重新执行一次/u)
+  const withDraft = React.createElement(ScheduledFollowupPrompts, { draft: '未发送的消息', disabled: false, onSelect() {} })
+  assert.equal((renderToStaticMarkup(withDraft).match(/disabled=""/gu) ?? []).length, 3)
 })
 
 test('existing employee and general conversations show the saved model and lock changes while busy', () => {

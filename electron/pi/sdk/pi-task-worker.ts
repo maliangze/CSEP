@@ -51,6 +51,7 @@ export interface PiTaskWorkerContext {
   localMedia?: PiAgentSessionConfig['localMedia']
   browserArtifactTaskId?: PiAgentSessionConfig['browserArtifactTaskId']
   browserProfileScopeDir?: PiAgentSessionConfig['browserProfileScopeDir']
+  browserWorkspace?: PiAgentSessionConfig['browserWorkspace']
   employeeProfile?: PiAgentSessionConfig['employeeProfile']
   fixedSystemPrompt?: string
   arrangementNodeId?: string
@@ -64,14 +65,22 @@ export interface PiTaskWorkerContext {
   executePython?: PiAgentSessionConfig['executePython']
   executePowerShell?: PiAgentSessionConfig['executePowerShell']
   scriptLifetime?: PiAgentSessionConfig['scriptLifetime']
+  scriptTimeout?: PiAgentSessionConfig['scriptTimeout']
+  scriptJobs?: PiAgentSessionConfig['scriptJobs']
+  scriptPublication?: PiAgentSessionConfig['scriptPublication']
+  summarizeScriptJob?: PiAgentSessionConfig['summarizeScriptJob']
+  scriptSummary?: { jobId: string }
   pythonExportStateDir?: PiAgentSessionConfig['pythonExportStateDir']
   disableTools?: boolean
   jsonObjectResponse?: PiAgentSessionConfig['jsonObjectResponse']
+  onPlanSubmission?: PiAgentSessionConfig['onPlanSubmission']
+  scheduledPlanSubmission?: boolean
   disablePython?: boolean
   isolatedTextOnly?: PiAgentSessionConfig['isolatedTextOnly']
   isolatedImageInput?: PiAgentSessionConfig['isolatedImageInput']
   isolatedWorkspace?: PiAgentSessionConfig['isolatedWorkspace']
   assertToolCurrent?: PiAgentSessionConfig['assertToolCurrent']
+  requireConnectorApproval?: PiAgentSessionConfig['requireConnectorApproval']
   sendWechatFile?: PiAgentSessionConfig['sendWechatFile']
   sendWechat?: PiAgentSessionConfig['sendWechat']
   mcpServers?: PiAgentSessionConfig['mcpServers']
@@ -211,6 +220,7 @@ export class PiTaskWorker {
         localMedia: this.context.localMedia,
         browserArtifactTaskId: this.context.browserArtifactTaskId,
         browserProfileScopeDir: this.context.browserProfileScopeDir,
+        browserWorkspace: this.context.browserWorkspace,
         employeeProfile: this.context.employeeProfile,
         fixedSystemPrompt: this.context.fixedSystemPrompt,
         arrangementNodeId: this.context.arrangementNodeId,
@@ -231,14 +241,21 @@ export class PiTaskWorker {
         executePython: this.context.executePython,
         executePowerShell: this.context.executePowerShell,
         scriptLifetime: this.context.scriptLifetime,
+        scriptTimeout: this.context.scriptTimeout,
+        scriptJobs: this.context.scriptJobs,
+        scriptPublication: this.context.scriptPublication,
+        summarizeScriptJob: this.context.summarizeScriptJob,
         pythonExportStateDir: this.context.pythonExportStateDir,
         disableTools: this.context.disableTools,
         jsonObjectResponse: this.context.jsonObjectResponse,
+        onPlanSubmission: this.context.onPlanSubmission,
+        scheduledPlanSubmission: this.context.scheduledPlanSubmission,
         isolatedTextOnly: this.context.isolatedTextOnly,
         disablePython: this.context.disablePython,
         isolatedImageInput: this.context.isolatedImageInput,
         isolatedWorkspace: this.context.isolatedWorkspace,
         assertToolCurrent: this.context.assertToolCurrent,
+        requireConnectorApproval: this.context.requireConnectorApproval,
         sendWechatFile: this.context.sendWechatFile,
         sendWechat: this.context.sendWechat,
         mcpServers: this.context.mcpServers,
@@ -361,7 +378,7 @@ export class PiTaskWorker {
           const images = this.context.inputImages
             ? this.context.inputImages.map(image => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }))
             : undefined
-          await session.prompt(nextPrompt, images?.length ? { images } : undefined)
+          await session.prompt(nextPrompt, this.context.scriptSummary ? { scriptSummary: this.context.scriptSummary } : images?.length ? { images } : undefined)
         } catch (error) {
           const intentionalAbort = yielded && error instanceof Error && isHandoffAbort(error.message) &&
             (session.getSettledResponse?.().stopReason === 'aborted' || error.name === 'AbortError' && error.message === 'Gateway retry cancelled.')

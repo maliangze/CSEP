@@ -92,8 +92,27 @@ test('SEP auth throttling pauses for valid authentication instead of retrying an
   assert.equal(calls, 1)
 })
 
+test('SEP auth throttling is recognized through serialized nested envelopes', async () => {
+  let calls = 0
+  await assert.rejects(retryRateLimited(async () => {
+    calls++
+    throw { statusCode: 429, body: JSON.stringify({ error: { code: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED' } }) }
+  }, { sleep: async () => assert.fail('An invalid token must not be retried') }), { code: 'AUTH_REQUIRED' })
+  assert.equal(calls, 1)
+})
+
+test('SEP rate limits honor nested retry denial markers', async () => {
+  let calls = 0
+  const failure = { statusCode: 429, body: { error: { retryable: false } } }
+  await assert.rejects(retryRateLimited(async () => {
+    calls++
+    throw failure
+  }, { sleep: async () => assert.fail('A denied retry must not wait') }), error => error === failure)
+  assert.equal(calls, 1)
+})
+
 test('SEP non-429 failures are never retried as rate limits', async () => {
-  const failure = new AppError('SERVICE_UNAVAILABLE', { diagnostic: { httpStatus: 502 } })
+  const failure = new AppError('SERVICE_UNAVAILABLE', { diagnostic: { httpStatus: 502, computeStatus: 429, body: { error: { status: 429 } } } })
   await assert.rejects(retryRateLimited(async () => { throw failure }, {
     sleep: async () => assert.fail('No 429 was received'),
   }), error => error === failure)

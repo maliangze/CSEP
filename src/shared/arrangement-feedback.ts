@@ -16,6 +16,8 @@ export const FEEDBACK_OPERATIONS = {
   imageSelection: '参考图选择保存', imagePreview: '图片预览', imageExport: '图片导出',
   imageResume: '图片跟踪恢复', imageSave: '图片成果重新保存', imageCancel: '图片取消请求',
   videoRead: '视频任务读取', videoGenerate: '视频生成', videoImport: '参考图导入',
+  videoReferenceImport: '参考视频导入', videoReferenceUpload: '参考视频上传',
+  videoReferenceCancel: '取消参考视频上传', videoReferenceRemove: '移除参考视频',
   videoPreview: '视频预览', videoExport: '视频导出', videoResume: '视频跟踪恢复', videoSave: '视频成果重新保存',
   documentPreview: '文档预览', workOpenDirectory: '打开文件所在目录',
 } as const
@@ -23,13 +25,24 @@ export const FEEDBACK_OPERATIONS = {
 export type FeedbackOperation = keyof typeof FEEDBACK_OPERATIONS
 const operationFailures: Partial<Record<FeedbackOperation, string>> = {
   documentPreview: '文档预览失败，客户端没有取得具体原因，请重新打开预览或查看原文件。',
-  videoPreview: '视频文件格式不受支持或文件内容无法解码，请导出原文件后使用本地播放器打开。',
-  imagePreview: '图片文件无法读取或解码，请重新保存原结果，或导出原文件后查看。',
+  videoPreview: '视频预览失败，请尝试导出原文件后使用本地播放器查看。',
+  imagePreview: '图片预览失败，请尝试导出原文件查看，或重新保存原结果。',
   workOpenDirectory: '无法打开文件所在目录，请确认文件和目录仍存在，并检查系统访问权限。',
-  workRetry: '本次重试未能完成，请稍后再试。',
   speech: '语音输入失败，客户端没有取得具体原因，请重新录音后重试。',
 }
-export const operationFailure = (operation: FeedbackOperation): string => operationFailures[operation]
+
+const unconfirmedOutcomes: Partial<Record<FeedbackOperation, string>> = {
+  start: '未能确认工作是否已启动，请先查看工作记录，避免重复启动。',
+  workSend: '未能确认消息是否已发送，请先查看当前对话或队列，避免重复发送。',
+  workRetry: '未能确认重试结果，请先查看工作记录和原任务状态，避免重复执行。',
+  workStop: '未能确认工作是否已停止，请查看当前运行状态。',
+  workDelete: '未能确认记录是否已删除，请刷新工作列表后核实。',
+  imageGenerate: '未能确认图片任务是否已提交，请先查看原任务，勿重复提交。',
+  videoGenerate: '未能确认视频任务是否已提交，请先查看原任务，勿重复提交。',
+  imageCancel: '未能确认图片任务是否已取消，请查看原任务状态。',
+}
+export const operationOutcomeUnconfirmed = (operation: FeedbackOperation): string | undefined => unconfirmedOutcomes[operation]
+export const operationFailure = (operation: FeedbackOperation): string => unconfirmedOutcomes[operation] ?? operationFailures[operation]
   ?? `${FEEDBACK_OPERATIONS[operation]}失败，客户端没有取得具体原因，请重试；持续失败请联系平台管理员。`
 
 export const arrangementBlockingIssueSchema = z.object({

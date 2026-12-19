@@ -114,6 +114,23 @@
 .ent-settings-layout .ent-default-workspace-path { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 .ent-settings-layout .ent-result-archive-settings { border-top: 1px solid var(--ent-line-soft); }
 .ent-settings-layout .ent-result-archive-actions { flex-wrap: wrap; }
+.ent-attachment-storage-options { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; }
+.ent-attachment-storage-options label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--ent-fs-body); color: var(--ent-ink); }
+.ent-attachment-storage-options select { font: inherit; padding: 5px 8px; border: 1px solid var(--ent-line-soft); border-radius: 6px; color: var(--ent-ink); background: var(--ent-panel); }
+.ent-attachment-storage-options select:disabled { opacity: .6; }
+.ent-storage { min-width: 0; overflow-wrap: anywhere; }
+.ent-storage small, .ent-storage-usage dt { color: var(--ent-ink-3); line-height: 1.6; }
+.ent-storage .ent-account-actions { flex-shrink: 0; max-width: 100%; }
+.ent-storage-retention { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--ent-fs-body); }
+.ent-storage-preview { display: grid; gap: 10px; padding-top: 12px; font-size: var(--ent-fs-body); }
+.ent-storage-advanced { border-top: 1px solid var(--ent-line-soft); padding: 18px 0; }
+.ent-storage-advanced summary { cursor: pointer; font-size: var(--ent-fs-nav); font-weight: 600; }
+.ent-storage-usage { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 6px 0 0; font-size: var(--ent-fs-body); }
+@media (max-width: 800px) { .ent-storage-usage { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ent-storage-usage dd { margin: 3px 0 0; font-variant-numeric: tabular-nums; }
+.ent-storage :is(summary, select, input, button):focus-visible { outline: 2px solid var(--ent-brand); outline-offset: 2px; }
+.ent-shell.dark .ent-storage .ent-btn:not(.primary) { color: var(--ent-ink); background: var(--ent-panel); border-color: var(--ent-line); }
+.ent-shell.dark .ent-storage .ent-btn:not(.primary):hover:not(:disabled) { background: var(--ent-panel-subtle); }
 .ent-settings-layout .ent-profile-preview { min-width: 0; flex: 1; }
 .ent-settings-layout .ent-profile-preview strong, .ent-settings-layout .ent-profile-preview span, .ent-settings-layout .ent-profile-logo-row strong { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 .ent-settings-layout .ent-profile-preview > div:first-child { flex-shrink: 0; }

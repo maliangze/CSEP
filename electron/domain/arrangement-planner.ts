@@ -8,6 +8,7 @@ import { scheduledCompletionRequirementsSchema, type ScheduledCompletionRequirem
 import { parseScheduledAssessment } from './scheduled-assessment'
 import { ModelOutputJsonError, parseModelOutputJson } from '../common/model-output-json'
 import { AppError } from '../errors/app-error'
+import { validatePlanSubmission } from './plan-submission'
 
 export interface ArrangementPlannerCapability {
   id: string
@@ -51,7 +52,7 @@ export interface ArrangementPlanningProgress {
   planningId: string
   draftId: string
   draftRevision: number
-  type: 'arrangement_planning_started' | 'arrangement_plan_ready' | 'arrangement_employee_considering' | 'arrangement_employee_selected' | 'arrangement_planning_completed' | 'arrangement_planning_failed' | 'arrangement_planning_cancelled'
+  type: 'arrangement_planning_started' | 'arrangement_submission_probe' | 'arrangement_plan_ready' | 'arrangement_employee_considering' | 'arrangement_employee_selected' | 'arrangement_planning_completed' | 'arrangement_planning_failed' | 'arrangement_planning_cancelled'
   occurredAt: number
   data: {
     subscriptionId?: string
@@ -77,6 +78,7 @@ export interface ArrangementPlanningResult {
 }
 
 export type ArrangementPlannerDraft = ArrangementDraft & {
+  probeSubmission?: boolean
   plannerAttachmentMaterials?: import('./arrangement-planner-prompts').ArrangementPlannerInput['attachments']
   plannerKnowledgeCatalog?: import('./arrangement-planner-prompts').ArrangementPlannerInput['knowledgeCatalog']
   approvedEmployeeAssignments?: Array<{ stepId: string; employeeId: string; subscriptionId: string }>
@@ -138,17 +140,19 @@ export function parseArrangementPlannerOutput(
   employees: readonly ArrangementPlannerEmployee[],
   onPhase?: (phase: PlanningPhase) => void,
   scheduledDelivery?: boolean,
+  submission = false,
 ): ArrangementPlanningResult {
-  onPhase?.('json-extraction')
-  const json = extractJson(raw)
+  if (!submission) onPhase?.('json-extraction')
+  const json = submission ? raw : extractJson(raw)
   onPhase?.('json-parse')
   let value: unknown
-  try { value = parseModelOutputJson(json) } catch (error) {
+  try { value = parseModelOutputJson(json, { allowTrailingCommas: !submission }) } catch (error) {
     if (!(error instanceof ModelOutputJsonError)) throw error
     throw new AppError('PLANNING_FAILED', { cause: error, details: { phase: 'json-parse', reason: 'invalid-json', syntaxCode: error.code,
       correctionIssues: [{ path: '', code: error.code, expectation: error.hint }] } })
   }
   onPhase?.('output-validation')
+  if (submission) validatePlanSubmission(value, scheduledDelivery)
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw planningFieldFailure('output-validation', 'invalid-output-shape', [], '返回一个完整规划 JSON 对象，不能返回数组、null 或文字。')
   const record = value as Record<string, unknown>
   if (typeof record.title !== 'string' || !Array.isArray(record.nodes) || record.nodes.length > 32) {
@@ -251,7 +255,7 @@ export function parseArrangementPlannerOutput(
   let completionRequirements: ScheduledCompletionRequirement[] | undefined
   if (scheduledDelivery && record.completionRequirements !== undefined) {
     const parsed = scheduledCompletionRequirementsSchema.safeParse(record.completionRequirements)
-    if (!parsed.success) throw planningFieldFailure('output-validation', 'invalid-completion-requirements', ['completionRequirements'], '请按定时编排补充协议填写必要查询和操作，不能以文字声明替代证据。')
+    if (!parsed.success) throw planningFieldFailure('output-validation', 'invalid-completion-requirements', ['completionRequirements'], '请按定时编排补充协议修正 completionRequirements 中的查询、操作或条件引用；纯本地任务省略该字段。不能以文字声明替代证据。')
     completionRequirements = parsed.data
   }
   return {

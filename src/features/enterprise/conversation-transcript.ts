@@ -1,5 +1,5 @@
 import type { TaskExecutionEvent } from '../../shared/types'
-import { RUNTIME_FAILURE_MESSAGES } from '../../shared/runtime-feedback'
+import { formatRuntimeRetryMessage, RUNTIME_FAILURE_MESSAGES, selectRuntimeRetryData } from '../../shared/runtime-feedback'
 import { LOCAL_MEDIA_TOOL, localMediaProgressSchema } from '../../shared/local-media-progress'
 import { CONVERSATION_SCHEDULE_EVENT, CREATE_SCHEDULED_TASK_TOOL, conversationScheduleReceiptSchema, type ConversationScheduleReceipt } from '../../shared/scheduled-creation'
 import { mergeTranscriptEvents, selectTranscriptEvent, type TranscriptEntry } from './arrangement-transcript'
@@ -49,7 +49,7 @@ export function buildConversationReplies(work: WorkItem, preparing: boolean): Co
 }
 
 /** Project only display-safe thinking and tool lifecycle data, never prompts or tool arguments. */
-export function buildConversationTranscript(source: readonly TaskExecutionEvent[]): ConversationRunTranscript[] {
+export function buildConversationTranscript(source: readonly TaskExecutionEvent[], activeRunId?: string | null): ConversationRunTranscript[] {
   const runs = new Map<string, ConversationRunTranscript>()
   const tools = new Map<string, ConversationProcessEntry>()
   const approvals = new Map<string, ConversationProcessEntry>()
@@ -57,12 +57,14 @@ export function buildConversationTranscript(source: readonly TaskExecutionEvent[
   const snapshots = new Set<string>()
   const turns = new Map<string, number>()
   const lastThinking = new Map<string, ConversationProcessEntry>()
+  let activeRetry: { entry: ConversationProcessEntry; data: ReturnType<typeof selectRuntimeRetryData> } | undefined
   for (const raw of mergeTranscriptEvents([], source)) {
     if (raw.type === 'arrangement_node_progress') continue
     const event = selectTranscriptEvent(raw)
     if (!event) continue
     const data = event.data as Record<string, unknown>
     const { runId, type, occurredAt: at } = event
+    if (runId === activeRunId && ['auto_retry_end', 'retry_budget_exhausted', 'run_failed'].includes(type)) activeRetry = undefined
     const turn = `${runId}:${turns.get(runId) ?? 0}`
     if (type === 'turn_start') {
       turns.set(runId, (turns.get(runId) ?? 0) + 1)
@@ -139,9 +141,13 @@ export function buildConversationTranscript(source: readonly TaskExecutionEvent[
       entry.text = data.approved === true ? '已允许操作' : '操作未获允许'
     } else if (type === 'auto_retry_start') {
       lastThinking.delete(runId)
-      append({ id: `${runId}:${event.sequence}:status`, kind: 'status', at, text: '连接暂时中断，正在重试' })
+      const retry = selectRuntimeRetryData(data)
+      const entry: ConversationProcessEntry = { id: `${runId}:${event.sequence}:status`, kind: 'status', at, text: formatRuntimeRetryMessage({ ...retry, historical: true }) }
+      append(entry)
+      if (runId === activeRunId) activeRetry = { entry, data: retry }
     }
   }
+  if (activeRetry) activeRetry.entry.text = formatRuntimeRetryMessage(activeRetry.data)
   for (const run of runs.values()) {
     const receipt = run.scheduleReceipt
     for (const entry of run.entries) {

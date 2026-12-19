@@ -86,6 +86,7 @@ export function videoToolFailureFrom(error: unknown): MediaToolFailure {
     return mediaToolFailure(error.code, '视频访问凭据获取被拒绝，尚未发起生成服务请求或进入本地审批，请联系平台管理员检查授权，勿自动重新生成。', meta)
   }
   if (error.details?.businessCode || error.details?.gatewayCode) return mediaToolFailure(error.code, meta.message, meta)
+  if (error.publicFeedback) return mediaToolFailure(error.code, error.publicFeedback, meta)
   return mediaToolFailure(error.code, VIDEO_MESSAGES[error.code] ?? '视频操作失败，尚未取得具体原因，请联系平台管理员；勿推断模型缺失或自动重新生成。', meta)
 }
 

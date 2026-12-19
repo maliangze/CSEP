@@ -15,6 +15,8 @@ const BROWSER_LABELS: Readonly<Record<string, string>> = {
   browser_handle_dialog: '处理网页对话框', browser_close: '关闭浏览器',
   browser_set_mode: '切换浏览器显示',
   browser_take_screenshot: '截取网页画面', browser_evaluate: '执行网页操作',
+  browser_visual_snapshot: '识别网页图表和图片数据',
+  browser_download: '保存网页文件',
 }
 
 /** 只改变用户界面的文案，不改写事件、后台日志或其他模块的活动投影。 */
@@ -39,9 +41,10 @@ export function currentWorkOperation(status: WorkStatus, activities: readonly Wo
   const waiting = activities.filter(activity => activity.state === 'waiting-user').at(-1)
   if (waiting) return `等待你的确认：${processActivityLabel(waiting)}`
   if (status === 'waiting-user') return '等待你的确认'
-  const running = activities.filter(activity => activity.state === 'running').at(-1)
+  const running = activities.filter(activity => activity.state === 'running' || activity.state === 'waiting-retry').at(-1)
   if (running) {
     const label = processActivityLabel(running)
+    if (running.retry) return label
     return label.startsWith('正在') ? label : `正在${label}`
   }
   return '正在处理，请稍候'

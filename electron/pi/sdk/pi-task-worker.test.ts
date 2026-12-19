@@ -14,7 +14,7 @@ import { advanceModelRequestProgress, type ModelRequestProgress } from '../../do
 import { GatewayRetryWait } from './gateway-retry-wait'
 import { conversationScheduleToolInput, CREATE_SCHEDULED_TASK_TOOL } from '../../../src/shared/scheduled-creation'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
-import { DELETE_SCHEDULED_TASK_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_QUERY_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
+import { DELETE_SCHEDULED_TASK_TOOL, RUN_SCHEDULED_TASK_NOW_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_QUERY_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
 import { conversationScheduleManagementTools } from './pi-conversation-schedule'
 
 const temporaryDirectories: string[] = []
@@ -271,7 +271,7 @@ describe('PiTaskWorker', () => {
         nextAction = 'reply'
         const args = action === 'schedule' ? proposal : action === UPDATE_SCHEDULED_TASK_TOOL
           ? { target: { fromConversation: true }, time: { kind: 'cron', expression: '40,43,45 15 * * *' } }
-          : { target: { id: 'schedule-id' } }
+          : action === RUN_SCHEDULED_TASK_NOW_TOOL ? { taskId: 'schedule-id' } : { target: { id: 'schedule-id' } }
         writeChunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'schedule-1', type: 'function',
           function: { name: action === 'schedule' ? CREATE_SCHEDULED_TASK_TOOL : action, arguments: JSON.stringify(args) } }] })
         writeChunk(response, {}, 'tool_calls')
@@ -297,7 +297,7 @@ describe('PiTaskWorker', () => {
       createTokenManager: () => new FakeTokenManager(), onEvent() {},
       shouldYieldAfterToolTurn: results => !!results?.every(result => result.toolName === CREATE_SCHEDULED_TASK_TOOL),
     })
-    const ordinary = create(true), planned = create(false), creating = create(true), updating = create(true), deleting = create(true)
+    const ordinary = create(true), planned = create(false), creating = create(true), updating = create(true), deleting = create(true), running = create(true)
     try {
       await ordinary.run('你好')
       assert.equal(requests.length, 1)
@@ -329,6 +329,15 @@ describe('PiTaskWorker', () => {
       assert.deepEqual(Object.keys(updateSchema.properties).sort(), [
         'configuration', 'expectedRevision', 'goal', 'inspect', 'target', 'time', 'timezone', 'title',
       ])
+      const runSchema = schemas.get(RUN_SCHEDULED_TASK_NOW_TOOL) as typeof querySchema
+      assert.deepEqual(Object.keys(runSchema).sort(), ['additionalProperties', 'properties', 'required', 'type'])
+      assert.equal(runSchema.additionalProperties, false)
+      assert.deepEqual(runSchema.required, ['taskId'])
+      assert.deepEqual(Object.keys(runSchema.properties).sort(), ['inputStrategy', 'sourceRunId', 'taskId'])
+      for (const name of ['taskId', 'sourceRunId', 'inputStrategy']) {
+        assert.equal((runSchema.properties[name] as { type: string }).type, 'string')
+      }
+      assert.deepEqual((runSchema.properties.inputStrategy as { enum: string[] }).enum, ['snapshot', 'current'])
       await planned.run('Run a previously scheduled job')
       assert.equal(requests.length, 2)
       assert.ok(!requests[1].tools?.some(tool => tool.function.name === CREATE_SCHEDULED_TASK_TOOL))
@@ -341,12 +350,15 @@ describe('PiTaskWorker', () => {
       await updating.run('把这个定时任务改到每天的 15:40、15:43、15:45')
       nextAction = DELETE_SCHEDULED_TASK_TOOL
       await deleting.run('删除定时任务 schedule-id')
+      nextAction = RUN_SCHEDULED_TASK_NOW_TOOL
+      await running.run('现在立刻执行一次')
       assert.deepEqual(mutations, [
         { tool: UPDATE_SCHEDULED_TASK_TOOL, input: { target: { fromConversation: true }, time: { kind: 'cron', expression: '40,43,45 15 * * *' } } },
         { tool: DELETE_SCHEDULED_TASK_TOOL, input: { target: { id: 'schedule-id' } } },
+        { tool: RUN_SCHEDULED_TASK_NOW_TOOL, input: { taskId: 'schedule-id' } },
       ])
     } finally {
-      await Promise.all([ordinary.dispose(), planned.dispose(), creating.dispose(), updating.dispose(), deleting.dispose()])
+      await Promise.all([ordinary.dispose(), planned.dispose(), creating.dispose(), updating.dispose(), deleting.dispose(), running.dispose()])
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
@@ -364,7 +376,7 @@ describe('PiTaskWorker', () => {
     assert.ok(query)
     assert.ok('properties' in query.parameters)
     for (const input of [{ view: 'run' }, { view: 'tasks', runId: 'run-id' }, { view: 'run', runId: 'run-id', target: { id: 'task-id' } }]) {
-      await assert.rejects(query.execute('query', input, undefined, undefined, undefined as never))
+      assert.equal(((await query.execute('query', input, undefined, undefined, undefined as never)).details as { status: string }).status, 'needs_input')
     }
     assert.deepEqual(calls, [])
     const creationId = '3f274621-bd4e-4c5e-a268-3cdaeae7e519'
@@ -393,16 +405,17 @@ describe('PiTaskWorker', () => {
     const configuration = {
       name: 'Updated task', scheduledAt: 1800000000000, timezone: 'Asia/Shanghai',
       recurrence: { frequency: 'once', interval: 1 }, goal: 'Updated goal',
-      executor: { mode: 'general', modelId: 'test-model' }, outputDirectory: null,
+      executor: { mode: 'general', modelId: 'test-model' },
     }
     for (const input of [
       { target },
       { target, inspect: true, title: 'Unexpected mixed field' },
       { target, configuration },
+      { target, configuration: { ...configuration, outputDirectory: null }, expectedRevision: 1 },
       { target, configuration, expectedRevision: 1, title: 'Unexpected mixed field' },
       { target, title: 'Task', timezone: 'Asia/Shanghai' },
     ]) {
-      await assert.rejects(update.execute('update', input, undefined, undefined, undefined as never))
+      assert.equal(((await update.execute('update', input, undefined, undefined, undefined as never)).details as { status: string }).status, 'needs_input')
     }
     assert.deepEqual(calls, [])
     const inputs = [{ target, title: 'Updated task' }, { target, inspect: true }, { target, configuration, expectedRevision: 1 }]
@@ -1190,6 +1203,8 @@ it('never opens a shared browser lease after cancellation during connector setup
 
 
 it('requests JSON object mode only on explicitly verified tool-free gateway/model combinations', async () => {
+  const prior = process.env['SEP_VERIFIED_JSON_OBJECT_MODELS']
+  const inputs: string[] = []
   const bodies: Array<Record<string, unknown>> = []
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []
@@ -1205,21 +1220,28 @@ it('requests JSON object mode only on explicitly verified tool-free gateway/mode
   assert.ok(address && typeof address !== 'string')
   const gatewayUrl = `http://127.0.0.1:${address.port}/v1`
   try {
+    process.env['SEP_VERIFIED_JSON_OBJECT_MODELS'] = JSON.stringify([{ modelId: 'model-a', gatewayUrl },
+      { modelId: 'other-gateway', gatewayUrl: gatewayUrl + '/other' }])
     for (const { modelId, disableTools, jsonObjectResponse } of [
       { modelId: 'model-a', disableTools: true, jsonObjectResponse: true },
+      { modelId: 'other-gateway', disableTools: true, jsonObjectResponse: true },
       { modelId: 'unlisted', disableTools: true, jsonObjectResponse: true },
       { modelId: 'model-a', disableTools: false, jsonObjectResponse: true },
       { modelId: 'model-a', disableTools: true, jsonObjectResponse: false },
     ]) {
       const worker = new PiTaskWorker({
-        context: { ...context(await makeDirectory()), modelId, gatewayUrl, disableTools, jsonObjectResponse, mcpServers: [] },
-        runtime: new PiCodingAgentAdapter([{ modelId: 'model-a', gatewayUrl }]), createTokenManager: () => new FakeTokenManager(),
+        context: { ...context(await makeDirectory()), modelId, gatewayUrl, disableTools, jsonObjectResponse, mcpServers: [],
+          modelTrace: async entry => { if (entry.kind === 'input') inputs.push(entry.text) } },
+        createTokenManager: () => new FakeTokenManager(),
         getRefreshToken: () => 'test-refresh', onAuthenticationRequired() {}, onApprovalRequest: async () => false, onEvent() {},
       })
       try { await worker.run('Return a JSON object.') } finally { await worker.dispose() }
     }
-    assert.deepEqual(bodies.map(body => body.text), [{ format: { type: 'json_object' } }, undefined, undefined, undefined])
+    assert.deepEqual(bodies.map(body => body.text), [{ format: { type: 'json_object' } }, undefined, undefined, undefined, undefined])
+    assert.deepEqual(inputs.map(text => text.includes('"json_object"')), [true, false, false, false, false])
   } finally {
+    if (prior === undefined) delete process.env['SEP_VERIFIED_JSON_OBJECT_MODELS']
+    else process.env['SEP_VERIFIED_JSON_OBJECT_MODELS'] = prior
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
@@ -1480,7 +1502,12 @@ it('resumes the real SDK session with previous goal and successful tool results 
       })
       workers.push(worker)
       const promise = worker.run(attempt ? 'Continue from saved progress.' : 'Original unique task goal.')
-      if (attempt < 2) await assert.rejects(promise, /test interruption/)
+      if (attempt < 2) await assert.rejects(promise, (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.ok(error.message.includes(RUNTIME_FAILURE_MESSAGES.MODEL_INVALID_REQUEST))
+        assert.doesNotMatch(error.message, /test interruption/)
+        return true
+      })
       else await promise
       await worker.dispose()
     }

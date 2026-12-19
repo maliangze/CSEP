@@ -3,14 +3,15 @@ import {
   CONVERSATION_SCHEDULE_EVENT, conversationScheduleReceiptSchema,
   formatScheduleReceiptTime, type ConversationScheduleDraft, type ConversationScheduleDraftAction, type ConversationScheduleReceipt, type ScheduledCreationRequest, type ScheduleInterpretation,
 } from '../../src/shared/scheduled-creation'
-import type { ScheduleInput } from '../../src/shared/scheduled-tasks'
 import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
+import type { ScheduleInput } from '../../src/shared/scheduled-tasks'
 import type { ConversationScheduleTool } from '../pi/sdk/pi-conversation-schedule'
 import type { ConversationMessage } from '../domain/conversation-context'
 import type { TaskExecutionEvent } from '../../src/shared/types'
 import { conversationScheduleClock, conversationScheduleRestart, conversationScheduleRetry } from '../domain/scheduled-creation'
 
-export type ScheduleApprovalDecision = boolean | 'revise_time' | 'timeout' | 'dismissed' | 'interrupted'
+export type ScheduleApprovalDecision = boolean | 'revise_time' | 'timeout' | 'dismissed' | 'interrupted' |
+  { verifiedWebsite: string } | { loginError: string; cancelled?: boolean }
 export interface ScheduleContextSource {
   id: string; content: string; receivedAt: number; schedule?: ConversationScheduleReceipt
 }
@@ -24,6 +25,7 @@ export interface ConversationCreationReview {
   draftAction?: ConversationScheduleDraftAction
   legacySources?: ReadonlyMap<string, string>
   contextSources?: ScheduleContextSource[]
+  browserSource?: string
   allowContext?: boolean
   transient?: boolean
   localWorkspaceIdentity?: string
@@ -130,6 +132,7 @@ export function bindConversationSchedule(options: {
   precedingDiscard?(): Promise<ConversationScheduleDraft | undefined>
   hasAttachments?: boolean
   sources?: ScheduleContextSource[]
+  browserSource?: string
   draftAction?: ConversationScheduleDraftAction
   legacySources?: ReadonlyMap<string, string>
   approve(input: ScheduleInput): Promise<ScheduleApprovalDecision>
@@ -186,7 +189,7 @@ export function bindConversationSchedule(options: {
           localWorkspaceIdentity: options.localWorkspaceIdentity,
           workspaceIdentity: options.workspaceIdentity,
           continuation, precedingDiscard, draftAction: options.draftAction, legacySources: options.legacySources,
-          contextSources, allowContext: !!options.sources?.length, transient: !!input?.candidate,
+          contextSources, browserSource: options.browserSource, allowContext: !!options.sources?.length, transient: !!input?.candidate,
           onProgress: next => {
             if (receiving) progress = progress.then(async () => {
               if (!signal.aborted && options.isCurrent()) await options.receipt(next)

@@ -54,6 +54,20 @@ test('CAD connector delivers the script and declared artifacts through the manag
   assert.deepEqual(JSON.parse(response.content[0].text).registeredFiles, ['results/base - 2.step', 'results/base.pdf', 'results/base.py'])
   assert.equal(await readFile(original, 'utf8'), 'existing file')
   assert.equal(await readFile(registered[2]!, 'utf8'), code)
+  assert.deepEqual(await output.publish('report.txt', Buffer.from('saved'), new AbortController().signal),
+    { path: 'results/report.txt', registered: true })
+  const retry = connectorWorkspaceOutput({ ...config, toolPolicy: { ...config.toolPolicy,
+    conversationOutput: { status: 'retryable', relativePath: 'retry' } } })!
+  const signal = new AbortController().signal
+  for (const filename of ['报告.csv', 'chart.png', 'report.PDF', 'notes.md', 'data.json', '表格.xlsx']) {
+    const result = await retry.publish(filename, Buffer.from('result'), signal)
+    assert.equal(result.registered, true)
+    assert.equal(await readFile(join(workspaceDir, 'retry', filename), 'utf8'), 'result')
+  }
+  for (const filename of ['CON.txt', '../unsafe.csv', 'demo.exe', 'data.json']) {
+    await assert.rejects(retry.publish(filename, Buffer.from('replaced'), signal))
+  }
+  assert.equal(await readFile(join(workspaceDir, 'retry', 'data.json'), 'utf8'), 'result')
   await provider.disconnect(scope)
   assert.equal((await tool.execute('revoked', input, undefined)).details.isError, true)
   assert.equal(runs, 1)

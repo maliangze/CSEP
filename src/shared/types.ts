@@ -113,7 +113,7 @@ export interface ConversationFileDelivery {
 export interface ClientTask {
   id: string
   /** Complete executions share a root; SDK retries remain inside one task. */
-  executionGroup?: { rootTaskId: string; number: number }
+  executionGroup?: { rootTaskId: string; number: number; discussionMessageId?: string }
   title: string
   /** Local pin order timestamp; null means the task is not pinned. */
   pinnedAt?: number | null
@@ -131,6 +131,7 @@ export interface ClientTask {
   cloudDocuments?: import('./cloud-document-result').CloudDocumentResult[]
   externalFileReceipts?: Record<string, import('./result-files').ExternalResultReceipt>
   fileSaveIntents?: Record<string, ResultSaveIntent>
+  localMediaReceipts?: Record<string, import('./result-files').LocalMediaReceipt>
   logs: ClientTaskLog[]
   progress?: number
   ownerId: string
@@ -141,6 +142,7 @@ export interface ClientTask {
   wechatOrigin?: { bindingId: string; modelId: string }
   scheduledOrigin?: import('./scheduled-tasks').ScheduledOrigin
   scheduledFollowup?: import('./scheduled-output-requirements').ScheduledFollowup
+  scheduledFollowupHashes?: Record<string, string>
   scheduledAdmission?: { runId: string; admittedAt: number }
   stateRevision?: number
   queuedAt?: number | null
@@ -515,6 +517,7 @@ export interface ArrangementDraftPreflightResult {
 export interface ArrangementPlanResult {
   success: boolean
   plan?: ArrangementPlanSnapshot | null
+  wechatFullFileAccess?: true
   error?: TaskError
 }
 
@@ -761,6 +764,7 @@ export interface ClientState {
 
 export type ArrangementPlanningProgressType =
   | 'arrangement_planning_started'
+  | 'arrangement_submission_probe'
   | 'arrangement_plan_ready'
   | 'arrangement_employee_considering'
   | 'arrangement_employee_selected'

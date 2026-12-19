@@ -25,7 +25,7 @@ function setup(options: { saveFails?: boolean; saveFailureReason?: 'accounts_rea
     user: { id: 'member', email: 'test@example.test', name: 'Test' },
     enterprise: { id: 'enterprise', name: 'Test Enterprise' },
   }
-  const ctx = { employees: { refresh: () => read }, backend: {
+  const ctx = { employees: { refresh: () => read, listAvailableGeneralModels: () => { calls.push('general-models'); return read } }, backend: {
     stopAll: async () => { calls.push('stop') },
     authSession: {
       setLogin: () => { calls.push('session'); if (options.sessionFails) throw new Error('storage failed') }, clear: () => { calls.push('clear-session') },
@@ -74,11 +74,12 @@ function setup(options: { saveFails?: boolean; saveFailureReason?: 'accounts_rea
   compileFunction(compiled, ['require', 'exports', 'module'], { filename })(
     (id: string) => { assert.ok(Object.hasOwn(dependencies, id), id); return dependencies[id] }, module.exports, module,
   )
-  const { authRoutes } = module.exports as { authRoutes: Array<{ channel: string; handle: (ctx: unknown, input: unknown) => Promise<LoginResult> }> }
+  const { authRoutes } = module.exports as { authRoutes: Array<{ channel: string; schema: z.ZodType; handle: (ctx: unknown, input: unknown) => Promise<LoginResult> }> }
   const route = authRoutes.find(entry => entry.channel === INVOKE_CHANNELS.AUTH_LOGIN)!
   return {
     calls, finishRecovery, resolveRead, rejectRead, changeSession: () => { revision++ },
     read: (channel: string, input?: unknown) => authRoutes.find(entry => entry.channel === channel)!.handle(ctx, input),
+    inputSchema: (channel: string) => authRoutes.find(entry => entry.channel === channel)!.schema,
     login: (saved = false, rememberPassword = false) => route.handle(ctx, { email: 'test@example.test', password: saved ? undefined : 'fixture-password', rememberPassword, useSavedPassword: saved }),
   }
 }
@@ -177,6 +178,26 @@ describe('login background recovery', () => {
       }
     })
   }
+
+  it('preserves the enabled model catalog unless general conversation authorization is requested', async () => {
+    const channel = INVOKE_CHANNELS.AUTH_GET_ENABLED_MODELS
+    for (const scope of [undefined, 'general'] as const) {
+      const h = setup()
+      const result = h.read(channel, scope)
+      const models = [{ modelId: 'fixture-model' }]
+      h.resolveRead(models)
+      assert.deepEqual(await result, { success: true, data: models })
+      assert.equal(h.calls.includes('general-models'), scope === 'general')
+      assert.ok(h.inputSchema(channel).safeParse(scope).success)
+      assert.equal(h.inputSchema(channel).safeParse('other').success, false)
+    }
+    const old = setup()
+    const rejected = assert.rejects(old.read(channel, 'general'), AuthenticationRequiredError)
+    old.changeSession()
+    old.resolveRead([])
+    await rejected
+    assert.ok(!old.calls.includes('invalidate'))
+  })
 
   it('returns only public catalog profile fields and rejects a response from a previous session', async () => {
     const employees = [

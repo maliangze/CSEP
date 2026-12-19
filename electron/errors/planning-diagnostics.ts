@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { LogFields } from '../common/logger'
+import { ModelOutputJsonError } from '../common/model-output-json'
 import { redactText } from '../common/redact'
 import { AppError } from './app-error'
 
@@ -123,7 +124,8 @@ export function planningErrorFields(error: unknown): LogFields {
     : (code && /^(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET))$/.test(code)) || /^(?:fetch failed|network error|network request failed|connect |connection |request timed out)/i.test(message) ? 'network-error'
       : /model_not_found/i.test(message) ? 'model-not-configured'
         : providerStatus ? 'provider-error' : 'internal-error'
-  const parseOffset = root instanceof SyntaxError ? /(?:position|column)\s+(\d+)/i.exec(message)?.[1] : undefined
+  const parseOffset = root instanceof ModelOutputJsonError ? root.position
+    : root instanceof SyntaxError ? /(?:position|column)\s+(\d+)/i.exec(message)?.[1] : undefined
   return {
     errorCode: error instanceof AppError ? error.code : 'PLANNING_FAILED',
     ...(error instanceof AppError && typeof error.details?.phase === 'string' ? { phase: error.details.phase } : {}),
@@ -145,7 +147,8 @@ export function planningErrorFields(error: unknown): LogFields {
     causeFingerprint: createHash('sha256').update(message).digest('hex'),
     ...(providerStatus ? { providerStatus } : {}),
     ...(code ? { causeCode: code } : {}),
-    ...(parseOffset ? { parseOffset: Number(parseOffset) } : {}),
+    ...(root instanceof ModelOutputJsonError ? { syntaxCode: root.code } : {}),
+    ...(parseOffset !== undefined ? { parseOffset: Number(parseOffset) } : {}),
     ...(stack ? { stack: redactText(stack, 4096) } : {}),
   }
 }

@@ -75,10 +75,10 @@ export const conversationRoutes = [
     return { success: true, ...(plan ? { plan } : {}) }
   }, { invalidMessage: '需要有效的任务与硅基员工。' }),
 
-  route(INVOKE_CHANNELS.TASK_SWITCH_MODEL, switchModelInput, async (ctx, input) => ({
-    success: true,
-    plan: await ctx.conversations.switchModel(input.taskId, input.modelId),
-  }), { invalidMessage: '请选择有效的会话与模型。' }),
+  route(INVOKE_CHANNELS.TASK_SWITCH_MODEL, switchModelInput, async (ctx, input) => {
+    const plan = await ctx.conversations.switchModel(input.taskId, input.modelId)
+    return { success: true, ...(plan ? { plan } : {}) }
+  }, { invalidMessage: '请选择有效的会话与模型。' }),
 ]
 
 

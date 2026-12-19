@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowUpRight, FolderLock, FolderOpen, MessageCircle, Plug, Unplug } from 'lucide-react'
+import { ArrowUpRight, CheckCircle2, FolderLock, FolderOpen, MessageCircle, Plug, Unplug } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { WECHAT_CONNECTOR_NAME, type WechatConnectorState } from '../../shared/wechat-connector'
 import { useWechatState } from '../../features/enterprise/use-wechat-state'
@@ -18,6 +18,7 @@ const statusLabel = {
 export function WechatConnectorCard({ onOpenConversation }: { onOpenConversation?: (taskId: string) => void }): React.JSX.Element {
   const { available, state, refresh } = useWechatState()
   const [binding, setBinding] = useState(false)
+  const [firstMessage, setFirstMessage] = useState(false)
   const [unlink, setUnlink] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string>()
@@ -72,7 +73,19 @@ export function WechatConnectorCard({ onOpenConversation }: { onOpenConversation
         }}>{disconnectable ? <Unplug size={15} aria-hidden /> : <Plug size={15} aria-hidden />}{disconnectable ? '解除绑定' : '绑定微信'}</button>
       </div>
     </footer>
-    {binding ? <WechatConnectDialog onClose={() => setBinding(false)} onBound={state => { setBinding(false); refresh(state ?? { status: 'starting' }) }} restoreFocus={() => action.current?.focus()} /> : null}
+    {binding ? <WechatConnectDialog onClose={() => setBinding(false)} onBound={state => {
+      setBinding(false); refresh(state ?? { status: 'starting' }); setFirstMessage(true)
+    }} restoreFocus={() => action.current?.focus()} /> : null}
+    {firstMessage ? <Dialog.Root open onOpenChange={open => { if (!open) setFirstMessage(false) }}>
+      <Dialog.Portal><Dialog.Overlay className="feedback-overlay" /><Dialog.Content className="feedback-dialog"
+        onInteractOutside={event => event.preventDefault()} onCloseAutoFocus={event => { event.preventDefault(); action.current?.focus() }}>
+        <CheckCircle2 size={24} aria-hidden />
+        <div className="feedback-copy"><Dialog.Title className="feedback-title">微信绑定成功</Dialog.Title>
+          <Dialog.Description className="feedback-description">首次连接后，请在手机微信的 ClawBot 聊天里先发一条消息（例如「你好」）。客户端收到后，就能向该聊天发送消息和附件，无需每次都先发。</Dialog.Description>
+        </div>
+        <div className="feedback-actions"><Dialog.Close asChild><button type="button" className="feedback-primary">确认</button></Dialog.Close></div>
+      </Dialog.Content></Dialog.Portal>
+    </Dialog.Root> : null}
     {unlink ? <Dialog.Root open onOpenChange={open => { if (!open && !busy) setUnlink(false) }}>
       <Dialog.Portal><Dialog.Overlay className="feedback-overlay" /><Dialog.Content className="feedback-dialog"
         onInteractOutside={event => event.preventDefault()} onCloseAutoFocus={event => { event.preventDefault(); action.current?.focus() }}>

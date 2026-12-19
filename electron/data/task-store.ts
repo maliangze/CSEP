@@ -7,7 +7,7 @@
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { TaskStatus, type ClientTask, type ClientTaskLog } from '../../src/shared/types'
-import { externalResultReceiptSchema, resultSaveIntentSchema } from '../../src/shared/result-files'
+import { externalResultReceiptSchema, localMediaReceiptSchema, resultSaveIntentSchema } from '../../src/shared/result-files'
 import { cloudDocumentResultSchema } from '../../src/shared/cloud-document-result'
 import { scheduledFollowupSchema } from '../../src/shared/scheduled-output-requirements'
 import { describeError } from '../common/redact'
@@ -113,6 +113,12 @@ function parseTask(value: unknown): ClientTask | null {
         return receipt.success && item.files!.includes(path) ? [[path, receipt.data] as const] : []
       })),
     } : {}),
+    ...(item.localMediaReceipts && typeof item.localMediaReceipts === 'object' ? {
+      localMediaReceipts: Object.fromEntries(Object.entries(item.localMediaReceipts).flatMap(([path, value]) => {
+        const receipt = localMediaReceiptSchema.safeParse(value)
+        return receipt.success && item.files!.includes(path) ? [[path, receipt.data] as const] : []
+      })),
+    } : {}),
     ...(item.fileSaveIntents && typeof item.fileSaveIntents === 'object' ? {
       fileSaveIntents: Object.fromEntries(Object.entries(item.fileSaveIntents).flatMap(([path, value]) => {
         const intent = resultSaveIntentSchema.safeParse(value)
@@ -130,6 +136,10 @@ function parseTask(value: unknown): ClientTask | null {
     ...(wechat?.success ? { wechatOrigin: wechat.data } : {}),
     ...(item.scheduledOrigin ? { scheduledOrigin: { definitionId: item.scheduledOrigin.definitionId, occurrenceId: item.scheduledOrigin.occurrenceId } } : {}),
     ...(followup?.success ? { scheduledFollowup: followup.data } : {}),
+    ...(followup?.success && item.scheduledFollowupHashes && typeof item.scheduledFollowupHashes === 'object' ? {
+      scheduledFollowupHashes: Object.fromEntries(Object.entries(item.scheduledFollowupHashes).filter(([path, hash]) =>
+        item.files!.includes(path) && typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))),
+    } : {}),
     ...(item.scheduledAdmission ? { scheduledAdmission: { runId: item.scheduledAdmission.runId, admittedAt: item.scheduledAdmission.admittedAt } } : {}),
     stateRevision: typeof item.stateRevision === 'number' && Number.isSafeInteger(item.stateRevision) && item.stateRevision >= 0 ? item.stateRevision : 0,
     queuedAt: typeof item.queuedAt === 'number' && Number.isFinite(item.queuedAt) ? item.queuedAt : null,

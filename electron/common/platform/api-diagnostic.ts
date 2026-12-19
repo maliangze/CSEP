@@ -1,5 +1,6 @@
 import { apiDiagnosticSchema, type ApiDiagnostic } from '../../../src/shared/api-diagnostic'
 import { redactText, redactValue } from '../redact'
+import { errorEnvelope, errorHeader, isSerializedError } from '../error-envelope'
 
 const MAX_BYTES = 256 * 1024
 const TIMEOUT_MS = 5000
@@ -68,7 +69,14 @@ function record(value: unknown): Record<string, unknown> {
 
 function reasons(value: unknown, depth = 0): string[] {
   if (depth > 5) return []
-  if (typeof value === 'string') return value.trim() ? [value.trim()] : []
+  if (typeof value === 'string') {
+    const text = value.trim()
+    // Apply the same field selection to serialized envelopes; never append raw request JSON.
+    if (depth > 0 && isSerializedError(text)) {
+      try { return reasons(JSON.parse(text), depth + 1) } catch { /* Bracketed plain text is still a reason. */ }
+    }
+    return text ? [text] : []
+  }
   if (Array.isArray(value)) return value.slice(0, 50).flatMap(child => reasons(child, depth + 1))
   const item = record(value)
   const parts = [item.error, item.message, item.reason, item.detail, item.body].flatMap(child => reasons(child, depth + 1))
@@ -78,6 +86,21 @@ function reasons(value: unknown, depth = 0): string[] {
     return message ? [typeof issue.field === 'string' ? `${issue.field}: ${message}` : message] : reasons(child, depth + 1)
   }))
   return parts
+}
+
+export function retryDenied(value: unknown): boolean {
+  for (const item of errorEnvelope(value)) {
+    if (item.retryable === false || [item.headers, item.diagnosticHeaders].some(headers =>
+      errorHeader(headers, 'x-should-retry')?.trim().toLowerCase() === 'false')) return true
+  }
+  return false
+}
+
+export function isAuthenticationRateLimit(value: unknown): boolean {
+  for (const item of errorEnvelope(value)) {
+    if ([item.code, item.type].some(code => typeof code === 'string' && code.toUpperCase() === 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED')) return true
+  }
+  return false
 }
 
 export function parseRetryAfter(value: string | null, now = Date.now()): number | undefined {
@@ -142,6 +165,8 @@ export async function readApiDiagnostic(response: Response, operation?: string,
   const code = nested.code ?? top.code ?? record(wrapped.error).code ?? wrapped.code
   const source = response.headers.get('x-sep-error-source') ?? nested.source ?? top.source
   const headers = Object.fromEntries([...response.headers].filter(([key]) => HEADERS.has(key)))
+  // Keep only the decision: redaction can alter error keys and codes.
+  const stopRetry = response.status === 429 && (retryDenied({ body, headers }) || isAuthenticationRateLimit(body))
   const computeStatus = Number(response.headers.get('x-compute-status'))
   const diagnostic = safeApiDiagnostic({
     operation, httpStatus: response.status, contentType: response.headers.get('content-type') ?? undefined,
@@ -158,5 +183,6 @@ export async function readApiDiagnostic(response: Response, operation?: string,
     computeStatus: computeStatus >= 100 && computeStatus <= 599 ? computeStatus : undefined,
     headers, readError, ...(truncated ? { truncated: true } : {}),
   }, limits.secrets)
+  if (diagnostic && stopRetry) diagnostic.retryable = false
   return diagnostic ?? { httpStatus: response.status, message: '未返回可读原因', readError: 'Invalid error diagnostic' }
 }

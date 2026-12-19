@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { VideoRunPort, VideoHostTools } from '../domain/video-tools'
 import type { VideoScope } from '../domain/video-media'
-import { videoDefaultRecoveryExclusions, videoJobGenerationState } from '../domain/video-media'
+import { videoDefaultRecoveryExclusions, videoJobGenerationState, videoQueryAllowed } from '../domain/video-media'
 import { abortableVideo } from '../data/video-files'
 import { AppError } from '../errors/app-error'
 import { isErrorCode } from '../errors/error-codes'
@@ -188,7 +188,7 @@ export class ConversationVideoRunService implements VideoRunPort {
         ['SAVE_FAILED', 'MISSING'].includes(job.saveStatus))
       const now = nowMs()
       const queryAt = Math.min(...pending.filter(job => job.trackingStatus !== 'STOPPED' && job.queryRateLimit?.automatic !== false &&
-        (!job.receipt || job.receipt.recovery.canQuery)).map(job => Math.max(nextQueryRoundAt,
+        videoQueryAllowed(job) && job.receipt?.clientActions?.shouldPoll !== false).map(job => Math.max(nextQueryRoundAt,
         job.lastQueriedAt === undefined ? 0 : job.lastQueriedAt + Math.max(floor, job.receipt?.pollAfterMs ?? 0), job.queryRateLimit?.retryAt ?? 0)))
       const download = failedSaves.filter(job => job.receipt?.recovery.canDownload && job.downloadRateLimit?.automatic !== false &&
         !expiredSaves.has(job.jobId) && isErrorCode(job.error) && recoverable.has(job.error)).map(job => {

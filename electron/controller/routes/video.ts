@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { videoGenerationInputSchema } from '../../../src/shared/video-host'
 import { videoLocalIdSchema } from '../../domain/video-media'
 import { AppError, appError } from '../../errors/app-error'
+import { MediaQuoteDeclined } from '../../service/media-quote-approval'
 import { INVOKE_CHANNELS } from '../channels'
 import type { RequestContext } from '../request-context'
 import { route } from '../router'
@@ -63,10 +64,17 @@ export const videoRoutes = [
     return { success: true, data: await selection.import(result.filePaths) }
   }, options),
   route(INVOKE_CHANNELS.VIDEO_GENERATE, z.object({ taskId, input: videoGenerationInputSchema }).strict(), async (ctx, input) => {
-    const data = await host(ctx).generate(input.taskId, input.input)
+    let data
+    try { data = await host(ctx).generate(input.taskId, input.input) }
+    catch (error) {
+      if (error instanceof MediaQuoteDeclined) return { success: true, cancelled: true }
+      throw error
+    }
     track(ctx, input.taskId)
     return { success: true, data }
-  }, options),
+  }, { ...options, invalidFeedback: issues => issues.some(issue => issue.code === 'too_big' && issue.origin === 'string'
+    && issue.path.length === 2 && issue.path[0] === 'input' && issue.path[1] === 'creativeBrief')
+    ? { reason: 'video-prompt-too-long' } : undefined }),
   route(INVOKE_CHANNELS.VIDEO_PREVIEW, outputInput, async (ctx, input) => ({ success: true, data: await host(ctx).preview(input.taskId, input.jobId, input.outputId) }), options),
   route(INVOKE_CHANNELS.VIDEO_EXPORT, outputInput, async (ctx, input) => {
     const selection = await host(ctx).nativeSelection(input.taskId)

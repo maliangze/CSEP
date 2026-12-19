@@ -26,6 +26,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { usePlanningSession } from './auto-planning-scope';
 import { mergePlanningRecords } from './planning-records';
 import type { ArrangementDraftDocument, ArrangementPermissionPreset, ClientTask, ClientTaskMessage, EmployeeAvatarSource, EmployeeStatus, Subscription } from '../../shared/types';
+import { summarizeScriptJobs } from '../../shared/script-jobs';
+import { useWorkScriptJobs } from './use-work-script-jobs';
 import {
   WORK_TEMPLATES,
   defaultPermissions,
@@ -238,7 +240,7 @@ export interface EnterpriseWorkspace extends SkillLibraryWorkspace {
   confirmStep: (workId: string) => Promise<void>;
   stopWork: (workId: string, reason: string) => Promise<boolean>;
   retryWork: (workId: string, nodeId?: string, inputReply?: import('../../shared/arrangement-input').ArrangementInputReply) => Promise<void>;
-  rerunWork: (workId: string, inputStrategy?: 'current' | 'snapshot') => Promise<void>;
+  rerunWork: (workId: string, inputStrategy?: 'current' | 'snapshot', discussionMessageId?: string) => Promise<void>;
   requestReplacementAccess: (workId: string, nodeId: string, employeeId: string) => Promise<void>;
   renameWork: (workId: string, title?: string) => Promise<boolean>;
   setWorkPinned: (workId: string, pinned: boolean) => Promise<boolean>;
@@ -428,10 +430,17 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   }), [instances, permissionOverrides, employeeStatuses]);
 
   // ── 工作 ─────────────────────────────────────────────────────────────
+  const scriptJobs = useWorkScriptJobs(scopeKey, Boolean(userId && enterpriseId));
   const works = useMemo<WorkItem[]>(() => {
+    const jobsByWork = new Map<string, (typeof scriptJobs)[number][]>();
+    for (const job of scriptJobs) {
+      const group = jobsByWork.get(job.taskId);
+      if (group) group.push(job);
+      else jobsByWork.set(job.taskId, [job]);
+    }
     const items = scopedTasks.map(task => {
       const history = messagesByTask.current.get(task.id);
-      return buildWorkItem({
+      const item = buildWorkItem({
         task,
         employees: myEmployees,
         messages: history,
@@ -443,6 +452,8 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
         arrangementEvents: getArrangementDisplayEvents(arrangement.events, task.id, task.activeRunId ?? latestRunByTask.current.get(task.id) ?? ''),
         arrangementExecution: arrangement.executions[task.id],
       });
+      const jobs = jobsByWork.get(task.id);
+      return jobs ? { ...item, scriptJobs: jobs, backgroundSummary: summarizeScriptJobs(jobs) } : item;
     });
     const byId = new Map(items.map(item => [item.id, item]));
     const namedItems = items.map(item => {
@@ -450,7 +461,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
       return root ? { ...item, title: root.title, pinnedAt: root.pinnedAt } : item;
     });
     return mergePlanningRecords(namedItems, planningRecords, deletedTaskIds);
-  }, [scopedTasks, myEmployees, activeEmployeeByWork, arrangement.plans, arrangement.events, arrangement.executions, planningRecords, deletedTaskIds]);
+  }, [scopedTasks, myEmployees, activeEmployeeByWork, arrangement.plans, arrangement.events, arrangement.executions, planningRecords, deletedTaskIds, scriptJobs]);
 
   /** 员工是否正在处理工作，用于卡片状态。 */
   const employees = useMemo<SiliconEmployee[]>(() => {
@@ -892,13 +903,16 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     try {
       if (!scheduleDraftAction) {
         let plan: (typeof conversationPlans)[string] | undefined = conversationPlans[workId];
+        let wechatFullFileAccess = false;
         if (!plan || (plan.permissions.preset === 'full-local' && plan.conversationFullFileAccess !== true)) {
           const result = await api.getArrangementPlan(workId);
           if (!notice.isCurrent()) return false;
           if (!result.success) throw responseError(result, 'workPlan');
           plan = result.plan ?? undefined;
+          wechatFullFileAccess = result.wechatFullFileAccess === true;
         }
-        if (plan?.mode === 'conversation' && plan.permissions.preset === 'full-local' && !plan.scheduledOrigin && plan.conversationFullFileAccess !== true) {
+        if (plan?.mode === 'conversation' && plan.permissions.preset === 'full-local' && !plan.scheduledOrigin &&
+            plan.conversationFullFileAccess !== true && !wechatFullFileAccess) {
           return await feedback.confirm({
             key: `continue-file-access:${JSON.stringify([scopeKey, workId, messageId])}`,
             title: '此会话的文件访问权限',
@@ -976,7 +990,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   }, [run]);
 
   const rerunInFlight = useRef(new Set<string>());
-  const rerunWork = useCallback(async (workId: string, inputStrategy: 'current' | 'snapshot' = 'snapshot') => {
+  const rerunWork = useCallback(async (workId: string, inputStrategy: 'current' | 'snapshot' = 'snapshot', discussionMessageId?: string) => {
     const work = works.find(item => item.id === workId);
     const rootTaskId = work?.executionGroup?.rootTaskId ?? workId;
     const key = JSON.stringify([scopeKey, rootTaskId]);
@@ -987,7 +1001,8 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
       // Scheduled reruns always refer to the selected occurrence, even from its conversation.
       const source = work?.scheduledOrigin ? work : works.filter(item => (item.executionGroup?.rootTaskId ?? item.id) === rootTaskId)
         .sort((a, b) => (b.executionGroup?.number ?? 1) - (a.executionGroup?.number ?? 1))[0];
-      const requestId = crypto.randomUUID();
+      // The reply ID survives retries and is persisted in the new execution's group metadata.
+      const requestId = discussionMessageId ?? crypto.randomUUID();
       const submit = (quiet = false) => run(async () => {
         const result = await window.electronAPI.rerunTask({ taskId: source?.id ?? workId, requestId, inputStrategy });
         if (notice.isCurrent() && result.success) {
@@ -1072,10 +1087,13 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     }
     const rootTaskId = works.find(work => work.id === workId)?.executionGroup?.rootTaskId ?? workId;
     const memberIds = works.filter(work => (work.executionGroup?.rootTaskId ?? work.id) === rootTaskId).map(work => work.id);
+    const runningScripts = works.filter(work => work.id === workId || memberIds.includes(work.id))
+      .reduce((total, work) => total + (work.backgroundSummary?.active ?? 0), 0);
     const cache = taskTypeCache.current;
     const notice = captureFeedback();
     const ok = await feedback.confirm({ key: `delete:${scopeKey}:${workId}`,
-      message: memberIds.length > 1 ? `确认删除这项工作及其全部 ${memberIds.length} 次运行记录？已产出的文件仍保留。` : '确认删除这条工作记录？已产出的文件仍保留，此操作不会取消平台上的图片或视频任务。',
+      message: (memberIds.length > 1 ? `确认删除这项工作及其全部 ${memberIds.length} 次运行记录？已产出的文件仍保留。` : '确认删除这条工作记录？已产出的文件仍保留，此操作不会取消平台上的图片或视频任务。') +
+        (runningScripts ? ` 这会停止 ${runningScripts} 项后台任务，不会撤销已提交的外部请求。` : ''),
       actionLabel: '删除', busyLabel: '正在删除', onConfirm: async () => {
         if (!notice.isCurrent()) return { success: false };
         try { return { success: await run(() => window.electronAPI.deleteTask(memberIds.length > 1 ? { taskId: workId, includeExecutions: true } : workId), 'workDelete', true) }; }

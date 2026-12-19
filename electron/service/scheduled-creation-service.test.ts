@@ -101,6 +101,77 @@ test('homepage creation plans and enables without confirmation, then repeated re
   } finally { h.stop() }
 })
 
+test('keeps reviewed website sources across contextual creation rounds', async () => {
+  const h = harness()
+  const review = { signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00:00Z'),
+    conversationId: 'chat', approve: async () => true }
+  try {
+    const result = await h.creation.submitConversation({ ...request, message: 'Researcher 请汇总 https://one.example.com/ 和当前网页' }, {
+      ...review, browserSource: 'https://merchant.example.org/reports',
+      candidate: { ...interpretation, status: 'needs_input', questions: [{ field: 'schedule', question: 'What time?' }] },
+    })
+    assert.equal(result.status, 'needs_input')
+    const draft = h.data.creations![0]!
+    const reopened = h.make()
+    try {
+      const next = await reopened.submitConversation({ ...request, expectedRevision: draft.revision,
+        message: '每天早上 9 点' },
+      { ...review, candidate: interpretation })
+      assert.equal(next.status, 'created')
+      assert.deepEqual(h.data.definitions[0]?.input.browserSources,
+        ['https://one.example.com/', 'https://merchant.example.org/reports'])
+    } finally { reopened.stop() }
+  } finally { h.stop() }
+})
+
+test('older confirmation drafts recover message URLs and the reviewed page on a clock change', async t => {
+  const h = harness()
+  t.after(h.stop)
+  const review = { signal: new AbortController().signal, conversationId: 'chat', receivedAt: 2000, candidate: interpretation }
+  await h.creation.submitConversation({ ...request, message: 'Researcher 请汇总 https://one.example.com/ 和当前网页' },
+    { ...review, browserSource: 'https://merchant.example.org/reports', approve: async () => 'timeout' })
+  const draft = h.data.creations![0]
+  assert.equal(draft.stage, 'needs_confirmation')
+  assert.equal(draft.definitionInput, null)
+  delete draft.draftBrowserSources
+  const result = await h.creation.submitConversation({ ...request, expectedRevision: draft.revision, message: '改成早上 10 点' },
+    { ...review, approve: async () => true })
+  assert.equal(result.status, 'created')
+  assert.deepEqual(h.data.definitions[0].input.browserSources, ['https://one.example.com/', 'https://merchant.example.org/reports'])
+})
+
+test('contextual creation keeps user URLs when the scheduling message only refers to earlier text', async t => {
+  const h = harness()
+  t.after(h.stop)
+  const result = await h.creation.submitConversation({ ...request, message: '把这个设成每天 9 点定时任务' }, {
+    signal: new AbortController().signal, conversationId: 'chat', receivedAt: 2000, continuation: 'contextual',
+    contextSources: [{ id: 'original', content: 'Researcher 请汇总 https://one.example.com/orders', receivedAt: 1000 }],
+    candidate: interpretation, approve: async () => true,
+  })
+  assert.equal(result.status, 'created')
+  assert.deepEqual(h.data.definitions[0]?.input.browserSources, ['https://one.example.com/orders'])
+})
+
+test('a later clock reply cannot revive sources replaced before confirmation', async t => {
+  for (const replaceUrl of [true, false]) {
+    const h = harness()
+    t.after(h.stop)
+    const review = { signal: new AbortController().signal, conversationId: 'chat', receivedAt: 2000, approve: async () => true }
+    const ask = { ...interpretation, status: 'needs_input' as const, questions: [{ field: 'schedule' as const, question: 'When?' }] }
+    await h.creation.submitConversation({ ...request, message: 'Researcher 请汇总 https://one.example.com/ 和当前网页' },
+      { ...review, browserSource: 'https://merchant.example.org/reports', candidate: ask })
+    const task = replaceUrl ? interpretation.task : { ...interpretation.task, goal: 'Prepare a local summary' }
+    await h.creation.submitConversation({ ...request, expectedRevision: h.data.creations![0].revision,
+      message: replaceUrl ? '换到 https://two.example.com/ 和 https://two.example.com/download' : '改为本地汇总' },
+    { ...review, candidate: { ...ask, task } })
+    const result = await h.creation.submitConversation({ ...request, expectedRevision: h.data.creations![0].revision,
+      message: '每天早上 9 点' }, { ...review, candidate: { ...interpretation, task } })
+    assert.equal(result.status, 'created')
+    assert.deepEqual(h.data.definitions[0]?.input.browserSources,
+      replaceUrl ? ['https://two.example.com/', 'https://two.example.com/download'] : undefined)
+  }
+})
+
 test('unreviewed homepage goals save only the original user WeChat request and preserve it on resume', async t => {
   for (const explicit of [false, true]) {
     const h = harness()
@@ -289,6 +360,62 @@ test('a revoked parser subscription is not replaced by another employee with the
     assert.equal(h.interpretations, 0)
     assert.equal(h.data.definitions.length, 0)
   } finally { h.stop() }
+})
+
+test('explicit homepage execution overrides inferred execution without rewriting the description', async t => {
+  for (const execution of [{ mode: 'employee', subscriptionId: 'sub' }, { mode: 'auto' }, { mode: 'general' }] as const) {
+    const h = harness()
+    t.after(h.stop)
+    const message = 'Create a report every morning'
+    h.setInterpret(async input => {
+      assert.deepEqual(input.execution, execution)
+      assert.deepEqual(input.messages.map(item => item.content), [message])
+      return { ...interpretation, task: { ...interpretation.task,
+        execution: execution.mode === 'employee' ? { mode: 'employee', subscriptionId: 'invented' } : interpretation.task.execution } }
+    })
+    const result = await h.creation.submit({ ...request, message, execution })
+    assert.equal(result.stage, 'completed', result.error ?? undefined)
+    assert.deepEqual(scheduledCreationSchema.parse(result).request.execution, execution)
+    const saved = h.data.definitions[0]
+    assert.equal(saved.enabled, true)
+    assert.equal(saved.input.mode, execution.mode)
+    assert.equal(saved.input.subscriptionId, execution.mode === 'general' ? undefined : 'sub')
+    assert.equal(saved.plan?.kind === 'arrangement', execution.mode === 'auto')
+  }
+})
+
+test('explicit employee selection fails before interpretation if the employee or model is not authorized', async t => {
+  for (const [subscriptionId, modelId] of [['revoked', 'model'], ['sub', 'unsupported']]) {
+    const h = harness()
+    t.after(h.stop)
+    const result = await h.creation.submit({ ...request, modelId, execution: { mode: 'employee', subscriptionId } })
+    assert.equal(result.stage, 'failed')
+    assert.equal(h.interpretations, 0)
+    assert.equal(h.data.definitions.length, 0)
+  }
+})
+
+test('homepage supplementation and checkpoint retry keep the explicitly selected executor', async t => {
+  const h = harness()
+  t.after(h.stop)
+  const execution = { mode: 'auto' } as const
+  h.setInterpret(async () => ({ ...interpretation, status: 'needs_input', questions: [{ field: 'schedule', question: 'What time?' }] }))
+  const initial = await h.creation.submit({ ...request, execution, message: 'Write a daily report' })
+  assert.equal(initial.stage, 'needs_input')
+  assert.equal(initial.interpretation?.task.execution.mode, 'auto')
+  h.setInterpret(async input => { assert.deepEqual(input.execution, execution); return interpretation })
+  h.failEnable('before-enable')
+  const failed = await h.creation.submit({ ...initial.request, requestId: initial.id, expectedRevision: initial.revision,
+    resumeFromProgress: 'supplement', message: 'Nine every morning' })
+  assert.equal(failed.stage, 'failed')
+  const recovered = h.make()
+  t.after(() => recovered.stop())
+  const result = await recovered.submit({ ...failed.request, requestId: failed.id, expectedRevision: failed.revision, resumeFromProgress: 'retry' })
+  assert.equal(result.stage, 'completed', result.error ?? undefined)
+  assert.equal(result.messages.length, 2)
+  assert.equal(h.interpretations, 2)
+  assert.equal(h.data.definitions[0].plan?.kind, 'arrangement')
+  assert.equal(h.data.definitions[0].enabled, true)
 })
 
 test('an invented assignee or collaboration quotation does not enable work', async () => {
@@ -527,6 +654,26 @@ test('a conversation schedule can deliver to a relative path and include a Windo
     assert.equal(result.status, 'created')
     assert.equal(h.data.definitions.length, 1)
   } finally { h.stop() }
+})
+
+test('a confirmed conversation keeps the explicit workspace destination omitted by its interpretation', async t => {
+  const h = harness()
+  t.after(() => h.stop())
+  h.setPlanner(async value => {
+    assert.doesNotMatch(value.goal, /D:\/reports\/archive/)
+    assert.match(value.goal, /客户端验收后发布/)
+    return plan
+  })
+  const receipt = await h.creation.submitConversation({ ...request, message: '请 Researcher 每天九点生成报告，保存到「D:/reports/archive」。' }, {
+    signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00:00Z'), approve: async input => {
+      assert.match(input.goal, /保存到「D:\/reports\/archive」/)
+      assert.deepEqual(input.permissions, request.permissions)
+      return true
+    },
+  })
+  assert.equal(receipt.status, 'created')
+  assert.equal(h.data.definitions[0]!.input.outputDirectory, undefined)
+  assert.match(h.data.definitions[0]!.input.goal, /保存到「D:\/reports\/archive」/)
 })
 
 test('confirming an every-minute conversation schedule after the preview remains valid', async () => {

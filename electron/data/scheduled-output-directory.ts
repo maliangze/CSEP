@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
 import { link, lstat, open, rename, unlink } from 'node:fs/promises'
-import { basename, extname, join } from 'node:path'
+import { basename, extname, isAbsolute, join, relative, sep } from 'node:path'
 import { readDeliveryPreviewFile } from './arrangement-delivery-files'
 import { resolveArrangementMediaFile } from './arrangement-media-files'
 import { resolveUnlinkedChild, resolveUnlinkedDirectory, resolveWorkspaceResult } from './workspace-result-path'
@@ -24,6 +24,21 @@ export async function inspectScheduledOutputDirectory(input: string) {
     throw new Error('Invalid scheduled output directory.')
   }
   return { path, identity: `${info.dev}:${info.ino}:${info.birthtimeNs}` }
+}
+
+/** Apply the unattended local-file boundary before accepting a goal as a publication target. */
+export async function inspectGoalOutputDirectory(input: string, applicationDataRoot: string, workspaceRoot?: string) {
+  if (!isAbsolute(input) || /(?:^|[\\/])(?:\.\.?|\.azure|\.gnupg|\.pi-runs|\.pi-sessions|\.env(?:\.[^\\/]*)?|\.netrc|\.npmrc|\.csep-python-[^\\/]*)(?:[\\/]|$)/iu.test(input) ||
+      /[\p{Cc}\p{Bidi_Control}]/u.test(input) || (process.platform === 'win32' && !/^[a-z]:[\\/][^:]*$/iu.test(input))) throw new ScheduledPathDeniedError()
+  const target = await inspectScheduledOutputDirectory(input)
+  const within = relative(applicationDataRoot, target.path)
+  if (!within || (!isAbsolute(within) && within !== '..' && !within.startsWith(`..${sep}`))) throw new ScheduledPathDeniedError()
+  if (workspaceRoot) {
+    const root = await resolveUnlinkedDirectory(workspaceRoot)
+    const fromRoot = relative(root, target.path)
+    if (isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith(`..${sep}`)) throw new ScheduledPathDeniedError()
+  }
+  return target
 }
 
 export async function assertScheduledPathAvailable(directory: string, path: string) {
@@ -66,7 +81,7 @@ async function existingFile(root: string, name: string) {
 }
 
 export async function checkScheduledOutputPaths(workspace: string, paths: string[], destination: OutputDirectory | undefined,
-  guard: () => void) {
+  guard: () => void, createOnly = false) {
   for (const path of paths) {
     guard()
     await assertScheduledPathAvailable(workspace, path)
@@ -77,12 +92,12 @@ export async function checkScheduledOutputPaths(workspace: string, paths: string
   if (target.identity !== destination.identity) throw new ScheduledPathDeniedError()
   for (const name of publishedNames(paths)) {
     guard()
-    await existingFile(target.path, name)
+    if (await existingFile(target.path, name) && createOnly) throw new ScheduledPathDeniedError(scheduledFileConflict)
   }
 }
 
 async function publishOne(root: string, name: string, file: FinalDeliveryFile, intent: string, check: () => Promise<string>, stage: () => Promise<string>,
-  reconcileOnly: boolean, tracked: boolean) {
+  reconcileOnly: boolean, tracked: boolean, createOnly: boolean) {
   const destination = join(root, name)
   const recordIntent = async () => {
     const handle = await open(intent, 'wx', 0o600)
@@ -105,6 +120,7 @@ async function publishOne(root: string, name: string, file: FinalDeliveryFile, i
   // A previous publication may have completed just before the client stopped.
   // Reconcile matching bytes only; never replay an older result over a newer one.
   if (!current) throw cannotReconcile()
+  if (createOnly && !attempted && !reconcileOnly) throw new ScheduledPathDeniedError(scheduledFileConflict)
   const original = await open(current.path, 'r')
   const assertUnchanged = async () => {
     if (!sameVersion(current.stat, await original.stat({ bigint: true })) ||
@@ -123,7 +139,7 @@ async function publishOne(root: string, name: string, file: FinalDeliveryFile, i
         return
       }
     }
-    if (attempted || reconcileOnly) throw cannotReconcile()
+    if (attempted || reconcileOnly || createOnly) throw cannotReconcile()
 
     const temporary = await stage()
     // Publish an independent, flushed copy before atomically replacing the original path.
@@ -163,7 +179,7 @@ async function publishOne(root: string, name: string, file: FinalDeliveryFile, i
 
 export async function publishScheduledOutputs(input: {
   destination: OutputDirectory; workspace: string; taskDirectory: string;
-  occurrenceId: string; files: FinalDeliveryFile[]; assertCurrent(): void | Promise<void>;
+  occurrenceId: string; files: FinalDeliveryFile[]; createOnly?: boolean; assertCurrent(): void | Promise<void>;
   track?(name: string, publish: (reconcileOnly?: boolean) => Promise<void>): Promise<void>;
 }) {
   const check = async () => {
@@ -214,7 +230,7 @@ export async function publishScheduledOutputs(input: {
           return temporary
         }
         try {
-          await publishOne(root, name, file, intent, check, stage, reconcileOnly, !!input.track)
+          await publishOne(root, name, file, intent, check, stage, reconcileOnly, !!input.track, !!input.createOnly)
         } finally {
           if (staged) await unlink(temporary).catch(() => undefined)
         }

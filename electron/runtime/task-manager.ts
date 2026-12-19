@@ -12,6 +12,7 @@ import { TaskPersistenceError, TaskStore, type TaskStorePort } from '../data/tas
 import { findTaskFileIndex } from '../data/task-file-path'
 import { ScopePath, TaskScopeError, assertSafeId, type TaskOwnerScope, type WorkspaceDirectoryNames } from '../data/scope-path'
 import { WorkspaceDirectoryStore } from '../data/workspace-directory-store'
+import { StorageLayout } from '../data/storage-layout'
 import { DefaultWorkspaceSettingsStore } from '../data/default-workspace-settings-store'
 import { TaskRunStore, type TaskRunStorePort } from '../data/task-run-store'
 import { ArrangementCheckpointStore, type ArrangementCheckpointStorePort } from '../data/arrangement-checkpoint-store'
@@ -65,9 +66,11 @@ function cloneTask(task: Task): Task {
     ...(task.cloudDocuments ? { cloudDocuments: task.cloudDocuments.map(document => ({ ...document })) } : {}),
     ...(task.scheduledOrigin ? { scheduledOrigin: { ...task.scheduledOrigin } } : {}),
     ...(task.scheduledFollowup ? { scheduledFollowup: { ...task.scheduledFollowup } } : {}),
+    ...(task.scheduledFollowupHashes ? { scheduledFollowupHashes: { ...task.scheduledFollowupHashes } } : {}),
     ...(task.wechatOrigin ? { wechatOrigin: { ...task.wechatOrigin } } : {}),
     ...(task.scheduledAdmission ? { scheduledAdmission: { ...task.scheduledAdmission } } : {}),
     ...(task.fileSaveIntents ? { fileSaveIntents: structuredClone(task.fileSaveIntents) } : {}),
+    ...(task.localMediaReceipts ? { localMediaReceipts: structuredClone(task.localMediaReceipts) } : {}),
     ...(task.conversationFileDeliveries ? { conversationFileDeliveries: structuredClone(task.conversationFileDeliveries) } : {}),
     ...(task.externalFileReceipts ? { externalFileReceipts: structuredClone(task.externalFileReceipts) } : {}),
     files: [...task.files], logs: task.logs.map(log => ({ ...log })) }
@@ -435,7 +438,7 @@ export class TaskManager {
     const scope = await this.requireCurrentUser()
     const generation = this.generation
     this.assertCurrentScope(scope, generation)
-    const path = await this.defaultWorkspaceSettings.read()
+    const path = (await new StorageLayout(this.paths).read(scope))?.paths.workspace ?? await this.defaultWorkspaceSettings.read()
     this.assertCurrentScope(scope, generation)
     return path
   }
@@ -444,6 +447,7 @@ export class TaskManager {
     const scope = await this.requireCurrentUser()
     const generation = this.generation
     this.assertCurrentScope(scope, generation)
+    if (await new StorageLayout(this.paths).read(scope)) throw new Error('STORAGE_LAYOUT_ACTIVE')
     await this.defaultWorkspaceSettings.write(path)
     this.assertCurrentScope(scope, generation)
   }
@@ -468,7 +472,8 @@ export class TaskManager {
     const id = typeof reserved === 'object' ? reserved.id : reserved ?? randomUUID()
     assertSafeId(id, 'taskId')
     const matchesReservation = (existing: Task) => wechat
-      ? existing.wechatOrigin?.bindingId === wechat.bindingId && existing.wechatOrigin.modelId === wechat.modelId && existing.subscriptionId === subscriptionId
+      // The binding owns the reservation; its original model is only a provisioning default.
+      ? existing.wechatOrigin?.bindingId === wechat.bindingId
       : followup ? existing.scheduledFollowup?.taskId === followup.taskId && existing.scheduledFollowup.occurrenceId === followup.occurrenceId
         && existing.scheduledFollowup.definitionId === followup.definitionId
       : !!reservation && existing.scheduledOrigin?.occurrenceId === reservation.origin.occurrenceId && existing.scheduledOrigin.definitionId === reservation.origin.definitionId
@@ -579,6 +584,21 @@ export class TaskManager {
     })
     this.notifyTaskUpdate(taskId)
     return (await this.getTask(taskId)) as Task
+  }
+
+  async setWechatModel(taskId: string, bindingId: string, model: { modelId: string; subscriptionId: string }, assertCurrent: () => void): Promise<void> {
+    const generation = this.generation
+    const origin = wechatTaskOrigin.parse({ bindingId, modelId: model.modelId })
+    await this.commit(tasks => {
+      assertCurrent()
+      const task = tasks.get(taskId)
+      if (!task || this.hiddenTaskIds.has(taskId) || task.wechatOrigin?.bindingId !== bindingId ||
+          task.activeRunId || isTaskExecutionStatus(task.status)) throw new TaskAdmissionError()
+      task.wechatOrigin = origin
+      task.subscriptionId = model.subscriptionId
+    }, generation)
+    assertCurrent()
+    this.notifyTaskUpdate(taskId)
   }
 
   async clearTaskRun(taskId: string, expectedRunId?: string): Promise<void> {
@@ -854,20 +874,30 @@ export class TaskManager {
   }
 
   async addTaskFile(taskId: string, filePath: string, beforeSave?: (task: Readonly<Task>, path: string, index: number) => Promise<import('../../src/shared/result-files').ResultSaveIntent | undefined>,
-    managed?: { runId: string; signal: AbortSignal; callId?: string; external?: import('../../src/shared/result-files').ExternalResultReceipt }): Promise<void> {
+    managed?: { runId: string; signal: AbortSignal; callId?: string; external?: import('../../src/shared/result-files').ExternalResultReceipt;
+      followupHash?: string
+      localMedia?: import('../../src/shared/result-files').LocalMediaReceipt
+      scriptJob?: { assertCurrent: () => void; workDir: string | null; subscriptionId?: string | null } }): Promise<void> {
     let changed = false
     const generation = managed ? this.generation : undefined
     await this.commit(async nextTasks => {
       const nextTask = nextTasks.get(taskId)
+      if (managed?.scriptJob) {
+        managed.scriptJob.assertCurrent()
+        if (!nextTask || nextTask.scheduledOrigin || nextTask.wechatOrigin || nextTask.workDir !== managed.scriptJob.workDir ||
+          nextTask.subscriptionId !== managed.scriptJob.subscriptionId ||
+          managed.callId !== undefined || managed.external) throw new Error('The script publication owner or destination changed.')
+      }
       // C9：去重判断必须与写入同处一个闭包，否则并发两次同名文件都会被追加。
       if (!nextTask) return
-      if (managed && nextTask.activeRunId !== managed.runId) {
+      if (managed && !managed.scriptJob && nextTask.activeRunId !== managed.runId) {
         if (managed.callId) throw new Error('Inactive native delivery.')
         return
       }
       const index = await findTaskFileIndex(nextTask.workDir, nextTask.files, filePath)
       const path = index < 0 ? filePath : nextTask.files[index]!
       managed?.signal.throwIfAborted()
+      managed?.scriptJob?.assertCurrent()
       if (managed && !nextTask.scheduledOrigin && !nextTask.wechatOrigin) {
         const rows = nextTask.conversationFileDeliveries ??= []
         let row = rows.find(item => item.runId === managed.runId && item.callId === managed.callId)
@@ -878,6 +908,14 @@ export class TaskManager {
         }
         const position = index < 0 ? nextTask.files.length : index
         if (!row.fileIndexes.includes(position)) { row.fileIndexes.push(position); changed = true }
+      }
+      if (managed?.localMedia) {
+        nextTask.localMediaReceipts = { ...nextTask.localMediaReceipts, [path]: managed.localMedia }
+        changed = true
+      }
+      if (managed?.followupHash && nextTask.scheduledFollowup) {
+        nextTask.scheduledFollowupHashes = { ...nextTask.scheduledFollowupHashes, [path]: managed.followupHash }
+        changed = true
       }
       if (managed?.external) {
         nextTask.externalFileReceipts = { ...nextTask.externalFileReceipts, [path]: managed.external }

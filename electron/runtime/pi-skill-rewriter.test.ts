@@ -14,7 +14,8 @@ const input: SkillRewriteRuntimeInput = { requestId: '00000000-0000-4000-8000-00
   history: [{ prompt: 'Earlier', content: '---\nname: report\n---\n# Suggestion', status: 'ignored' }] }
 const output = { body: '# Body\nSources required.', summary: 'Sources', changes: [{ kind: 'add', title: 'Sources', detail: 'Require sources.' }] }
 
-test('model editing disables tools and skills, receives body/history, and repairs invalid responses', async () => {
+test('model editing disables tools and skills, receives body/history, and repairs invalid responses beyond 30 seconds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let disposed = 0
   const runtime = new PiSkillRewriter({ gatewayUrl: 'http://invalid', workspaceRoot: 'rewrites', getRefreshToken: () => 'test', onAuthenticationRequired() {},
     createWorker: options => ({
@@ -24,6 +25,7 @@ test('model editing disables tools and skills, receives body/history, and repair
         assert.equal(await options.onApprovalRequest({} as never), false)
         assert.deepEqual(JSON.parse(prompt), { skillName: 'Report', body: '# Body', prompt: 'Add sources', history: [{ prompt: 'Earlier', content: '# Suggestion', status: 'ignored' }] })
         assert.ok((await options.onResponseSettled?.({ text: 'invalid', stopReason: 'stop' }))?.continueWith)
+        t.mock.timers.tick(60_000)
         assert.ok((await options.onResponseSettled?.({ text: JSON.stringify({ ...output, body: '---\nname: changed\n---\nBody' }), stopReason: 'stop' }))?.continueWith)
         await options.onResponseSettled?.({ text: JSON.stringify(output), stopReason: 'stop' })
       }, async abort() {}, async dispose() { disposed++ },

@@ -38,7 +38,15 @@ try {
     const {FeedbackProvider}=await import('/components/feedback/FeedbackProvider.tsx');
     const {ProfileSettingsDialog}=await import('/components/enterprise/ProfileSettingsDialog.tsx');
     const initial = { id:'example', name:'示例用户', email:'example@example.test', role:'USER', emailVerifiedAt:null };
-    const state=window.accountFixture={ profile:initial, verify:0, email:0, password:0, logout:0 };
+    const state=window.accountFixture={ profile:initial, verify:0, email:0, password:0, logout:0, shareStarts:0 };
+    const share = (status, message, extra) => ({ status, message, installed:false, certificateAvailable:false, localSigning:true, ...extra });
+    const disabledShare = share('disabled','微信分享入口尚未启用。');
+    state.share = disabledShare;
+    state.shareProgress = progress => { state.share = share('busy','正在处理微信分享入口，请稍候。',{progress}); };
+    state.finishShare = ok => {
+      state.share = ok ? share('untrusted','请确认签名证书。',{certificateAvailable:true}) : disabledShare;
+      state.resolveShare(data(ok ? state.share : share('error','下载或校验签名工具失败，请检查网络后重试。')));
+    };
     const data = data => ({success:true,data:structuredClone(data)});
     window.electronAPI={
       getDefaultWorkspaceDirectory:async()=>data(null),
@@ -48,6 +56,12 @@ try {
       changeAccountEmail:async()=>{state.email++;return data({message:'已向新邮箱发送确认邮件'});},
       changeAccountPassword:async({currentPassword})=>{state.password++;return currentPassword==='wrong'?{success:false,error:{message:'当前密码不正确'}}:data({message:'密码已修改',computePasswordSync:'PENDING'});},
       openForgotPassword:async()=>({success:true}),
+      getWindowsWechatShareStatus:async()=>data(state.share),
+      enableWindowsWechatShare:async()=>{
+        state.shareStarts++;
+        state.shareProgress({phase:'downloading',receivedBytes:12000000,totalBytes:46431500});
+        return new Promise(resolve => { state.resolveShare = resolve; });
+      },
     };
     function Fixture(){
       const [profile,setProfile]=React.useState({ user:{...initial,avatar:null}, enterprise:null });
@@ -122,6 +136,39 @@ try {
     await button('修改密码').click()
     await page.getByText('密码已修改；算力平台密码仍在同步。', { exact: true }).waitFor()
     await screenshot('password')
+
+    await nav('微信分享').click()
+    await button('启用微信分享').click()
+    await button('生成临时签名').click()
+    const progress = page.getByRole('progressbar', { name: '签名工具下载进度' })
+    await progress.waitFor()
+    assert.equal(await progress.getAttribute('value'), '12000000')
+    await page.getByText('25%', { exact: true }).waitFor()
+    assert.equal(await button('处理中…').isDisabled(), true)
+    await screenshot('wechat-share-download')
+    await nav('账号').click()
+    assert.equal(await progress.count(), 0)
+    await nav('微信分享').click()
+    await progress.waitFor()
+    await page.evaluate(() => window.accountFixture.shareProgress({ phase: 'downloading', receivedBytes: 0, totalBytes: 46431500, retrying: true }))
+    await page.getByText('正在重试下载签名工具', { exact: true }).waitFor()
+    assert.equal(await progress.getAttribute('value'), '0')
+    await page.evaluate(() => window.accountFixture.shareProgress({ phase: 'signing' }))
+    await page.getByText('正在生成临时签名', { exact: true }).waitFor()
+    assert.equal(await progress.count(), 0)
+    await page.evaluate(() => window.accountFixture.finishShare(true))
+    await button('打开签名证书').waitFor()
+
+    await page.evaluate(() => { window.accountFixture.share = { ...window.accountFixture.share, status: 'disabled', certificateAvailable: false } })
+    await button('刷新微信分享入口状态').click()
+    await button('启用微信分享').click()
+    await button('生成临时签名').click()
+    await progress.waitFor()
+    await page.evaluate(() => window.accountFixture.finishShare(false))
+    await page.getByText('下载或校验签名工具失败，请检查网络后重试。', { exact: true }).waitFor()
+    assert.equal(await progress.count(), 0)
+    assert.equal(await button('启用微信分享').isEnabled(), true)
+    assert.equal(await count('shareStarts'), 2)
 
     await nav('账号').click()
     await button('退出登录').click()

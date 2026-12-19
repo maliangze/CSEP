@@ -1,8 +1,15 @@
 import { z } from 'zod'
+import { browserWorkspaceDisplayUrl } from './browser-workspace'
+import { isScheduledWebsiteSource } from './browser-navigation'
+
+export function scheduledWebsiteSources(input: ScheduleInput): string[] {
+  if (input.mode === 'empty-text' || input.localWorkspaceIdentity || input.workspaceIdentity) return []
+  return input.browserSources?.filter(isScheduledWebsiteSource) ?? []
+}
 import type { ArrangementDeliverable, ArrangementMediaRequirement } from './types'
 import type { ImageRequestedSpec } from './media-spec-contract'
 import type { ScheduledCreation } from './scheduled-creation'
-import type { ScheduledOutputRequirement } from './scheduled-output-requirements'
+import type { ScheduledFollowup, ScheduledOutputRequirement } from './scheduled-output-requirements'
 import { scheduledWechatIntentSchema, type ScheduledWechatIntent } from './scheduled-wechat-delivery'
 import { isValidCron, latestCronTime } from './cron-schedule'
 import { scheduledDataRangeSchema, type ResolvedScheduledDataRange } from './scheduled-data-range'
@@ -134,7 +141,7 @@ export const scheduledOperationSchema = z.object({
   receipt: z.string().max(256).optional(),
   delivery: scheduledDeliveryReceiptSchema.optional().catch(undefined),
   impact: z.literal('auxiliary').optional().catch(undefined),
-  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'previous-submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'diagnostic-rejected', 'browser-redirect-unverified', 'wechat-unbound', 'wechat-rebind', 'wechat-no-context']).optional(),
+  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'previous-submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'website-authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'diagnostic-rejected', 'browser-redirect-unverified', 'wechat-unbound', 'wechat-rebind', 'wechat-no-context']).optional(),
 }).strict()
 export type ScheduledOperation = z.infer<typeof scheduledOperationSchema>
 export const scheduledClientImagesSchema = z.object({
@@ -153,7 +160,7 @@ export function mentionsCountedScheduledClientImages(text: string): boolean {
       /(?:客户端(?:的)?\s*(?:生图|生成|编辑|图像生成|图片生成|保存(?:并)?交付)|\bmedia_generate_image\b)/u.test(sentence)
   })
 }
-const scheduledPermissionsSchema = z.object({ preset: z.enum(['workspace-edit', 'full-local']), approvalMode: z.enum(['confirm-each', 'auto-approve']),
+const scheduledPermissionsSchema = z.object({ preset: z.enum(['read-only', 'workspace-edit', 'full-local']), approvalMode: z.enum(['confirm-each', 'auto-approve']),
   unattendedFileAccess: z.literal(true).optional(),
 }).strict().refine(value => !value.unattendedFileAccess || (value.preset === 'full-local' && value.approvalMode === 'auto-approve'))
 type ScheduledPermissions = z.infer<typeof scheduledPermissionsSchema>
@@ -165,6 +172,16 @@ export function hasScheduledFullFileAccess(permissions: ScheduledPermissions): b
   return permissions.preset === 'full-local' && permissions.approvalMode === 'auto-approve' && permissions.unattendedFileAccess === true
 }
 
+// Neither a historical grant nor a later upgrade can authorize local access on its own.
+export function scheduledFollowupFilePermission(source: ScheduledFollowup, occurrences: readonly ScheduledOccurrence[],
+  definitions: readonly ScheduledDefinition[]): 'workspace-edit' | 'full-local' {
+  const current = definitions.find(item => item.id === source.definitionId && !item.deleted)
+  if (!current?.input?.permissions || !hasScheduledFullFileAccess(current.input.permissions)) return 'workspace-edit'
+  const run = occurrences.find(item => item.id === source.occurrenceId && item.definitionId === source.definitionId &&
+    item.taskId === source.taskId && item.status === 'completed')
+  return run?.input?.permissions && hasScheduledFullFileAccess(run.input.permissions) ? 'full-local' : 'workspace-edit'
+}
+
 export function isWechatScheduledFileAccess(permissions: ScheduledPermissions): boolean {
   return hasScheduledFullFileAccess(permissions) || (permissions.preset === 'workspace-edit' && permissions.approvalMode === 'confirm-each')
 }
@@ -172,12 +189,14 @@ export function isWechatScheduledFileAccess(permissions: ScheduledPermissions): 
 const scheduleBaseSchema = z.object({
   name: z.string().trim().min(1).max(160),
   goal: z.string().trim().min(1).max(16000),
+  browserSources: z.array(z.string().max(4096).refine(url =>
+    url.startsWith('https://') && browserWorkspaceDisplayUrl(url) === url)).min(1).max(8).optional(),
   requiredFiles: z.array(z.string().trim().min(1).max(2000)).max(32).optional(),
   dataRange: scheduledDataRangeSchema.optional(),
   clientImages: scheduledClientImagesSchema.optional(),
   workDir: z.string().trim().min(1).max(1024).refine(value => /^(?:[A-Za-z]:[\\/]|\/|\\\\[^\\]+\\[^\\]+)/.test(value), '请选择绝对工作目录'),
   outputDirectory: z.object({ path: z.string().trim().min(1).max(1024), identity: z.string().max(120).optional(),
-    // Retained for stored plans created with the previous opt-in setting.
+    // Retained for existing schedules and historical runs; never grants access.
     replaceWithBackup: z.literal(true).optional(),
   }).strict().optional(),
   scheduledAt: z.number().int().positive().max(8640000000000000),
@@ -319,9 +338,18 @@ export interface ScheduledAttempt {
   id: string; number: number; startedAt: number; finishedAt: number | null
   status: 'preparing' | 'admitted' | 'failed' | 'completed' | 'interrupted'; error: ScheduledIssue | null
 }
-export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdentity, definitionRevision: z.number().int().positive(),
-  kind: z.literal('rerun').optional(), inputStrategy: z.enum(['current', 'snapshot']).optional(), referenceAt: z.number().int().min(0).max(8640000000000000).optional() }).strict()
+const manualRunRevision = z.number().int().positive()
+const manualRunReferenceTime = z.number().int().min(0).max(8640000000000000)
+export const scheduledManualRetrySchema = z.union([
+  z.object({ sourceRunId: scheduleIdentity, definitionRevision: manualRunRevision, kind: z.literal('rerun').optional(),
+    inputStrategy: z.enum(['current', 'snapshot']).optional(), referenceAt: manualRunReferenceTime.optional() }).strict(),
+  z.object({ kind: z.literal('run-now'), definitionRevision: manualRunRevision, referenceAt: manualRunReferenceTime,
+    sourceRunId: z.never().optional(), inputStrategy: z.never().optional() }).strict(),
+])
 export const scheduledRetryResultSchema = z.object({ runId: scheduleIdentity }).strict()
+export const scheduledRunNowRequestSchema = z.object({ id: scheduleIdentity, requestId: z.string().uuid(),
+  expectedRevision: z.number().int().positive(), expectedRequirementsRevision: z.number().int().nonnegative() }).strict()
+export type ScheduledRunNowRequest = z.infer<typeof scheduledRunNowRequestSchema>
 export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {
   queryEvidence?: ScheduledQueryEvidence[]

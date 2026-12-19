@@ -16,6 +16,7 @@ export interface RetainedAttachmentState {
 
 export interface AttachmentComposerOptions {
   onError?: (message: string) => void
+  onWarning?: (message: string) => void
   target: AttachmentImportTarget
   bindingKey?: string
   disabled?: boolean
@@ -28,7 +29,7 @@ export interface AttachmentComposerOptions {
   onSelectFinished?: (attachments: AttachmentView[] | null) => void
 }
 
-export function useAttachmentComposer({ target, bindingKey = '', disabled = false, allowFolderPaste = false, retainedState, onError, onPasteEdit, onPasteImported, onPasteStarted, onSelectStarted, onSelectFinished }: AttachmentComposerOptions) {
+export function useAttachmentComposer({ target, bindingKey = '', disabled = false, allowFolderPaste = false, retainedState, onError, onWarning, onPasteEdit, onPasteImported, onPasteStarted, onSelectStarted, onSelectFinished }: AttachmentComposerOptions) {
   const [session, setSession] = useState<AttachmentImportSession | null>(retainedState?.session ?? null)
   const [attachments, setAttachments] = useState<AttachmentView[]>(retainedState?.attachments ?? [])
   const [busy, setBusy] = useState(false)
@@ -37,6 +38,11 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
   const onErrorRef = useRef(onError)
   onErrorRef.current = onError
   const reportError = useCallback((message: string) => onErrorRef.current?.(message), [])
+  const warningRef = useRef(onWarning)
+  warningRef.current = onWarning
+  const reportSkipped = useCallback((names?: string[]) => {
+    if (names?.length) warningRef.current?.(`已跳过 ${names.length} 个空文件：\n${names.join('\n')}`)
+  }, [])
   const attempted = useRef(false)
   const busyRef = useRef(false)
   const disabledRef = useRef(disabled)
@@ -52,6 +58,22 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
   const api = (typeof window === 'undefined' ? undefined : window.electronAPI) as AttachmentApi
   const folderEnabled = allowFolderPaste && api?.platform === 'win32' && !!api.previewAttachmentFolder && !!api.importAttachmentFolder
   const retention = useRef(retainedState)
+  const sending = useRef(new Map<string, { detached: boolean }>())
+  const holdSession = (sessionId: string) => {
+    const hold = { detached: false }
+    const sessions = sending.current
+    sessions.set(sessionId, hold)
+    return () => {
+      if (sessions.get(sessionId) !== hold) return
+      sessions.delete(sessionId)
+      if (hold.detached) void api.cancelAttachmentImport({ sessionId })
+    }
+  }
+  const releaseSession = useCallback((sessionId: string) => {
+    const hold = sending.current.get(sessionId)
+    if (hold) hold.detached = true
+    else void api.cancelAttachmentImport({ sessionId })
+  }, [api])
   retention.current = retainedState
   useLayoutEffect(() => {
     if (retainedState) { retainedState.session = session; retainedState.attachments = attachments }
@@ -165,7 +187,8 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
       if (!result.success) throw new AttachmentOperationError(result.error?.message || '选择附件失败，请联系平台管理员')
       selectedItems = Array.isArray(result.data) ? result.data : result.data?.attachments ?? []
       setAttachments(selectedItems)
-      return result.cancelled ? null : selectedItems
+      reportSkipped(result.skippedEmpty)
+      return result.cancelled || (single && result.skippedEmpty?.length) ? null : selectedItems
     } catch (cause) {
       if (requestGeneration !== generation.current) return null
       const message = cause instanceof AttachmentOperationError ? cause.message : '选择附件失败，请联系平台管理员'
@@ -184,7 +207,7 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
         setBusy(false)
       }
     }
-  }, [api, begin, session, reportError])
+  }, [api, begin, session, reportError, reportSkipped])
 
   const addFile = useCallback(async (file: ResultFileRequest): Promise<AttachmentView[] | undefined> => {
     const identity = identityGeneration.current
@@ -239,6 +262,7 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
         if (result.success) {
           const items = Array.isArray(result.data) ? result.data : result.data?.attachments ?? []
           setAttachments(items)
+          if (!failed) reportSkipped(event.skippedEmpty)
           if (failed || event.status === 'completed') onPasteImportedRef.current?.(event.operationId, items)
         }
         else if (!failed) reportError(result.error?.message || '读取附件列表失败，请联系平台管理员')
@@ -251,7 +275,7 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
         setBusy(busyRef.current)
       })
     })
-  }, [api, composerId, session, reportError])
+  }, [api, composerId, session, reportError, reportSkipped])
 
   const remove = useCallback(async (attachmentId: string) => {
     if (!session) return
@@ -277,14 +301,14 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
     bindDispose.current = null
     const current = sessionRef.current
     sessionRef.current = null
-    if (current?.status === 'open') void api.cancelAttachmentImport({ sessionId: current.sessionId })
+    if (current?.status === 'open') releaseSession(current.sessionId)
     setSession(null)
     setAttachments([])
     setFolderPaste(null)
     setFolderPreview(null)
     setBusy(false)
     attempted.current = false
-  }, [api, identityKey])
+  }, [api, identityKey, releaseSession])
   useEffect(() => () => {
     attempted.current = false
     generation.current += 1
@@ -294,8 +318,8 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
     bindDispose.current?.()
     bindDispose.current = null
     const current = sessionRef.current
-    if (!retention.current && current?.status === 'open') void api.cancelAttachmentImport({ sessionId: current.sessionId })
-  }, [api])
+    if (!retention.current && current?.status === 'open') releaseSession(current.sessionId)
+  }, [releaseSession])
 
   const applyWechatShareAttachment = (updated: AttachmentImportSession) => {
     if (session?.sessionId !== updated.sessionId || identityRef.current !== identityKey) return
@@ -303,7 +327,7 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
     setAttachments(updated.attachments)
   }
 
-  return { session, attachments, busy, select, remove, composerId, addFile, applyWechatShareAttachment, folderPaste: !!folderPaste, folderPreview,
+  return { session, attachments, busy, select, remove, composerId, addFile, holdSession, applyWechatShareAttachment, folderPaste: !!folderPaste, folderPreview,
     viewFolder, importFolder, closeFolder: () => setFolderPreview(null) }
 }
 

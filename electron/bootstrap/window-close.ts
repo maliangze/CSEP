@@ -13,6 +13,7 @@ interface WindowCloseOptions {
   initialBehavior: WindowCloseBehavior
   publish: (requestId: number) => void
   quit: () => void
+  confirmQuit?: (window: BrowserWindow) => boolean
   isUpdateInstallPrepared: () => boolean
 }
 
@@ -21,6 +22,7 @@ export class WindowCloseController {
   private requestId = 0
   private pending: { windowId: number; id: number; resolving: boolean } | undefined
   private quitting = false
+  private quitRequested = false
 
   constructor(private readonly options: WindowCloseOptions) {
     this.behavior = options.initialBehavior
@@ -55,7 +57,7 @@ export class WindowCloseController {
       // The updater may close windows before it emits before-quit.
       if (this.options.isUpdateInstallPrepared()) return
       event.preventDefault()
-      if (this.quitting) return
+      if (this.quitting || this.quitRequested) return
       if (this.behavior !== 'ask') { this.apply(window, this.behavior); return }
       // The app must still be closable if its UI did not load or crashed.
       if (!ready || !responsive || contents.isDestroyed() || contents.isCrashed()) { this.apply(window, 'quit'); return }
@@ -105,8 +107,16 @@ export class WindowCloseController {
 
   private apply(window: BrowserWindow, action: Exclude<WindowCloseBehavior, 'ask'>): void {
     if (action === 'minimize') { window.minimize(); return }
-    this.beginShutdown()
-    // Leave the native close event before requesting application shutdown.
-    queueMicrotask(this.options.quit)
+    if (this.quitRequested || this.quitting) return
+    this.quitRequested = true
+    this.pending = undefined
+    // Leave the native close callback before showing a dialog or requesting shutdown.
+    queueMicrotask(() => {
+      try {
+        if (this.quitting || this.options.isUpdateInstallPrepared() || window.isDestroyed() || this.options.confirmQuit?.(window) === false) return
+        this.beginShutdown()
+        this.options.quit()
+      } finally { this.quitRequested = false }
+    })
   }
 }

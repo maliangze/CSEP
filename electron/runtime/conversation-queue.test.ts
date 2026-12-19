@@ -3,12 +3,15 @@ import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { TaskManager } from './task-manager'
 import { TaskRuntime, type TaskRuntimeOptions } from './task-runtime'
 import { TaskRunStore } from '../data/task-run-store'
+import { projectTaskMessages } from '../data/task-messages'
+import { silentTaskMonitor } from '../domain/task-monitor'
 import { ConversationQueueStore } from '../data/conversation-queue-store'
 import { ConversationQueueService } from '../service/conversation-queue-service'
+import { toEnvelope } from '../errors/error-mapper'
 import { TaskMetadataStore } from '../data/task-metadata-store'
 import { WorkPlanStore } from '../data/work-plan-store'
 import { TaskService } from '../service/task-service'
@@ -25,14 +28,296 @@ import type { WechatJournal } from '../domain/wechat-inbox'
 import type { ScheduledDefinition, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import { evaluateToolCall, managedFilePath } from '../../pi-extension/guard'
+import { setTimeout as delay } from 'node:timers/promises'
+import { effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
+import { bindConversationScriptBackend } from './conversation-script-runtime'
+import { pythonTool, powerShellTool } from '../pi/sdk/pi-coding-agent-adapter'
+import { scriptJobDeferred } from './script-job-manager'
 
-async function waitFor(predicate: () => boolean | Promise<boolean>) {
-  const deadline = Date.now() + 6000
+async function waitFor(predicate: () => boolean | Promise<boolean>, budgetMs = 6000) {
+  const deadline = Date.now() + budgetMs
   while (!await predicate()) {
     if (Date.now() > deadline) assert.fail('queue failed to reach expected state')
     await new Promise(resolve => setTimeout(resolve, 10))
   }
 }
+
+for (const [engine, consent, stopSummary] of [['python', undefined, undefined], ['powershell', undefined, undefined],
+  ['python', true, undefined], ['powershell', false, undefined], ['python', undefined, false], ['powershell', undefined, true]] as const) test(`desktop queue hands off one ${engine} script and keeps one result in the original work${
+    consent !== undefined ? ` (approval ${consent ? 'granted' : 'denied'})` : stopSummary !== undefined ? ` (summary ${stopSummary ? 'stopped' : 'completed'})` : ''}`, {
+  timeout: process.env.SEP_SCRIPT_JOB_SIMULATION_LONG === engine ? 385_000 : 20_000,
+}, async t => {
+  const long = consent === undefined && stopSummary === undefined && process.env.SEP_SCRIPT_JOB_SIMULATION_LONG === engine
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'conversation-job-runtime-'))
+  const workspace = join(root, 'workspace'), data = join(root, 'data')
+  await mkdir(workspace)
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const manager = new TaskManager(data), runs = new TaskRunStore(data)
+  await manager.initialize()
+  await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+  const employee = { subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'http://unused' }
+  const task = await manager.createTask('test script work', 'initial request', workspace, employee.subscriptionId)
+  const plan: WorkPlan = { id: task.id, owner, schemaVersion: 1, sourceDraftId: 'draft', sourceDraftRevision: 1,
+    planHash: 'hash', createdAt: Date.now(), mode: 'conversation', title: task.title, goal: task.prompt, confirmedInputs: [], nodes: [],
+    workspace: { mode: 'shared', path: null }, permissions: effectivePermissionPolicy({ preset: consent === undefined ? 'workspace-edit' : 'read-only' }),
+    conversation: { participants: [{ subscriptionId: employee.subscriptionId, modelId: employee.modelId }], activeSubscriptionId: employee.subscriptionId },
+  }
+  const launched = scriptJobDeferred<void>(), release = scriptJobDeferred<void>(), nextTurn = scriptJobDeferred<void>()
+  const summaryStarted = scriptJobDeferred<void>(), abortSummary = scriptJobDeferred<void>()
+  const approval = scriptJobDeferred<import('../../src/shared/types').ToolAuthorizationRequest>()
+  let executions = 0, summaries = 0
+  let receipt: unknown
+  const broker = bindConversationScriptBackend(manager, async (actual, _code, layout, assertActive, signal, access, deadline, lifecycle) => {
+    executions++
+    assert.equal(actual, engine)
+    assert.equal(access, 'staged')
+    assert.equal(deadline, 420_000)
+    assert.ok(lifecycle)
+    lifecycle.started()
+    launched.resolve()
+    if (long) await delay(365_000, undefined, { signal })
+    else await release.promise
+    assertActive()
+    signal?.throwIfAborted()
+    await writeFile(join(layout.outputs, 'result.txt'), 'one registered result')
+    lifecycle.exited()
+    return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: 'report ready', stderr: '', truncated: false } }
+  }, engine, true)
+  const runtime: TaskRuntime = new TaskRuntime({ taskManager: manager, taskRunStore: runs, userDataDir: data, enableScriptJobs: true,
+    getTaskWorkspaceRoot: () => workspace, workPlanStore: { get: async () => plan, save: async () => {} },
+    resolveEmployee: () => employee, authorizeEmployee: async () => employee, getRefreshToken: () => 'fixture',
+    onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest(request) { approval.resolve(request) },
+    onConversationSettled: (id, runId) => queue.settled(id, runId),
+    admitScriptSummary: (id, start) => queue.admitScriptSummary(id, start),
+    ...(engine === 'python' ? { conversationPythonBackend: broker } : { conversationPowerShellBackend: broker }),
+    createWorker: options => ({ async run() {
+      const ctx = options.context
+      if (ctx.scriptSummary) {
+        summaries++
+        assert.equal(ctx.disableTools, true)
+        assert.equal(ctx.disableSkills, true)
+        summaryStarted.resolve()
+        if (stopSummary) await abortSummary.promise
+        return
+      }
+      if (ctx.runId === 'follow-up') { nextTurn.resolve(); return }
+      await mkdir(ctx.sessionDir, { recursive: true })
+      const file = join(ctx.sessionDir, 'session.jsonl')
+      await writeFile(file, '{}\n')
+      await options.onSessionCreated?.({ sessionId: 'shared', sessionFile: file })
+      assert.ok(ctx.scriptJobs)
+      const config = { ...ctx, getAccessToken: async () => 'fixture', authorizeTool: async () => true }
+      const tool = engine === 'python' ? pythonTool(config, 'unused', ctx.executePython!) : powerShellTool(config, ctx.executePowerShell!)
+      receipt = await tool.execute('one-call', { code: 'fixture', purpose: 'Test managed delivery', timeoutMs: 420_000,
+        output: { name: 'result.txt', path: 'result.txt' }, summarize_after: true }, undefined, undefined, {} as never)
+    }, async abort() { if (options.context.scriptSummary) abortSummary.resolve() }, async dispose() {} }),
+  })
+  const queue: ConversationQueueService = new ConversationQueueService({ scope: { currentScope: () => manager.getCurrentUserScope() },
+    store: new ConversationQueueStore(data), getTask: id => manager.getTask(id), isBusy: id => runtime.hasConversationRun(id),
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
+    retry: (id, signal) => runtime.retryTask(id, { conversation: true, signal }),
+  })
+  t.after(async () => {
+    release.resolve()
+    abortSummary.resolve()
+    await runtime.stopAll()
+    const checked = await realpath(root)
+    assert.equal(checked, root)
+    await rm(checked, { recursive: true, force: true })
+  })
+  await runtime.executeTask(task.id, { conversation: true })
+  await Promise.race([launched.promise, delay(5000, undefined, { ref: false }).then(() => assert.fail('synthetic interpreter did not start'))])
+  const [initial] = await runtime.scriptJobView()
+  assert.equal(initial.state, 'running')
+  if (!long) assert.equal(await runtime.controlScriptJob(task.id, initial.jobId, 'promote'), true)
+  await waitFor(() => !runtime.hasConversationRun(task.id), long ? 135_000 : undefined)
+  assert.match(JSON.stringify(receipt), new RegExp(initial.jobId, 'u'))
+  const [handedOff] = await runtime.scriptJobView()
+  assert.equal(handedOff.background, true)
+  if (long) assert.ok(handedOff.handedOffAt! - handedOff.startedAt! >= 120_000)
+  const pendingApproval = consent === undefined ? undefined : await (async () => {
+    release.resolve()
+    const request = await approval.promise
+    assert.equal(request.toolName, 'file_edit_once')
+    assert.equal(request.runId, initial.runId)
+    assert.deepEqual((await manager.getTask(task.id))?.files, [])
+    return request
+  })()
+  if (stopSummary === undefined) {
+    await queue.enqueue(task.id, { id: 'follow-up', prompt: 'new goal' }, async () => ({}))
+    await nextTurn.promise
+    await waitFor(() => !runtime.hasConversationRun(task.id))
+  }
+  assert.equal(executions, 1)
+  assert.equal((await runtime.scriptJobView())[0]?.endedAt, undefined)
+  if (pendingApproval) assert.equal(runtime.respondToApproval({ requestId: pendingApproval.requestId, approved: consent! }), true)
+  release.resolve()
+  if (stopSummary) {
+    await summaryStarted.promise
+    assert.equal(await runtime.controlScriptJob(task.id, initial.jobId, 'stop'), true)
+    await abortSummary.promise
+    await waitFor(() => !runtime.hasConversationRun(task.id))
+  }
+  if (consent === false) {
+    await waitFor(async () => (await runtime.scriptJobView())[0]?.endedAt !== undefined)
+    assert.equal((await runtime.scriptJobView())[0]?.delivery, 'failed')
+    assert.deepEqual((await manager.getTask(task.id))?.files, [])
+    assert.equal(summaries, 0)
+    assert.equal(executions, 1)
+    return
+  }
+  const expectedSummary = stopSummary === undefined ? 'needs-review' : stopSummary ? 'cancelled' : 'done'
+  await waitFor(async () => (await runtime.scriptJobView())[0]?.continuation === expectedSummary, long ? 260_000 : undefined)
+  assert.equal(summaries, stopSummary === undefined ? 0 : 1)
+  assert.equal(executions, 1)
+  const final = (await runtime.scriptJobView())[0]
+  assert.equal(final.state, 'finished')
+  assert.equal(final.delivery, 'saved')
+  const stored = await manager.getTask(task.id)
+  assert.equal(stored?.status, 'completed')
+  assert.equal(stored?.files.length, 1)
+  const file = stored!.files[0]
+  const rel = relative(workspace, file)
+  assert.ok(rel && !isAbsolute(rel) && rel.split(sep)[0] !== '..')
+  assert.equal(basename(file), 'result.txt')
+  assert.equal(await readFile(file, 'utf8'), 'one registered result')
+  assert.deepEqual(stored?.conversationFileDeliveries, [{ runId: initial.runId, fileIndexes: [0] }])
+})
+
+for (const [engine, scenario] of [['python', 'combine'], ['powershell', 'combine'], ['python', 'cancel-pending'],
+  ['python', 'cancel-active'], ['python', 'cancel-all'], ['python', 'target-changed']] as const) test(`desktop queue combines ${engine} results (${scenario})`, { timeout: 20_000 }, async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'conversation-results-'))
+  const workspace = join(root, 'workspace'), data = join(root, 'data')
+  await mkdir(workspace)
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const manager = new TaskManager(data), runs = new TaskRunStore(data)
+  await manager.initialize()
+  await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+  const employee = { subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'http://unused' }
+  const task = await manager.createTask('combine ready results', 'source goal', workspace, employee.subscriptionId)
+  const plan: WorkPlan = { id: task.id, owner, schemaVersion: 1, sourceDraftId: 'draft', sourceDraftRevision: 1,
+    planHash: 'hash', createdAt: Date.now(), mode: 'conversation', title: task.title, goal: task.prompt, confirmedInputs: [], nodes: [],
+    workspace: { mode: 'shared', path: null }, permissions: effectivePermissionPolicy({ preset: 'workspace-edit' }),
+    conversation: { participants: [{ subscriptionId: employee.subscriptionId, modelId: employee.modelId }], activeSubscriptionId: employee.subscriptionId },
+  }
+  const scriptGates = [scriptJobDeferred<void>(), scriptJobDeferred<void>()]
+  const workerReady = scriptJobDeferred<void>(), sourceFinish = scriptJobDeferred<void>(), summaryFinish = scriptJobDeferred<void>()
+  let executions = 0, summaries = 0, summaryAborts = 0
+  const prompts: string[] = []
+  const monitorQueued: Parameters<typeof silentTaskMonitor.taskQueued>[0][] = []
+  const monitorInput: Parameters<typeof silentTaskMonitor.taskInput>[0][] = []
+  const broker = bindConversationScriptBackend(manager, async (_engine, _code, _layout, assertActive, signal, _access, _deadline, lifecycle) => {
+    const index = executions++
+    lifecycle!.started()
+    await scriptGates[index]!.promise
+    assertActive()
+    signal?.throwIfAborted()
+    lifecycle!.exited()
+    return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: `result-${index}`, stderr: '', truncated: false } }
+  }, engine, true)
+  const runtime: TaskRuntime = new TaskRuntime({ taskManager: manager, taskRunStore: runs, userDataDir: data, enableScriptJobs: true,
+    getTaskWorkspaceRoot: () => workspace, workPlanStore: { get: async () => plan, save: async () => {} },
+    resolveEmployee: () => employee, authorizeEmployee: async () => employee, getRefreshToken: () => 'fixture',
+    onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
+    onConversationSettled: (id, runId) => queue.settled(id, runId),
+    admitScriptSummary: (id, start) => queue.admitScriptSummary(id, start),
+    monitor: { ...silentTaskMonitor, async taskQueued(input) { monitorQueued.push(input) }, async taskInput(input) { monitorInput.push(input) } },
+    ...(engine === 'python' ? { conversationPythonBackend: broker } : { conversationPowerShellBackend: broker }),
+    createWorker: options => ({ async run(prompt) {
+      const ctx = options.context
+      if (ctx.scriptSummary) {
+        summaries++
+        prompts.push(prompt)
+        assert.equal(ctx.disableTools, true)
+        assert.equal(ctx.disableSkills, true)
+        if (scenario === 'cancel-active' || scenario === 'cancel-all') await summaryFinish.promise
+        else await options.onEvent({ taskId: task.id, runId: ctx.runId, subscriptionId: ctx.subscriptionId,
+          type: 'text_delta', sequence: 1, occurredAt: Date.now(), data: { text: 'Script results summarized.' } })
+        return
+      }
+      if (ctx.runId === 'changed-goal') return
+      await mkdir(ctx.sessionDir, { recursive: true })
+      const file = join(ctx.sessionDir, 'session.jsonl')
+      await writeFile(file, '{}\n')
+      await options.onSessionCreated?.({ sessionId: 'shared', sessionFile: file })
+      const config = { ...ctx, getAccessToken: async () => 'fixture', authorizeTool: async () => true }
+      const tool = engine === 'python' ? pythonTool(config, 'unused', ctx.executePython!) : powerShellTool(config, ctx.executePowerShell!)
+      for (let index = 0; index < 2; index++) await tool.execute(`call-${index}`, {
+        code: 'fixture', purpose: `result-${index}`, run_in_background: true, summarize_after: true,
+      }, undefined, undefined, {} as never)
+      workerReady.resolve()
+      await sourceFinish.promise
+    }, async abort() { if (options.context.scriptSummary) { summaryAborts++; summaryFinish.resolve() } }, async dispose() {} }),
+  })
+  const queue = new ConversationQueueService({ scope: { currentScope: () => manager.getCurrentUserScope() },
+    store: new ConversationQueueStore(data), getTask: id => manager.getTask(id), isBusy: id => runtime.hasConversationRun(id),
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
+    retry: (id, signal) => runtime.retryTask(id, { conversation: true, signal }),
+  })
+  t.after(async () => {
+    for (const gate of scriptGates) gate.resolve()
+    sourceFinish.resolve()
+    summaryFinish.resolve()
+    await runtime.stopAll()
+    assert.equal(await realpath(root), root)
+    await rm(root, { recursive: true, force: true })
+  })
+  await runtime.executeTask(task.id, { conversation: true })
+  await workerReady.promise
+  await waitFor(() => executions === 2)
+  const initial = await runtime.scriptJobView()
+  assert.equal(initial.length, 2)
+  const first = initial.find(job => job.purpose === 'result-0')!
+  if (scenario === 'target-changed') {
+    sourceFinish.resolve()
+    await waitFor(() => !runtime.hasConversationRun(task.id))
+    await queue.enqueue(task.id, { id: 'changed-goal', prompt: 'replace source goal' }, async () => ({}))
+    await waitFor(() => !runtime.hasConversationRun(task.id))
+  }
+  for (const gate of scriptGates) gate.resolve()
+  await waitFor(async () => (await runtime.scriptJobView()).every(job => job.continuation === 'processing' || job.continuation === 'needs-review'))
+  assert.equal(summaries, 0)
+  if (scenario === 'cancel-pending') assert.equal(await runtime.controlScriptJob(task.id, first.jobId, 'stop'), true)
+  sourceFinish.resolve()
+  if (scenario === 'target-changed') {
+    await waitFor(async () => (await runtime.scriptJobView()).every(job => job.continuation === 'needs-review'))
+    assert.equal(summaries, 0)
+    return
+  }
+  if (scenario === 'cancel-active' || scenario === 'cancel-all') {
+    await waitFor(() => summaries === 1)
+    assert.equal(await runtime.controlScriptJob(task.id, first.jobId, 'stop'), true)
+    await waitFor(() => summaryAborts === 1)
+    if (scenario === 'cancel-all') {
+      assert.equal(await runtime.controlScriptJob(task.id, initial.find(job => job.jobId !== first.jobId)!.jobId, 'stop'), true)
+    }
+    summaryFinish.resolve()
+  }
+  await waitFor(async () => (await runtime.scriptJobView()).every(job => ['done', 'cancelled', ...(scenario === 'cancel-active' ? ['needs-review'] : [])].includes(job.continuation ?? '')))
+  assert.equal(summaries, 1)
+  assert.equal(executions, 2)
+  const results = JSON.parse(prompts[0]!.slice(prompts[0]!.indexOf('{'))).results as { jobId: string; result: string }[]
+  assert.equal(results.length, scenario === 'cancel-pending' ? 1 : 2)
+  const final = await runtime.scriptJobView()
+  assert.ok(final.every(job => job.state === 'finished'))
+  assert.equal(final.find(job => job.jobId === first.jobId)?.continuation, scenario.startsWith('cancel') ? 'cancelled' : 'done')
+  assert.equal(final.find(job => job.jobId !== first.jobId)?.continuation,
+    scenario === 'cancel-all' ? 'cancelled' : scenario === 'cancel-active' ? 'needs-review' : 'done')
+  if (scenario === 'combine') {
+    assert.deepEqual(results.map(({ result }) => result).sort(), ['result-0', 'result-1'])
+    const reopened = new TaskRunStore(data)
+    const summary = (await reopened.list(owner, task.id)).find(run => run.inputKind === 'script-summary')!
+    assert.ok(summary)
+    assert.equal(summary.prompt, undefined)
+    const messages = await projectTaskMessages({ listRuns: id => reopened.list(owner, id),
+      getTimeline: (id, runId) => reopened.events.getTimeline(owner, id, runId) }, task.id, task.prompt)
+    assert.deepEqual(messages.map(message => [message.role, message.content]), [['user', task.prompt], ['assistant', 'Script results summarized.']])
+    const summaryMonitor = monitorQueued.find(input => input.runId === summary.id)
+    assert.ok(summaryMonitor)
+    assert.equal(summaryMonitor.prompt, '')
+    assert.ok(!monitorInput.some(input => input.runId === summary.id))
+  }
+})
 
 test('WeChat uses its own queue, persists only settled text, and cannot become a normal task', async () => {
   const root = await mkdtemp(join(tmpdir(), 'wechat-runtime-'))
@@ -43,14 +328,18 @@ test('WeChat uses its own queue, persists only settled text, and cannot become a
   let handle: Awaited<ReturnType<typeof openWechatConversation>> | undefined
   let channelHandle: Awaited<ReturnType<typeof createWechatChannel>> | undefined
   const workerCalls: string[] = []
+  const workerModels: string[] = []
   const images: unknown[] = []
   const grant = { subscriptionId: 'grant', modelId: 'model', gatewayUrl: 'http://unused', systemPrompt: 'do not inherit', vision: true }
+  const authorizeModel = async (modelId: string) => modelId === grant.modelId ? grant
+    : modelId === 'new-model' ? { ...grant, subscriptionId: 'new-grant', modelId } : null
   const runtime = new TaskRuntime({ taskManager: manager, taskRunStore: runs,
-    resolveEmployee: () => null, authorizeModel: async () => grant,
+    resolveEmployee: () => null, authorizeModel,
     getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
     onConversationSettled: async (_id, runId) => (channelHandle ?? handle)?.settled(runId),
     createWorker: options => ({ async run(text) {
       workerCalls.push(text)
+      workerModels.push(options.context.modelId)
       images.push(options.context.inputImages)
       assert.equal(options.context.isolatedTextOnly, true)
       assert.equal(options.context.disableTools, true)
@@ -59,7 +348,7 @@ test('WeChat uses its own queue, persists only settled text, and cannot become a
       assert.equal(options.context.resumeSessionFile, undefined)
       assert.equal(options.sessionAdapter, undefined)
       assert.notEqual(options.context.systemPrompt, grant.systemPrompt)
-      await options.onEvent({ taskId, runId: options.context.runId, subscriptionId: 'grant', type: 'text_delta', sequence: 1, occurredAt: 1, data: { text: 'not settled' } })
+      await options.onEvent({ taskId, runId: options.context.runId, subscriptionId: options.context.subscriptionId, type: 'text_delta', sequence: 1, occurredAt: 1, data: { text: 'not settled' } })
       await options.onResponseSettled?.({ text: `reply: ${text}`, stopReason: text === 'truncated' ? 'length' : 'stop' })
     }, async abort() {}, async dispose() {} }),
   })
@@ -99,10 +388,24 @@ test('WeChat uses its own queue, persists only settled text, and cannot become a
     await waitFor(async () => (await runs.get(owner, taskId, image.runId))?.outcome === 'completed' && !runtime.hasConversationRun(taskId))
     assert.deepEqual(images, [undefined, undefined, undefined, [{ data: bytes.toString('base64'), mimeType: 'image/png' }]])
     assert.doesNotMatch(JSON.stringify(await context.listMessages()), new RegExp(bytes.toString('base64')))
+    await waitFor(async () => (await queueStore.get(owner, taskId))?.entries.find(entry => entry.runId === image.runId)?.status === 'completed')
+    const tasks = new TaskService({ scope, taskManager: manager, taskRunStore: runs, taskMetadataStore: new TaskMetadataStore(root),
+      employees: {} as EmployeeAuthorizer, execution: async () => runtime })
+    const conversations = new ConversationService({ scope, taskManager: manager, taskMetadataStore: new TaskMetadataStore(root), tasks,
+      employees: { authorizeModel } as EmployeeAuthorizer, execution: async () => runtime,
+      wechat: { whenLegacyConversationIdle: (id, binding, operation) => {
+        assert.equal(id, taskId); assert.equal(binding, bindingId)
+        return handle!.whenIdle(() => operation(() => assert.ok(bound)))
+      } } })
+    await assert.rejects(conversations.switchModel(taskId, 'unavailable'), { code: 'MODEL_NOT_ALLOWED' })
+    assert.equal((await manager.getTask(taskId))?.wechatOrigin?.modelId, 'model')
+    await conversations.switchModel(taskId, 'new-model')
+    assert.equal((await manager.getTask(taskId))?.subscriptionId, 'new-grant')
     bound = false
     await assert.rejects(handle.enqueueTextOnly(key('d'), 'blocked', signal))
     assert.deepEqual(workerCalls, ['first', 'truncated', 'next', 'recognize image'])
-    handle.stop()
+    await handle.stop()
+    await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
     bound = true
     let journal: WechatJournal | undefined
     let needsRebind = false
@@ -131,8 +434,8 @@ test('WeChat uses its own queue, persists only settled text, and cannot become a
     assert.match(JSON.stringify(sends[0]), /reply: via WeChat/)
     assert.match(JSON.stringify(sends[0]), /mock-context/)
     assert.equal((await context.listMessages()).at(-1)?.content, 'reply: via WeChat')
-    const tasks = new TaskService({ scope, taskManager: manager, taskRunStore: runs, taskMetadataStore: new TaskMetadataStore(root),
-      employees: {} as EmployeeAuthorizer, execution: async () => runtime })
+    assert.deepEqual(workerModels, ['model', 'model', 'model', 'model', 'new-model'])
+    assert.equal((await manager.getTask(taskId))?.wechatOrigin?.modelId, 'new-model')
     assert.deepEqual((await tasks.get(taskId)).workType, { state: 'resolved', kind: 'conversation' })
     assert.equal((await tasks.messages(taskId)).at(-1)?.content, 'reply: via WeChat')
     assert.equal(journal?.status, 'rebind')
@@ -212,6 +515,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
       },
       plan: unexpected, confirm: unexpected, interpretTime: unexpected, workSource: unexpected,
       create: unexpected, edit: unexpected, createFromWork: unexpected, editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
+      runScheduledTaskNow: unexpected, rerunScheduledRun: unexpected,
     },
     hasConversationScheduleDrafts: async () => true,
     submitConversationSchedule: async (request, review) => {
@@ -406,7 +710,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
 
 for (const [first, permissionPreset, fullFileAccess] of [
   ['wechat', 'workspace-edit', undefined], ['desktop', 'workspace-edit', undefined], ['wechat', 'read-only', undefined],
-  ['wechat', 'full-local', true], ['wechat', 'full-local', undefined],
+  ['desktop', 'full-local', true], ['wechat', 'full-local', true], ['wechat', 'full-local', undefined],
 ] as const) {
   test(`a newly bound ${permissionPreset} conversation (full access: ${!!fullFileAccess}) starts from ${first} and serializes the other input`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'wechat-empty-conversation-'))
@@ -420,6 +724,7 @@ for (const [first, permissionPreset, fullFileAccess] of [
     const model = { modelId: 'model', subscriptionId: 'employee', gatewayUrl: 'http://unused' }
     const incoming = { desktop: '把 existing.md 发到微信', wechat: '把 existing.md 发给我，再在工作区创建 wechat-check.md，写入「微信联调成功」' }
     const seen: string[] = []
+    const usedModels: string[] = []
     const sent: { from: string; bytes: string }[] = []
     let sessionFile: string | undefined
     let active = 0
@@ -427,8 +732,12 @@ for (const [first, permissionPreset, fullFileAccess] of [
     const firstInput = new Promise<void>(resolve => { release = resolve })
     const external = join(await realpath(root), 'outside.md')
     await writeFile(external, 'initial')
+    let inheritedGrant = fullFileAccess === true
+    const authorizeModel = async (modelId: string) => ['model', 'next-model'].includes(modelId) ? { ...model, modelId } : null
     const runtime = new TaskRuntime({ taskManager: manager, taskRunStore: runs, workPlanStore: plans,
-      resolveEmployee: () => model, authorizeModel: async () => model,
+      resolveEmployee: () => model, authorizeModel,
+      wechatFullFileAccess: (scope, taskId, path): boolean => inheritedGrant && scope.enterpriseId === owner.enterpriseId &&
+        scope.memberId === owner.memberId && taskId === id && path === workspace.path,
       wechatFiles: (taskId, workspace, signal, wechatRunId) => {
         assert.equal(taskId, id)
         return { fullFileAccess, async send(load) {
@@ -452,19 +761,32 @@ for (const [first, permissionPreset, fullFileAccess] of [
         try {
           const input = prompt.split('\n', 1)[0]!
           seen.push(input)
+          usedModels.push(options.context.modelId)
+          if (input === 'after disconnect') {
+            assert.equal(options.context.toolPolicy?.fileAccess, 'workspace')
+            assert.equal(managedFilePath(external, options.context.toolPolicy!), null)
+            return
+          }
+          if (input === 'after model switch') {
+            assert.equal(options.context.resumeSessionFile, sessionFile)
+            await options.onEvent({ taskId: id, runId: options.context.runId, subscriptionId: model.subscriptionId, type: 'text_delta',
+              sequence: 1, occurredAt: 1, data: { text: 'switched reply' } })
+            return
+          }
           const send = input === incoming.wechat ? options.context.sendWechatFile : options.context.sendWechat
           assert.deepEqual(await send?.({ path: 'existing.md' }), { sent: true, name: 'existing.md' })
           const policy = options.context.toolPolicy!
-          const local = input === incoming.wechat && fullFileAccess === true
+          const local = fullFileAccess === true
           assert.equal(policy.preset, permissionPreset === 'read-only' ? 'read-only' : 'workspace-edit')
           assert.equal(policy.fileAccess, local ? 'local' : 'workspace')
+          assert.equal(policy.approvalMode, 'confirm-each')
           assert.equal(managedFilePath(external, policy), local ? external : null)
           const target = managedFilePath(external, policy, true)
           assert.equal(target, local ? external : null)
           assert.equal(evaluateToolCall('bash', { command: 'echo test' }, policy).allowed, false)
           if (target) {
-            assert.equal(await readFile(target, 'utf8'), 'initial')
-            await writeFile(target, 'updated by WeChat')
+            assert.equal(await readFile(target, 'utf8'), seen.length === 1 ? 'initial' : `updated by ${first}`)
+            await writeFile(target, `updated by ${input === incoming.wechat ? 'wechat' : 'desktop'}`)
           }
           if (input === incoming.wechat) {
             options.context.assertToolCurrent!()
@@ -506,6 +828,8 @@ for (const [first, permissionPreset, fullFileAccess] of [
         wechatTurn: entry.wechat ? { workspace, fullFileAccess, assertCurrent: () => controller.signal.throwIfAborted(), async approve() { return false } } : undefined }) })
     const key = { owner, bindingId: 'binding', taskId: 'transport', runId: `wechat-${'a'.repeat(64)}` }
     const conversation = openSharedWechatConversation({ ...key, scope, isCurrent: () => !controller.signal.aborted, runs, queueStore, shared: { taskId: id, revision, queue } })
+    const conversations = new ConversationService({ scope, taskManager: manager, taskMetadataStore: metadata, tasks, workPlans: plans, queue,
+      employees: { authorizeModel } as EmployeeAuthorizer, execution: async () => runtime })
     const send = { desktop: () => queue.enqueue(id, { id: 'desktop-first', prompt: incoming.desktop }, async () => ({})),
       wechat: () => conversation.enqueueTextOnly(key, incoming.wechat, controller.signal, undefined, revision) }
     try {
@@ -523,14 +847,27 @@ for (const [first, permissionPreset, fullFileAccess] of [
       await Promise.all([send[first](), send[second]()])
       await waitFor(() => seen.length === 1)
       assert.deepEqual(seen, [incoming[first]])
+      await assert.rejects(conversations.switchModel(id, 'next-model'), { code: 'INVALID_STATE' })
       release()
       await waitFor(async () => (await runs.get(owner, id, 'desktop-first'))?.outcome === 'completed' &&
         (await conversation.readResult(key, controller.signal)).state === 'completed' && !runtime.hasConversationRun(id))
       assert.deepEqual(seen, [incoming[first], incoming[second]])
       assert.deepEqual(sent, [first, second].map(input => ({ from: input === 'wechat' ? key.runId : 'desktop', bytes: 'existing workspace content' })))
-      assert.equal(await readFile(external, 'utf8'), fullFileAccess ? 'updated by WeChat' : 'initial')
+      assert.equal(await readFile(external, 'utf8'), fullFileAccess ? `updated by ${second}` : 'initial')
       assert.deepEqual((await tasks.messages(id)).filter(message => message.role === 'user').map(message => message.content), seen)
       assert.deepEqual(await conversation.readResult({ ...key, runId: 'desktop-first' }, controller.signal), { state: 'pending' })
+      await conversations.switchModel(id, 'next-model')
+      const followup = { ...key, runId: `wechat-${'b'.repeat(64)}` }
+      await conversation.enqueueTextOnly(followup, 'after model switch', controller.signal, undefined, revision)
+      await waitFor(async () => (await conversation.readResult(followup, controller.signal)).state === 'completed')
+      assert.deepEqual(usedModels, ['model', 'model', 'next-model'])
+      assert.equal((await plans.get(owner, id))?.conversation?.modelId, 'next-model')
+      if (fullFileAccess) {
+        assert.equal((await plans.get(owner, id))?.conversationFullFileAccess, undefined)
+        inheritedGrant = false
+        await conversations.continue({ taskId: id, messageId: 'after-disconnect', prompt: 'after disconnect' })
+        await waitFor(async () => (await runs.get(owner, id, 'after-disconnect'))?.outcome === 'completed')
+      }
     } finally { release(); controller.abort(); queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
   })
 }
@@ -822,6 +1159,12 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
     assert.equal((await queue.view(task.id)).items.length, 2)
     assert.equal(await queue.cancel(task.id, stop, changed!.token), undefined)
     assert.equal((await queue.view(task.id)).items.length, 0)
+    await assert.rejects(queue.cancel(task.id, async () => assert.fail('Stale confirmation must not stop the task'), changed!.token), error => {
+      const result = toEnvelope(error, { feedbackOperation: 'workStop' })
+      assert.equal(result.code, 'CONFLICT')
+      assert.match(result.message, /消息已变化.*确认最新范围/)
+      return true
+    })
     let directStops = 0
     assert.equal(await queue.cancel(task.id, async () => { directStops++ }, null), undefined)
     assert.equal(directStops, 1)

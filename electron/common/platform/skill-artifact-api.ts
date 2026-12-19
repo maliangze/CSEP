@@ -4,7 +4,7 @@ import { config } from '../config'
 import { logger } from '../logger'
 import { AuthApiError } from './platform-api'
 import { readApiDiagnostic, transportApiDiagnostic } from './api-diagnostic'
-import { createRateLimitBudget, responseRetryDelay } from '../rate-limit-retry'
+import { checkRateLimitAuth, createRateLimitBudget, responseRetryDelay } from '../rate-limit-retry'
 import {
   skillArtifactAvailableSchema, skillArtifactParamsSchema,
   skillArtifactDownloadPath, type AvailableDescriptor,
@@ -57,6 +57,9 @@ async function fetchArtifact(expected: AvailableDescriptor, accessToken: string,
     const error = await artifactError(response, accessToken, options)
     options.signal?.throwIfAborted()
     options.assertCurrent?.()
+    const diagnostic = error.error.diagnostic
+    if (diagnostic) checkRateLimitAuth(diagnostic, error)
+    if (diagnostic?.retryable === false) throw error
     const delayMs = error.error.retryAfterMs || 2000 * 2 ** attempt
     if (!reserve(delayMs)) throw error
     logger.child('skill-artifact').warn('skill artifact rate limited; waiting before retry', {

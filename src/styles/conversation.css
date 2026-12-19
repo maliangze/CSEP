@@ -4,6 +4,8 @@
 .ent-chat-panel .ent-talk { max-height: none; margin: 0; overflow: visible; }
 .ent-conversation-body { overflow-anchor: none; }
 .ent-conversation-status { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; color: var(--ent-ink-2); font-size: var(--ent-fs-note); }
+.ent-script-job-update summary { overflow-wrap: anywhere; }
+.ent-script-job-update time { white-space: nowrap; }
 .ent-wechat-conversation-foot { flex-wrap: wrap; justify-content: space-between; }
 .ent-wechat-conversation-foot .ent-conversation-status { margin: 0; }
 .ent-conversation-skip { margin-bottom: 8px; }
@@ -218,7 +220,7 @@
 .ent-conversation-process > summary { display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 6px 0; cursor: pointer; list-style: none; }
 .ent-conversation-process > summary::-webkit-details-marker { display: none; }
 .ent-conversation-process > summary > svg { flex-shrink: 0; }
-.ent-conversation-process > summary > small { min-width: 0; margin-left: auto; overflow-wrap: anywhere; text-align: right; color: var(--ent-ink-3); font-size: 11px; }
+.ent-conversation-process > summary > small { display: inline-flex; align-items: center; gap: 5px; min-width: 0; margin-left: auto; overflow-wrap: anywhere; text-align: right; color: var(--ent-ink-3); font-size: 11px; }
 .ent-conversation-process[open] > summary .ent-conversation-process-chevron { transform: rotate(90deg); }
 .ent-conversation-process-body { max-height: min(400px, 45dvh); padding: 4px 0 12px; overflow-y: auto; overscroll-behavior-y: auto; scrollbar-width: thin; overflow-wrap: anywhere; }
 .ent-conversation-thinking { padding: 5px 0 5px 10px; border-left: 2px solid var(--ent-line-strong); }
@@ -233,3 +235,4 @@
 .ent-conversation-process-error { display: flex; align-items: center; gap: 8px; color: var(--ent-danger); }
 .ent-say .ent-conversation-process-empty { margin: 6px 0; padding: 0; background: none; color: var(--ent-ink-3); font-size: 12px; }
 .ent-say > p.ent-wechat-message { background: var(--ent-panel-subtle); }
+.ent-browser-handoff-notice { position: fixed; inset: 54px auto auto 50%; transform: translateX(-50%); z-index: 80; }

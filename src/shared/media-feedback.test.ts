@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict'
 import { it } from 'node:test'
-import { mediaIssueMessage, mediaSpecFailureMessage, mediaUnconfirmedNotice } from './media-feedback'
+import { mediaIssueMessage, mediaSpecFailureMessage, mediaUnconfirmedNotice, type MediaIssueState } from './media-feedback'
 
 it('shows automatic cooldown recovery instead of a conflicting unknown-submission notice', () => {
   const job = { generationStatus: 'SUBMISSION_UNKNOWN', trackingStatus: 'ACTIVE', saveStatus: 'PENDING', error: null,
@@ -11,7 +11,21 @@ it('shows automatic cooldown recovery instead of a conflicting unknown-submissio
   }
 })
 
-it('shows original protocol rejection separately from query, persistence and billing errors', () => {
+for (const kind of ['image', 'video'] as const) it(`preserves ${kind} moderation and distinct output reasons during billing cooldown`, () => {
+  const job: MediaIssueState = { receiptVersion: 2, generationStatus: 'FAILED', trackingStatus: 'ACTIVE', saveStatus: 'PENDING', error: null,
+    rateLimitRetryAt: 60_000, billingError: { status: 429, body: 'private-billing-detail' }, outputErrors: [
+      { index: 0, code: 'CONTENT_REJECTED' }, { index: 0, code: 'CONTENT_REJECTED' }, { index: 1, code: 'UNSUPPORTED_RESOLUTION' },
+    ], execution: { requestId: 'private-request', taskId: 'original', statusSource: 'upstream', observedAt: 1, isFinal: true,
+      submissionStatus: 'accepted', generationStatus: 'failed', taskError: { code: 'CONTENT_REJECTED' }, billing: { status: 'not_charged' } },
+  }
+  const text = mediaIssueMessage(job, kind)!
+  assert.match(text, /生成失败.*审核拒绝.*第 1 项.*第 2 项.*分辨率.*费用查询受限，等待自动恢复查询/)
+  assert.equal(text.match(/第 1 项/g)?.length, 1)
+  assert.equal(text.match(/审核拒绝/g)?.length, 1)
+  assert.doesNotMatch(text, /private-|重新发起|重试原请求/)
+})
+
+it('shows receipt, persistence and billing outcomes without exposing their diagnostics', () => {
   for (const kind of ['image', 'video'] as const) {
     const text = mediaIssueMessage({ receiptVersion: 2, generationStatus: 'FAILED', trackingStatus: 'ACTIVE', saveStatus: 'PENDING', error: null,
       execution: { requestId: 'original', taskId: 'diagnostic-task', submissionStatus: 'protocol_error', generationStatus: null,
@@ -21,10 +35,41 @@ it('shows original protocol rejection separately from query, persistence and bil
         billing: { status: 'unknown', actualCostUsd: null } },
       clientActions: { submissionFinished: true, generationFinished: true, shouldPoll: true,
         pollPurpose: 'billing', canStartNewRequest: true, canRetryDownload: false } }, kind)!
-    assert.match(text, /协议错误结束.*Original model mismatch/)
-    assert.match(text, /原提交 HTTP 502.*提交回执保存异常.*Record persistence failed/)
-    assert.match(text, /错误详情已截断.*生成流程已结束，费用待核对/)
-    assert.doesNotMatch(text, /提交结果尚未确认|原任务操作异常|恢复原任务|未扣费|免费/)
+    assert.match(text, /提交因服务响应异常结束.*无法保存提交回执.*生成流程已结束，费用待核对/)
+    assert.doesNotMatch(text, /HTTP|502|model_mismatch|Original model mismatch|Record persistence failed|错误详情已截断/)
+    assert.doesNotMatch(text, /提交结果尚未确认|未扣费|免费/)
+  }
+})
+
+it('uses one capability-aware recovery instruction across V2 notices and plain text', () => {
+  const original: MediaIssueState = { receiptVersion: 2, generationStatus: 'SUBMISSION_UNKNOWN', trackingStatus: 'STOPPED',
+    saveStatus: 'PENDING', error: null, execution: { requestId: 'private-original', taskId: null, submissionStatus: 'unknown',
+      generationStatus: null, isFinal: null, observedAt: null, statusSource: 'cached', operation: 'query',
+      submissionError: { code: 'UNSUPPORTED_RESOLUTION', message: 'private-upstream' },
+      submissionRecordError: { message: 'private-record' }, operationError: { status: 502, body: { message: 'private-operation' } },
+      billing: { status: 'unknown', actualCostUsd: null } }, billingError: { status: 502, body: 'private-billing' } }
+  for (const kind of ['image', 'video'] as const) {
+    for (const [job, advice] of [
+      [{ ...original, canResumeTracking: false }, '当前无法查询原任务，请联系平台管理员核实'],
+      [{ ...original, error: 'QUERY_UNAVAILABLE' }, '当前无法查询原任务，请联系平台管理员核实'],
+      [original, '请查询原任务'],
+      [{ ...original, trackingStatus: 'AUTH_REQUIRED' }, '请恢复授权后查询原任务'],
+    ] as const) {
+      const notice = mediaUnconfirmedNotice(job, kind)!
+      assert.equal(notice.advice, advice)
+      assert.match(notice.detail, /生成服务不支持指定分辨率.*无法保存提交回执.*查询或处理原任务时遇到异常.*费用状态待核对/)
+      const text = mediaIssueMessage(job, kind)!
+      assert.ok(text.includes(notice.detail))
+      assert.ok(text.endsWith(advice + '，勿重复提交'))
+      assert.equal((text.match(/勿重复提交/g) ?? []).length, 1)
+      assert.doesNotMatch(text.slice(0, -advice.length - '，勿重复提交'.length), /请查询原任务|原提交失败|生成失败|private-|502/)
+    }
+    const legacy = { ...original, receiptVersion: undefined, execution: undefined, canResumeTracking: false }
+    assert.match(mediaIssueMessage(legacy, kind)!, /尚未确认.*当前无法查询原任务.*勿重复提交/)
+    const rejected: MediaIssueState = { ...original, generationStatus: 'FAILED', execution: {
+      ...original.execution!, submissionStatus: 'not_submitted', operationError: undefined } }
+    assert.equal(mediaUnconfirmedNotice(rejected, kind), null)
+    assert.doesNotMatch(mediaIssueMessage(rejected, kind)!, /请查询原任务|提交结果尚未确认/)
   }
 })
 
@@ -32,8 +77,8 @@ it('reports a proven non-submission without inventing its billing outcome', () =
   const text = mediaIssueMessage({ generationStatus: 'FAILED', trackingStatus: 'STOPPED', saveStatus: 'PENDING', error: 'SERVICE_UNAVAILABLE',
     failure: { code: 'SERVICE_UNAVAILABLE', stage: 'image-submit', submissionState: 'not_submitted', billingState: 'unknown', httpStatus: 503,
       diagnostic: { body: { error: { message: 'Original submit rejection' } } } } }, 'image')!
-  assert.match(text, /图片未提交，本次请求已结束.*Original submit rejection.*HTTP 503.*费用状态待核对/)
-  assert.doesNotMatch(text, /提交结果尚未确认|未预占|未扣费|恢复原任务/)
+  assert.match(text, /图片未提交，本次请求已结束.*生成服务暂时不可用.*费用状态待核对/)
+  assert.doesNotMatch(text, /Original submit rejection|HTTP|503|提交结果尚未确认|未预占|未扣费|恢复原任务/)
 })
 
 it('describes a bounded recovery exit without declaring the original generation failed', () => {
@@ -45,14 +90,34 @@ it('describes a bounded recovery exit without declaring the original generation 
   }
 })
 
+for (const kind of ['image', 'video'] as const) it(`preserves V2 ${kind} task and output reasons without exposing unknown codes`, () => {
+  const job: MediaIssueState = { receiptVersion: 2, generationStatus: 'FAILED', trackingStatus: 'STOPPED', saveStatus: 'PENDING', error: null,
+    execution: { requestId: 'original', taskId: 'task', submissionStatus: 'accepted', generationStatus: 'failed', isFinal: true,
+      observedAt: 1, statusSource: 'upstream', billing: { status: 'not_charged' } } }
+  const outputErrors = [{ index: 0, code: 'CONTENT_REJECTED' }]
+  const funds = mediaIssueMessage({ ...job, error: 'INSUFFICIENT_FUNDS' }, kind)!
+  assert.match(funds, /生成失败：当前账号可用资金不足.*请联系企业管理员/)
+  assert.doesNotMatch(funds, /未取得具体原因/)
+  const rejected = mediaIssueMessage({ ...job, outputErrors }, kind)!
+  assert.match(rejected, /生成失败；第 1 项：生成内容被审核拒绝/)
+  assert.doesNotMatch(rejected, /未取得具体原因/)
+  const combined = mediaIssueMessage({ ...job, outputErrors, error: 'INSUFFICIENT_FUNDS',
+    execution: { ...job.execution!, taskError: { code: 'INSUFFICIENT_FUNDS' } }, billingError: { status: 503, body: 'private' } }, kind)!
+  assert.match(combined, /生成供应商账号资金不足.*第 1 项：生成内容被审核拒绝.*平台预留金额尚待核对/)
+  assert.doesNotMatch(combined, /当前账号|private|未取得具体原因/)
+  const unknown = mediaIssueMessage({ ...job, error: 'UNKNOWN_PRIVATE_CODE' }, kind)!
+  assert.match(unknown, /未取得具体原因/)
+  assert.doesNotMatch(unknown, /UNKNOWN_PRIVATE_CODE/)
+})
+
 it('separates confirmed generation failure from pending platform refunds', () => {
   const message = mediaIssueMessage({ receiptVersion: 2, generationStatus: 'FAILED', trackingStatus: 'ACTIVE', saveStatus: 'PENDING', error: null,
     execution: { requestId: 'original', taskId: null, submissionStatus: 'failed', generationStatus: null, isFinal: null,
-      observedAt: null, statusSource: null, billing: { status: 'not_charged', actualCostUsd: '0' }, taskError: { message: 'Reference rejected' } },
+    observedAt: null, statusSource: null, billing: { status: 'not_charged', actualCostUsd: '0' }, taskError: { message: 'Reference subject rejected' } },
     billingError: { status: 503, body: { message: 'Refund pending' } } }, 'image')
-  assert.match(message!, /生成失败：Reference rejected/)
+  assert.match(message!, /生成失败：参考内容被生成服务拒绝/)
   assert.match(message!, /上游确认不扣费，平台预留金额尚待核对/)
-  assert.match(message!, /Refund pending/)
+  assert.doesNotMatch(message!, /Refund pending|Reference subject rejected|HTTP|503/)
   assert.doesNotMatch(message!, /正在生成|已退款|免费|提交结果尚未确认/)
 })
 

@@ -78,7 +78,7 @@ test('full access skips confirmation only for a bound original permitted by the 
   assert.equal(conversationOriginalWriteDecision({ ...bound, unattended: true }, { path }), 'deny')
 })
 
-test('application data follows ordinary path rules for interactive runs only', async t => {
+test('application data stays private except for the active task workspace', async t => {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'csep-file-policy-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const applicationDataRoot = join(root, 'userData')
@@ -94,18 +94,20 @@ test('application data follows ordinary path rules for interactive runs only', a
   const workspace = runtimeFileToolPolicy(undefined, workspaceDir, options)
   for (const policy of [readOnly, workspace]) {
     assert.equal(managedFilePath(appFile, policy), null)
-    assert.equal(externalFileCandidate(appFile, policy), appFile)
+    assert.equal(externalFileCandidate(appFile, policy), null)
   }
   assert.equal(evaluateToolCall('write', { path: appFile }, readOnly).allowed, false)
 
   const full = runtimeFileToolPolicy(effectivePermissionPolicy({ preset: 'full-local' }), workspaceDir, { ...options, fullFileAccess: true })
-  assert.equal(managedFilePath(appFile, full), appFile)
-  assert.equal(managedFilePath(appFile, full, true), appFile)
+  assert.equal(managedFilePath(appFile, full), null)
+  assert.equal(managedFilePath(appFile, full, true), null)
+  assert.equal(managedFilePath(workspaceFile, full, true), workspaceFile)
+  assert.equal(managedFilePath(workspaceFile, { ...full, workspaceDir: root }), null)
   assert.equal(managedFilePath(appFile, { ...full, deniedPaths: [appFile] }), null)
 
   const unattended = runtimeFileToolPolicy(undefined, workspaceDir, { ...options, unattended: true })
   assert.equal(managedFilePath(workspaceFile, unattended), workspaceFile)
   assert.equal(evaluateToolCall('read', { path: appFile }, unattended).allowed, false)
-  assert.equal(managedFilePath(appFile, { ...workspace, workspaceDir: applicationDataRoot }), appFile)
+  assert.equal(managedFilePath(appFile, { ...workspace, workspaceDir: applicationDataRoot }), null)
   assert.equal(managedFilePath(appFile, { ...unattended, workspaceDir: applicationDataRoot }), null)
 })

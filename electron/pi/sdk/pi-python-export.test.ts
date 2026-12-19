@@ -10,8 +10,12 @@ import type { PythonExportResult } from '../../data/python-export-store'
 import { effectivePermissionPolicy, type ArrangementNode } from '../../domain/arrangement-plan'
 import { runtimeFileToolPolicy } from '../../runtime/file-tool-policy'
 import { bundledPythonExecutable, type runPython } from '../../runtime/python-runtime'
-import { powerShellTool, powerShellToolAllowed, pythonTool } from './pi-python-tool'
+import { powerShellToolAllowed } from './pi-python-tool'
+import { powerShellTool, pythonTool } from './pi-coding-agent-adapter'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
+import { ScopedScriptJobs } from '../../runtime/scoped-script-jobs'
+import { scriptJobDeferred } from '../../runtime/script-job-manager'
+import type { ConversationScriptExecution } from '../../runtime/conversation-script-runtime'
 
 async function fixture(t: TestContext, unattended = true) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-python-export-test-')))
@@ -35,8 +39,89 @@ async function invoke(tool: ReturnType<typeof pythonTool>, input: unknown, id = 
   const { content } = await tool.execute(id, input as never, signal, undefined, {} as never)
   const item = content[0]
   assert.ok(item?.type === 'text')
-  return JSON.parse(item.text) as { export: PythonExportResult; exportReceipt?: string }
+  return JSON.parse(item.text) as { export: PythonExportResult; exportReceipt?: string; jobId?: string; mode?: string }
 }
+
+test('attached script timeouts match authorization, obey the scheduled budget and never submit a background job', async t => {
+  const { config } = await fixture(t, false)
+  let remaining = 4 * 60 * 60_000
+  const executed: (number | undefined)[] = [], approved: number[] = []
+  config.scriptTimeout = { remainingScheduledTime: () => remaining }
+  config.authorizeTool = async ({ input }) => { approved.push((input as { timeoutSeconds: number }).timeoutSeconds); return true }
+  const execute: ConversationScriptExecution = async (_executable, _code, _signal, options) => {
+    executed.push(options?.timeoutMs)
+    return { files: new Map(), status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false }
+  }
+  const tool = pythonTool(config, '', execute)
+  const script = { purpose: 'Return a value', code: 'print(5)' }
+  assert.equal('run_in_background' in tool.parameters.properties, false)
+  assert.equal('timeoutMs' in tool.parameters.properties, true)
+  await invoke(tool, script)
+  await invoke(tool, { ...script, timeoutMs: 7_200_000 })
+  remaining = 31_000
+  await invoke(tool, { ...script, timeoutMs: 6_000 })
+  remaining = 30_000
+  await assert.rejects(invoke(tool, script), /剩余时间不足/)
+  await assert.rejects(invoke(tool, { ...script, timeoutMs: 7_200_001 }), /执行时限/)
+  await assert.rejects(invoke(tool, { ...script, run_in_background: true }), /cannot be handed/)
+  assert.deepEqual(executed, [1_800_000, 7_200_000, 1_000])
+  assert.deepEqual(approved, [1800, 7200, 1])
+})
+
+test('authorized managed script exports after its original turn closes and does not overwrite', async t => {
+  const { config, fake, guest, root, workspaceDir } = await fixture(t, false)
+  config.toolPolicy = runtimeFileToolPolicy(undefined, workspaceDir, { desktopConversation: true })
+  const scope = { memberId: 'member', enterpriseId: 'enterprise' }
+  const committed = scriptJobDeferred<void>()
+  const jobs = new ScopedScriptJobs(root, { getCurrentUserScope: () => scope, captureCurrentScopeAssertion: () => () => {} }, row => {
+    if (row.endedAt !== undefined) committed.resolve()
+  })
+  jobs.enable()
+  t.after(() => jobs.stopAll())
+  config.scriptJobs = await jobs.forWork('work')
+  const continueRun = scriptJobDeferred<void>(), collected = scriptJobDeferred<void>()
+  const turn = new AbortController()
+  config.scriptLifetime = { signal: turn.signal, assertCurrent: () => turn.signal.throwIfAborted() }
+  let starts = 0
+  const executions: string[] = [], approvals: unknown[] = []
+  config.authorizeTool = async ({ input }) => { approvals.push(input); return true }
+  config.scriptPublication = { publish: async (_signal, background, operation) => {
+    assert.equal(background, true)
+    return operation(async () => false)
+  }, register: async path => { executions.push(path) } }
+  const execute: ConversationScriptExecution = Object.assign(fake, { prepareJob: async ({ visitOutputs }: Parameters<NonNullable<ConversationScriptExecution['prepareJob']>>[0]) => ({
+    discard: async () => {}, run: async (context: import('../../runtime/script-job-manager').ScriptJobExecutionContext) => {
+      starts++
+      context.started()
+      await continueRun.promise
+      context.signal.throwIfAborted()
+      const result = { status: 'finished', exitCode: 0, stdout: 'done', stderr: '', truncated: false } as const
+      context.exited()
+      context.reaped(result)
+      try { await visitOutputs?.(guest, context) } finally { collected.resolve() }
+      return result
+    },
+  }) })
+  await writeFile(join(guest, 'report.txt'), 'one result')
+  const result = await invoke(pythonTool(config, '', execute), { ...request, run_in_background: true,
+    timeoutMs: 180_000, outputDir: 'reports' }, 'report')
+  assert.equal(result.mode, 'background')
+  assert.ok(result.jobId)
+  assert.deepEqual(approvals, [{ purpose: 'Save outputs', timeoutSeconds: 180, outputScope: join(workspaceDir, 'reports') }])
+  turn.abort()
+  continueRun.resolve()
+  await collected.promise
+  await committed.promise
+  assert.equal(starts, 1)
+  const report = join(workspaceDir, 'reports', 'report.txt')
+  assert.equal(await readFile(report, 'utf8'), 'one result')
+  assert.deepEqual(executions, [report])
+  assert.ok(config.scriptJobs.get(result.jobId)?.delivery?.receipt)
+  const next = { ...config, runId: 'next', scriptLifetime: undefined }
+  await assert.rejects(invoke(pythonTool(next, '', execute), { code: 'pass', purpose: 'Overwrite', run_in_background: true,
+    output: { name: 'report.txt', path: 'reports/report.txt' } }, 'overwrite'), /cannot be handed/)
+  assert.equal(starts, 1)
+})
 
 test('both script tools opt into SDK serial execution and keep the shared workspace lock', async t => {
   const { config, fake } = await fixture(t, false)
@@ -498,6 +583,38 @@ test('WASI saves a complete UTF-8 text file above the write limit with NUL intac
     })
     assert.equal(saved.export.status, 'saved', JSON.stringify(saved))
     assert.deepEqual(await readFile(join(workspaceDir, 'report.txt')), bytes)
+  })
+
+test('WASI returns a recovery hint for missing ZIP compression and leaves declared outputs unpublished',
+  { skip: !process.env.SEP_PYTHON_DEV_RESOURCES }, async t => {
+    const executable = bundledPythonExecutable()
+    assert.ok(executable)
+    const { config, workspaceDir } = await fixture(t)
+    const tool = pythonTool(config, executable)
+    assert.match(tool.description, /zlib.*openpyxl.*ZIP_STORED/)
+    const input = {
+      purpose: 'Save archive',
+      output: { name: 'report.zip', path: 'report.zip' },
+      code: `from zipfile import ZipFile, ZIP_DEFLATED
+with ZipFile('outputs/report.zip', 'w', ZIP_DEFLATED) as archive:
+    archive.writestr('report.txt', 'ready')
+`,
+    }
+    const failure = await tool.execute('compression-failure', input, undefined, undefined, {} as never)
+    assert.equal(failure.details.isError, true)
+    const content = failure.content[0]
+    assert.equal(content.type, 'text')
+    const result = JSON.parse(content.text)
+    assert.equal(result.execution.wasiFailure, 'ZIP_COMPRESSION_UNAVAILABLE')
+    assert.match(result.recovery, /ZIP_STORED/)
+    assert.deepEqual({ status: result.export.status, files: result.export.files }, { status: 'not_attempted', files: [] })
+    assert.equal(result.exportReceipt, undefined)
+    await assert.rejects(readFile(join(workspaceDir, 'report.zip')), { code: 'ENOENT' })
+
+    const retry = await invoke(tool, { ...input, code: input.code.replaceAll('ZIP_DEFLATED', 'ZIP_STORED') }, 'stored')
+    assert.equal(retry.export.status, 'saved')
+    const archive = unzipSync(await readFile(join(workspaceDir, 'report.zip')))
+    assert.equal(strFromU8(archive['report.txt']!), 'ready')
   })
 
 test('WASI exports an XLSX and nested binary bytes without write permission in the tool list',

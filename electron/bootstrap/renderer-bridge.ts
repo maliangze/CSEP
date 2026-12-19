@@ -2,6 +2,7 @@ import type { UpdateState } from '../../src/shared/ipc'
 import type { SkillImportStateView } from '../../src/shared/skill-import-contracts'
 import type { PlanningRecordChange } from '../../src/shared/auto-planning'
 import type { NotificationUpdate } from '../../src/shared/notification-contracts'
+import type { RendererDocument } from '../common/renderer-document'
 /**
  * electron/bootstrap/renderer-bridge.ts — main -> renderer 的唯一推送出口
  *
@@ -18,14 +19,17 @@ import type { RendererPort } from '../runtime/task-notifier'
 
 export class RendererBridge implements RendererPort {
   wechatShareAvailable(): void { this.send(EVENT_CHANNELS.WECHAT_SHARE_AVAILABLE) }
+  browserWorkspaceChanged(taskId: string): void { this.send(EVENT_CHANNELS.BROWSER_WORKSPACE_CHANGED, taskId) }
   private window: BrowserWindow | null = null
+  private rendererDocument?: RendererDocument
   private stopWatchingExpansion: (() => void) | undefined
 
   /** 窗口创建后接上，关闭后传 null 断开。 */
-  attach(window: BrowserWindow | null): void {
+  attach(window: BrowserWindow | null, rendererDocument?: RendererDocument): void {
     this.stopWatchingExpansion?.()
     this.stopWatchingExpansion = undefined
     this.window = window
+    this.rendererDocument = rendererDocument
     if (!window || window.isDestroyed()) return
 
     const contents = window.webContents
@@ -115,6 +119,8 @@ export class RendererBridge implements RendererPort {
     this.send(EVENT_CHANNELS.TASK_LIST_UPDATED, tasks)
   }
 
+  scriptJobsChanged(): void { this.send(EVENT_CHANNELS.SCRIPT_JOBS_CHANGED, null) }
+
   taskEvent(event: TaskExecutionEvent): void {
     this.send(EVENT_CHANNELS.PI_EVENT, event)
   }
@@ -146,7 +152,8 @@ export class RendererBridge implements RendererPort {
    */
   private send(channel: EventChannel, ...payload: [unknown] | []): void {
     const window = this.currentWindow()
-    if (!window) return
+    if (!window || window.webContents.isDestroyed() ||
+        (this.rendererDocument && !this.rendererDocument.allows(window.webContents.getURL()))) return
     window.webContents.send(channel, ...payload)
   }
 }

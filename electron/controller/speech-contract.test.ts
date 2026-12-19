@@ -6,6 +6,7 @@ import * as ts from 'typescript'
 import { z } from 'zod'
 import * as contracts from '../../src/shared/speech-contracts'
 import { appError } from '../errors/app-error'
+import { createRendererDocument } from '../common/renderer-document'
 import { INVOKE_CHANNELS, FEEDBACK_OPERATION_BY_CHANNEL } from './channels'
 import type { RequestContext } from './request-context'
 import type { Route } from './router'
@@ -20,7 +21,7 @@ function load<T>(file: string, dependencies: Record<string, unknown>): T {
   return module.exports as T
 }
 
-function fixture(permission = 'prompt') {
+function fixture(permission = 'prompt', gateDocument = false) {
   const handlers = new Map<string, (event: unknown, input: unknown) => Promise<{ success: boolean }>>()
   const failure = () => ({ success: false, error: { code: 'INVALID_ARGUMENT' } })
   const router = load<typeof import('./router')>('./router.ts', {
@@ -38,18 +39,22 @@ function fixture(permission = 'prompt') {
   let opened = 0
   let begun = 0
   let enabled = 0
-  const webContents = { mainFrame: {} }
+  const url = 'file:///test/renderer/index.html'
+  const webContents = { mainFrame: { url } }
   const ctx = { window: () => ({ isDestroyed: () => false, webContents }),
+    ...(gateDocument ? { rendererDocument: createRendererDocument(url) } : {}),
     speech: {
       openSystemSettings: async () => { opened++ },
       getPermission: async () => permission,
       begin: async (recordingId: string, ask: () => Promise<boolean>) => { begun++; return { recordingId, ready: false, permission: await ask() ? 'granted' : permission } },
       setEnabled: async (_enabled: boolean, ask: () => Promise<boolean>) => { enabled++; return await ask() ? 'granted' : permission },
     } } as unknown as RequestContext
-  router.registerRoutes(ctx, { routes: speechRoutes, listeners: [] })
+  const ordinaryRoute = router.route(INVOKE_CHANNELS.UPDATE_GET_STATE, router.NO_INPUT, () => ({ success: true }))
+  router.registerRoutes(ctx, { routes: [...speechRoutes, ordinaryRoute], listeners: [] })
   const invoke = (input: unknown, event = { sender: webContents, senderFrame: webContents.mainFrame }) => handlers.get(INVOKE_CHANNELS.SPEECH_OPEN_SYSTEM_SETTINGS)!(event, input)
   const command = (channel: string, input: unknown, event = { sender: webContents, senderFrame: webContents.mainFrame }) => handlers.get(channel)!(event, input)
-  return { routes: speechRoutes, invoke, command, get opened() { return opened }, get begun() { return begun }, get enabled() { return enabled } }
+  return { routes: speechRoutes, invoke, command, setDocument: (current: string) => { webContents.mainFrame.url = current },
+    get opened() { return opened }, get begun() { return begun }, get enabled() { return enabled } }
 }
 
 describe('system microphone settings IPC boundary', () => {
@@ -70,6 +75,14 @@ describe('system microphone settings IPC boundary', () => {
   it('rejects subframes and other renderers before opening anything', async () => {
     const f = fixture()
     assert.equal((await f.invoke(undefined, { sender: {}, senderFrame: {} } as never)).success, false)
+    assert.equal(f.opened, 0)
+  })
+  it('protects even unmarked routes when the application pins the document URL', async () => {
+    const f = fixture('prompt', true)
+    assert.equal((await f.command(INVOKE_CHANNELS.UPDATE_GET_STATE, undefined)).success, true)
+    f.setDocument('https://example.invalid/')
+    assert.equal((await f.command(INVOKE_CHANNELS.UPDATE_GET_STATE, undefined)).success, false)
+    assert.equal((await f.invoke(undefined)).success, false)
     assert.equal(f.opened, 0)
   })
   it('does not begin recording or enable speech without explicit application consent', async () => {

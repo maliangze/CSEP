@@ -1,12 +1,13 @@
 import { Children, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import Markdown, { type Components } from 'react-markdown';
-import { hideCadViewerLinks, messageRemarkPlugins } from '../../features/enterprise/message-markdown';
+import { hideCadViewerLinks, hideLocalResultLinks, messageRemarkPlugins } from '../../features/enterprise/message-markdown';
 
 const COPY_FEEDBACK_MS = 2500;
 
 interface MessageContentProps {
   content: string;
   hideCadViewerLinks?: boolean;
+  localResultPaths?: readonly string[];
 }
 
 interface CopyTextProps {
@@ -58,8 +59,10 @@ const safeUrl = (url: string): string => /^https?:\/\//i.test(url) ? url : '';
 
 const conversationPlugins = [...messageRemarkPlugins, hideCadViewerLinks];
 
-export const MessageContent = memo(function MessageContent({ content, hideCadViewerLinks: hideViewer }: MessageContentProps) {
+export const MessageContent = memo(function MessageContent({ content, hideCadViewerLinks: hideViewer, localResultPaths }: MessageContentProps) {
+  const plugins = hideViewer ? conversationPlugins : messageRemarkPlugins;
   return <div className="ent-markdown">
-    <Markdown skipHtml remarkPlugins={hideViewer ? conversationPlugins : messageRemarkPlugins} components={components} urlTransform={safeUrl}>{content}</Markdown>
+    <Markdown skipHtml remarkPlugins={localResultPaths?.length ? [...plugins, [hideLocalResultLinks, localResultPaths]] : plugins}
+      components={components} urlTransform={safeUrl}>{content}</Markdown>
   </div>;
 });

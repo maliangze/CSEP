@@ -14,6 +14,8 @@ export interface ResolvedAttachmentInput {
   width?: number
   height?: number
   readPath?: string
+  /** Host-only version guard for the exact file granted to tools. */
+  readVersion?: string
   /** Host-only binding from a trusted native file selection or drop; never a media or upload grant. */
   originalFile?: BoundOriginalFile
   extractedText?: string

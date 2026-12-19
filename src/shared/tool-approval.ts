@@ -39,6 +39,27 @@ export function approvalBrowserOrigin(value: unknown): string | undefined {
   } catch { return undefined }
 }
 
+const workspaceBrowserActions = {
+  navigate: '打开指定网页并让 AI 读取内容',
+  navigate_back: '返回上一页',
+  snapshot: '读取当前网页并让 AI 分析',
+  visual_snapshot: '将当前网页视口截图发送给 AI 模型分析（可能包含个人信息）',
+  click: '点击网页元素，可能触发表单提交',
+  type: '向网页输入内容，网站可能立即读取',
+  fill_form: '填写网页表单，网站可能立即读取',
+  select_option: '更改网页选项',
+  press_key: '向网页发送按键，可能触发表单提交',
+  tabs: '读取或管理当前对话的标签页',
+  close: '关闭当前网页标签页',
+  wait_for: '让 AI 检查网页是否显示指定文字',
+  scroll: '滚动当前网页',
+  extract: '提取当前网页内容并让 AI 分析',
+  download: '下载当前网页链接的文件到本次工作成果',
+  take_screenshot: '截取网页并保存到本次工作成果',
+} as const
+
+export type WorkspaceBrowserAction = keyof typeof workspaceBrowserActions
+
 export const toolApprovalSummarySchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('office'), operation: z.enum(['edit', 'batch', 'write', 'import-doc', 'export-doc']),
     files: z.array(approvalFileName).min(1).max(3), additionalFiles: z.boolean() }).strict(),
@@ -46,6 +67,8 @@ export const toolApprovalSummarySchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('browser-click') }).strict(),
   z.object({ kind: z.literal('browser-snapshot'), savesFile: z.boolean() }).strict(),
   z.object({ kind: z.literal('browser-save-assets') }).strict(),
+  z.object({ kind: z.literal('browser-workspace'), action: z.enum(Object.keys(workspaceBrowserActions) as WorkspaceBrowserAction[]),
+    origin: browserOrigin.optional(), elementLabel: z.string().min(1).max(128).optional() }).strict(),
   z.object({ kind: z.literal('dingtalk-message'), targetType: z.enum(['person', 'group']),
     target: z.string().min(1).max(240).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u),
     body: z.string().min(1).max(64000) }).strict(),
@@ -87,6 +110,13 @@ export function toolApprovalSummaryMessage(request: Pick<ToolAuthorizationReques
     case 'browser-save-assets':
       if (toolName === 'mcp__playwright__browser_save_assets') return '允许将当前网页已加载的素材保存到本对话的成果目录？'
       break
+    case 'browser-workspace':
+      if (toolName === `mcp__playwright__browser_${summary.action}`) {
+        const destination = summary.origin ? `\n站点：${summary.origin}` : ''
+        const label = summary.elementLabel ? `\n网页上的目标：${summary.elementLabel}` : ''
+        return `允许${workspaceBrowserActions[summary.action]}？${destination}${label}`
+      }
+      break
     case 'dingtalk-message':
       if (toolName === 'dingtalk_execute') return `发送钉钉消息？\n${summary.targetType === 'person' ? '收件人' : '目标群'}：${summary.target}\n\n正文：\n${summary.body}`
       break
@@ -112,6 +142,11 @@ export function isBrowserHandoffRequest(request: { toolName: string; input: unkn
     && 'operation' in request.input && request.input.operation === 'manual-handoff'
 }
 
+export function isEmbeddedBrowserHandoff(request: { toolName: string; input: unknown }): boolean {
+  return isBrowserHandoffRequest(request) && typeof request.input === 'object' && request.input !== null
+    && 'embedded' in request.input && request.input.embedded === true
+}
+
 export function isDetectedBrowserHandoff(request: { toolName: string; input: unknown }): boolean {
   return isBrowserHandoffRequest(request) && typeof request.input === 'object' && request.input !== null
     && 'autoDetect' in request.input && request.input.autoDetect === true
@@ -120,7 +155,8 @@ export function isDetectedBrowserHandoff(request: { toolName: string; input: unk
 export function removeResolvedBrowserHandoff(requests: ToolAuthorizationRequest[], event: TaskExecutionEvent): ToolAuthorizationRequest[] {
   const { data } = event
   if (event.type !== 'approval_resolved' || !data || typeof data !== 'object' || !('requestId' in data) || typeof data.requestId !== 'string') return requests
-  const index = requests.findIndex(request => isDetectedBrowserHandoff(request) && request.requestId === data.requestId &&
+  const index = requests.findIndex(request => (isDetectedBrowserHandoff(request) || isEmbeddedBrowserHandoff(request) ||
+    request.summary?.kind === 'browser-workspace') && request.requestId === data.requestId &&
     request.runId === event.runId && request.taskId === event.taskId)
   return index < 0 ? requests : requests.filter((_, position) => position !== index)
 }

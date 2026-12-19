@@ -8,8 +8,11 @@
 import type { LogFields } from '../common/logger'
 import type { ApiDiagnostic } from '../../src/shared/api-diagnostic'
 import { ERROR_CODES, type ErrorCode } from './error-codes'
+import { businessFeedbackMessage, type BusinessFeedback } from './business-feedback'
 
 export interface AppErrorOptions {
+  /** Locally classified reason; only the rendered public copy crosses IPC. */
+  feedback?: BusinessFeedback
   /** 覆写用户可见的中文文案。不传则用错误码表里的。 */
   message?: string
   /** 原始错误，只进日志。 */
@@ -24,15 +27,18 @@ export class AppError extends Error {
   readonly code: ErrorCode
   /** 用户可见的中文文案。message 与它一致，便于 catch 后直接读。 */
   readonly userMessage: string
+  readonly publicFeedback: string | undefined
   readonly details: LogFields | undefined
   readonly diagnostic: ApiDiagnostic | undefined
 
   constructor(code: ErrorCode, options: AppErrorOptions = {}) {
-    const userMessage = options.message ?? ERROR_CODES[code].message
+    const publicFeedback = options.feedback && businessFeedbackMessage(options.feedback)
+    const userMessage = publicFeedback ?? options.message ?? ERROR_CODES[code].message
     super(userMessage, options.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'AppError'
     this.code = code
     this.userMessage = userMessage
+    this.publicFeedback = publicFeedback
     this.details = options.details
     this.diagnostic = options.diagnostic
   }

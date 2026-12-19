@@ -1,9 +1,10 @@
-import type { ScheduledDefinition, ScheduledOccurrence, ScheduledRunStatus } from '../../shared/scheduled-tasks'
+import type { ScheduledDefinition, ScheduledOccurrence, ScheduledRunStatus, ScheduledSnapshot } from '../../shared/scheduled-tasks'
 import { scheduledManualRetryQueuedCode } from '../../shared/scheduled-tasks'
-import { scheduledOperationSubmittedCode, scheduledVerifiedWithWarnings } from '../../shared/scheduled-assessment'
+import { scheduledOperationRows, scheduledSendProblems } from '../../shared/scheduled-operation-outcome'
 import { scheduledWechatSubmittedCode } from '../../shared/scheduled-wechat-delivery'
-import { WECHAT_SEND_TOOL } from '../../shared/wechat-connector'
-import { scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
+import { scheduledOperationSubmittedCode } from '../../shared/scheduled-assessment'
+export { scheduledFollowupFilePermission } from '../../shared/scheduled-tasks'
+import { scheduledRunNowRestriction, scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
 import type { ScheduledFollowup } from '../../shared/scheduled-output-requirements'
 import type { ScheduledTaskOperation } from './scheduled-task-client'
 import type { AppRoute, WorkItem } from './types'
@@ -69,19 +70,22 @@ export const RUN_LABELS: Record<ScheduledRunStatus, string> = {
 
 export function scheduledRunPresentation(run: Pick<ScheduledOccurrence, 'status' | 'error' | 'manualRetry' | 'operations'>): { label: string; tone: string } {
   if (run.manualRetry && run.status === 'waiting_retry' && run.error?.code === scheduledManualRetryQueuedCode) return { label: '等待执行', tone: 'pending' }
-  if (run.status === 'completed' && (run.error?.code === scheduledWechatSubmittedCode || run.operations?.some(operation =>
-    operation.tool === WECHAT_SEND_TOOL && operation.status === 'succeeded'))) return { label: '微信已提交，待核验', tone: 'partial' }
-  if (run.status === 'completed' && run.error?.code === scheduledOperationSubmittedCode) return { label: '已提交，待核验', tone: 'partial' }
-  return run.status === 'completed' && run.error?.action === 'warn'
-    ? { label: run.error.code === scheduledVerifiedWithWarnings ? '已完成（有警告）' : '部分完成', tone: 'partial' }
-    : { label: RUN_LABELS[run.status], tone: run.status === 'review' ? 'failed' : run.status }
+  return { label: RUN_LABELS[run.status], tone: run.status === 'review' ? 'failed' : run.status }
+}
+
+export function scheduledNotice(run: Pick<ScheduledOccurrence, 'status' | 'error' | 'operations'>): string | undefined {
+  if (run.status !== 'completed') return run.error?.message
+  const problems = scheduledSendProblems(scheduledOperationRows(run))
+  if (problems.length) return `任务已完成，但${problems.join('、')}。`
+  if (run.error?.action === 'warn' && [scheduledWechatSubmittedCode, scheduledOperationSubmittedCode].includes(run.error.code)) return
+  return run.error?.message
 }
 
 export function definitionLabel(status: ScheduledTaskState): string {
   return status.state === 'executing' ? RUN_LABELS[status.runStatus] : scheduledTaskStateLabels[status.state]
 }
 
-type ScheduledTaskAction = 'edit' | 'pause' | 'resume' | 'history' | 'reschedule' | 'archive'
+type ScheduledTaskAction = 'run-now' | 'edit' | 'pause' | 'resume' | 'history' | 'reschedule' | 'archive'
 
 export function canResumeSchedule(definition: ScheduledDefinition, seenTime: boolean, now = Date.now()): boolean {
   if (definition.input.mode === 'empty-text') return false
@@ -95,14 +99,16 @@ export function scheduledTaskRestrictions(runs: readonly ScheduledOccurrence[], 
   return { busyReason, active, editReason: busyReason ?? (active ? '请先处理或停止当前执行。' : undefined) }
 }
 
-export function scheduledTaskActions(definition: ScheduledDefinition, runs: readonly ScheduledOccurrence[], { inHistory, operation, now }: {
-  inHistory: boolean; operation?: ScheduledTaskOperation; now?: number
+export function scheduledTaskActions(definition: ScheduledDefinition, runs: readonly ScheduledOccurrence[], { inHistory, operation, now, schedulerState }: {
+  inHistory: boolean; operation?: ScheduledTaskOperation; now?: number; schedulerState: ScheduledSnapshot['schedulerState']
 }): { id: ScheduledTaskAction; disabledReason?: string }[] {
   if (definition.deleted) return [{ id: 'history' }]
   const { busyReason, editReason } = scheduledTaskRestrictions(runs, operation)
   const actions: ReturnType<typeof scheduledTaskActions> = inHistory
     ? [{ id: 'history' }, { id: 'reschedule', disabledReason: editReason }]
     : [{ id: 'edit', disabledReason: editReason }]
+  actions.unshift({ id: 'run-now', disabledReason: busyReason ?? scheduledRunNowRestriction(definition, runs) ??
+    (schedulerState !== 'running' ? '请先恢复调度器。' : undefined) })
   if (definition.enabled) actions.push({ id: 'pause', disabledReason: busyReason })
   else if (definition.pausedAt != null && definition.input.mode !== 'empty-text') {
     const seenTime = runs.some(run => !run.manualRetry && run.scheduledAt === definition.input.scheduledAt)

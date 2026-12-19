@@ -141,9 +141,9 @@ export async function attachOfficeRuntime(
   }
   const tools = office.tools.map(tool => ({
     ...tool,
-    ...(process.platform === 'win32' ? {
-      description: tool.description + ' On Windows with Microsoft Word, use ["import-doc", "source.doc or exact approved attachment path", "working.docx"] to make an editable copy of a trusted .doc. File operations follow the active file permission. For a real Word 97-2003 file, create the DOCX working copy in a separate workspace subdirectory, edit, save and close it, then use ["export-doc", "path/to/working.docx", "output.doc"]. Use an explicit destination when the user specifies one. If export fails, do not rename files to .doc or claim delivery; when a DOCX fallback is appropriate, use a verified copy in the task delivery directory and report the actual format and path.',
-    } : {}),
+    description: tool.description +
+      ' Call this tool directly with a command argument array. Use ["help","xlsx","cell","--json"] for spreadsheet cell options. For new DOCX, XLSX and PPTX files use create, then supported document edits such as batch with inline --commands. This tool does not run load_skill or shell commands. Save, close and read back the document before reporting delivery.' +
+      (process.platform === 'win32' ? ' On Windows with Microsoft Word, use ["import-doc", "source.doc or exact approved attachment path", "working.docx"] to make an editable copy of a trusted .doc. File operations follow the active file permission. For a real Word 97-2003 file, create the DOCX working copy in a separate workspace subdirectory, edit, save and close it, then use ["export-doc", "path/to/working.docx", "output.doc"]. Use an explicit destination when the user specifies one. If export fails, do not rename files to .doc or claim delivery; when a DOCX fallback is appropriate, use a verified copy in the task delivery directory and report the actual format and path.' : ''),
     async execute(...args: Parameters<typeof tool.execute>) {
       let decision = evaluateOfficeCommand(args[1], officeTaskPolicy(config))
       if (!decision.allowed) return { content: [{ type: 'text' as const, text: decision.reason ?? 'Office command denied.' }],

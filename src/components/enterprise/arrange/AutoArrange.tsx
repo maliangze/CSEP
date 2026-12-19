@@ -44,6 +44,8 @@ export function AutoArrange({ employees, busy, onStart, onPlanningStart, setting
     draft,
     setDraft,
     events,
+    probeSubmission,
+    setProbeSubmission,
     planning,
     cancellable,
     cancelling,
@@ -159,12 +161,24 @@ export function AutoArrange({ employees, busy, onStart, onPlanningStart, setting
   };
 
   const intentStepById = useMemo(() => new Map((draft?.intentAnalysis?.steps ?? []).map(step => [step.id, step])), [draft?.intentAnalysis]);
+  const probeEvents = import.meta.env?.DEV ? events.filter(event => event.type === 'arrangement_submission_probe') : [];
+  const probeMessage = probeEvents.at(-1)?.data.message;
+  const hadFallback = probeEvents.some(event => event.data.message?.startsWith('json-fallback'));
   const cancelButtonLabel = cancelling === 'requesting' ? '正在发送取消请求…' : cancelling === 'waiting' ? '正在取消…' : '取消编排';
   const cancelStatus = cancelling === 'requesting' ? '正在发送取消请求。' : '取消请求已受理，正在等待当前编排步骤结束。';
   if (recordId && !draft) return <div className="ent-auto-arrange" role="status">{loadFailed ? <button type="button" className="ent-arr-second" onClick={() => void reload()}><RefreshCw size={14} aria-hidden />重新读取</button> : '正在读取规划记录'}</div>;
 
   return (
     <div className="ent-auto-arrange">
+      {import.meta.env?.DEV && !planning && draft?.status !== 'confirmed' ? (
+        <label className="ent-attachment-usage">
+          <input type="checkbox" checked={probeSubmission} disabled={busy || starting} onChange={event => setProbeSubmission(event.target.checked)} />
+          显示下次规划的 submit_plan 诊断
+        </label>
+      ) : null}
+      {probeMessage ? <div role="status" className="ent-attachment-usage">
+        {hadFallback ? '本次存在 JSON 回退 · ' : ''}{probeMessage}
+      </div> : null}
       {!draft ? (
         <section className="ent-arr-auto">
         <GoalComposer

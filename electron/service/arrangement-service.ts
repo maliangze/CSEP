@@ -368,7 +368,7 @@ export class ArrangementService {
     return !archived
   }
 
-  async createAndPlan(input: Omit<ArrangementDraft, 'id' | 'owner' | 'revision' | 'createdAt' | 'updatedAt'>, requestId: string, modelId: string): Promise<PlanningRecordSnapshot> {
+  async createAndPlan(input: Omit<ArrangementDraft, 'id' | 'owner' | 'revision' | 'createdAt' | 'updatedAt'>, requestId: string, modelId: string, probeSubmission = false): Promise<PlanningRecordSnapshot> {
     const scope = requireScope(this.deps.scope)
     const generation = this.generation
     const key = JSON.stringify([scope, requestId])
@@ -384,7 +384,7 @@ export class ArrangementService {
       // the draft identity, but restart any planning that did not reach a terminal
       // result so retries do not silently return an unfinished record.
       if (!previous || previous.status === 'planning' || previous.status === 'planning-failed') {
-        await this.startPlanning(draft.id, draft.revision, modelId)
+        await this.startPlanning(draft.id, draft.revision, modelId, probeSubmission)
       }
       return this.getPlanningRecord(draft.id)
     })()
@@ -624,21 +624,21 @@ export class ArrangementService {
     return deleted
   }
 
-  async startPlanning(draftId: string, expectedRevision: number, modelId?: string): Promise<{ draftId: string; planningId: string; status: 'planning' }> {
-    return this.beginPlanning(draftId, expectedRevision, modelId)
+  async startPlanning(draftId: string, expectedRevision: number, modelId?: string, probeSubmission = false): Promise<{ draftId: string; planningId: string; status: 'planning' }> {
+    return this.beginPlanning(draftId, expectedRevision, modelId, undefined, probeSubmission)
   }
 
-  private async beginPlanning(draftId: string, expectedRevision: number, modelId?: string, recheck?: AuthorizedCandidateRecheck): Promise<{ draftId: string; planningId: string; status: 'planning' }> {
+  private async beginPlanning(draftId: string, expectedRevision: number, modelId?: string, recheck?: AuthorizedCandidateRecheck, probeSubmission = false): Promise<{ draftId: string; planningId: string; status: 'planning' }> {
     const scope = requireScope(this.deps.scope)
     const key = JSON.stringify([scope, draftId])
     const existing = this.planningStarts.get(key)
     if (existing) return existing
-    const flight = this.startPlanningOnce(draftId, expectedRevision, modelId, recheck)
+    const flight = this.startPlanningOnce(draftId, expectedRevision, modelId, recheck, probeSubmission)
     this.planningStarts.set(key, flight)
     try { return await flight } finally { if (this.planningStarts.get(key) === flight) this.planningStarts.delete(key) }
   }
 
-  private async startPlanningOnce(draftId: string, expectedRevision: number, modelId?: string, recheck?: AuthorizedCandidateRecheck): Promise<{ draftId: string; planningId: string; status: 'planning' }> {
+  private async startPlanningOnce(draftId: string, expectedRevision: number, modelId?: string, recheck?: AuthorizedCandidateRecheck, probeSubmission = false): Promise<{ draftId: string; planningId: string; status: 'planning' }> {
     const scope = requireScope(this.deps.scope)
     const generation = this.generation
     const draft = await this.getDraft(draftId)
@@ -662,7 +662,7 @@ export class ArrangementService {
     this.progress.set(JSON.stringify([scope, draftId]), { owner: scope, draftId, planningId, modelId: modelId ?? draft.planningModelId ?? '', sequence: 0, events: [] })
     this.notifyPlanningRecord(updated)
     this.emitPlanning({ planningId, draftId, draftRevision: expectedRevision + 1, type: 'arrangement_planning_started', occurredAt: Date.now(), data: {} })
-    void this.runPlanning(planningId, draftId, expectedRevision + 1, controller, modelId, recheck).catch(error => {
+    void this.runPlanning(planningId, draftId, expectedRevision + 1, controller, modelId, recheck, probeSubmission).catch(error => {
       log.error('background planning failed', {
         planningId,
         runId: planningId,
@@ -754,7 +754,7 @@ export class ArrangementService {
 
   private readonly planningControllers = new Map<string, AbortController>()
 
-  private async runPlanning(planningId: string, draftId: string, planningRevision: number, controller: AbortController, modelId?: string, recheck?: AuthorizedCandidateRecheck): Promise<void> {
+  private async runPlanning(planningId: string, draftId: string, planningRevision: number, controller: AbortController, modelId?: string, recheck?: AuthorizedCandidateRecheck, probeSubmission = false): Promise<void> {
     const owner = this.planningOwners.get(planningId)!
     const context: LogFields = { planningId, runId: planningId, draftId, draftRevision: planningRevision, modelId, completedNodeCount: 0, unresolvedStepCount: 0 }
     let diagnosticContext: PlanningDiagnosticContext = { round: 1, employeeScope: 'authorized' }
@@ -784,7 +784,7 @@ export class ArrangementService {
       const plannerKnowledgeCatalog = current.knowledge && current.knowledge.mode !== 'none' && current.knowledge.knowledgeBaseIds.length
         ? await this.loadPlannerKnowledgeCatalog(current.knowledge.knowledgeBaseIds)
         : []
-      const planningSource = { ...current, plannerAttachmentMaterials, plannerKnowledgeCatalog }
+      const planningSource = { ...current, plannerAttachmentMaterials, plannerKnowledgeCatalog, probeSubmission }
       context.completedNodeCount = current.nodes.length
       context.unresolvedStepCount = current.unresolvedSteps?.length ?? 0
       nextPhase('employee-loading')
@@ -799,9 +799,9 @@ export class ArrangementService {
       context.employeeCount = authorized.length
       let approvedEmployeeAssignments = approvedRequests.map(request => {
         const sameStep = approvedRequests.filter(item => item.stepId === request.stepId)
-        if (sameStep.length !== 1) throw new AppError('INVALID_STATE', { message: `步骤 ${request.stepId} 有多个已批准员工，无法确定绑定关系。` })
+        if (sameStep.length !== 1) throw new AppError('INVALID_STATE', { feedback: { reason: 'approved-employee-ambiguous' }, details: { stepId: request.stepId } })
         const employee = authorized.find(item => item.employeeId === request.employeeId && item.status === 'ACTIVE' && item.canExecute !== false && item.allowedModels.length > 0)
-        if (!employee) throw new AppError('INVALID_STATE', { message: `已批准的员工“${request.name}”暂不可执行，请刷新授权后重试，不会自动改派其他员工。` })
+        if (!employee) throw new AppError('INVALID_STATE', { feedback: { reason: 'approved-employee-unavailable' } })
         return { stepId: request.stepId, employeeId: employee.employeeId, subscriptionId: employee.subscriptionId }
       })
       let planningDraft: ArrangementPlannerDraft = { ...planningSource, approvedEmployeeAssignments }
@@ -1156,7 +1156,11 @@ export class ArrangementService {
     const next = { ...event, owner: owner.scope, sequence: previous.sequence + 1 }
     const snapshot = { ...previous, sequence: next.sequence, events: [...previous.events, next].slice(-128) }
     this.progress.set(key, snapshot)
-    void this.deps.planningProgress?.save(owner.scope, snapshot).catch(error => log.error('planning progress persistence failed', { draftId: event.draftId, cause: describeError(error) }))
+    // Development diagnostics stay in memory; keep the shared on-disk event format unchanged.
+    if (event.type !== 'arrangement_submission_probe') {
+      const events = snapshot.events.filter(item => item.type !== 'arrangement_submission_probe')
+      void this.deps.planningProgress?.save(owner.scope, { ...snapshot, events }).catch(error => log.error('planning progress persistence failed', { draftId: event.draftId, cause: describeError(error) }))
+    }
     this.deps.onPlanningEvent?.(next)
   }
 
@@ -1175,7 +1179,7 @@ export class ArrangementService {
     if (draft.revision !== expectedRevision) throw new AppError('DRAFT_REVISION_CONFLICT')
     if (draft.mode !== 'conversation' && draft.nodes.length === 0) throw new AppError('INVALID_STATE')
     if (draft.mode === 'conversation' && !draft.goal.trim() && !draft.attachmentCandidates?.length) {
-      throw new AppError('INVALID_ARGUMENT', { message: '请先添加文字或附件。' })
+      throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'work-input-empty' } })
     }
     const checkedAt = Date.now()
     const context = await this.context()
@@ -1300,6 +1304,13 @@ export class ArrangementService {
       const inputSnapshot = draft.attachmentCandidates?.length && this.deps.attachments
         ? await this.deps.attachments.freezeDraft(draft.id, task.id, draft.attachmentCandidates.map(item => item.attachment))
         : undefined
+      const nodes = structuredClone(draft.nodes)
+      if (inputSnapshot) {
+        const frozen = new Map(inputSnapshot.attachments.map(ref => [ref.attachmentId, ref]))
+        for (const node of nodes) for (const ref of node.inputRefs ?? []) {
+          if (ref.kind === 'attachment') ref.attachment = frozen.get(ref.attachment.attachmentId) ?? ref.attachment
+        }
+      }
       const plan: WorkPlan = {
         id: task.id,
         schemaVersion: 1 as const,
@@ -1312,7 +1323,7 @@ export class ArrangementService {
         conversation: draft.conversation?.kind === 'general'
           ? { ...structuredClone(draft.conversation), participants: [{ subscriptionId: primarySubscription, modelId: draft.conversation.modelId! }], activeSubscriptionId: primarySubscription }
           : draft.conversation ? structuredClone(draft.conversation) : null,
-        nodes: structuredClone(draft.nodes),
+        nodes,
         ...(draft.knowledge ? { knowledge: structuredClone(draft.knowledge) } : {}),
         workspace: { mode: 'shared' as const, path: task.workDir },
         permissions: preflight.permissionPolicy,

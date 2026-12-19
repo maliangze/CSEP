@@ -6,21 +6,23 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { PiCodingAgentAdapter } from './pi-coding-agent-adapter'
+import { PiCodingAgentAdapter, sessionContextUsage } from './pi-coding-agent-adapter'
 import type { PiAgentSession, PiAgentSessionConfig } from './pi-agent-runtime'
 import { advanceModelRequestProgress, type ModelRequestKind, type ModelRequestProgress } from '../../domain/model-request-progress'
 import { setLogLevel, setLogSink, type LogRecord } from '../../common/logger'
 import type { ModelTraceEntry } from '../../domain/model-trace'
 import { redactModelTraceText } from '../../common/redact'
 import { AppError } from '../../errors/app-error'
+import { runtimeFeedback } from '../../errors/runtime-feedback'
+import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 import { MediaStore } from '../../data/media-store'
 import { MOCK_MEDIA_CAPABILITIES, MockMediaGateway } from '../../data/mock-media-gateway'
 import { MediaService } from '../../service/media-service'
 import { IMAGE_MISSING_TARGET_MESSAGE } from '../../../src/shared/media-failure'
 import type { MediaToolName } from '../../domain/media-tools'
+import type { VideoToolName } from '../../domain/video-tools'
 
 import { translatePiNativeSystemPrompt } from './pi-native-system-prompt'
-import { sessionContextUsage } from './pi-context-usage'
 import type { ContextUsage } from '../../../src/shared/context-usage'
 
 let restoreLog: (() => void) | undefined
@@ -28,7 +30,7 @@ afterEach(() => { restoreLog?.(); restoreLog = undefined; setLogLevel('debug') }
 
 interface RequestBody {
   messages: Array<{ role: string; content: string }>
-  tools?: Array<{ function: { name: string; parameters: { properties: Record<string, { properties: Record<string, unknown> }> } } }>
+  tools?: Array<{ function: { name: string; description?: string; parameters: { properties: Record<string, { properties: Record<string, unknown> }> } } }>
   max_tokens?: number
   max_completion_tokens?: number
 }
@@ -45,7 +47,7 @@ function answer(response: ServerResponse, text: string, promptTokens = 10): void
 
 const chunk = writeResponseDelta
 
-function callMediaTool(response: ServerResponse, id: string, name: MediaToolName, input: unknown): void {
+function callMediaTool(response: ServerResponse, id: string, name: MediaToolName | VideoToolName, input: unknown): void {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' })
   chunk(response, { role: 'assistant', tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(input) } }] })
   chunk(response, {}, 'tool_calls')
@@ -116,6 +118,208 @@ async function fixture(t: TestContext, handle: (body: RequestBody, response: Ser
 }
 
 describe('real SDK model request awareness', () => {
+  for (const [input, expected] of [
+    [{ creativeBrief: 'x'.repeat(20001) }, /图片创作提示过长.*20000/],
+    [{ creativeBrief: 'sample', localAssetIds: ['private-id', 'private-id'] }, /参考图不能重复选择/],
+    [{ creativeBrief: 'sample', localAssetIds: Array.from({ length: 33 }, (_, i) => `asset-${i}`) }, /最多选择 32 张/],
+  ] as const) it('returns actionable image validation before dispatch: ' + expected, async t => {
+    let calls = 0
+    const f = await fixture(t, (body, response) => {
+      if (body.messages.some(message => message.role === 'tool')) return answer(response, 'Done')
+      callMediaTool(response, 'image-1', 'media_generate_image', input)
+    }, undefined, { mediaTools: { names: ['media_generate_image'], execute: async () => { calls++; throw new Error('Unexpected dispatch') } } })
+    await f.session.prompt('Create an image')
+    const result = f.requests[1]?.messages.find(message => message.role === 'tool')?.content ?? ''
+    assert.match(result, expected)
+    assert.match(result, /not_submitted/)
+    assert.doesNotMatch(result, /Received arguments|xxxx|private-id|Validation failed|查看原任务/)
+    assert.equal(calls, 0)
+  })
+
+  for (const count of [17, 32]) it(`reports the V1 reference limit for ${count} images before quoting`, async t => {
+    const gateway = new MockMediaGateway()
+    const binding = { taskId: 'task-a', runId: 'run', subscriptionId: 'employee-test' }
+    const employee = { subscriptionId: binding.subscriptionId, modelId: 'model', gatewayUrl: 'mock://no-network', media: structuredClone(MOCK_MEDIA_CAPABILITIES) }
+    const f = await fixture(t, (body, response) => {
+      if (body.messages.some(message => message.role === 'tool')) return answer(response, 'Done')
+      callMediaTool(response, 'image-1', 'media_generate_image', { creativeBrief: 'Edit', operation: 'edit',
+        localAssetIds: Array.from({ length: count }, (_, i) => `private-asset-${i}`), parameters: { aspectRatio: '1:1', count: 1 } })
+    }, undefined, { mediaTools: { names: ['media_generate_image'], async execute(name, raw, signal) {
+      assert.ok(host)
+      return host.execute(name, raw, signal)
+    } } })
+    const requestApproval = async () => true
+    const service = new MediaService({ scope: { currentScope: () => ({ memberId: 'member', enterpriseId: 'enterprise' }) },
+      store: new MediaStore(join(f.root, 'media-state')), gateway, getTask: async () => ({ subscriptionId: binding.subscriptionId }),
+      authorize: async () => employee, requestApproval })
+    t.after(() => service.stopAll())
+    const host = await service.prepareRun({ ...binding, employee, requestApproval })
+    await f.session.prompt('Edit an image')
+    const result = f.requests[1]?.messages.find(message => message.role === 'tool')?.content ?? ''
+    assert.match(result, /最多支持 16 张参考图/)
+    assert.match(result, /not_submitted/)
+    assert.match(result, /not_reserved/)
+    assert.doesNotMatch(result, /private-asset|Media tool request failed/)
+    assert.equal(gateway.calls.quote.length, 0)
+    assert.equal(gateway.calls.submit.length, 0)
+  })
+
+  it('reports image receipt evidence to the model without exposing raw execution and billing errors', async t => {
+    const f = await fixture(t, (body, response) => {
+      if (body.messages.some(message => message.role === 'tool')) return answer(response, 'Done')
+      callMediaTool(response, 'image-1', 'media_get_job', { jobId: 'job-a' })
+    }, undefined, { mediaTools: { names: ['media_get_job'], execute: async () => ({
+      jobId: 'job-a', taskId: 'task-a', runId: 'run', profileId: 'p', operation: 'generate', parameters: { aspectRatio: '1:1', count: 1 },
+      generationStatus: 'FAILED', trackingStatus: 'ACTIVE', saveStatus: 'PENDING', billingStatus: 'RECONCILING',
+      error: null, createdAt: 1, updatedAt: 2, assets: [], canCancelUpstream: false, receiptVersion: 2, fileStatus: 'unavailable',
+      clientActions: { submissionFinished: true, generationFinished: true, shouldPoll: true, pollPurpose: 'billing', canStartNewRequest: false, canRetryDownload: false },
+      execution: { requestId: 'private-request', taskId: null, submissionStatus: 'failed', generationStatus: null, isFinal: null,
+        observedAt: null, statusSource: null, billing: { status: 'not_charged', actualCostUsd: '0' }, taskError: { message: 'Reference subject rejected' } },
+      billingError: { status: 503, body: { message: 'Refund pending' } },
+    }) } })
+    await f.session.prompt('Read image status')
+    const result = f.requests[1]?.messages.find(message => message.role === 'tool')?.content ?? ''
+    assert.match(result, /参考内容被生成服务拒绝.*上游确认不扣费，平台预留金额尚待核对/)
+    assert.doesNotMatch(result, /private-request|Reference subject rejected|Refund pending|billingError|尚无可展示/)
+  })
+
+  for (const name of ['video_generate', 'video_from_image', 'video_from_video'] as const) {
+    it('reports excessive creativeBrief before SDK dispatch: ' + name, async t => {
+      let calls = 0
+      const f = await fixture(t, (body, response) => {
+        if (body.messages.some(message => message.role === 'tool')) return answer(response, 'Done')
+        callMediaTool(response, 'video-1', name, { creativeBrief: 'x'.repeat(4001),
+          ...(name === 'video_from_image' ? { localAssetIds: ['asset-a'] } : name === 'video_from_video' ? { localVideoAssetIds: ['vref_1'] } : {}) })
+      }, undefined, { videoTools: { names: [name, 'video_get_job'], execute: async () => { calls++; throw new Error('Unexpected dispatch') } } })
+      await f.session.prompt('Create a video')
+      const result = f.requests[1]?.messages.find(message => message.role === 'tool')?.content ?? ''
+      assert.match(result, /视频创作提示过长.*缩短正文/)
+      assert.match(result, /not_submitted/)
+      assert.doesNotMatch(result, /Received arguments|xxxx|Validation failed/)
+      assert.equal(calls, 0)
+    })
+  }
+
+  for (const [status, error, expected, seconds] of [
+    [429, { code: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED' }, 'MODEL_AUTH_RATE_LIMITED', '0'],
+    [502, { status: 429, code: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED' }, 'MODEL_AUTH_RATE_LIMITED', '0'],
+    [502, { status: 402, message: 'Insufficient balance' }, 'MODEL_INSUFFICIENT_FUNDS', '0'],
+    [402, { code: 'PAYMENT_REQUIRED', message: 'private' }, 'MODEL_PAYMENT_REQUIRED', '0'],
+    [502, { code: 'PAYMENT_REQUIRED', message: '额度不足' }, 'MODEL_QUOTA_EXCEEDED', '0'],
+    [502, { status: 402, message: '额度不足' }, 'MODEL_QUOTA_EXCEEDED', '305'],
+    [200, { status: 402, message: 'Insufficient balance' }, 'MODEL_INSUFFICIENT_FUNDS', '0'],
+    [200, { status: 413, message: 'maximum context length exceeded' }, 'MODEL_REQUEST_TOO_LARGE', '0'],
+    [200, { status: 504, message: 'Too many tokens' }, 'MODEL_TIMEOUT', '0'],
+    [200, { status: 504, message: 'Too many tokens', retryable: true }, 'MODEL_TIMEOUT_WAIT_EXCEEDED', '301'],
+    [200, { status: 429, code: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED' }, 'MODEL_AUTH_RATE_LIMITED', '0'],
+    [200, { code: 'context_length_exceeded', retryable: false }, 'MODEL_CONTEXT_EXCEEDED', '0'],
+    [502, { status: 413, message: 'maximum context length exceeded' }, 'MODEL_REQUEST_TOO_LARGE', '305'],
+    [502, { status: 504, message: 'maximum context length exceeded', retryable: false }, 'MODEL_TIMEOUT', '305'],
+    [200, { status: 429, rule: 'member-concurrency', retryable: false }, 'MODEL_CONCURRENCY_LIMIT', '0'],
+    [504, { message: 'private' }, 'MODEL_TIMEOUT_WAIT_EXCEEDED', '301'],
+    [503, { message: 'private' }, 'MODEL_SERVICE_WAIT_EXCEEDED', '305'],
+    [429, { message: 'private' }, 'MODEL_RATE_WAIT_INVALID', '9'.repeat(400)],
+  ] as const) it(`stops after one real request for ${status} ${expected}`, { timeout: 8000 }, async t => {
+    let first = true
+    const f = await fixture(t, (_body, response) => {
+      if (!first) return answer(response, 'unexpected retry')
+      first = false
+      response.writeHead(status, { 'Content-Type': 'application/json', 'Retry-After': seconds })
+      response.end(JSON.stringify({ error }))
+    })
+    const failures: string[] = []
+    const retries: unknown[] = []
+    f.session.subscribe(event => {
+      if (event.failure) failures.push(event.failure)
+      if (event.type === 'auto_retry_start') { retries.push(event.data); void f.session.abort() }
+    })
+    await f.session.prompt('Start work.')
+    assert.deepEqual(retries, [])
+    assert.equal(f.requests.length, 1)
+    assert.deepEqual(f.kinds, ['execution'])
+    assert.deepEqual(failures.map(message => runtimeFeedback(new Error(message))), [{ code: expected, message: RUNTIME_FAILURE_MESSAGES[expected] }])
+    assert.doesNotMatch(failures.join(' '), /private|Gateway recovery requires/)
+  })
+
+  it('honors a JSON member cooldown before the second real request', { timeout: 8000 }, async t => {
+    const times: number[] = []
+    const f = await fixture(t, (_body, response) => {
+      times.push(Date.now())
+      if (times.length > 1) return answer(response, 'done')
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Retry-After': '0.08' })
+      response.end(JSON.stringify({ error: { status: 429, rule: 'member-concurrency', count: 4, limit: 4, retryAfterMs: 5 } }))
+    })
+    const retries: unknown[] = []
+    f.session.subscribe(event => { if (event.type === 'auto_retry_start') retries.push(event.data) })
+    await f.session.prompt('Start work.')
+    assert.equal(times.length, 2)
+    assert.ok(times[1] - times[0] >= 80)
+    assert.equal(retries.length, 1)
+    assert.partialDeepStrictEqual(retries[0], { delayMs: 80, reasonCode: 'MODEL_CONCURRENCY_LIMIT', rateLimited: true,
+      retryInfo: { rule: 'member-concurrency', dimension: 'member', count: 4, limit: 4 } })
+  })
+
+  it('schedules the full wrapped 429 cooldown and allows cancellation before another request', { timeout: 10000 }, async t => {
+    const f = await fixture(t, (_body, response) => {
+      response.writeHead(502, { 'Content-Type': 'application/json', 'Retry-After': '301' })
+      response.end(JSON.stringify({ error: { body: { error: { status: 429, message: 'Please wait.' } } } }))
+    })
+    const waits: unknown[] = []
+    f.session.subscribe(event => {
+      if (event.type !== 'auto_retry_start') return
+      waits.push(event.data)
+      void f.session.abort()
+    })
+    await f.session.prompt('Start work.')
+    assert.equal(waits.length, 1)
+    assert.partialDeepStrictEqual(waits[0], { delayMs: 301000, rateLimited: true })
+    assert.deepEqual(f.kinds, ['execution'])
+  })
+
+  for (const seconds of [300, 301]) it(`keeps wrapped quota rejection with a ${seconds}s cooldown`, { timeout: 5000 }, async t => {
+    const f = await fixture(t, (_body, response) => {
+      response.writeHead(502, { 'Content-Type': 'application/json', 'Retry-After': String(seconds) })
+      response.end(JSON.stringify({ error: { body: { error: { status: 429, code: 'insufficient_quota' } } } }))
+    })
+    const failures: string[] = []
+    f.session.subscribe(event => { if (event.failure) failures.push(event.failure) })
+    await f.session.prompt('Start work.')
+    assert.deepEqual(f.kinds, ['execution'])
+    assert.deepEqual(failures.map(message => runtimeFeedback(new Error(message)).code), ['MODEL_QUOTA_EXCEEDED'])
+  })
+
+  for (const [status, error, expected] of [
+    [429, { message: 'Too many tokens' }, 'retry'],
+    [400, { code: 'rate_limit_exceeded', message: 'Too many tokens' }, 'retry'],
+    [502, { code: 'UPSTREAM_ERROR', message: 'Rate limit', body: { error: { status: 429, message: 'Too many tokens' } } }, 'retry'],
+    [400, { code: 'UPSTREAM_ERROR', message: 'Rejected', body: { error: { status: 429, retryable: false, message: 'Too many tokens' } } }, 'RATE_LIMITED'],
+    [200, { code: 'UPSTREAM_ERROR', message: 'Rejected', retryable: true, body: JSON.stringify({ error: { status: 429, retryable: false } }) }, 'RATE_LIMITED'],
+    [400, { code: 'UPSTREAM_ERROR', message: 'Rejected', body: { error: { status: 429, code: 'insufficient_quota' } } }, 'MODEL_QUOTA_EXCEEDED'],
+    [502, { code: 'UPSTREAM_ERROR', message: 'Rejected', body: { error: { status: 429, code: 'insufficient_funds' } } }, 'MODEL_INSUFFICIENT_FUNDS'],
+    [400, { type: 'invalid_request_error', message: 'Too many tokens', errors: [{ param: 'max_tokens', code: 'unsupported_parameter' }] }, 'MODEL_UNSUPPORTED_PARAMETER'],
+    [403, { message: 'Too many tokens' }, 'REQUEST_DENIED'],
+    [400, { message: 'Too many tokens', response: { cause: { status: 413 } } }, 'MODEL_REQUEST_TOO_LARGE'],
+    [400, { message: 'Too many tokens', response: JSON.stringify({ cause: { statusCode: 504 } }) }, 'MODEL_TIMEOUT'],
+    [400, { code: 'UPSTREAM_ERROR', message: 'Too many tokens', body: { error: { status: 403, message: 'Permission denied' } } }, 'REQUEST_DENIED'],
+    [502, { code: 'UPSTREAM_ERROR', message: 'Too many tokens', body: JSON.stringify({ error: { statusCode: 401 } }) }, 'MODEL_PROVIDER_AUTH_FAILED'],
+    [200, { message: 'Too many tokens', errors: [{ httpStatus: 403 }] }, 'REQUEST_DENIED'],
+    [400, { code: 'invalid_tool_schema', message: 'Prompt is too long for the field description' }, 'MODEL_TOOL_SCHEMA_INCOMPATIBLE'],
+    [400, { code: 'unsupported_parameter', param: 'max_tokens', message: 'Maximum context length must be set explicitly' }, 'MODEL_UNSUPPORTED_PARAMETER'],
+  ] as const) it('does not compact ' + status + ' ' + expected + ' ' + error.message, { timeout: 30_000 }, async t => {
+    let attempts = 0
+    const f = await fixture(t, (_body, response) => {
+      if (++attempts === 1) return answer(response, 'Earlier useful findings. '.repeat(5000))
+      if (attempts > 2) return answer(response, 'Done')
+      response.writeHead(status, { 'Content-Type': status === 200 ? 'text/event-stream' : 'application/json', 'Retry-After': '0' })
+      response.end(status === 200 ? `event: error\ndata: ${JSON.stringify({ error })}\n\n` : JSON.stringify({ error }))
+    })
+    const failures: string[] = []
+    f.session.subscribe(event => { if (event.failure) failures.push(event.failure) })
+    await f.session.prompt('Gather findings.')
+    await f.session.prompt('Finish the work.')
+    assert.deepEqual(f.kinds, expected === 'retry' ? ['execution', 'execution', 'retry'] : ['execution', 'execution'])
+    if (expected !== 'retry') assert.ok(failures.some(message => runtimeFeedback(new Error(message)).code === expected))
+  })
   for (const status of [200, 400, 422, 502, 503]) it(`does not retry provider invalid_request_error wrapped in HTTP ${status}`, { timeout: 5000 }, async t => {
     const f = await fixture(t, (_body, response) => {
       const error = { code: 'UPSTREAM_ERROR', message: 'Invalid JSON schema: regex lookaround is not supported.',
@@ -128,7 +332,25 @@ describe('real SDK model request awareness', () => {
     await f.session.prompt('hello')
     assert.equal(f.requests.length, 1)
     assert.deepEqual(f.kinds, ['execution'])
-    assert.match(failures.join(' '), /Invalid JSON schema: regex lookaround is not supported/)
+    assert.ok(failures.some(message => runtimeFeedback(new Error(message)).code === 'MODEL_INVALID_REQUEST'))
+    assert.doesNotMatch(failures.join(' '), /regex lookaround/)
+  })
+
+  for (const status of [200, 502]) it('preserves output-format failures through the SDK: ' + status, { timeout: 5000 }, async t => {
+    const f = await fixture(t, (_body, response) => {
+      const error = { code: 'UPSTREAM_ERROR', body: { error: {
+        code: 'invalid_json_schema', param: 'response_format.json_schema', message: 'Invalid schema for private output schema',
+      } } }
+      response.writeHead(status, { 'Content-Type': status === 200 ? 'text/event-stream' : 'application/json', 'Retry-After': '0' })
+      const body = JSON.stringify({ error })
+      response.end(status === 200 ? 'event: error\ndata: ' + body + '\n\n' : body)
+    })
+    const failures: string[] = []
+    f.session.subscribe(event => { if (event.failure) failures.push(event.failure) })
+    await f.session.prompt('hello')
+    assert.equal(f.requests.length, 1)
+    assert.ok(failures.some(message => runtimeFeedback(new Error(message)).code === 'MODEL_OUTPUT_SCHEMA_INVALID'))
+    assert.doesNotMatch(failures.join(' '), /private output schema|response_format/)
   })
 
   it('reports the latest context rather than cumulative billing and restores it without a provider request', async t => {
@@ -206,6 +428,8 @@ describe('real SDK model request awareness', () => {
 
       const system = request.messages.find(message => message.role === 'system')!.content
       assert.equal(system.split('【视频口播与音频】').length, 2)
+      assert.match(system, /图片或视频生成成功后.*不主动提及报价、费用金额、扣费或结算状态/)
+      assert.match(system, /仅在用户明确询问费用时按已核实的信息回答/)
       assert.match(system, /把已录好的旁白加到已有画面时，应本地合成，不能因提到口播就发起生成或报价/)
       assert.match(system, /requestedSpec\.audio: true 和 parameterSources\.audio: 'user'/)
       assert.match(system, /明确要求成片无声时填 false/)
@@ -213,7 +437,10 @@ describe('real SDK model request awareness', () => {
       assert.match(system, /先请用户确认，不报价、不提交/)
       assert.match(system, /creativeBrief 只写该段对应的台词和字幕.*从 00:00 起算/)
       for (const name of ['video_generate', 'video_from_image', 'video_from_video']) {
-        const spec = request.tools?.find(tool => tool.function.name === name)?.function.parameters.properties
+        const tool = request.tools?.find(tool => tool.function.name === name)?.function
+        assert.match(tool?.description ?? '', /validates the quote and permissions/)
+        assert.doesNotMatch(tool?.description ?? '', /[Rr]eport[^.]*billing/)
+        const spec = tool?.parameters.properties
         assert.partialDeepStrictEqual(spec?.requestedSpec.properties.audio, { type: 'boolean' })
         assert.ok(spec?.parameterSources.properties.audio)
       }
@@ -246,6 +473,8 @@ describe('real SDK model request awareness', () => {
       for (const request of f.requests) {
         const system = request.messages.find(message => message.role === 'system')!.content
         assert.equal(system.split('【图片生成与交付】').length, 2)
+        assert.match(system, /图片或视频生成成功后.*不主动提及报价、费用金额、扣费或结算状态/)
+        assert.match(system, /仍须说明实际生成与保存状态、可用成果和实际规格，并如实说明影响生成或交付的问题/)
         assert.doesNotMatch(system, /【视频口播与音频】/)
         assert.match(system, /最终交付格式和上游生成规格是两件事/)
         assert.equal(system.includes('【后续对话中的重新生成】'), !arrangement)
@@ -768,8 +997,18 @@ describe('real SDK model request awareness', () => {
     assert.doesNotMatch(JSON.stringify(f.logs), /private diagnostic body/)
   })
 
-  for (const overflow of [false, true]) {
-    it(`counts compaction retries separately ${overflow ? 'and preserves the overflowed round' : 'before a new execution round'}`, { timeout: 45_000 }, async t => {
+  for (const overflow of [
+    undefined,
+    "Requested token count exceeds the model's maximum context length of 8192 tokens.",
+    'Your input exceeds the context window of this model.',
+    'The input token count (1196265) exceeds the maximum number of tokens allowed (1048575)',
+    'The input token count (1196265) exceeds the maximum number of tokens allowed (1048575). Reduce max_tokens.',
+    'Prompt has 9350 tokens, but the configured context size is 8192 tokens',
+    'the request exceeds the available context size, try increasing it',
+    'prompt too long; exceeded max context length by 105 tokens',
+    'Your request exceeded model token limit: 8192 (requested: 9000)',
+  ]) {
+    it(`counts compaction retries separately ${overflow ? 'and preserves the overflowed round: ' + overflow : 'before a new execution round'}`, { timeout: 45_000 }, async t => {
       let normalAttempts = 0
       let compactionAttempts = 0
       const f = await fixture(t, (body, response) => {
@@ -783,7 +1022,7 @@ describe('real SDK model request awareness', () => {
           answer(response, 'Earlier useful findings. '.repeat(5_000))
         } else if (normalAttempts === 2 && overflow) {
           response.writeHead(400, { 'Content-Type': 'application/json' })
-          response.end(JSON.stringify({ error: { message: 'maximum context length exceeded', code: 'context_length_exceeded' } }))
+          response.end(JSON.stringify({ error: { message: overflow } }))
         } else answer(response, 'Node work is complete.', normalAttempts === 2 ? 120_000 : 10)
       })
       await f.session.prompt('Gather useful findings.')

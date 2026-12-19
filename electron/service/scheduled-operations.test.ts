@@ -60,13 +60,13 @@ test('conditions require a successful business query and a typed value, never a 
   assert.equal((await notify()).notExecuted, true)
   await readStock(150, true)
   assert.equal((await notify()).notExecuted, true)
-  assert.equal((await tools.issue(true))?.action, 'fail')
+  assert.equal(await tools.issue(true), undefined)
   await readStock(undefined)
   assert.equal((await notify()).notExecuted, true)
-  assert.equal((await tools.issue(true))?.action, 'fail')
+  assert.equal(await tools.issue(true), undefined)
   await readStock('150')
   assert.equal((await notify()).notExecuted, true)
-  assert.equal((await tools.issue(true))?.action, 'fail')
+  assert.equal(await tools.issue(true), undefined)
   await readStock(150)
   assert.equal((await notify()).notExecuted, true)
   assert.equal(sent, 0)
@@ -74,7 +74,7 @@ test('conditions require a successful business query and a typed value, never a 
   assert.equal(await tools.issue(true), undefined)
   assert.doesNotMatch(JSON.stringify(run.queryEvidence), /privateData|secret value/)
   await readStock(80)
-  assert.equal((await tools.issue(true))?.action, 'fail')
+  assert.equal(await tools.issue(true), undefined)
   await readStock(0, true)
   assert.equal((await notify()).notExecuted, true)
   assert.equal(run.queryEvidence?.length, 0)
@@ -109,20 +109,21 @@ test('a submitted attachment must match the approved snapshot and is not confirm
   assert.equal(verify('a'.repeat(64))?.action, 'fail')
 })
 
-test('a copied text contract never settles a required or unconfirmed operation', () => {
+test('finished work does not depend on a query, action or external receipt', () => {
   const run = {
     plan: { kind: 'arrangement', source: { taskId: 'source' }, nodes: [{ textResultOnly: true, deliverables: [] }] },
     operations: [],
   } as unknown as ScheduledOccurrence
   assert.equal(scheduledOperationIssue(run, true), undefined)
   run.plan.completionRequirements = [{ kind: 'query', id: 'stock', tool: 'inventory' }]
-  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OUTCOME_MISSING')
+  assert.equal(scheduledOperationIssue(run, true), undefined)
   run.plan.completionRequirements = [{ kind: 'action', id: 'send', tool: 'mail', action: 'send', target: 'user' }]
-  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OUTCOME_MISSING')
+  assert.equal(scheduledOperationIssue(run, true), undefined)
   run.operations = [{ key: 'a'.repeat(64), tool: 'mail', status: 'succeeded', delivery: {
     action: 'send', target: 'user', confirmation: 'submitted',
   } }]
-  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OPERATION_SUBMITTED')
+  assert.equal(scheduledOperationIssue(run, true), undefined)
   run.operations[0]!.status = 'unknown'
-  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OPERATION_UNKNOWN')
+  assert.equal(scheduledOperationIssue(run, true), undefined)
+  assert.equal(scheduledOperationIssue(run)?.code, 'SCHEDULED_OPERATION_UNKNOWN')
 })

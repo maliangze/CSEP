@@ -12,6 +12,7 @@ import { FeedbackProvider, useFeedback } from '../../components/feedback/Feedbac
 import { useOperationFeedback } from '../../components/feedback/use-operation-feedback';
 import * as atoms from '../../components/enterprise/atoms';
 import { EmployeeFace } from '../../components/enterprise/EmployeeFace';
+import { WorkScriptJobs } from '../../components/enterprise/WorkScriptJobs';
 import { ArrangementSteps } from '../../components/enterprise/arrange/ArrangementSteps';
 import { ArrangementTranscriptView } from '../../components/enterprise/arrange/ArrangementTranscript';
 import { buildArrangementTranscript } from '../../features/enterprise/arrangement-transcript';
@@ -69,9 +70,12 @@ const dependencies: Record<string, unknown> = {
   '../../components/enterprise/arrange/ArrangementSteps': { ArrangementSteps },
   '../../components/enterprise/arrange/ArrangementTranscript': { ArrangementTranscript: (props: React.ComponentProps<typeof ArrangementTranscriptView>) =>
     React.createElement(ArrangementTranscriptView, { ...props, nodes: buildArrangementTranscript(props.work.steps, []) }) },
-  '../../components/enterprise/arrange/ArrangementDiscussion': { ArrangementDiscussion: () => React.createElement('section', { 'aria-label': '编排会话' }) },
+  '../../components/enterprise/arrange/ArrangementDiscussion': { ArrangementDiscussion: ({ execution }: { execution: React.ReactNode }) =>
+    React.createElement('section', { 'aria-label': '编排会话' }, execution) },
   '../../components/enterprise/WorkPlanDrawer': { WorkPlanDrawer: () => null },
-  '../../components/enterprise/WorkTalkDrawer': { WorkConversation: () => null, WorkTalkDrawer: () => null },
+  '../../components/enterprise/WorkTalkDrawer': { WorkConversation: ({ beforeComposer }: { beforeComposer?: React.ReactNode }) => beforeComposer ?? null, WorkTalkDrawer: () => null },
+  '../../components/enterprise/WorkScriptJobs': { WorkScriptJobs },
+  '../../components/enterprise/BrowserWorkspace': { useBrowserWorkspace: () => ({ available: false }), BrowserWorkspacePanel: () => null },
   '../../components/enterprise/WechatConversationAttachments': { WechatConversationAttachments: () => null },
   '../../components/enterprise/IconHint': { IconHint: ({ children, label }: { children: React.ReactNode; label: string }) => React.createElement('span', { 'data-hint': label }, children) },
   '../../components/enterprise/WorkIndicators': { WorkStatusIcon: ({ work }: { work: WorkItem }) => <span data-work-status={work.status} />, WorkTypeTag: () => null },
@@ -131,6 +135,19 @@ it('shows scheduled exceptions before collapsed successes without inventing miss
       { key: '5'.repeat(64), tool: 'qqmail_execute', status: 'succeeded' },
     ];
     assert.equal(renderToStaticMarkup(<ScheduledOperationResults run={{ status: 'completed', operations: genericSuccesses }} />), '');
+    const uncertain = renderToStaticMarkup(<ScheduledOperationResults run={{ status: 'completed', operations: [
+      { key: 'a', tool: 'qqmail_execute', status: 'unknown', reason: 'submission-uncertain' },
+      { key: 'b', tool: 'wechat_send', status: 'submitting' },
+      { key: 'c', tool: 'mail_assistant_execute', status: 'failed', reason: 'receipt-unverified' },
+      { key: 'd', tool: 'wechat_send', status: 'not-executed', reason: 'previous-submission-uncertain' },
+    ] }} />);
+    assert.equal(uncertain, '');
+    const submitted = renderToStaticMarkup(<ScheduledOperationResults run={{ status: 'completed', operations: [
+      { key: 'a', tool: 'wechat_send', status: 'failed', wechatItem: 'same', reason: 'platform-rejected' },
+      { key: 'b', tool: 'wechat_send', status: 'succeeded', wechatItem: 'same', delivery: { action: 'send', target: 'chat', confirmation: 'submitted' } },
+    ] }} />);
+    assert.match(submitted, />已提交</);
+    assert.doesNotMatch(submitted, /待核|失败|送达/);
     const html = renderToStaticMarkup(<ScheduledOperationResults run={{ status: 'failed', operations: [...genericSuccesses,
       { key: '1'.repeat(64), tool: 'dingtalk_execute', status: 'succeeded', dingTalkAction: 'aitable field list' },
       { key: '2'.repeat(64), tool: 'dingtalk_execute', status: 'failed', dingTalkAction: 'aitable record group-stats', reason: 'resource-not-found' },
@@ -208,6 +225,15 @@ function renderDetail(item: WorkItem, overrides: Partial<EnterpriseWorkspace> = 
   }
 }
 
+it('keeps script jobs in the process panel without a status strip above the conversation composer', () => {
+  const html = renderDetail({ ...work, backgroundSummary: { active: 0, queued: 0, collecting: 0, needsReview: 1 },
+    scriptJobs: [{ jobId: 'job', taskId: work.id, runId: 'run', engine: 'python', purpose: '生成验收报告',
+      state: 'unknown', background: true, createdAt: 1, endedAt: 2, version: 1 }] });
+  assert.doesNotMatch(html, /ent-script-job-status|查看进度|1 项待核实/);
+  assert.match(html, /aria-label="查看工作过程"/);
+  assert.match(html, /aria-label="工作过程"[^>]*>.*aria-label="后台脚本任务".*Python · 待核实/);
+});
+
 it('returns directly to a new conversation regardless of work type or navigation history', () => {
   for (const canGoBack of [true, false]) {
     for (const kind of ['conversation', 'flow'] as const) {
@@ -249,12 +275,13 @@ it('associates each final media file with its original delivery identity only on
   assert.doesNotMatch(html, /正在读取媒体|复制路径/);
 });
 
-it('places the arrangement discussion at the bottom of a regular arrangement detail', () => {
+it('embeds the execution record in the discussion for a regular arrangement', () => {
   const html = renderDetail({ ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' } })
   assert.match(html, /aria-label="编排会话"/)
   const transcript = html.indexOf('aria-label="编排执行过程"')
   const discussion = html.indexOf('aria-label="编排会话"')
-  assert.ok(transcript >= 0 && discussion > transcript)
+  assert.ok(discussion >= 0 && transcript > discussion)
+  assert.match(html, /class="ent-arrangement-transcript embedded"/)
 });
 
 it('keeps pending media visible but removes delivery status after final acceptance including historical files', () => {
@@ -662,7 +689,7 @@ describe('WorkDetailPage media entry', () => {
     assert.match(renderDetail(completed), /20261120-1659\.txt/);
   });
 
-  it('shows an inline composer only for the matching completed occurrence with registered deliverables', () => {
+  it('shows an inline composer only for the matching completed occurrence with or without registered deliverables', () => {
     const source: WorkItem = {
       ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' },
       scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' },
@@ -681,7 +708,7 @@ describe('WorkDetailPage media entry', () => {
       assert.doesNotMatch(completed, /继续对话|aria-label="编排会话"/);
 
       const unregistered = { ...source, deliverables: [{ id: 'loose-file', name: '草稿.md', path: 'reports/草稿.md', note: '', category: 'unverified' as const }] };
-      assert.doesNotMatch(renderDetail(unregistered), /本次定时执行的对话/);
+      assert.match(renderDetail(unregistered), /本次定时执行的对话/);
 
       scheduledRecord = { ...occurrence, status: 'running', finishedAt: null };
       assert.doesNotMatch(renderDetail(source), /本次定时执行的对话/);
@@ -703,7 +730,7 @@ describe('WorkDetailPage media entry', () => {
       assert.match(activeHtml, /data-work-status="running"/);
       assert.doesNotMatch(activeHtml, /操作执行记录|钉钉操作|定时执行异常|aria-label="(?:工作对话|编排会话)"/);
       const settlingHtml = renderDetail(scheduledWork);
-      assert.match(settlingHtml, /正在核对执行结果/);
+      assert.match(settlingHtml, /正在结束任务/);
       assert.doesNotMatch(settlingHtml, /data-work-status="completed"|aria-label="(?:工作对话|编排会话)"/);
       scheduledRecord = { ...record, status: 'failed', finishedAt: 5,
         error: { code: 'SCHEDULED_OUTPUT_NOT_DELIVERED', action: 'blocked', message: '未能交付报表' },
@@ -711,7 +738,7 @@ describe('WorkDetailPage media entry', () => {
       const html = renderDetail(scheduledWork);
       assert.match(html, /data-work-status="failed"/);
       assert.match(html, /aria-label="定时执行异常".*未能交付报表.*aria-label="查看执行记录"/);
-      assert.match(html, /aria-label="成果核对".*report\.txt · 产出目录 · 未达成/);
+      assert.doesNotMatch(html, /成果核对/);
       assert.match(html, /aria-label="编排执行过程"/);
       assert.doesNotMatch(html, /aria-label="(?:工作对话|编排会话)"/);
       assert.doesNotMatch(html, /操作执行记录|重试此节点|定时计划已完成|全部工作已完成/);
@@ -736,9 +763,34 @@ describe('WorkDetailPage media entry', () => {
       scheduledRecord = { ...record, status: 'completed', finishedAt: 5 };
       scheduledRecord = { ...scheduledRecord, error: { code: 'SCHEDULED_OUTCOMES_VERIFIED_WITH_WARNINGS', action: 'warn', message: '必要成果已核验，辅助操作未执行。' } };
       const warning = renderDetail(scheduledWork);
-      assert.match(warning, /已完成（有警告）/);
+      assert.match(warning, /data-work-status="completed"/);
       assert.match(warning, /class="ent-flow-act ent-failure-notice" aria-label="定时执行警告"/);
       assert.doesNotMatch(warning, /定时执行异常/);
+    } finally { scheduledRecord = undefined; }
+  });
+
+  it('warns only for explicit send problems without downgrading a completed run', () => {
+    const scheduledWork: WorkItem = { ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' },
+      scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' } };
+    const record = { id: 'occurrence', definitionId: 'schedule', taskId: work.id, finishedAt: 7, status: 'completed' as const, error: null, plan: {} };
+    const failed = { key: 'a', tool: 'wechat_send', wechatItem: 'first', status: 'failed' as const, reason: 'platform-rejected' as const };
+    const accepted = { key: 'b', tool: 'wechat_send', wechatItem: 'first', status: 'succeeded' as const };
+    try {
+      scheduledRecord = { ...record, operations: [failed, accepted,
+        { key: 'c', tool: 'qqmail_execute', status: 'unknown', reason: 'submission-uncertain' },
+        { key: 'd', tool: 'mail_assistant_execute', status: 'failed', reason: 'receipt-unverified' },
+        { key: 'e', tool: 'dingtalk_execute', dingTalkAction: 'aitable record list', status: 'failed', reason: 'platform-rejected' },
+      ], error: { code: 'SCHEDULED_WECHAT_SUBMITTED', action: 'warn', message: '尚未确认送达' } };
+      assert.doesNotMatch(renderDetail(scheduledWork), /定时执行警告|定时执行异常|尚未确认送达|发送失败/);
+      scheduledRecord = { ...record, operations: [failed, accepted, { ...failed, key: 'f', wechatItem: 'second' },
+        { key: 'g', tool: 'qqmail_execute', status: 'failed', reason: 'platform-rejected' },
+        { key: 'h', tool: 'dingtalk_execute', dingTalkAction: 'chat +dm', status: 'failed', reason: 'authentication-required' }] };
+      const html = renderDetail(scheduledWork);
+      assert.match(html, /data-work-status="completed"/);
+      assert.match(html, /定时执行警告.*任务已完成，但微信消息发送失败、QQ 邮件发送失败、钉钉消息发送失败。.*查看执行记录/);
+      assert.doesNotMatch(html, /定时执行异常|重试此节点/);
+      scheduledRecord = { ...record, operations: [{ key: 'i', tool: 'wechat_send', status: 'not-executed', reason: 'wechat-rebind' }] };
+      assert.match(renderDetail(scheduledWork), /微信消息未发送/);
     } finally { scheduledRecord = undefined; }
   });
 
@@ -782,7 +834,7 @@ describe('WorkDetailPage media entry', () => {
     } finally { scheduledRecord = undefined; }
   });
 
-  it('shows file acceptance and unverified delivery independently of the completed schedule', () => {
+  it('does not re-assess a completed schedule even with legacy assessment items', () => {
     const scheduledWork: WorkItem = { ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' },
       scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' }, arrangementExecution: {
         activeRunId: null, status: 'completed', updatedAt: 5, nodes: [{ nodeId: 'employee-work', status: 'completed',
@@ -796,11 +848,7 @@ describe('WorkDetailPage media entry', () => {
     try {
       const html = renderDetail(scheduledWork);
       assert.match(html, /data-work-status="completed"/);
-      assert.match(html, /aria-label="成果核对"/);
-      assert.match(html, /生成报告 · 文件已验收/);
-      assert.match(html, /内容要求未独立复核/);
-      assert.match(html, /发送报告 · 待核验/);
-      assert.doesNotMatch(html, /定时执行异常/);
+      assert.doesNotMatch(html, /成果核对|待核验|定时执行异常|内容要求未独立复核/);
     } finally { scheduledRecord = undefined; }
   });
 
@@ -811,7 +859,7 @@ describe('WorkDetailPage media entry', () => {
     assert.match(html, /aria-label="定时执行异常".*交付物路径不符/);
   });
 
-  it('shows accepted legacy results alongside the unchanged scheduled failure', () => {
+  it('preserves a historical failure without recomputing the outcome', () => {
     const scheduledWork: WorkItem = { ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' },
       scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' }, arrangementExecution: {
         activeRunId: null, status: 'completed', updatedAt: 5, nodes: [{ nodeId: 'employee-work', status: 'completed',
@@ -823,10 +871,7 @@ describe('WorkDetailPage media entry', () => {
       const html = renderDetail(scheduledWork);
       assert.match(html, /data-work-status="failed"/);
       assert.match(html, /aria-label="定时执行异常".*操作未执行/);
-      assert.match(html, /aria-label="成果核对"/);
-      assert.match(html, /report\.md · 文件已验收/);
-      assert.match(html, /任务内容要求 · 待核验/);
-      assert.doesNotMatch(html, /平台已确认发送/);
+      assert.doesNotMatch(html, /成果核对|任务内容要求 · 待核验|平台已确认发送/);
     } finally { scheduledRecord = undefined; }
   });
 

@@ -6,6 +6,7 @@ import { compileFunction } from 'node:vm'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as ts from 'typescript'
+import { createRendererDocument } from '../common/renderer-document'
 
 describe('main window application icon', () => {
   it('uses a bundled asset for the window icon in development and packaged builds', () => {
@@ -45,6 +46,7 @@ describe('main window background import startup', () => {
     'node:path': { join }, 'node:url': { pathToFileURL },
     '../common/logger': { logger: { child: () => ({ info() {}, debug() {}, error() {} }) } },
     '../common/external-web-link': { externalWebLink() {} },
+    '../common/renderer-document': { createRendererDocument },
     './speech-permissions': { installSpeechPermissions() {} },
     '../common/window-layout': { getWindowChromeConfig: () => ({ titleBarStyle: 'hidden' }) },
     '../../build/icon.png?asset': { default: 'test-icon.png' },
@@ -129,17 +131,17 @@ describe('main process activation wiring', () => {
   }
 
   it('Dock activation restores an existing hidden window and recreates a closed one', () => {
-    let windows: object[] = [{}]
+    let mainWindow: object | null = {}
     let focused = 0
     let created = 0
     const activate = compileFunction(`return (${handler('app', 'on', 'activate')});`,
-      ['BrowserWindow', 'openMainWindow', 'focusMainWindow', 'backend', 'skillImport'])(
-      { getAllWindows: () => windows }, () => { created++ }, () => { focused++ }, { speech: {} }, {},
+      ['bridge', 'openMainWindow', 'focusMainWindow', 'backend', 'skillImport'])(
+      { currentWindow: () => mainWindow }, () => { created++ }, () => { focused++ }, { speech: {} }, {},
     ) as () => void
     activate()
     assert.equal(focused, 1)
     assert.equal(created, 0)
-    windows = []
+    mainWindow = null
     activate()
     assert.equal(created, 1)
   })

@@ -38,7 +38,7 @@ function fixture(general = false) {
 test('employee model selection is authorized and persisted without changing other participants', async () => {
   const f = fixture()
   const result = await f.service.switchModel('task', 'model-b')
-  assert.deepEqual(result.conversation?.participants, [{ subscriptionId: 'other', modelId: 'other-model' }, { subscriptionId: 'employee', modelId: 'model-b' }])
+  assert.deepEqual(result?.conversation?.participants, [{ subscriptionId: 'other', modelId: 'other-model' }, { subscriptionId: 'employee', modelId: 'model-b' }])
   assert.equal(f.plan.conversation?.participants.find(item => item.subscriptionId === 'employee')?.modelId, 'model-b')
   assert.deepEqual(f.authorizations, [['employee', 'employee', 'model-b']])
   assert.equal(f.saved, 1)

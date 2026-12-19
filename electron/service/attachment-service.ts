@@ -5,17 +5,18 @@ import { DOCUMENT_PREVIEW_FAILURES } from '../errors/document-preview-error'
 import type { InputSnapshotRef as SharedInputSnapshotRef } from '../../src/shared/attachment-contracts'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { AttachmentStore } from '../data/attachment-store'
-import type { AttachmentStorePort } from '../data/attachment-store'
+import type { AttachmentStorePort, DiscussionFiles } from '../data/attachment-store'
 import { createHash, randomUUID } from 'node:crypto'
 import { extname } from 'node:path'
 import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES, type AttachmentExtractor } from '../domain/attachment-extraction'
-import type { BoundOriginalFile, ResolvedAttachmentInput } from '../domain/attachment-input'
+import type { AttachmentInputPort, BoundOriginalFile, ResolvedAttachmentInput } from '../domain/attachment-input'
 import { PDF_MEDIA_TYPE, type RunPdfPage } from '../domain/pdf-page'
 import type { RunXlsxQuery, XlsxQuery } from '../domain/xlsx-analysis'
-import { selectedAttachmentOriginal } from '../data/attachment-original'
+import { isEmptyAttachment, localAttachment, scanAttachment, selectedAttachmentOriginal } from '../data/attachment-original'
+import type { AttachmentStorageAction } from '../../src/shared/attachment-contracts'
 import { inspectMediaImage } from '../data/media-image'
 import { AppError } from '../errors/app-error'
-import { attachmentImportLimits, referenceAttachmentSelectionSchema, referenceTextLimit, XLSX_MEDIA_TYPE, type ReferenceAttachmentSelection, type ReferenceMaterials } from '../../src/shared/attachment-contracts'
+import { attachmentImportLimits, skippedAttachmentName, referenceAttachmentSelectionSchema, referenceTextLimit, XLSX_MEDIA_TYPE, type ReferenceAttachmentSelection, type ReferenceMaterials } from '../../src/shared/attachment-contracts'
 import { assertAttachmentFolderEntry, scanAttachmentFolder, type AttachmentFolderEntry } from '../data/attachment-folder'
 import type { WechatShareOwner, WechatTranscriptPreview } from '../../src/shared/attachment-contracts'
 import { WechatShareInbox } from './wechat-share-inbox'
@@ -24,6 +25,10 @@ import { WechatShareInbox } from './wechat-share-inbox'
 export interface AttachmentImportResult {
   item: AttachmentView
   session: AttachmentImportSession
+}
+
+function checkAttachmentCapacity(existing: number, incoming: number) {
+  if (existing + incoming > attachmentImportLimits.maxFiles) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'attachment-capacity', existing } })
 }
 
 export interface PlannerAttachmentMaterial {
@@ -157,8 +162,8 @@ export class AttachmentService {
   private epoch = 0
 
   constructor(private readonly store: AttachmentStorePort, private readonly scopeProvider?: () => TaskOwnerScope | null,
-    runXlsx?: (...args: [...Parameters<RunXlsxQuery>, validate: () => void]) => ReturnType<RunXlsxQuery>,
-    runPdfPage?: (...args: [...Parameters<RunPdfPage>, validate: () => void]) => ReturnType<RunPdfPage>) {
+    private readonly runXlsx?: (...args: [...Parameters<RunXlsxQuery>, validate: () => void]) => ReturnType<RunXlsxQuery>,
+    private readonly runPdfPage?: (...args: [...Parameters<RunPdfPage>, validate: () => void]) => ReturnType<RunPdfPage>) {
     if (runXlsx) this.queryTaskXlsx = async (scope, taskId, ref, query, signal) => {
       const validate = this.taskAttachmentGuard(scope, signal)
       validate()
@@ -199,43 +204,70 @@ export class AttachmentService {
 
   beginSession(target: AttachmentImportTarget): Promise<AttachmentImportSession> { return this.begin(this.currentScope(), target) }
   listSession(sessionId: string): Promise<AttachmentImportSession | null> { return this.get(this.currentScope(), sessionId) }
-  importFiles(sessionId: string, operationId: string, paths: readonly string[], source: AttachmentView['importSource'] = 'picker'): Promise<AttachmentImportResult[]> {
+  async importFiles(sessionId: string, operationId: string, paths: readonly string[], source: AttachmentView['importSource'] = 'picker'): Promise<AttachmentImportResult[]> {
+    const results: AttachmentImportResult[] = []
+    await this.importBatch(sessionId, operationId, paths, { source, results })
+    return results
+  }
+  importPastedFiles(sessionId: string, operationId: string, paths: readonly string[], additionalImages = 0) {
+    return this.importBatch(sessionId, operationId, paths, { source: 'paste-file', additionalImages })
+  }
+  importSelectedFiles(sessionId: string, operationId: string, paths: readonly string[]) {
+    return this.importBatch(sessionId, operationId, paths, { source: 'picker', bindOriginal: true })
+  }
+  importDroppedFiles(sessionId: string, operationId: string, composerId: string, paths: readonly string[]) {
+    return this.importBatch(sessionId, operationId, paths, { source: 'paste-file', bindOriginal: true, dropComposerId: composerId })
+  }
+  private async importBatch(sessionId: string, operationId: string, paths: readonly string[], options: {
+    source: AttachmentView['importSource']; bindOriginal?: boolean; dropComposerId?: string; additionalImages?: number; results?: AttachmentImportResult[]
+  }): Promise<string[]> {
     const scope = this.currentScope()
-    return Promise.all(paths.map(path => this.importFile(scope, sessionId, operationId, path, source)))
-  }
-  importSelectedFiles(sessionId: string, operationId: string, paths: readonly string[]): Promise<void> {
-    return this.importOriginalFiles(sessionId, operationId, paths)
-  }
-  importDroppedFiles(sessionId: string, operationId: string, composerId: string, paths: readonly string[]): Promise<void> {
-    return this.importOriginalFiles(sessionId, operationId, paths, composerId)
-  }
-  private async importOriginalFiles(sessionId: string, operationId: string, paths: readonly string[], dropComposerId?: string): Promise<void> {
-    const scope = this.currentScope()
-    const epoch = this.epoch
-    const assertOwner = () => {
-      if (epoch !== this.epoch || !this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
+    const assertOwner = this.taskAttachmentGuard(scope)
+    const session = await this.require(scope, sessionId)
+    assertOwner()
+    const { dropComposerId, additionalImages = 0 } = options
+    if (dropComposerId !== undefined && (session.target.kind !== 'compose' || session.target.composerId !== dropComposerId || session.status !== 'open' || session.expiresAt <= Date.now())) {
+      throw new AppError('INVALID_STATE')
     }
-    if (dropComposerId !== undefined) {
-      const session = await this.require(scope, sessionId)
-      assertOwner()
-      if (session.target.kind !== 'compose' || session.target.composerId !== dropComposerId || session.status !== 'open' || session.expiresAt <= Date.now()) {
-        throw new AppError('INVALID_STATE')
+    if (session.status !== 'open' || session.expiresAt <= Date.now()) throw new Error('ATTACHMENT_SESSION_EXPIRED')
+    const existing = session.attachments.length
+    const empty = new Set<string>()
+    // Only an otherwise oversized batch needs a metadata pass before the first write.
+    if (existing + paths.length + additionalImages > attachmentImportLimits.maxFiles) {
+      for (const path of paths) {
+        assertOwner()
+        if (await isEmptyAttachment(path)) empty.add(path)
       }
-    }
-    for (const path of paths) {
-      const original = await selectedAttachmentOriginal(path)
       assertOwner()
-      const { item } = await this.importFile(scope, sessionId, operationId, path, dropComposerId === undefined ? 'picker' : 'paste-file')
+      checkAttachmentCapacity(existing, paths.filter(path => !empty.has(path)).length + additionalImages)
+    }
+    const skipped: string[] = []
+    for (const path of paths) {
+      assertOwner()
+      if (empty.has(path)) { skipped.push(skippedAttachmentName(path)); continue }
+      const original = options.bindOriginal ? await selectedAttachmentOriginal(path) : undefined
+      assertOwner()
+      let result: AttachmentImportResult
+      try {
+        result = await this.importFile(scope, sessionId, operationId, path, options.source)
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'ATTACHMENT_EMPTY') throw error
+        skipped.push(skippedAttachmentName(path))
+        continue
+      }
+      options.results?.push(result)
       const after = original && await selectedAttachmentOriginal(path)
       assertOwner()
       if (original && after?.path === original.path && after.identity === original.identity) {
-        this.selectedOriginals.set(this.selectedOriginalKey(scope, item), original)
+        this.selectedOriginals.set(this.selectedOriginalKey(scope, result.item), original)
         if (this.selectedOriginals.size > 512) this.selectedOriginals.delete(this.selectedOriginals.keys().next().value!)
       }
     }
+    assertOwner()
+    return skipped
   }
   private selectedOriginalKey(scope: TaskOwnerScope, ref: AttachmentRef) {
-    return JSON.stringify([scope.memberId, scope.enterpriseId, ref.attachmentId, ref.sha256])
+    return JSON.stringify([scope.memberId, scope.enterpriseId, ref.attachmentId])
   }
   importImageForSession(sessionId: string, operationId: string, bytes: Uint8Array, displayName: string, mediaType: string): Promise<AttachmentImportResult> { return this.importImage(this.currentScope(), sessionId, operationId, bytes, displayName, mediaType) }
   removeFromSession(sessionId: string, attachmentId: string, expectedRevision?: number): Promise<AttachmentImportSession> { return this.remove(this.currentScope(), sessionId, attachmentId, expectedRevision) }
@@ -351,11 +383,8 @@ export class AttachmentService {
       if (candidate.unavailable === 'empty') throw new Error('ATTACHMENT_EMPTY')
       if (candidate.unavailable === 'too-large') throw new Error('ATTACHMENT_TOO_LARGE')
     }
-    const bytes = entries.reduce((total, entry) => total + entry.candidate.byteLength, 0)
-    if (session.attachments.length + entries.length > attachmentImportLimits.maxFiles ||
-      session.attachments.reduce((total, item) => total + item.byteLength, bytes) > attachmentImportLimits.maxTotalBytes) throw new Error('ATTACHMENT_TOTAL_TOO_LARGE')
+    checkAttachmentCapacity(session.attachments.length, entries.length)
     this.folderPreviews.delete(sessionId)
-    await this.store.checkImportSpace?.(scope, sessionId, bytes)
     for (const entry of entries) await assertAttachmentFolderEntry(entry)
     for (const entry of entries) {
       await this.openFolderSession(scope, sessionId)
@@ -382,7 +411,7 @@ export class AttachmentService {
       if (!item) throw new AppError('INVALID_ARGUMENT', { message: '文件引用已变化，请重新选择。' })
       if (seen.has(item.attachmentId)) continue
       seen.add(item.attachmentId)
-      await this.store.read(scope, selection.sessionId, item.attachmentId)
+      if (!item.localReference) await this.store.read(scope, selection.sessionId, item.attachmentId)
       const extraction = await this.store.readExtraction?.(scope, selection.sessionId, item.attachmentId)
       if (!extraction?.text.trim() || !['ready', 'partial'].includes(extraction.status)) throw new AppError('INVALID_ARGUMENT', { message: `无法读取「${item.displayName}」的文本，请选择可提取文本的文件。` })
       materials.push({ name: item.displayName, text: extraction.text.slice(0, referenceTextLimit), truncated: extraction.status === 'partial' || extraction.text.length > referenceTextLimit })
@@ -420,7 +449,7 @@ export class AttachmentService {
       if (item && !(await this.store.readTaskRefs(scope, input.taskId)).some(matches)) item = undefined
     }
     if (!this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
-    if (!item || item.byteLength <= 0 || item.byteLength > attachmentImportLimits.maxFileBytes) throw new AppError('NOT_FOUND')
+    if (!item || item.byteLength <= 0) throw new AppError('NOT_FOUND')
     return item
   }
 
@@ -428,8 +457,13 @@ export class AttachmentService {
     if (!this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
     const item = await this.findPreviewItem(scope, input)
     if (!attachmentPreviewKind(item.mediaType)) throw new Error('ATTACHMENT_PREVIEW_UNSUPPORTED')
-    const path = 'sessionId' in input ? this.store.sessionReadPath(scope, input.sessionId, input.attachmentId)
-      : this.store.taskReadPath?.(scope, input.taskId, input.attachmentId)
+    if ('sessionId' in input && item.localReference) {
+      const source = await this.store.sessionLocalSource?.(scope, input.sessionId, input)
+      if (!source) throw new AppError('NOT_FOUND')
+      return { path: source.path, mime: item.mediaType, size: source.size, sourceVersion: source.version }
+    }
+    const path = 'sessionId' in input ? await this.store.sessionReadPath(scope, input.sessionId, input.attachmentId)
+      : await this.store.taskReadPath?.(scope, input.taskId, input.attachmentId)
     if (!path) throw new AppError('NOT_FOUND')
     return { path, mime: item.mediaType, size: item.byteLength }
   }
@@ -470,7 +504,7 @@ export class AttachmentService {
     }
     const bytes = 'sessionId' in input ? await this.store.read(scope, input.sessionId, input.attachmentId)
       : await this.store.readTask(scope, input.taskId, input.attachmentId)
-    if (bytes.byteLength !== item.byteLength || createHash('sha256').update(bytes).digest('hex') !== input.sha256) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+    if (bytes.byteLength !== item.byteLength || (!('sessionId' in input && item.localReference) && createHash('sha256').update(bytes).digest('hex') !== input.sha256)) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
     await validate()
     return { name: item.displayName, version: item.sha256, format, bytes, validate }
   }
@@ -478,10 +512,42 @@ export class AttachmentService {
   async resolveTaskFile(scope: TaskOwnerScope, taskId: string, attachmentId: string, sha256: string) {
     const current = this.currentScope()
     if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
-    const { item } = await this.readTaskAttachment(taskId, attachmentId, sha256)
-    const path = this.store.taskReadPath?.(scope, taskId, attachmentId)
+    const item = await this.findPreviewItem(scope, { taskId, attachmentId, sha256 })
+    const path = await this.store.taskReadPath?.(scope, taskId, attachmentId)
     if (!path) throw new AppError('NOT_FOUND')
+    const source = await localAttachment(path)
+    if (source.size !== item.byteLength) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+    await scanAttachment(source, { expected: sha256 })
+    if (!this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
     return { path, name: item.displayName, size: item.byteLength }
+  }
+
+  async externalFile(scope: TaskOwnerScope, file: AttachmentRef & { taskId: string }) {
+    if (!this.sameOwner(scope, this.currentScope()) || !this.store.pool) throw new AppError('AUTH_REQUIRED')
+    const metadata = await this.store.readTaskMetadata(scope, file.taskId)
+    if (!metadata.items.some(item => item.attachmentId === file.attachmentId && item.sha256 === file.sha256)) throw new AppError('NOT_FOUND')
+    const path = await this.store.pool.original(scope, file.taskId, file)
+    if (!this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
+    if (path) return { path, fallback: false }
+    const item = await this.findPreviewItem(scope, file)
+    const fallback = await this.store.taskReadPath?.(scope, file.taskId, file.attachmentId)
+    if (!fallback) throw new AppError('NOT_FOUND')
+    return this.store.pool.external(scope, item, { source: await localAttachment(fallback), expected: file.sha256 })
+  }
+
+  async storage(action: AttachmentStorageAction, selected?: string) {
+    const scope = this.currentScope(), epoch = this.epoch
+    if (!this.store.pool) throw new AppError('SERVICE_UNAVAILABLE')
+    if (action.action === 'pin') {
+      const { taskId, attachmentId, sha256 } = action.file
+      const item = await this.findPreviewItem(scope, action.file)
+      const path = await this.store.taskReadPath?.(scope, taskId, attachmentId)
+      if (!path) throw new AppError('NOT_FOUND')
+      await this.store.pool.bind(scope, taskId, item, { source: await localAttachment(path), expected: sha256 })
+    }
+    const result = await this.store.pool.settings(scope, action, selected)
+    if (epoch !== this.epoch || !this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
+    return result
   }
 
   async attachResultFile(scope: TaskOwnerScope, sessionId: string, path: string, name: string,
@@ -490,7 +556,7 @@ export class AttachmentService {
     const current = this.currentScope()
     if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
     if (session.status !== 'open' || session.target.kind !== 'compose') throw new AppError('INVALID_STATE')
-    await this.store.importPath(scope, sessionId, path, 'picker', name, undefined, expected)
+    await this.store.importPath(scope, sessionId, path, 'picker', name, undefined, expected, true)
     return this.require(scope, sessionId)
   }
 
@@ -537,6 +603,99 @@ export class AttachmentService {
     return items.filter((item): item is AttachmentView => item !== undefined).map(item => ({ attachmentId: item.attachmentId, sha256: item.sha256, displayName: item.displayName, mediaType: item.mediaType, byteLength: item.byteLength, summary: item.extractionSummary || `附件 ${item.displayName}（${item.byteLength} bytes，${item.mediaType}）`, warnings: [...item.warnings] }))
   }
 
+  async withDiscussionInputs<T>(owner: TaskOwnerScope, taskId: string, sessionId: string, refs: readonly AttachmentRef[],
+    signal: AbortSignal, vision: boolean | null | undefined, use: (inputs: AttachmentInputPort) => Promise<T>): Promise<T> {
+    const guard = this.taskAttachmentGuard(owner, signal)
+    guard()
+    if (!refs.length || new Set(refs.map(ref => ref.attachmentId)).size !== refs.length) throw new AppError('INVALID_ARGUMENT')
+    const session = await this.store.get(owner, sessionId)
+    guard()
+    if (!session || session.status !== 'open' || session.expiresAt <= Date.now() || session.target.kind !== 'compose') {
+      throw new AppError('INVALID_STATE', { message: '附件会话已失效，请重新添加附件。' })
+    }
+    const items = refs.map(ref => {
+      const item = session.attachments.find(value => value.attachmentId === ref.attachmentId && value.sha256 === ref.sha256)
+      if (!item || item.byteLength > attachmentImportLimits.maxFileBytes) throw new AppError('INVALID_ARGUMENT')
+      if (vision === false && item.mediaType.startsWith('image/')) {
+        throw new AppError('INVALID_ARGUMENT', { message: '当前模型不支持读取图片，请更换模型。' })
+      }
+      return item
+    })
+    const texts = new Map<string, string>()
+    for (const item of items) {
+      const extraction = await this.store.readExtraction?.(owner, sessionId, item.attachmentId)
+      guard()
+      if (extraction?.text) texts.set(item.attachmentId, extraction.text.slice(0, 100000))
+    }
+    return this.store.withDiscussionFiles(owner, sessionId, items, guard, async files => {
+      const lifetime = new AbortController()
+      const turn = AbortSignal.any([signal, lifetime.signal])
+      try {
+        return await use(this.discussionInputs(owner, taskId, items, texts, files, turn))
+      } finally {
+        lifetime.abort()
+      }
+    })
+  }
+
+  private discussionInputs(owner: TaskOwnerScope, taskId: string, items: AttachmentView[], texts: Map<string, string>,
+    files: DiscussionFiles, signal: AbortSignal): AttachmentInputPort {
+    const guard = this.taskAttachmentGuard(owner, signal)
+    const read = async (scope: TaskOwnerScope, id: string, ref: AttachmentRef, expected?: string) => {
+      guard()
+      if (!this.sameOwner(owner, scope) || id !== taskId) throw new AppError('INVALID_ARGUMENT')
+      const item = items.find(value => value.attachmentId === ref.attachmentId && value.sha256 === ref.sha256)
+      if (!item || (expected && item.mediaType !== expected) || item.byteLength > attachmentImportLimits.maxFileBytes ||
+        (expected === PDF_MEDIA_TYPE && item.byteLength > ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES)) throw new AppError('INVALID_ARGUMENT')
+      const bytes = await files.read(ref.attachmentId)
+      guard()
+      if (bytes.length !== item.byteLength || createHash('sha256').update(bytes).digest('hex') !== ref.sha256) {
+        throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+      }
+      return { item, bytes }
+    }
+    const { runXlsx, runPdfPage } = this
+    return {
+      describeTaskInputs: async () => [],
+      resolvePlannerMaterials: async () => [],
+      resolveTaskInputs: async (scope, id, selected) => {
+        const attachments: ResolvedAttachmentInput[] = []
+        const images: Array<ResolvedAttachmentInput & { bytes: Uint8Array }> = []
+        for (const ref of selected) {
+          if (!('attachmentId' in ref)) throw new AppError('INVALID_ARGUMENT')
+          const { item, bytes } = await read(scope, id, ref)
+          guard()
+          const file = { ...ref, displayName: item.displayName, mediaType: item.mediaType, byteLength: item.byteLength,
+            extractionStatus: item.extractionStatus, extractionWarnings: item.warnings, extractedText: texts.get(item.attachmentId),
+            readPath: files.path(item.attachmentId) }
+          attachments.push(file)
+          if (item.mediaType.startsWith('image/')) images.push({ ...file, bytes })
+        }
+        return { attachments, images, digest: createHash('sha256').update(JSON.stringify(selected)).digest('hex') }
+      },
+      queryTaskXlsx: runXlsx && (async (scope, id, ref, query, operation) => {
+        const active = operation ? AbortSignal.any([signal, operation]) : signal
+        const validate = () => { guard(); active.throwIfAborted() }
+        validate()
+        const { bytes } = await read(scope, id, ref, XLSX_MEDIA_TYPE)
+        validate()
+        const result = await runXlsx(bytes, query, active, validate)
+        validate()
+        return result
+      }),
+      renderTaskPdfPage: runPdfPage && (async (scope, id, ref, page, operation) => {
+        const active = operation ? AbortSignal.any([signal, operation]) : signal
+        const validate = () => { guard(); active.throwIfAborted() }
+        validate()
+        const { bytes } = await read(scope, id, ref, PDF_MEDIA_TYPE)
+        validate()
+        const result = await runPdfPage(bytes, page, active, validate)
+        validate()
+        return result
+      }),
+    }
+  }
+
   async claimTask(sessionId: string, _taskId: string, refs: readonly AttachmentRef[]): Promise<InputSnapshotRef> {
     const scope = this.currentScope()
     const items = await this.validateRefs(scope, sessionId, refs)
@@ -570,31 +729,53 @@ export class AttachmentService {
   }
 
   async describeTaskInputs(scope: TaskOwnerScope, taskId: string, refs: readonly AttachmentRef[]): Promise<ResolvedAttachmentInput[]> {
-    return this.describeInputs(scope, taskId, refs, (await this.store.readTaskMetadata(scope, taskId)).items)
+    const items = (await this.store.readTaskMetadata(scope, taskId)).items
+    return this.describeInputs(scope, taskId, refs, items, await this.store.pool?.describe(scope, taskId, refs))
   }
 
-  private describeInputs(scope: TaskOwnerScope, taskId: string, refs: readonly AttachmentRef[], views: readonly AttachmentView[]): ResolvedAttachmentInput[] {
+  private async describeInputs(scope: TaskOwnerScope, taskId: string, refs: readonly AttachmentRef[], views: readonly AttachmentView[],
+    paths?: Map<string, { path: string; version?: string }>, active = false): Promise<ResolvedAttachmentInput[]> {
     const items = new Map(views.map(item => [item.attachmentId, item]))
-    return refs.flatMap(ref => {
+    const resolved: ResolvedAttachmentInput[] = []
+    for (const ref of refs) {
       const item = items.get(ref.attachmentId)
-      if (!item || item.sha256 !== ref.sha256) return []
-      return [{ attachmentId: item.attachmentId, sha256: item.sha256, displayName: item.displayName, mediaType: item.mediaType, byteLength: item.byteLength, width: item.width, height: item.height, extractionStatus: item.extractionStatus, extractionWarnings: item.warnings, readPath: this.store.taskReadPath?.(scope, taskId, item.attachmentId), originalFile: this.selectedOriginals.get(this.selectedOriginalKey(scope, item)) }]
-    })
+      if (!item || item.sha256 !== ref.sha256) continue
+      const bound = paths?.get(item.attachmentId)
+      const readPath = bound?.path ?? (active || !paths ? await this.store.taskReadPath?.(scope, taskId, item.attachmentId) : undefined)
+      resolved.push({ attachmentId: item.attachmentId, sha256: item.sha256, displayName: item.displayName, mediaType: item.mediaType, byteLength: item.byteLength, width: item.width, height: item.height, extractionStatus: item.extractionStatus, extractionWarnings: item.warnings, readPath, readVersion: bound?.version,
+        originalFile: readPath ? this.selectedOriginals.get(this.selectedOriginalKey(scope, item)) : undefined })
+    }
+    return resolved
   }
 
   async resolveTaskInputs(scope: TaskOwnerScope, taskId: string, inputRefs: readonly (AttachmentRef | { kind: string; attachment?: AttachmentRef })[]): Promise<{ attachments: ResolvedAttachmentInput[]; images: Array<ResolvedAttachmentInput & { bytes: Uint8Array }>; digest: string }> {
     const refs = inputRefs.flatMap(ref => 'attachmentId' in ref ? [ref] : ref.kind === 'attachment' && ref.attachment ? [ref.attachment] : [])
     const metadata = await this.store.readTaskMetadata(scope, taskId)
-    const attachments = this.describeInputs(scope, taskId, refs, metadata.items)
+    const paths = await this.store.pool?.describe(scope, taskId, refs, true)
+    const attachments = (await this.describeInputs(scope, taskId, refs, metadata.items, paths, true))
       .map(item => ({ ...item, extractedText: metadata.extractionTextById[item.attachmentId] }))
     if (attachments.length !== refs.length) throw new Error('ATTACHMENT_REFERENCE_INVALID')
     const images: Array<ResolvedAttachmentInput & { bytes: Uint8Array }> = []
-    for (const ref of refs) {
-      const bytes = await this.store.readTask(scope, taskId, ref.attachmentId)
-      const digest = createHash('sha256').update(bytes).digest('hex')
-      if (digest !== ref.sha256) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
-      const item = attachments.find(candidate => candidate.attachmentId === ref.attachmentId)
-      if (item?.mediaType.startsWith('image/')) images.push({ ...item, bytes })
+    let remaining = attachmentImportLimits.maxTotalBytes
+    for (const item of attachments) {
+      const image = item.mediaType.startsWith('image/')
+      if (image && item.byteLength <= Math.min(remaining, attachmentImportLimits.maxFileBytes)) {
+        const bytes = await this.store.readTask(scope, taskId, item.attachmentId)
+        if (bytes.length !== item.byteLength || createHash('sha256').update(bytes).digest('hex') !== item.sha256) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+        images.push({ ...item, bytes })
+        remaining -= bytes.length
+      } else {
+        if (image) item.extractionWarnings = [...(item.extractionWarnings ?? []), '图片超出本轮自动读取预算，未自动发送给模型。']
+        if (item.readVersion) continue
+        if (item.readPath) {
+          const source = await localAttachment(item.readPath)
+          if (source.size !== item.byteLength) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+          await scanAttachment(source, { expected: item.sha256 })
+        } else {
+          const bytes = await this.store.readTask(scope, taskId, item.attachmentId)
+          if (createHash('sha256').update(bytes).digest('hex') !== item.sha256) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+        }
+      }
     }
     return { attachments, images, digest: createHash('sha256').update(JSON.stringify(refs)).digest('hex') }
   }

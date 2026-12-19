@@ -31,7 +31,6 @@ const reasons: Readonly<Record<string, string>> = {
   '这项编排已终止或完成，不能重试。': '这项编排已终止或完成，不能重试',
   '编排计划与恢复进度不一致，无法重试。': '当前工作计划与保存的恢复进度不一致，暂时无法继续重试，请重新加载工作后再试。',
   '当前编排状态不支持重试。': '当前工作状态不支持重试，请重新加载后再操作',
-  '原请求尚未结束或提交状态不明，不能重做。': '原任务尚未结束，请等待处理完成后再重做',
   '原视频提交状态尚未确认，请查询或恢复原任务，不能重复生成。': '视频提交结果尚未确认，请查看原任务，勿重复提交',
   '报价授权已过期，请重新发起。': '本次报价已过期，请重新发起',
   '当前授权配置没有可用的图片模型。': '当前没有可用的图片模型，请更换员工或联系平台管理员配置图片模型。',
@@ -67,7 +66,5 @@ export function workFeedbackMessage(error: unknown, operation: FeedbackOperation
   }
   if (code && messages[code]) return messages[code]!
   if (code === 'NOT_FOUND' && operation.startsWith('work')) return '未找到这项工作，请重新加载工作列表'
-  if (code === 'CONFLICT' && operation === 'imageGenerate') return '图片请求正在处理，请勿重复提交'
-  if (code === 'CONFLICT' && (operation.startsWith('image') || operation.startsWith('video'))) return '媒体任务正在处理，请等待当前操作完成'
   return null
 }

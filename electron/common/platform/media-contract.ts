@@ -4,8 +4,10 @@ import type { MediaCapabilities, MediaGenerationInput } from '../../../src/share
 import { toLocalMediaCapabilities } from './sep-media-runtime-contract'
 import { sepRuntimeV3ProfileMetadata } from '../../../src/shared/sep-runtime-v3-contract'
 import { AppError } from '../../errors/app-error'
+import { imageInputFeedback, type BusinessFeedback } from '../../errors/business-feedback'
 import { mediaUpstreamErrorSchema } from '../../../src/shared/media-upstream-error'
 import { mediaExecutionFields, refineMediaExecution } from '../../../src/shared/media-execution'
+import { imageInputBriefSchema, imageInputReferencesSchema } from '../../../src/shared/media-host'
 
 export const mediaId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const opaqueId = z.string().min(1).max(256)
@@ -37,12 +39,14 @@ export const mediaParametersSchema = z.object({
 }).strict()
 export const mediaGenerationInputSchema = z.object({
   profileId: opaqueId, operation: z.enum(['generate', 'edit']),
-  localAssetIds: z.array(mediaId).max(32), creativeBrief: z.string().trim().min(1).max(20_000),
+  localAssetIds: imageInputReferencesSchema, creativeBrief: imageInputBriefSchema,
   parameters: z.union([mediaParametersSchema, imageRequestedSpecSchema]),
   protocolVersion: z.literal(3).optional(), requestedSpec: imageRequestedSpecSchema.optional(),
   parameterSources: mediaParameterSourcesSchema.optional(), specRevision: z.number().int().positive().optional(),
 }).strict().superRefine((value, context) => {
-  if (new Set(value.localAssetIds).size !== value.localAssetIds.length || value.protocolVersion !== 3 && value.localAssetIds.length > 16) context.addIssue({ code: 'custom', path: ['localAssetIds'], message: 'Invalid reference selection.' })
+  if (value.protocolVersion !== 3 && value.localAssetIds.length > 16) {
+    context.addIssue({ code: 'too_big', origin: 'array', maximum: 16, inclusive: true, path: ['localAssetIds'] })
+  }
   if (value.protocolVersion === 3) {
     if (!value.requestedSpec || !value.parameterSources || !value.specRevision) context.addIssue({ code: 'custom', message: 'V3 specification metadata is required.' })
     else if (!mediaSpecsEqual(value.parameters, value.requestedSpec)) context.addIssue({ code: 'custom', path: ['parameters'], message: 'Parameters conflict with requested specification.' })
@@ -120,6 +124,13 @@ export function parseMediaCapabilities(value: unknown): MediaCapabilities {
   return mediaCapabilitiesSchema.parse(value)
 }
 
+export function imageInputError(feedback: BusinessFeedback): AppError {
+  return new AppError('INVALID_ARGUMENT', { feedback, details: {
+    field: feedback.reason === 'image-prompt-too-long' ? 'creativeBrief' : 'localAssetIds',
+    source: 'client', stage: 'input-validation', submissionState: 'not_submitted', billingState: 'not_reserved', recovery: 'revise_request',
+  } })
+}
+
 export function parseMediaInput(value: unknown): MediaGenerationInput {
   if (typeof value === 'object' && value !== null && 'parameters' in value && typeof value.parameters === 'object' && value.parameters !== null
     && (!('protocolVersion' in value) || value.protocolVersion !== 3)) {
@@ -127,5 +138,9 @@ export function parseMediaInput(value: unknown): MediaGenerationInput {
       if (!(field in value.parameters)) throw new AppError('MISSING_SPEC', { details: { field } })
     }
   }
-  return mediaGenerationInputSchema.parse(value)
+  const result = mediaGenerationInputSchema.safeParse(value)
+  if (result.success) return result.data
+  const feedback = imageInputFeedback(result.error.issues)
+  if (feedback) throw imageInputError(feedback)
+  throw result.error
 }

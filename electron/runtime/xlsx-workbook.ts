@@ -48,9 +48,17 @@ function normalizeExcelJsParts(bytes: Uint8Array): Uint8Array | undefined {
   return changed ? zipSync(files, { level: 0 }) : undefined
 }
 
-export async function loadXlsxWorkbook(bytes: Uint8Array, options?: Partial<import('exceljs').XlsxReadOptions>, readMergeRanges = false) {
+function loadExcelJs(): typeof import('exceljs') {
   // Use the standalone bundle: the Node entry also loads streaming dependencies we do not need.
-  const ExcelJS = require('exceljs/dist/exceljs.min.js') as typeof import('exceljs')
+  return require('exceljs/dist/exceljs.min.js') as typeof import('exceljs')
+}
+
+export function createXlsxWorkbook(): import('exceljs').Workbook {
+  return new (loadExcelJs().Workbook)()
+}
+
+export async function loadXlsxWorkbook(bytes: Uint8Array, options?: Partial<import('exceljs').XlsxReadOptions>, readMergeRanges = false) {
+  const ExcelJS = loadExcelJs()
   const mergeRanges = new Map<string, readonly string[]>()
   const load = async (source: Uint8Array) => {
     const workbook = new ExcelJS.Workbook()

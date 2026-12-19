@@ -1,5 +1,7 @@
 import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
-import { rateLimitRetryDelay } from '../../common/rate-limit-retry'
+import { gatewayRetryDelay } from '../../common/rate-limit-retry'
+import { gatewayDecision, type GatewayRetryMetadata } from '../../errors/gateway-response-error'
+import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 
 export const MAX_GATEWAY_RETRY_WAIT_MS = 5 * 60_000
 
@@ -46,38 +48,60 @@ export function waitForGatewayRetry(delayMs: number, signal?: AbortSignal | null
 /** Per-session timing only. Pi remains the sole owner of retry decisions and attempts. */
 export class GatewayRetryWait {
   isRateLimited = false
+  metadata: GatewayRetryMetadata = {}
+  private responseHintMs: number | undefined
   private hintMs: number | undefined
   private pendingMs = 0
   private attempt = 0
   private blocked = false
   terminalError: string | undefined
+  terminalFailure: string | undefined
 
   reset(): void {
     this.isRateLimited = false
+    this.metadata = {}
+    this.responseHintMs = undefined
     this.hintMs = undefined
     this.pendingMs = 0
     this.attempt = 0
     this.blocked = false
     this.terminalError = undefined
+    this.terminalFailure = undefined
   }
 
   inspect(response: Response, now = Date.now()): boolean {
+    this.metadata = {}
     this.isRateLimited = response.status === 429
     const hasRetryHint = response.status === 429 || (response.status >= 500 && response.status < 600)
-    this.hintMs = hasRetryHint ? retryAfter(response.headers, now) : undefined
+    this.responseHintMs = retryAfter(response.headers, now)
+    this.hintMs = hasRetryHint ? this.responseHintMs : undefined
     this.blocked = response.headers.get('x-should-retry') === 'false' && !response.ok
+    return this.canRetry()
+  }
+
+  // A proxy's 5xx may wrap a non-retryable rejection or a genuine long 429 cooldown.
+  inspectDiagnostic(diagnostic: ApiDiagnostic, decision: { metadata: GatewayRetryMetadata; disallowsRetry: boolean } = gatewayDecision(diagnostic)): boolean {
+    this.metadata = decision.metadata
+    this.isRateLimited = this.metadata.reasonCode === 'RATE_LIMITED' || this.metadata.reasonCode === 'MODEL_CONCURRENCY_LIMIT'
+    if (this.hintMs === undefined && (this.isRateLimited || (diagnostic.httpStatus ?? 0) >= 500 || this.metadata.reasonCode === 'MODEL_TIMEOUT')) {
+      this.hintMs = this.responseHintMs ?? gatewayRetryDelay(diagnostic)
+    }
+    this.blocked ||= decision.disallowsRetry || diagnostic.retryable === false
+    return this.canRetry()
+  }
+
+  private canRetry(): boolean {
+    this.terminalError = undefined
+    this.terminalFailure = undefined
     if (this.blocked) return false
-    if (this.hintMs !== undefined && (!Number.isSafeInteger(this.hintMs) || !this.isRateLimited && this.hintMs > MAX_GATEWAY_RETRY_WAIT_MS)) {
+    if (this.hintMs !== undefined && (!Number.isSafeInteger(Date.now() + this.hintMs) || !this.isRateLimited && this.hintMs > MAX_GATEWAY_RETRY_WAIT_MS)) {
+      if (this.isRateLimited) this.terminalFailure = RUNTIME_FAILURE_MESSAGES.MODEL_RATE_WAIT_INVALID
+      else if (this.metadata.reasonCode === 'MODEL_TIMEOUT') this.terminalFailure = RUNTIME_FAILURE_MESSAGES.MODEL_TIMEOUT_WAIT_EXCEEDED
+      else if (this.metadata.reasonCode === 'SERVICE_UNAVAILABLE') this.terminalFailure = RUNTIME_FAILURE_MESSAGES.MODEL_SERVICE_WAIT_EXCEEDED
       this.terminalError = `Gateway recovery requires ${this.hintMs} ms, exceeding the ${MAX_GATEWAY_RETRY_WAIT_MS} ms retry wait limit.`
       return false
     }
     return true
-  }
-
-  inspectDiagnostic(diagnostic: ApiDiagnostic): void {
-    this.isRateLimited = diagnostic.httpStatus === 429 || diagnostic.computeStatus === 429
-    if (this.isRateLimited) this.hintMs = rateLimitRetryDelay(diagnostic)
-    this.blocked = diagnostic.retryable === false || diagnostic.headers?.['x-should-retry'] === 'false'
   }
 
   schedule(): number {
@@ -93,5 +117,7 @@ export class GatewayRetryWait {
     const delay = this.pendingMs
     this.pendingMs = 0
     if (delay > 0 || signal?.aborted) await waitForGatewayRetry(delay, signal)
+    this.metadata = {}
+    this.isRateLimited = false
   }
 }

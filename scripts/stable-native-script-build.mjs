@@ -13,8 +13,10 @@ const require = createRequire(import.meta.url)
 
 export function stableBuildEnvironment(env, stage) {
   const buildEnv = { ...env }
-  for (const key of [stageKey, 'SEP_INTERNAL_NATIVE_CHAT_BUILD', 'SEP_NATIVE_CHAT_CANDIDATE_PINS',
-    'SEP_NATIVE_CHAT_CANDIDATE_SCHEDULED_SMOKE', 'SEP_NATIVE_CHAT_SANDBOX']) delete buildEnv[key]
+  const excluded = new Set([stageKey, 'SEP_INTERNAL_NATIVE_CHAT_BUILD', 'SEP_NATIVE_CHAT_CANDIDATE_PINS',
+    'SEP_NATIVE_CHAT_CANDIDATE_SCHEDULED_SMOKE', 'SEP_NATIVE_CHAT_SANDBOX', 'SEP_NATIVE_SCRIPT_DEV_RESOURCES',
+    'SEP_WINDOWS_NATIVE_SCRIPT_TEST_RESOURCES', 'SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES', 'SEP_INTERNAL_SCRIPT_JOBS'])
+  for (const key of Object.keys(buildEnv)) if (excluded.has(key.toUpperCase())) delete buildEnv[key]
   if (stage !== undefined) buildEnv[stageKey] = stage
   return buildEnv
 }

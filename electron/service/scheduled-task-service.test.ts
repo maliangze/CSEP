@@ -13,7 +13,7 @@ import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bindConversationScheduleManagement } from '../runtime/conversation-schedule-management'
-import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementApproval } from '../../src/shared/scheduled-management'
+import { DELETE_SCHEDULED_TASK_TOOL, RUN_SCHEDULED_TASK_NOW_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementApproval } from '../../src/shared/scheduled-management'
 import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
 import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import type { ScheduledFollowup, ScheduledOutputRequirement } from '../../src/shared/scheduled-output-requirements'
@@ -264,6 +264,20 @@ function harness(overrides: Partial<ScheduledRunnerPort> = {}, serviceOverrides:
   return { service, get data() { return data }, get starts() { return starts }, get plans() { return plans }, advance(value: number) { now = value } }
 }
 
+test('editing the body keeps existing website access without granting a replacement origin', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const browserSources = ['https://merchant.example.org/reports']
+  const original = await h.service.create('website', { ...input, browserSources })
+  const edited = await h.service.edit(original.id, original.revision, { ...input, goal: 'Produce an Excel report' })
+  assert.deepEqual(edited.input.browserSources, browserSources)
+  const revised = await h.service.updateConversationSchedule(edited.id, edited.revision,
+    { goal: 'Summarize https://merchant.example.org/orders' }, () => {})
+  assert.deepEqual(revised.input.browserSources, browserSources)
+  const replaced = await h.service.edit(revised.id, revised.revision, { ...revised.input, goal: 'Visit https://other.example.net/' })
+  assert.equal(replaced.input.browserSources, undefined)
+})
+
 test('native policy is assigned only to new candidate two-tier definitions and is not restored for legacy tasks', async t => {
   const legacy = harness()
   const candidate = harness({}, { nativeScriptsForNewDefinitions: true })
@@ -445,6 +459,54 @@ test('schedule query paginates safe data and read-only sessions cannot write', a
   assert.equal((await manage({ tool: DELETE_SCHEDULED_TASK_TOOL, input: { target: { id: task.id } } })).status, 'failed')
 })
 
+test('schedule queries separate execution from recorded operations without exposing private data or changing history', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const task = await h.service.create('original', input)
+  const planned = await h.service.plan(task.id, task.revision)
+  await h.service.confirm(planned.id, planned.revision)
+  h.advance(input.scheduledAt)
+  await h.service.scan()
+  const run = h.data.occurrences[0]!
+  run.status = 'completed'
+  run.error = null
+  const manage = bindConversationScheduleManagement({ service: h.service, signal: new AbortController().signal, readOnly: true,
+    isCurrent: () => true, conversationIds: async () => new Set(), approve: async () => assert.fail('no approvals') })
+  const query = async () => {
+    const result = await manage({ tool: 'query_scheduled_tasks', input: { view: 'run', runId: run.id } })
+    assert.equal(result.status, 'ok')
+    return result.data as { status: string; issue: unknown; operationMeaning: string; operationCounts: object; sendProblems: string[]; operations: object[] }
+  }
+  assert.deepEqual((await query()).operationCounts, {})
+  const target = 'private@example.org'
+  run.operations = [
+    { key: 'a'.repeat(64), tool: 'qqmail_execute', status: 'failed', target, reason: 'platform-rejected', replayKey: 'b'.repeat(64) },
+    { key: 'c'.repeat(64), tool: 'wechat_send', status: 'succeeded', delivery: { action: 'sensitive', target, confirmation: 'submitted' } },
+    { key: 'd'.repeat(64), tool: 'dingtalk_execute', dingTalkAction: 'chat +dm', status: 'unknown', reason: 'submission-uncertain' },
+    { key: 'e'.repeat(64), tool: 'mail_assistant_execute', status: 'failed', reason: 'receipt-unverified' },
+    { key: 'f'.repeat(64), tool: 'sensitive', status: 'succeeded', receipt: 'private receipt', delivery: { action: 'write', target, confirmation: 'confirmed' } },
+    { key: '0'.repeat(64), tool: 'wechat_send', status: 'submitting' },
+    { key: '1'.repeat(64), tool: 'dingtalk_execute', status: 'failed', impact: 'auxiliary' },
+  ]
+  const before = structuredClone(run)
+  const detail = await query()
+  assert.equal(detail.status, 'completed')
+  assert.equal(detail.issue, null)
+  assert.match(detail.operationMeaning, /不代表收件人已收到/)
+  assert.deepEqual(detail.operationCounts, { failed: 1, submitted: 1, unknown: 3, confirmed: 1 })
+  assert.deepEqual(detail.sendProblems, ['QQ 邮件发送失败'])
+  assert.deepEqual(detail.operations[0], { position: 1, name: 'QQ 邮件', outcome: 'failed', reason: 'platform-rejected' })
+  assert.deepEqual(detail.operations[2], { position: 3, name: '钉钉 · 发送单聊消息', outcome: 'unknown', reason: 'submission-uncertain' })
+  assert.doesNotMatch(JSON.stringify(detail), /private|sensitive|example\.org|a{64}|b{64}|replayKey/)
+  const history = await manage({ tool: 'query_scheduled_tasks', input: { view: 'runs', target: { id: task.id } } })
+  assert.equal(history.status, 'ok')
+  const summary = (history.data as { items: typeof detail[] }).items[0]!
+  assert.deepEqual(summary.operationCounts, detail.operationCounts)
+  assert.deepEqual(summary.sendProblems, detail.sendProblems)
+  assert.equal(summary.operations, undefined)
+  assert.deepEqual(run, before)
+})
+
 test('schedule query uses sidebar groups across rescheduling, retry and deletion', async t => {
   const h = harness()
   t.after(() => h.service.stop())
@@ -531,22 +593,109 @@ test('run tools requeue blocked runs and report terminal failure when cancellati
   assert.equal(h.data.definitions.find(item => item.id === definition.id)?.enabled, true)
   assert.equal(h.starts, 1)
 })
-test('only the native selection can authorize a scheduled output directory', async t => {
-  const first = await realpath(await mkdtemp(join(tmpdir(), 'csep-output-auth-')))
-  const other = await realpath(await mkdtemp(join(tmpdir(), 'csep-output-other-')))
+test('a conversation can query and immediately run a schedule before its first trigger', async t => {
   const h = harness()
-  t.after(async () => { h.service.stop(); await Promise.all([rm(first, { recursive: true, force: true }), rm(other, { recursive: true, force: true })]) })
-  const raw = { ...input, outputDirectory: { path: first, identity: 'caller-supplied' } }
+  t.after(() => h.service.stop())
+  const draft = await h.service.create('run-now', input)
+  const planned = await h.service.plan(draft.id, draft.revision)
+  const task = await h.service.confirm(draft.id, planned.revision)
+  await h.service.resume()
+  let approved = false
+  const manage = bindConversationScheduleManagement({ service: h.service, signal: new AbortController().signal,
+    context: { key: 'run-now-turn', modelId: 'model', subscriptionId: 'sub' }, isCurrent: () => true,
+    conversationIds: async () => new Set(), approve: async () => false, approveAction: async (_tool, approval) => {
+      assert.match(approval.message, /Report.*当前已确认/)
+      assert.match(approval.message, /发送或写入操作可能发生/)
+      return approved
+    } })
+  const query = await manage({ tool: 'query_scheduled_tasks', input: { view: 'tasks', search: task.input.name } })
+  assert.equal(query.status, 'ok')
+  const { items: [{ id: taskId }] } = query.data as { items: [{ id: string }] }
+  const request = { tool: RUN_SCHEDULED_TASK_NOW_TOOL, input: { taskId } } as const
+  assert.equal((await manage(request)).status, 'cancelled')
+  assert.equal(h.data.occurrences.length, 0)
+  approved = true
+  const receipt = await manage(request)
+  assert.equal(receipt.status, 'applied')
+  const run = h.data.occurrences[0]!
+  assert.deepEqual(receipt.data, { taskId, runId: run.id, submission: 'queued' })
+  assert.deepEqual(await manage(request), receipt)
+  await h.service.scan()
+  assert.equal(h.starts, 1)
+  assert.deepEqual(h.data.definitions, [task])
+  assert.deepEqual(run.manualRetry, { kind: 'run-now', definitionRevision: task.revision, referenceAt: 1000 })
+  assert.equal(h.data.occurrences.length, 1)
+  assert.notEqual(run.id, run.taskId)
+  h.data.occurrences[0]!.status = 'completed'
+  h.advance(task.input.scheduledAt)
+  await h.service.scan()
+  assert.equal(h.data.occurrences.length, 2)
+  assert.equal(h.data.occurrences[1]?.manualRetry, undefined)
+})
+
+test('conversation manual execution fails closed for invalid, stale, or unauthorized requests', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const draft = await h.service.create('invalid-run-now', input)
+  const { id: taskId } = await h.service.plan(draft.id, draft.revision)
+  await h.service.resume()
+  let approved = 0
+  const controller = new AbortController()
+  let decision = async () => true
+  const bind = (readOnly = false) => bindConversationScheduleManagement({ service: h.service, signal: controller.signal,
+    context: { key: 'invalid-run-now-turn', modelId: 'model', subscriptionId: 'sub' }, readOnly, isCurrent: () => true,
+    conversationIds: async () => new Set(), approve: async () => false, approveAction: async () => { approved++; return decision() } })
+  const manage = bind()
+  const request = { tool: RUN_SCHEDULED_TASK_NOW_TOOL, input: { taskId } } as const
+  assert.equal((await bind(true)(request)).status, 'failed')
+  assert.equal((await manage({ ...request, input: { taskId, inputStrategy: 'current' } })).status, 'failed')
+  assert.equal((await manage({ ...request, input: { taskId: 'wrong-task' } })).status, 'needs_input')
+  assert.equal((await manage({ ...request, input: { taskId, sourceRunId: 'wrong-run' } })).status, 'needs_input')
+  assert.equal(approved, 0)
+  assert.equal((await manage(request)).status, 'failed', 'A generated but unconfirmed plan cannot execute')
+  const task = await h.service.confirm(taskId, h.data.definitions[0]!.revision)
+  decision = async () => { h.data.definitions[0]!.outputRequirementsRevision = 1; return true }
+  assert.match(JSON.stringify(await manage(request)), /状态已变化/)
+  decision = async () => { await h.service.pause(taskId, task.revision); return true }
+  assert.match(JSON.stringify(await manage(request)), /状态已变化/)
+  decision = async () => { controller.abort(); return true }
+  await assert.rejects(manage(request), { name: 'AbortError' })
+  assert.deepEqual(h.data.occurrences, [])
+})
+
+test('conversation rerun resolves a historical execution and preserves its input strategy', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const task = await enable(h, 'conversation-rerun', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+  await h.service.scan()
+  h.data.occurrences[0]!.status = 'completed'
+  const original = structuredClone(h.data.occurrences[0]!)
+  await h.service.resume()
+  for (const strategy of ['snapshot', 'current'] as const) {
+    const manage = bindConversationScheduleManagement({ service: h.service, signal: new AbortController().signal,
+      context: { key: strategy, modelId: 'model', subscriptionId: 'sub' }, isCurrent: () => true,
+      conversationIds: async () => new Set(), approve: async () => false, approveAction: async () => true })
+    const result = await manage({ tool: RUN_SCHEDULED_TASK_NOW_TOOL, input: { taskId: task.id, sourceRunId: original.id, inputStrategy: strategy } })
+    assert.equal(result.status, 'applied')
+    const run = h.data.occurrences.at(-1)!
+    assert.deepEqual(result.data, { taskId: task.id, runId: run.id, sourceRunId: original.id, submission: 'queued' })
+    assert.equal(run.manualRetry?.kind, 'rerun')
+    assert.equal(run.manualRetry.inputStrategy ?? 'snapshot', strategy)
+    await h.service.scan()
+    h.data.occurrences.at(-1)!.status = 'completed'
+  }
+  assert.deepEqual(h.data.occurrences[0], original)
+})
+
+test('new and edited schedules cannot supply legacy directory authorization', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const raw = { ...input, outputDirectory: { path: input.workDir, identity: 'caller-supplied' } }
   await assert.rejects(h.service.create('never', raw), { code: 'INVALID_ARGUMENT' })
-  await assert.rejects(h.service.create('mismatch', raw, undefined, async () => other), { code: 'INVALID_ARGUMENT' })
   assert.equal(h.data.definitions.length, 0)
-  const created = await h.service.create('chosen', raw, undefined, async path => {
-    assert.equal(path, first)
-    return path
-  })
-  assert.equal(created.input.outputDirectory?.path, first)
-  assert.notEqual(created.input.outputDirectory?.identity, raw.outputDirectory.identity)
-  assert.equal(created.input.outputDirectory?.replaceWithBackup, undefined)
+  const created = await h.service.create('without-auth', { ...input, goal: '在桌面新建报告。' })
+  assert.equal(created.input.outputDirectory, undefined)
+  await assert.rejects(h.service.edit(created.id, created.revision, raw), { code: 'INVALID_ARGUMENT' })
 })
 
 test('conversation rescheduling updates the original task atomically without changing what it runs', async t => {
@@ -1469,13 +1618,36 @@ test('scheduled execution stops instead of waiting for legacy runtime approval o
 
 test('runtime timeout requests cancellation and records timeout without task replay', async () => {
   let stopped = false
-  const h = harness({ async inspect() { return { state: stopped ? 'failed' : 'running' } }, async cancel() { stopped = true } })
+  let starts = 0
+  let remaining!: () => number
+  const h = harness({ async launch(_run, guard, budget) { guard(); starts++; remaining = budget },
+    async inspect() { return { state: stopped ? 'failed' : 'running' } }, async cancel() { stopped = true } })
   await enable(h); await h.service.scan()
-  h.advance(3602001); await h.service.scan()
+  assert.equal(remaining(), 4 * 3600000)
+  h.advance(2000 + 4 * 3600000 - 1); await h.service.scan()
+  assert.equal(remaining(), 1)
+  assert.equal(h.data.occurrences[0].status, 'running')
+  h.advance(2000 + 4 * 3600000); await h.service.scan()
   assert.equal(h.data.occurrences[0].status, 'cancelling')
   await h.service.scan()
   assert.equal(h.data.occurrences[0].status, 'timed_out')
-  assert.equal(h.starts, 1); h.service.stop()
+  assert.equal(h.data.occurrences[0].error?.code, 'SCHEDULED_RUN_TIMEOUT')
+  assert.equal(starts, 1); h.service.stop()
+})
+
+test('a new automatic trigger is skipped while the same definition is still running', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const draft = await h.service.create('hourly', { ...input, scheduledAt: 3600000, recurrence: { frequency: 'cron', interval: 1, expression: '0 * * * *', preset: 'hourly' } })
+  const planned = await h.service.plan(draft.id, draft.revision)
+  await h.service.confirm(draft.id, planned.revision)
+  h.advance(3600000); await h.service.scan()
+  h.advance(2 * 3600000); await h.service.scan()
+  assert.equal(h.starts, 1)
+  assert.equal(h.data.occurrences[0].status, 'running')
+  assert.equal(h.data.occurrences[1].status, 'missed')
+  assert.equal(h.data.occurrences[1].error?.code, 'PREVIOUS_OCCURRENCE_ACTIVE')
+  assert.deepEqual(h.data.occurrences[1].attempts, [])
 })
 
 test('catch-up inside the 24 hour window creates one late occurrence', async () => {
@@ -1508,8 +1680,22 @@ test('recurring definitions stay enabled, advance their deadline, and create one
   h.service.stop()
 })
 
+test('first follow-up retries a transient storage error once and still requires a verified source', async t => {
+  let attempts = 0
+  const h = harness({}, { repository: {
+    async read() {
+      if (++attempts !== 2) throw new AppError('PERSISTENCE_ERROR')
+      return { definitions: [], occurrences: [] }
+    },
+    async update() { throw new Error('unexpected write') },
+  } })
+  t.after(() => h.service.stop())
+  await assert.rejects(h.service.followupSource('missing'), { code: 'NOT_FOUND' })
+  await assert.rejects(h.service.followupSource('missing'), { code: 'PERSISTENCE_ERROR' })
+  assert.equal(attempts, 4)
+})
+
 test('applies confirmed output rules only to future recurring occurrences and preserves admitted work authorization', async t => {
-  let source: ScheduledFollowup | undefined
   const h = harness({}, { conversationFollowup: async taskId => taskId === 'followup' ? source : undefined })
   t.after(() => h.service.stop())
   const created = await h.service.create('daily-followup', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
@@ -1522,7 +1708,7 @@ test('applies confirmed output rules only to future recurring occurrences and pr
   await assert.rejects(h.service.followupSource(historical.taskId), { code: 'NOT_FOUND' })
   historical.status = 'completed'
   historical.finishedAt = historical.startedAt
-  source = await h.service.followupSource(historical.taskId)
+  const source = await h.service.followupSource(historical.taskId)
   assert.deepEqual(source, { taskId: historical.taskId, definitionId: enabled.id, occurrenceId: historical.id })
 
   h.advance(h.data.definitions[0]!.nextRunAt!)

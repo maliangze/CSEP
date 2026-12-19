@@ -76,8 +76,16 @@ const storedScheduleInterpretation = z.union([scheduleInterpretationSchema, sche
   task: interpretationTask.extend({ execution: z.object({ mode: z.literal('empty-text'), subscriptionId: z.null(), emptyText: emptyTextActionSchema }).strict() }),
 })])
 
+const scheduledCreationExecutionSchema = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('general') }).strict(),
+  z.object({ mode: z.literal('employee'), subscriptionId: subscriptionIdSchema }).strict(),
+  z.object({ mode: z.literal('auto') }).strict(),
+])
+export type ScheduledCreationExecution = z.infer<typeof scheduledCreationExecutionSchema>
+
 const creationRequestFields = {
   parserSubscriptionId: subscriptionIdSchema.optional(),
+  execution: scheduledCreationExecutionSchema.optional(),
   message: textSchema, modelId: employeeScheduleInputSchema.shape.modelId, workDir: employeeScheduleInputSchema.shape.workDir,
   timezone: timezoneSchema, permissions: employeeScheduleInputSchema.shape.permissions,
   referenceFiles: referenceAttachmentSelectionSchema.optional(),
@@ -157,6 +165,8 @@ export function formatScheduleReceiptTime(timestamp: number, timezone: string): 
 export const scheduledCreationSchema = z.object({
   id: z.string().uuid(), revision: z.number().int().positive(),
   fromConversation: z.literal(true).optional(),
+  browserSource: employeeScheduleInputSchema.shape.browserSources.unwrap().element.optional(),
+  draftBrowserSources: z.array(employeeScheduleInputSchema.shape.browserSources.unwrap().element).max(8).optional(),
   localWorkspaceIdentity: employeeScheduleInputSchema.shape.localWorkspaceIdentity,
   workspaceIdentity: employeeScheduleInputSchema.shape.workspaceIdentity,
   conversationId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
@@ -198,6 +208,7 @@ export function scheduledCreationProgressAction(creation: ScheduledCreation): Sc
 
 export interface ScheduledCreationInterpreterInput {
   fromConversation?: true
+  execution?: ScheduledCreationExecution
   subscriptionId: string
   modelId: string
   referenceNow: number

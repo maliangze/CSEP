@@ -70,6 +70,8 @@ test('existing consent and unattended execution do not inherit the interactive t
     { toolName: 'mail_assistant_execute', input: {}, registeredTool: true, summary: { kind: 'mail-send', from: 'me@example.com', to: ['recipient@example.com'], body: 'Hello' } },
     { toolName: 'database_execute', input: {}, registeredTool: true, summary: { kind: 'database-write', database: 'SQLite', statement: 'DELETE FROM ledger' } },
     { toolName: 'mcp__playwright__browser_snapshot', input: {}, registeredTool: true, summary: { kind: 'browser-snapshot', savesFile: true } },
+    { toolName: 'mcp__playwright__browser_click', input: {}, registeredTool: true,
+      summary: { kind: 'browser-workspace', action: 'click', origin: 'https://example.com' } },
   ]
   for (const request of reserved) {
     const result = approvals.requestTaskTool({ ...handoff, ...request })

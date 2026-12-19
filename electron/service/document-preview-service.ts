@@ -59,13 +59,13 @@ export class DocumentPreviewService {
         try {
           const file = await this.options.readConversation?.(scope, input.taskId, input.fileId)
           assert()
-          if (!file) throw new AppError('NOT_FOUND', { message: '此文件不在当前工作产出中，或暂不支持预览。' })
-          if (!supportsDocumentPreview(file.format)) throw new AppError('INVALID_ARGUMENT', { message: '此格式暂不支持文档预览，可复制路径查看原文件。' })
+          if (!file) throw new AppError('NOT_FOUND', { feedback: { reason: 'preview-output-unavailable' } })
+          if (!supportsDocumentPreview(file.format)) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'preview-format-unsupported' } })
           return file
         } catch (error) {
           assert()
           if (error instanceof AppError) throw error
-          throw new AppError('NOT_FOUND', { message: '产出文件暂不可读取，请确认文件仍保存在原位置。' })
+          throw new AppError('NOT_FOUND', { feedback: { reason: 'preview-output-unreadable' }, cause: error })
         }
       }
       const file = await read()
@@ -73,25 +73,25 @@ export class DocumentPreviewService {
       const content = await this.convert(key, file.format, file.bytes, assert)
       const current = await read()
       if (current.version !== file.version || current.name !== file.name || current.format !== file.format) {
-        throw new AppError('INVALID_STATE', { message: '产出文件已更新，请重新打开预览。' })
+        throw new AppError('INVALID_STATE', { feedback: { reason: 'preview-output-changed' } })
       }
       return { name: file.name, format: file.format, version: file.version, source: file.source ?? 'conversation-file', content }
     }
     const delivery = await this.options.getDelivery(scope, input.taskId, input.nodeId, input.deliverableId)
     assert()
-    if (!delivery || delivery.status !== 'completed') throw new AppError('NOT_FOUND', { message: '此节点尚无已验收的文档，请等待节点交付完成。' })
+    if (!delivery || delivery.status !== 'completed') throw new AppError('NOT_FOUND', { feedback: { reason: 'preview-delivery-pending' } })
     const { file, workspace } = delivery
-    if (!supportsDocumentPreview(file.format) || file.sourceArtifact) throw new AppError('INVALID_ARGUMENT', { message: '此格式暂不支持文档预览，可复制路径查看原文件。' })
+    if (!supportsDocumentPreview(file.format) || file.sourceArtifact) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'preview-format-unsupported' } })
     let local: Awaited<ReturnType<Options['read']>>
     try { local = await this.options.read(scope, input.taskId, file, workspace) }
-    catch { assert(); throw new AppError('NOT_FOUND', { message: '验收版本不可读取或已被修改，可复制路径检查原文件。' }) }
+    catch (cause) { assert(); throw new AppError('NOT_FOUND', { feedback: { reason: 'preview-delivery-unreadable' }, cause }) }
     assert()
     const key = JSON.stringify([scope, input, file.format, version(file)])
     const content = await this.convert(key, file.format, local.bytes, assert)
     const current = await this.options.getDelivery(scope, input.taskId, input.nodeId, input.deliverableId)
     assert()
     if (!current || current.status !== 'completed' || version(current.file) !== version(file) || current.file.nodeRunId !== file.nodeRunId) {
-      throw new AppError('INVALID_STATE', { message: '文档交付版本已更新，请重新打开预览。' })
+      throw new AppError('INVALID_STATE', { feedback: { reason: 'preview-delivery-changed' } })
     }
     return { name: file.path.split(/[\\/]/).pop() || file.id, format: file.format, version: version(file), source: local.source, content }
   }
@@ -136,7 +136,7 @@ export class DocumentPreviewService {
         })
     assert()
     const format = file?.format.toLowerCase()
-    if (!file || (format !== 'doc' && format !== 'docx') || !this.options.writeCopy) throw new AppError('NOT_FOUND', { message: '当前 Word 文件不可另存。' })
+    if (!file || (format !== 'doc' && format !== 'docx') || !this.options.writeCopy) throw new AppError('NOT_FOUND', { feedback: { reason: 'preview-word-copy-unavailable' } })
     const name = file.name.split(/[\\/]/).pop()?.replace(/[<>:"|?*]/g, '_') || 'document.' + format
     const selected = await choose(name, format)
     assert()

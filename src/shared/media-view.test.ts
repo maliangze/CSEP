@@ -120,6 +120,27 @@ test('saved conversation image output uses the unified result card actions', () 
   assert.match(html, /打开所在文件夹/)
   assert.doesNotMatch(html, /预览|导出/)
 })
+
+test('result cards expose opening choices for web assets without removing in-app previews', () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { electronAPI: { platform: 'win32' } } })
+  try {
+    const card = (name: string) => render(React.createElement(ResultFileCard, {
+      taskId: 'task-1', file: { id: 'result-1', name, path: '', note: '' },
+    }))
+    for (const name of ['app.js', 'chart.umd.js', 'style.css', 'index.html', 'report.json']) {
+      const markup = card(name)
+      assert.ok(markup.includes(`aria-label="预览文档：${name}"`), name)
+      assert.ok(markup.includes(`aria-label="选择 ${name} 的打开方式"`), name)
+    }
+    assert.match(card('scene.blend'), /选择 scene\.blend 的打开方式/)
+    assert.doesNotMatch(card('shortcut.lnk'), /选择 shortcut\.lnk 的打开方式/)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'window', previous)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
+
 function render(element: React.ReactElement): string {
   const previous = Reflect.get(globalThis, 'React')
   Object.defineProperty(globalThis, 'React', { configurable: true, value: React })

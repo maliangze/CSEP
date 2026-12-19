@@ -17,7 +17,7 @@ export const ConversationProcessView = React.memo(function ConversationProcessVi
     : loading ? '正在读取' : tools ? `${tools} 次工具操作` : thinking ? '思考记录' : '暂无过程记录'
   return <details className="ent-conversation-process" aria-label="工作过程">
     <summary><ChevronRight size={14} className="ent-conversation-process-chevron" aria-hidden /><Brain size={14} aria-hidden />
-      <span>工作过程</span><small>{status}</small>
+      <span>工作过程</span><small>{active && <LoaderCircle size={13} className="ent-spin" aria-hidden />}{status}</small>
     </summary>
     <div className="ent-conversation-process-body">
       {error ? <div className="ent-conversation-process-error" role="status">工作过程暂时无法读取

@@ -20,6 +20,12 @@ const internalScriptImages: unknown = process.env.SEP_INTERNAL_NATIVE_CHAT_BUILD
   : null;
 const standardScriptImages: unknown = standardStage === undefined ? null
   : JSON.parse(readFileSync(resolve(standardStage, 'native-chat-sandbox.images.json'), 'utf8'));
+const connectorPrimitives = [
+  '/electron/data/write-chain.ts',
+  '/electron/domain/connectors.ts',
+  '/electron/errors/connector-storage-error.ts',
+  '/src/shared/connectors.ts',
+];
 
 export default defineConfig({
   main: {
@@ -40,6 +46,9 @@ export default defineConfig({
           'document-preview-worker': resolve(__dirname, 'electron/runtime/document-preview-worker.ts'),
         },
         output: {
+          // Keep the lazy connector and its ASAR probe from importing the application entry for these pure modules.
+          manualChunks: id => connectorPrimitives.some(path => id.replaceAll('\\', '/').endsWith(path))
+            ? 'connector-primitives' : undefined,
           // The ASAR probe needs a stable worker path even when Rollup shares the chunk with other modules.
           chunkFileNames: chunk => chunk.moduleIds.some(id => id.replaceAll('\\', '/').endsWith('/electron/pi/sdk/pi-task-worker.ts'))
             ? 'chunks/pi-task-worker-[hash].js'

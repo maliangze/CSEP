@@ -9,12 +9,13 @@
  * 路由用受控状态而不是 URL，因为桌面端不需要地址栏，返回行为由 hook 维护的历史栈决定。
  */
 
-import { Command, LayoutGrid, LoaderCircle, Moon, Network, RotateCw, ShieldCheck, Sun } from 'lucide-react';
+import { Command, Globe2, LayoutGrid, LoaderCircle, Moon, Network, RotateCw, ShieldCheck, Sun } from 'lucide-react';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MediaPreferenceScopeContext } from '../components/workspace/media-preference-scope';
 import { ModelPreferenceProvider, useModelPreference } from '../components/workspace/model-preference-scope';
 import { AppSideNav } from '../components/enterprise/AppSideNav';
 import { InlineFileApprovals } from '../components/enterprise/InlineFileApproval';
+import { BrowserHandoffs } from '../components/enterprise/BrowserWorkspace';
 import { ConversationSessionsContext, createConversationSessions } from '../features/enterprise/conversation-sessions';
 import { AppTopBar } from '../components/enterprise/AppTopBar';
 import { IconHint } from '../components/enterprise/IconHint';
@@ -26,6 +27,7 @@ import { useClientProfile } from '../features/enterprise/use-client-profile';
 import { useRuntimeFeedback } from '../components/feedback/use-runtime-feedback';
 import { displayedEnterpriseLogo, displayedUserAvatar } from '../features/enterprise/profile-display';
 import { useEnterpriseWorkspace } from '../features/enterprise/useEnterpriseWorkspace';
+import { useScriptJobNotices } from '../features/enterprise/use-script-job-notices';
 import { ModelCatalogProvider } from '../components/enterprise/ModelCatalogContext';
 import { useHomeDraftOwner } from '../features/enterprise/home-draft';
 import { ConversationPermissionProvider, useConversationPermissionPreference } from '../features/enterprise/conversation-permission-scope';
@@ -35,6 +37,7 @@ import type { EmployeeLoadState, UnsubscribedEmployeeStat } from '../features/en
 import type { AppRoute } from '../features/enterprise/types';
 import type { UpdateModel } from '../features/update/use-update';
 import type { EmployeeAvatarSource, EmployeeStatus, Subscription } from '../shared/types';
+import { employeeModelOptions } from '../shared/model-preferences';
 import { WorkHubPage } from './enterprise/WorkHubPage';
 import { EmployeeDetailDrawer } from '../components/enterprise/EmployeeDetailDrawer';
 import { EmployeesPage } from './enterprise/EmployeesPage';
@@ -103,9 +106,18 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
   const profileWorkspace = useClientProfile();
   const { route, overview } = workspace;
   const pendingFileApproval = useContext(InlineFileApprovals)?.requests[0];
+  const pendingBrowserHandoff = useContext(BrowserHandoffs)?.requests[0];
   const contentRoute = workspace.employeeBackgroundRoute;
   const contentWorkspace = route.name === 'employee' ? { ...workspace, route: contentRoute } : workspace;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [dismissedHandoff, setDismissedHandoff] = useState<string>();
+  const handoffElsewhere = pendingBrowserHandoff && pendingBrowserHandoff.requestId !== dismissedHandoff &&
+    (settingsOpen || route.name !== 'work' || route.workId !== pendingBrowserHandoff.taskId);
+  useEffect(() => {
+    if (!handoffElsewhere || !pendingBrowserHandoff) return;
+    const timer = window.setTimeout(() => setDismissedHandoff(pendingBrowserHandoff.requestId), 9000);
+    return () => window.clearTimeout(timer);
+  }, [handoffElsewhere, pendingBrowserHandoff?.requestId]);
   const [settingsSidebarCollapsed, setSettingsSidebarCollapsed] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
   const profile = profileWorkspace.profile;
@@ -164,6 +176,9 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
   };
 
   const navigate = workspace.navigate;
+  const localWorkNotices = useScriptJobNotices(workspace.attachmentScopeKey, workspace.works,
+    !settingsOpen && route.name === 'work' ? route.workId : undefined,
+    workId => openWorkspacePage({ name: 'work', workId }));
   useEffect(() => {
     const api = window.electronAPI;
     if (!api?.onWechatShareAvailable || !api.getWechatShareState) return;
@@ -188,13 +203,18 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
       actions={(
         <div className="ent-top-actions-group">
           {pendingFileApproval && <IconHint label="查看待审批的文件操作" side="bottom"><button type="button" className="ent-btn ghost sm" aria-label="查看待审批的文件操作" onClick={() => openWorkspacePage({ name: 'work', workId: pendingFileApproval.taskId })}><ShieldCheck size={16} aria-hidden />待审批</button></IconHint>}
+          {pendingBrowserHandoff && <IconHint label="打开等待人工接管的浏览器" side="bottom">
+            <button type="button" className="ent-btn ghost sm" onClick={() => openWorkspacePage({ name: 'work', workId: pendingBrowserHandoff.taskId })}>
+              <Globe2 size={16} aria-hidden />浏览器待接管
+            </button>
+          </IconHint>}
           <div className="ent-view-switch" role="group" aria-label="页面切换">
             <IconHint label="切换到个人工作台" side="bottom"><button type="button" className={contentRoute.name === 'organization' ? undefined : 'active'} onClick={() => openWorkspacePage({ name: 'home' })} aria-pressed={contentRoute.name !== 'organization'}><LayoutGrid size={14} aria-hidden />个人</button></IconHint>
             <IconHint label="切换到企业组织" side="bottom"><button type="button" className={contentRoute.name === 'organization' ? 'active' : undefined} onClick={() => openWorkspacePage({ name: 'organization' })} aria-pressed={contentRoute.name === 'organization'}><Network size={14} aria-hidden />企业</button></IconHint>
           </div>
           <IconHint label="打开命令入口（⌘K / Ctrl+K）" side="bottom"><button type="button" className="ent-top-command" onClick={() => setCommandOpen(true)} aria-label="打开命令入口"><Command size={14} aria-hidden /><span>⌘K</span></button></IconHint>
           <IconHint label={darkMode ? '切换到浅色主题' : '切换到深色主题'} side="bottom"><button type="button" className="ent-top-icon" onClick={() => setDarkMode(value => !value)} aria-label={darkMode ? '切换到浅色主题' : '切换到深色主题'}>{darkMode ? <Sun size={16} aria-hidden /> : <Moon size={16} aria-hidden />}</button></IconHint>
-          <NotificationCenter onOpenAction={async notification => {
+          <NotificationCenter localWorkNotices={localWorkNotices} onOpenAction={async notification => {
             if (notification.category === 'USAGE_ALERT' || notification.type === 'CONTRIBUTION_REWARD_CREDITED') workspace.navigate({ name: 'compute-center' });
             else if (notification.type === 'SKILL_VERSION_UPDATED') workspace.navigate({ name: 'skills' });
             else if (notification.actionUrl) { const result = await window.electronAPI.openNotificationAction(notification.actionUrl); if (!result.success) throw new Error(result.error?.message || '无法打开通知关联页面'); }
@@ -207,6 +227,11 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
 
   return (
     <div className={`ent-shell${darkMode ? ' dark' : ''}${visibleSidebarCollapsed ? ' sidebar-collapsed' : ''}${settingsOpen ? ' ent-shell-settings' : ''}${['arrange', 'records', 'work'].includes(contentRoute.name) ? ' ent-work-shell' : ''}`} data-theme={darkMode ? 'dark' : 'light'}>
+      {handoffElsewhere && <div role="status" className="ent-browser-handoff-notice">
+        <button type="button" className="ent-btn sm" onClick={() => openWorkspacePage({ name: 'work', workId: pendingBrowserHandoff.taskId })}>
+          <Globe2 size={16} aria-hidden />浏览器等待登录或验证，返回对话
+        </button>
+      </div>}
       <AppSideNav
         enterpriseName={displayEnterpriseName}
         enterpriseMark={displayEnterpriseName.slice(0, 1) || overview.mark}
@@ -251,7 +276,7 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
           userName={displayUserName}
           onProfile={profileWorkspace.setAccount}
           onLogout={onLogout}
-          models={[...new Set(workspace.myEmployees.flatMap(employee => employee.allowedModels))]}
+          models={employeeModelOptions(workspace.myEmployees)}
           canManage={canManage}
           uploading={profileWorkspace.uploading}
           error={profileWorkspace.error}

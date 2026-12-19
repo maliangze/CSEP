@@ -8,6 +8,8 @@ export interface ConversationMediaPort {
   prepareRun(input: {
     taskId: string
     runId: string
+    prompt?: string
+    userMessages?: ReadonlyMap<string, { id: string; content: string; createdAt?: number; attachmentRefs?: readonly { attachmentId: string }[] }>
     subscriptionId?: string
     attachments: readonly ResolvedAttachmentInput[]
     historicalAttachments?: readonly ResolvedAttachmentInput[]
@@ -16,5 +18,5 @@ export interface ConversationMediaPort {
     video?: VideoHostTools
     localMedia?: BoundLocalMedia
     resolveAttachment?: (input: ResolvedAttachmentInput) => Promise<ResolvedAttachmentInput | undefined>
-  }): Promise<{ media?: MediaHostTools; video?: VideoHostTools }>
+  }): Promise<{ media?: MediaHostTools; video?: VideoHostTools; localMedia?: BoundLocalMedia }>
 }

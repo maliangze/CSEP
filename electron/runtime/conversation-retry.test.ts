@@ -7,6 +7,8 @@ import { effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-
 import { TaskRunStore } from '../data/task-run-store'
 import { TaskManager } from './task-manager'
 import { TaskRuntime } from './task-runtime'
+import { toEnvelope } from '../errors/error-mapper'
+import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 
 function deferred() {
   let resolve!: () => void
@@ -69,6 +71,17 @@ async function fixture(t: TestContext, withPlan = false, holdDisposal = false) {
   })
   return { manager, task, runtime, runs, owner, started, gates, disposal }
 }
+
+test('missing conversation history returns a safe recovery error without starting a worker', async t => {
+  const f = await fixture(t, true)
+  await assert.rejects(f.runtime.continueConversation(f.task.id, 'follow-up'), (error: unknown) => {
+    const result = toEnvelope(error, { feedbackOperation: 'workSend' })
+    assert.deepEqual(result, { code: 'SESSION_UNRECOVERABLE', statusCode: 409, message: RUNTIME_FAILURE_MESSAGES.SESSION_UNRECOVERABLE })
+    return true
+  })
+  assert.equal(f.started.length, 0)
+  assert.equal(f.runtime.hasConversationRun(f.task.id), false)
+})
 
 for (const withPlan of [false, true]) {
   test(`a stopped conversation retries once and preserves the cancelled run (${withPlan ? 'confirmed plan' : 'legacy metadata'})`, async t => {

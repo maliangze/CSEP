@@ -1,4 +1,5 @@
 import { Type } from 'typebox';
+import { validOutputName } from '../../common/conversation-output-name';
 import { z } from 'zod';
 import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
@@ -33,7 +34,7 @@ export function connectorWorkspaceOutput(config: Pick<PiAgentSessionConfig,
   const output = policy?.conversationOutput
   const register = config.registerWrittenFile
   if (!policy?.fileAccess || policy.workspaceDir !== config.workspaceDir || policy.preset === 'read-only' || !policy.allowedTools.includes('write')) return
-  const conversation = register && !policy.unattended && !config.scheduledTools && output?.status === 'ready' ? output : undefined
+  const conversation = register && !policy.unattended && !config.scheduledTools && output && output.status !== 'unsafe' ? output : undefined
   const planned = new Map(policy.unattended && config.scheduledTools ? (config.scheduledConnectorDeliverables ?? []).map(item => [item.id, item.path]) : [])
   if (!conversation && !planned.size) return
   const save = async (relativePath: string, bytes: Uint8Array, signal: AbortSignal, registerResult: boolean) => {
@@ -42,7 +43,7 @@ export function connectorWorkspaceOutput(config: Pick<PiAgentSessionConfig,
       const parent = dirname(path)
       signal.throwIfAborted()
       config.assertToolCurrent?.()
-      if (!registerResult) await mkdir(parent, { recursive: true })
+      await mkdir(parent, { recursive: true })
       if (managedFileWriteAccess(relativePath, policy)?.path !== path) throw new Error('Result directory changed')
       if (await realpath(parent) !== parent) throw new Error('Result directory changed')
       const temporary = join(parent, '.' + randomUUID() + '.tmp')
@@ -71,7 +72,7 @@ export function connectorWorkspaceOutput(config: Pick<PiAgentSessionConfig,
   }
   return {
     async publish(filename, bytes, signal) {
-      if (!conversation || !/^[\p{L}\p{N}][\p{L}\p{N}_ -]{0,63}\.(py|step|pdf|xlsx)$/u.test(filename)) throw new ConnectorInputError('当前成果位置或文件名无效。')
+      if (!conversation || !validOutputName(filename, 'connector')) throw new ConnectorInputError('当前成果位置或文件名无效。')
       return save(conversation.relativePath + '/' + filename, bytes, signal, true)
     },
     ...(planned.size ? { async publishPlanned(id: string, bytes: Uint8Array, signal: AbortSignal) {
@@ -440,6 +441,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
         return [tool('reference'), tool('schema'), tool('execute')];
     });
     return { ...runtime, tools: [...remoteTools, ...tools], permissions, scheduledConnectorExecutors,
+        isConnectorTool: name => remote.has(name) || tools.some(tool => tool.name === name) || runtime.isConnectorTool?.(name) === true,
         readOnlyConnectorTool: (name, input) => remote.get(name)?.readOnly === true || (binding.commands ?? []).some(provider =>
             name === `${toolPrefix(provider.id)}_reference` || name === `${toolPrefix(provider.id)}_schema`) ||
             runtime.readOnlyConnectorTool?.(name, input) === true,

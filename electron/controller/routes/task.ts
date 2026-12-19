@@ -6,6 +6,7 @@
  */
 import { z } from 'zod'
 import { arrangementInputReplySchema } from '../../../src/shared/arrangement-input'
+import { arrangementDiscussionSendSchema } from '../../../src/shared/arrangement-discussion'
 import type { TaskRunRecord } from '../../data/task-run-store'
 import { INVOKE_CHANNELS } from '../channels'
 import { NO_INPUT, route } from '../router'
@@ -55,7 +56,6 @@ const updateTaskDetailsInput = z.object({
   title: z.string().trim().min(1).max(100).refine(value => !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)).optional(),
   pinned: z.boolean().optional(),
 }).strict().refine(value => value.title !== undefined || value.pinned !== undefined)
-const discussionSendInput = z.object({ taskId, message: z.string().trim().min(1).max(4000), requestId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict()
 
 /** run 记录投影：只把渲染进程契约里声明的字段送出去。 */
 function toClientTaskRun(record: TaskRunRecord) {
@@ -101,7 +101,7 @@ export const taskRoutes = [
     success: true, discussion: await ctx.tasks.arrangementDiscussion(id),
   }), { invalidMessage: TASK_ID_INVALID }),
 
-  route(INVOKE_CHANNELS.ARRANGEMENT_DISCUSSION_SEND, discussionSendInput, async (ctx, input) => ({
+  route(INVOKE_CHANNELS.ARRANGEMENT_DISCUSSION_SEND, arrangementDiscussionSendSchema, async (ctx, input) => ({
     success: true, discussion: await ctx.tasks.discussArrangement(input),
   }), { invalidMessage: '编排会话消息不合法。', trustedMainFrame: true }),
 
@@ -138,6 +138,10 @@ export const taskRoutes = [
     success: true,
     tasks: await ctx.tasks.list(),
   })),
+
+  route(INVOKE_CHANNELS.SCRIPT_JOB_LIST, NO_INPUT, async ctx => ({ success: true, jobs: await ctx.tasks.scriptJobs() }), { trustedMainFrame: true }),
+  route(INVOKE_CHANNELS.SCRIPT_JOB_CONTROL, z.strictObject({ taskId: taskId.max(128), jobId: z.uuid(), action: z.enum(['promote', 'stop']) }),
+    async (ctx, input) => ({ success: true, accepted: await ctx.tasks.controlScriptJob(input) }), { trustedMainFrame: true }),
 
   route(INVOKE_CHANNELS.TASK_GET_STATS, NO_INPUT, async ctx => ({
     success: true,

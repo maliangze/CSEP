@@ -13,6 +13,8 @@ import { externalWebLink } from '../../common/external-web-link'
 import { appError } from '../../errors/app-error'
 import { FORGOT_PASSWORD_OPEN_ERROR } from '../../../src/shared/login-feedback'
 import { windowCloseCommand } from '../../../src/shared/window-close'
+import { fileStorageCommand } from '../../../src/shared/file-storage'
+import { windowsWechatShareStatusSchema } from '../../../src/shared/windows-wechat-share-contracts'
 import { WINDOW_CHROME_HEIGHT, WINDOW_THEME_COLORS } from '../../common/window-layout'
 import { INVOKE_CHANNELS, SEND_CHANNELS } from '../channels'
 import { NO_INPUT, listener, route } from '../router'
@@ -35,11 +37,20 @@ const directorySelection = z.string().trim().max(32768).refine(path => !path || 
 const trusted = { trustedMainFrame: true } as const
 
 export const systemRoutes = [
+  route(INVOKE_CHANNELS.FILE_STORAGE, fileStorageCommand, async (ctx, input) => {
+    const data = await ctx.backend.fileStorage.command(input, async () => {
+      const window = ctx.window()
+      if (!window) throw appError('INVALID_STATE')
+      const result = await dialog.showOpenDialog(window, { title: '选择文件存储位置', properties: ['openDirectory', 'createDirectory'] })
+      return result.canceled ? undefined : result.filePaths[0]
+    }, path => shell.openPath(path))
+    return { success: true, data }
+  }, { ...trusted, errorShape: 'ipc' }),
   route(INVOKE_CHANNELS.WINDOW_RENDER_FAILURE, z.enum(['TypeError', 'RangeError', 'ReferenceError', 'Error']), async (_ctx, kind) => {
     logger.child('main-window').error('renderer component failed', { page: 'main', version: app.getVersion(), kind })
     return { success: true }
   }, { ...trusted, errorShape: 'ipc' }),
-  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_STATUS, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.status() }), trusted),
+  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_STATUS, NO_INPUT, async ctx => ({ success: true, data: windowsWechatShareStatusSchema.parse(await ctx.windowsWechatShare.status()) }), trusted),
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_ENABLE, z.boolean().optional(), async (ctx, finishLocalSigning) => ({ success: true, data: await ctx.windowsWechatShare.enable(finishLocalSigning) }), trusted),
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_DISABLE, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.disable() }), trusted),
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_OPEN_CERTIFICATE, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.openCertificate() }), trusted),

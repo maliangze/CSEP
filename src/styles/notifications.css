@@ -90,3 +90,7 @@
 @media (hover: none) { .ent-notification-row-footer { opacity: 1; } }
 @media (max-width: 360px) { .ent-notification-tabs button { gap: 3px; font-size: 11px; } }
 @media (max-height: 500px) { .ent-notification-header { padding-block: 8px; } }
+.ent-notification-local-work { padding: 8px 14px; border-bottom: 1px solid var(--ent-line); }
+.ent-notification-local-work ul { list-style: none; margin: 4px 0 0; padding: 0; max-height: 128px; overflow: auto; }
+.ent-notification-local-work li { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.ent-notification-local-work .ent-btn { min-width: 0; text-align: start; white-space: normal; overflow-wrap: anywhere; }

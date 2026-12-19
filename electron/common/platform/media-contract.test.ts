@@ -104,6 +104,9 @@ test('V3 runtime preserves its negotiated version and advisory specifications do
     requestedSpec: { width: 1600, height: 2400, quality: 'ultra', count: 12 }, parameters: { width: 1600, height: 2400, quality: 'ultra', count: 12 },
     parameterSources: { width: 'user', height: 'model', quality: 'model', count: 'user' }, specRevision: 2 }
   assert.deepEqual(mediaGenerationInputSchema.parse(input), input)
+  const references = Array.from({ length: 32 }, (_, i) => `asset-${i}`)
+  assert.equal(mediaGenerationInputSchema.safeParse({ ...input, operation: 'edit', localAssetIds: references }).success, true)
+  assert.equal(mediaGenerationInputSchema.safeParse({ ...input, operation: 'edit', localAssetIds: [...references, 'extra'] }).success, false)
   assert.equal(mediaGenerationInputSchema.safeParse({ ...input, specRevision: undefined }).success, false)
 })
 

@@ -9,16 +9,17 @@
  */
 import './common/undici-polyfill'; // Pi SDK 使用的网络兼容层，必须是第一个副作用 import。
 import { isIsolatedNativeCandidate } from './bootstrap/native-candidate-startup';
-import { app, BrowserWindow, dialog, powerMonitor, safeStorage } from 'electron';
+import { app, dialog, powerMonitor, safeStorage } from 'electron';
 import { createBackend } from './bootstrap/build-backend';
 import { createAppUpdater } from './bootstrap/create-app-updater';
-import { createMainWindow } from './bootstrap/main-window';
+import { createMainWindow, mainRendererDocument } from './bootstrap/main-window';
 import { createSkillImport } from './bootstrap/create-skill-import';
 import { installSkillImportDeepLinks } from './bootstrap/skill-import-deep-link';
 import { resolveSkillImportInstances } from './common/runtime-config';
 import type { SkillImportService } from './service/skill-import-service';
 import { registerResultFileScheme, installResultFileProtocol } from './bootstrap/result-file-protocol';
 import { RendererBridge } from './bootstrap/renderer-bridge';
+import { BrowserWorkspace } from './bootstrap/browser-workspace';
 import { installShutdownHandler } from './bootstrap/shutdown';
 import { WindowCloseController } from './bootstrap/window-close';
 import { WindowCloseSettings } from './data/window-close-settings';
@@ -26,6 +27,7 @@ import type { SpeechPermissionGate } from './bootstrap/speech-permissions';
 import { logger } from './common/logger';
 import { join } from 'node:path';
 import { installFileLogging } from './common/file-log';
+import { recordWechatShare, wechatShareLogScope } from './common/wechat-share-log';
 import { createRequestContext } from './controller/request-context';
 import { registerRoutes } from './controller/router';
 import { cleanExpiredMacWechatShares, discardMacWechatShare, receiveMacWechatShare } from './runtime/mac-wechat-share';
@@ -71,8 +73,12 @@ function presentFatalOnce(error: unknown): void {
 }
 
 if (deepLinks.primary) app.whenReady().then(async () => {
-  const stopFileLogging = installFileLogging(join(app.getPath('userData'), 'logs'));
+  const logs = join(app.getPath('userData'), 'logs');
+  const stopFileLogging = installFileLogging(logs);
   app.once('will-quit', stopFileLogging);
+  if (process.platform === 'win32') {
+    app.once('will-quit', installFileLogging(logs, 64 * 1024, { name: 'wechat-share.jsonl', accepts: record => record.scope === wechatShareLogScope }));
+  }
   // 报错模块的两件兜底：进程级异常有痕迹，致命错误用户看得见（第 4.3 节）。
   setFatalPresenter((title, message) => dialog.showErrorBox(title, message));
   installProcessHandlers({ onFatal: presentFatalOnce });
@@ -81,6 +87,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
   // 组装必须先成功再开窗。失败就弹中文错误框并退出——留一个"能打开但坏掉"的窗口
   // 比直接退出更糟：用户会以为应用还能用（第 4.3 节、C3）。
   try {
+    const rendererDocument = mainRendererDocument(app.isPackaged);
     if (app.isPackaged && !isIsolatedNativeCandidate) app.setAsDefaultProtocolClient('sep-import');
     let importVisible = false;
     const skillImport = await createSkillImport({ userDataDir: app.getPath('userData'), clientVersion: app.getVersion(),
@@ -89,16 +96,12 @@ if (deepLinks.primary) app.whenReady().then(async () => {
         if (state.visible && !importVisible) focusMainWindow();
         importVisible = state.visible;
       } });
+    const browserWorkspace = new BrowserWorkspace(() => bridge.currentWindow(), taskId => bridge.browserWorkspaceChanged(taskId));
     const backend = await createBackend({
+      browserWorkspace,
       userDataDir: app.getPath('userData'),
       renderer: bridge,
       isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-      selectScheduledOutputDirectory: async path => {
-        const window = bridge.currentWindow();
-        if (!window) return null;
-        const result = await dialog.showOpenDialog(window, { title: '授权定时任务的产出目录（同名时先备份再覆盖）', defaultPath: path, properties: ['openDirectory'] });
-        return result.canceled ? null : result.filePaths[0] ?? null;
-      },
       skillImport,
     });
 
@@ -109,20 +112,25 @@ if (deepLinks.primary) app.whenReady().then(async () => {
       initialBehavior: await closeSettings.read(),
       publish: requestId => bridge.windowCloseRequested(requestId),
       quit: () => app.quit(),
+      confirmQuit: window => !backend.peekTaskRuntime()?.hasActiveScriptJobs() || dialog.showMessageBoxSync(window, {
+        type: 'warning', message: '仍有后台脚本任务。退出将中断这些任务，不会撤销已经提交的外部请求。',
+        buttons: ['继续运行', '退出客户端'], defaultId: 0, cancelId: 0, noLink: true,
+      }) === 1,
       isUpdateInstallPrepared: () => updater.isInstallPrepared(),
     });
     function openMainWindow(speech: SpeechPermissionGate, skillImport: SkillImportService, showOnReady = true): void {
-      const window = createMainWindow({ speech, showOnReady, onClosed: () => {
+      const window = createMainWindow({ speech, showOnReady, rendererDocument, onClosed: () => {
         bridge.attach(null);
+        browserWorkspace.clear();
         backend.attachments.wechatShares.clear();
         void skillImport.cancelActive();
-      } });
-      bridge.attach(window);
+      }, onRestored: () => browserWorkspace.refresh() });
+      bridge.attach(window, rendererDocument);
       windowClose.attach(window);
     }
     const uninstallResultFiles = installResultFileProtocol(backend.resultFiles);
     app.once('will-quit', uninstallResultFiles);
-    registerRoutes({ ...createRequestContext(backend, () => bridge.currentWindow(), updater), windowClose }, { routes, listeners });
+    registerRoutes({ ...createRequestContext(backend, () => bridge.currentWindow(), updater), rendererDocument, windowClose }, { routes, listeners });
     const onSystemResume = () => {
       backend.wakeScheduledTasks();
     };
@@ -146,7 +154,10 @@ if (deepLinks.primary) app.whenReady().then(async () => {
     }
     deepLinks.attachWindowsShare((id, cold) => {
       void backend.attachments.wechatShares.receive(cold, consume => receiveWindowsWechatShare(id, consume)).then(accepted => {
-        if (accepted) showWechatShare();
+        if (accepted) {
+          showWechatShare();
+          recordWechatShare('share_available_triggered');
+        }
       });
     });
     if (process.platform === 'darwin' && app.isPackaged && !isIsolatedNativeCandidate) {
@@ -167,7 +178,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
     });
     app.once('will-quit', () => deepLinks.dispose());
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) openMainWindow(backend.speech, skillImport);
+      if (!bridge.currentWindow()) openMainWindow(backend.speech, skillImport);
       else focusMainWindow();
     });
     updater.startAutomaticCheck();

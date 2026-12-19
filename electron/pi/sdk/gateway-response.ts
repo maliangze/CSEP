@@ -1,8 +1,9 @@
 import { createParser } from 'eventsource-parser'
+import { errorRecord, errorStatuses } from '../../common/error-envelope'
 import { readApiDiagnostic, safeApiDiagnostic } from '../../common/platform/api-diagnostic'
 import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
-import { gatewayFailureMessage, gatewaySdkErrorBody } from '../../errors/gateway-response-error'
+import { gatewayDecision, gatewaySdkErrorBody, gatewaySdkStreamFailureMessage, type GatewayRetryMetadata } from '../../errors/gateway-response-error'
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024
 const errorEvents = new Set(['error', 'response.failed', 'response.error', 'response.cancelled', 'response.canceled'])
@@ -32,36 +33,81 @@ function frameByteLimit() {
 }
 
 export interface GatewayResponseFailure {
-  kind: 'http' | 'sse' | 'incomplete'
+  kind: 'http' | 'sse' | 'json' | 'incomplete'
   diagnostic: ApiDiagnostic
+  disallowsRetry: boolean
+  metadata: GatewayRetryMetadata
+}
+
+function isErrorPayload(value: unknown): boolean {
+  const item = errorRecord(value)
+  if (!item) return false
+  return (item.error != null && item.error !== false && item.error !== '') || (Array.isArray(item.errors) && item.errors.length > 0)
+    || item.success === false || item.ok === false || item.status === 'failed'
+    || ['error', 'response.failed', 'response.error'].includes(String(item.type))
+    || errorStatuses(item).some(status => status >= 400 && status < 600)
+}
+
+function jsonFailureEvidence(diagnostic: ApiDiagnostic): ApiDiagnostic | undefined {
+  const item = errorRecord(diagnostic.body)
+  if (item && (Array.isArray(item.choices) || item.success === true || item.ok === true)) return undefined
+  if ((diagnostic.computeStatus ?? 0) >= 400 || isErrorPayload(item) || isErrorPayload(item?.response) || isErrorPayload(item?.body)) return diagnostic
+  // With no error envelope, trust a recognized machine code only, never the accompanying text.
+  if (typeof item?.code === 'string') return { httpStatus: diagnostic.httpStatus, code: item.code,
+    headers: diagnostic.headers, retryable: diagnostic.retryable }
 }
 
 /** Keep gateway evidence before the SDK flattens errors, and never forward a failed stream's DONE. */
 export async function guardGatewayResponse(response: Response, options: {
   secrets?: readonly string[]
   signal?: AbortSignal | null
+  sdkOverflow: (message: string) => boolean
   onFailure: (failure: GatewayResponseFailure) => void
 }): Promise<Response> {
-  const report = (kind: GatewayResponseFailure['kind'], diagnostic: ApiDiagnostic): void => {
-    try { options.onFailure({ kind, diagnostic }) } catch { /* Diagnostic observers do not own the stream. */ }
+  const report = (kind: GatewayResponseFailure['kind'], diagnostic: ApiDiagnostic, evidence = diagnostic) => {
+    const decision = gatewayDecision(evidence, options.sdkOverflow)
+    if (kind === 'incomplete' || (kind === 'json' && !decision.metadata.reasonCode)) decision.disallowsRetry = true
+    const { request, disallowsRetry, metadata } = decision
+    if (disallowsRetry) diagnostic.retryable = false
+    else if (decision.retryRequested) diagnostic.retryable = true
+    if ((request === 'RATE_LIMITED' || request === 'MODEL_CONCURRENCY_LIMIT') && diagnostic.httpStatus !== 429) {
+      diagnostic.computeStatus = 429
+      diagnostic.retryable ??= true
+    }
+    try { options.onFailure({ kind, diagnostic, disallowsRetry, metadata }) } catch { /* Diagnostic observers do not own the stream. */ }
+    return decision
+  }
+  const streamError = (kind: 'sse' | 'json', diagnostic: ApiDiagnostic, evidence = diagnostic): Error => {
+    const decision = report(kind, diagnostic, evidence)
+    const { request } = decision
+    if (kind === 'json' && !decision.metadata.reasonCode) return new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
+    const prefix = request === 'RATE_LIMITED' || request === 'MODEL_CONCURRENCY_LIMIT' ? '429: '
+      : request === 'MODEL_TIMEOUT' && diagnostic.retryable === true ? '504: ' : ''
+    return new Error(prefix + gatewaySdkStreamFailureMessage(decision))
   }
   if (!response.ok) {
     const diagnostic = await readApiDiagnostic(response, 'gateway.responses', { secrets: options.secrets, signal: options.signal ?? undefined })
-    report('http', diagnostic)
+    const decision = report('http', diagnostic)
+    const { request } = decision
     const headers = new Headers(response.headers)
     headers.delete('content-length')
     headers.delete('content-encoding')
     headers.set('content-type', 'application/json')
-    return new Response(JSON.stringify(gatewaySdkErrorBody(diagnostic)), {
-      status: response.status, statusText: response.statusText, headers,
+    const sdk = gatewaySdkErrorBody(diagnostic, decision)
+    if (!request && options.sdkOverflow(sdk.error.message)) sdk.error.message = RUNTIME_FAILURE_MESSAGES.SERVICE_UNAVAILABLE
+    if (response.status === 304) return new Response(null, { status: 304, headers })
+    return new Response(JSON.stringify(sdk), {
+      status: request === 'RATE_LIMITED' || request === 'MODEL_CONCURRENCY_LIMIT' ? 429 : response.status, statusText: response.statusText, headers,
     })
   }
   if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream' || !response.body) {
     const diagnostic = await readApiDiagnostic(response, 'gateway.responses', { secrets: options.secrets, signal: options.signal ?? undefined })
-    report('incomplete', diagnostic)
-    return new Response(new ReadableStream({ start(controller) {
-      controller.error(new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED))
-    } }), { status: response.status, statusText: response.statusText, headers: response.headers })
+    const evidence = jsonFailureEvidence(diagnostic)
+    if (!evidence) report('incomplete', diagnostic, {})
+    const error = evidence ? streamError('json', diagnostic, evidence) : new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
+    // A failed readable stream cannot be attached to a 204/205 response.
+    return new Response(new ReadableStream({ start(controller) { controller.error(error) } }),
+      { status: response.status === 204 || response.status === 205 ? 200 : response.status, headers: response.headers })
   }
 
   const reader = response.body.getReader()
@@ -99,8 +145,8 @@ export async function guardGatewayResponse(response: Response, options: {
       let type = typeof item.type === 'string' ? item.type : name
       const nested = item.response && typeof item.response === 'object' ? item.response as Record<string, unknown> : {}
       const terminal = terminalEvents.has(type)
-      if (errorEvents.has(name) || errorEvents.has(type) || item.error != null ||
-          terminal && (nested.error != null || ['failed', 'cancelled', 'canceled'].includes(String(nested.status)))) {
+      if (errorEvents.has(name) || errorEvents.has(type) || isErrorPayload(item) || nested.error != null ||
+          terminal && ['failed', 'cancelled', 'canceled'].includes(String(nested.status))) {
         failedFrame = event.data
         failedValue = item
         complete = false
@@ -158,20 +204,16 @@ export async function guardGatewayResponse(response: Response, options: {
             const item = failedValue as Record<string, unknown>
             const nested = item.response && typeof item.response === 'object' ? item.response as Record<string, unknown> : {}
             const data = nested.error ? JSON.stringify({ body: failedValue, error: nested.error }) : failedFrame
-            const diagnostic = await readApiDiagnostic(new Response(data, { headers: response.headers }), 'gateway.responses', { secrets: options.secrets })
+            // Content-Length describes the whole event stream, not the failed frame.
+            const frameHeaders = new Headers(response.headers)
+            frameHeaders.delete('content-length')
+            const diagnostic = await readApiDiagnostic(new Response(data, { headers: frameHeaders }), 'gateway.responses', { secrets: options.secrets })
             diagnostic.httpStatus = response.status
             const rawError = item.error ?? nested.error
             const error = rawError && typeof rawError === 'object' ? rawError as Record<string, unknown> : {}
-            if ([item.httpStatus, item.status, item.statusCode, error.status, error.statusCode, error.httpStatus].includes(429)
-              || error.code === 'rate_limit_exceeded' || item.code === 'rate_limit_exceeded'
-              || error.type === 'rate_limit_error' || item.type === 'rate_limit_error') {
-              diagnostic.computeStatus = 429
-              diagnostic.retryable ??= true
-              const embedded = safeApiDiagnostic({ headers: item.diagnosticHeaders ?? error.headers })
-              if (embedded?.headers) diagnostic.headers = { ...diagnostic.headers, ...embedded.headers }
-            }
-            report('sse', diagnostic)
-            failure = new Error(`${diagnostic.computeStatus === 429 ? '429: ' : ''}${gatewayFailureMessage(diagnostic)}`)
+            const embedded = safeApiDiagnostic({ headers: item.diagnosticHeaders ?? error.headers }, options.secrets)
+            if (embedded?.headers) diagnostic.headers = { ...embedded.headers, ...diagnostic.headers }
+            failure = streamError('sse', diagnostic)
           } else if (failure) {
             const diagnostic = await readApiDiagnostic(new Response(null, { headers: response.headers }), 'gateway.responses', { secrets: options.secrets })
             report('incomplete', { ...diagnostic, httpStatus: response.status, message: 'SSE ended without a complete response',

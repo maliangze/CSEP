@@ -11,7 +11,16 @@ export const RUNTIME_FAILURE_MESSAGES = {
   AUTH_REQUIRED: '登录验证未通过，请重新登录',
   REQUEST_DENIED: '模型服务拒绝了本次请求，请检查模型权限和工作设置；如需授权，请联系平台管理员。',
   MODEL_INVALID_REQUEST: '模型请求参数未通过校验，请联系平台管理员。',
+  MODEL_UNSUPPORTED_PARAMETER: '当前模型不支持本次请求中的参数，请更换模型或联系平台管理员检查配置。',
+  MODEL_CONTEXT_EXCEEDED: '当前内容超过模型可处理的上下文长度，请精简输入、减少附件或新建对话。',
+  MODEL_TOOL_SCHEMA_INCOMPATIBLE: '当前模型与所需工具的调用格式不兼容，请更换模型或联系平台管理员。',
+  MODEL_OUTPUT_SCHEMA_INVALID: '模型输出格式配置未通过校验，请联系平台管理员。',
   RATE_LIMITED: '模型请求过于频繁，请稍后重试',
+  MODEL_AUTH_RATE_LIMITED: '认证失败次数过多，请稍后重试。若问题持续，请检查授权状态。',
+  MODEL_TIMEOUT_WAIT_EXCEEDED: '模型请求超时。服务要求的等待时间超过自动重试上限，已停止自动重试，请稍后手动重试。',
+  MODEL_SERVICE_WAIT_EXCEEDED: '模型服务暂时不可用。服务要求的等待时间超过自动重试上限，已停止自动重试，请稍后手动重试。',
+  MODEL_RATE_WAIT_INVALID: '模型请求受限，服务返回的等待时间超出可处理范围，已停止自动重试，请稍后手动重试。',
+  MODEL_PAYMENT_REQUIRED: '模型服务要求先处理支付或账务问题，请联系平台管理员核实。',
   MODEL_CONCURRENCY_LIMIT: '当前同时运行的模型请求已达上限，请等待其他请求完成后重试。',
   MODEL_QUOTA_EXCEEDED: '模型使用额度不足，请更换模型或联系平台管理员。',
   MODEL_INSUFFICIENT_FUNDS: '模型服务可用余额不足，请联系平台管理员补充余额。',
@@ -23,6 +32,8 @@ export const RUNTIME_FAILURE_MESSAGES = {
   EMPLOYEE_UNAVAILABLE: '所选员工当前不可用，请重新选择员工',
   MODEL_NOT_ALLOWED: '当前员工没有所选模型的使用权限，请更换员工或模型；如需授权，请联系平台管理员。',
   MODEL_VISION_UNSUPPORTED: '所选模型不支持图片输入，请选择支持图片的模型，或新建不含图片的对话。',
+  ATTACHMENT_SOURCE_UNAVAILABLE: '附件原文件已变化、移动、删除或暂时不可用，请检查文件后重新添加。',
+  ATTACHMENT_SOURCE_UNREADABLE: '无法读取附件，请检查文件访问权限，或关闭占用文件的程序后重试。',
   DELIVERY_FAILED: '工作成果未满足计划中的交付要求，请检查交付清单、文件路径和文件内容后重试。',
   MEDIA_UNAVAILABLE: '当前流程暂不支持该媒体交付方式，请保留已生成的媒体资产，不要重复生成。',
   MEDIA_SUBMISSION_UNKNOWN: '图片或视频提交结果尚未确认，请查询原任务；暂时无法查询时请联系平台管理员，勿重复生成。',
@@ -43,6 +54,88 @@ export const RUNTIME_FAILURE_MESSAGES = {
 } as const
 export type RuntimeFailureCode = keyof typeof RUNTIME_FAILURE_MESSAGES
 export interface RuntimeFailure { code: RuntimeFailureCode; message: string }
+
+export type RuntimeRetryRule = 'member-concurrency' | 'enterprise-concurrency' | 'provider-rate'
+export type RuntimeRetryDimension = 'member' | 'enterprise' | 'provider'
+export interface RuntimeRetryInfo {
+  rule?: RuntimeRetryRule
+  dimension?: RuntimeRetryDimension
+  count?: number
+  limit?: number
+}
+
+const retryFailureCodes = new Set<RuntimeFailureCode>([
+  'RATE_LIMITED', 'MODEL_CONCURRENCY_LIMIT', 'NETWORK_ERROR', 'MODEL_RESPONSE_INTERRUPTED', 'MODEL_TIMEOUT', 'SERVICE_UNAVAILABLE',
+])
+
+export function isRuntimeFailureCode(value: unknown): value is RuntimeFailureCode {
+  return typeof value === 'string' && Object.hasOwn(RUNTIME_FAILURE_MESSAGES, value)
+}
+
+export function isRuntimeRetryCode(value: unknown): value is RuntimeFailureCode {
+  return isRuntimeFailureCode(value) && retryFailureCodes.has(value)
+}
+
+export function parseRuntimeRetryInfo(value: unknown): RuntimeRetryInfo | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const item = value as Record<string, unknown>
+  const rule = item.rule === 'member-concurrency' || item.rule === 'enterprise-concurrency' || item.rule === 'provider-rate' ? item.rule : undefined
+  const dimension = item.dimension === 'member' || item.dimension === 'enterprise' || item.dimension === 'provider' ? item.dimension : undefined
+  const validNumber = (candidate: unknown) => typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate >= 0 && candidate <= 1_000_000_000 ? candidate : undefined
+  if (!rule) return undefined
+  const scope = rule === 'member-concurrency' ? 'member' : rule === 'enterprise-concurrency' ? 'enterprise' : 'provider'
+  const count = validNumber(item.count)
+  const limit = validNumber(item.limit)
+  // Counts belong to one observation, never to a different scope or an incomplete pair.
+  if (scope !== 'provider' && (item.dimension == null || dimension === scope)
+    && count !== undefined && limit !== undefined && limit > 0 && count >= limit) return { rule, dimension: scope, count, limit }
+  return { rule, dimension: scope }
+}
+
+function retryCodeFrom(reason: unknown): RuntimeFailureCode | undefined {
+  if (isRuntimeRetryCode(reason)) return reason
+  if (typeof reason !== 'string') return undefined
+  return [...retryFailureCodes].find(code => RUNTIME_FAILURE_MESSAGES[code] === reason)
+}
+
+export function selectRuntimeRetryData(value: unknown): { reasonCode?: RuntimeFailureCode; retryInfo?: RuntimeRetryInfo; delayMs?: number; error?: string } {
+  const data = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  const structured = isRuntimeRetryCode(data.reasonCode) ? data.reasonCode : undefined
+  const reasonCode = structured ?? retryCodeFrom(data.error)
+  const retryInfo = structured === 'MODEL_CONCURRENCY_LIMIT' || structured === 'RATE_LIMITED' ? parseRuntimeRetryInfo(data.retryInfo) : undefined
+  const delayMs = typeof data.delayMs === 'number' && Number.isSafeInteger(data.delayMs) && data.delayMs >= 0 ? data.delayMs : undefined
+  return { ...(reasonCode ? { reasonCode, error: RUNTIME_FAILURE_MESSAGES[reasonCode] } : {}), ...(retryInfo ? { retryInfo } : {}), ...(delayMs === undefined ? {} : { delayMs }) }
+}
+
+function formatRetryDelay(delayMs: unknown): string | undefined {
+  if (typeof delayMs !== 'number' || !Number.isSafeInteger(delayMs) || delayMs <= 0) return undefined
+  const totalSeconds = Math.ceil(delayMs / 1000)
+  if (totalSeconds < 60) return `${totalSeconds} 秒`
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  if (minutes < 60) return seconds ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分钟`
+  const hours = Math.floor(minutes / 60)
+  const remainingMinutes = minutes % 60
+  return `${hours} 小时${remainingMinutes ? ` ${remainingMinutes} 分` : ''}${seconds ? ` ${seconds} 秒` : ''}`
+}
+
+export function formatRuntimeRetryMessage(input: { reasonCode?: unknown; reason?: unknown; delayMs?: unknown; retryInfo?: unknown; historical?: boolean }): string {
+  const code = isRuntimeRetryCode(input.reasonCode) ? input.reasonCode : retryCodeFrom(input.reason)
+  const info = parseRuntimeRetryInfo(input.retryInfo)
+  const delay = formatRetryDelay(input.delayMs)
+  const suffix = input.historical ? (delay ? `，当时计划等待 ${delay}后自动重试` : '，当时安排了自动重试') : delay ? `，预计 ${delay}后自动重试` : '，等待自动重试'
+  if (code === 'MODEL_CONCURRENCY_LIMIT') {
+    const scope = info?.rule === 'enterprise-concurrency' ? '当前企业的' : info?.rule === 'member-concurrency' ? '当前成员的' : ''
+    const count = info?.count !== undefined && info.limit !== undefined && info.limit > 0 && info.count >= info.limit ? `（${info.count}/${info.limit}）` : ''
+    return `${scope}模型请求并发已满${count}${suffix}`
+  }
+  if (code === 'RATE_LIMITED') return `模型请求受到频率限制${suffix}`
+  if (code === 'NETWORK_ERROR') return `网络连接暂时中断${suffix}`
+  if (code === 'MODEL_RESPONSE_INTERRUPTED') return `模型响应暂时中断${suffix}`
+  if (code === 'MODEL_TIMEOUT') return `模型请求超时${suffix}`
+  if (code === 'SERVICE_UNAVAILABLE') return `模型服务暂时不可用${suffix}`
+  return delay ? `模型请求${suffix}` : input.historical ? '模型请求已计划重试' : '正在自动重试'
+}
 
 export const runtimeFailureNoticeSchema = z.object({
   owner: z.object({ memberId: z.string().min(1), enterpriseId: z.string().min(1) }).strict(),

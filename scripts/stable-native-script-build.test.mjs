@@ -15,11 +15,15 @@ test('stable Windows builds clear candidate-only state before injecting the stan
     SEP_NATIVE_CHAT_CANDIDATE_PINS: 'candidate-pins',
     SEP_NATIVE_CHAT_CANDIDATE_SCHEDULED_SMOKE: '1',
     SEP_NATIVE_CHAT_SANDBOX: '1',
+    SEP_NATIVE_SCRIPT_DEV_RESOURCES: 'untrusted-dev-dir',
+    sep_standard_script_stage: 'shadow-stage',
+    SEP_INTERNAL_SCRIPT_JOBS: '1',
     KEEP_THIS: 'yes',
   }, 'C:/canonical/stage')
 
   assert.equal(env.SEP_STANDARD_SCRIPT_STAGE, 'C:/canonical/stage')
   assert.equal(env.KEEP_THIS, 'yes')
+  assert.deepEqual(Object.keys(env).sort(), ['KEEP_THIS', 'SEP_STANDARD_SCRIPT_STAGE'])
   for (const key of ['SEP_INTERNAL_NATIVE_CHAT_BUILD', 'SEP_NATIVE_CHAT_CANDIDATE_PINS',
     'SEP_NATIVE_CHAT_CANDIDATE_SCHEDULED_SMOKE', 'SEP_NATIVE_CHAT_SANDBOX']) {
     assert.equal(env[key], undefined)
@@ -46,7 +50,7 @@ test('standard afterPack copies pinned resources and afterSign re-verifies the p
     'python/python.exe': 'synthetic interpreter',
     'python/LICENSE.txt': 'synthetic license',
   }
-  const pins = { version: 1, files: Object.fromEntries(Object.entries(files).map(([name, content]) => [
+  const pins = { version: 3, files: Object.fromEntries(Object.entries(files).map(([name, content]) => [
     name, createHash('sha256').update(content).digest('hex'),
   ])) }
   for (const [name, content] of Object.entries(files)) {

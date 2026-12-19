@@ -59,7 +59,7 @@ const SAFE_STORAGE = /safeStorage|secure storage|persist credentials/i
 
 const ATTACHMENT_ERRORS: Readonly<Record<string, readonly [ErrorCode, string]>> = {
   ATTACHMENT_TOO_LARGE: ['INVALID_ARGUMENT', `单个附件不能超过 ${ATTACHMENT_MAX_FILE_MIB} MiB。`],
-  ATTACHMENT_TOTAL_TOO_LARGE: ['INVALID_ARGUMENT', '附件最多 128 个，总大小不能超过 100 MiB。'],
+  ATTACHMENT_TOTAL_TOO_LARGE: ['INVALID_ARGUMENT', '每条消息最多添加 128 个附件，需直接保存的附件合计不能超过 100 MiB。'],
   ATTACHMENT_EMPTY: ['INVALID_ARGUMENT', '附件为空，请重新选择文件。'],
   WECHAT_TRANSCRIPT_INVALID: ['INVALID_ARGUMENT', '无法读取微信聊天记录，请从微信重新分享。'],
   WECHAT_TRANSCRIPT_MISSING: ['INVALID_ARGUMENT', '未找到聊天正文，请从微信重新分享。'],
@@ -67,6 +67,17 @@ const ATTACHMENT_ERRORS: Readonly<Record<string, readonly [ErrorCode, string]>> 
   WECHAT_TRANSCRIPT_TOO_LARGE: ['INVALID_ARGUMENT', '微信聊天记录超过导入上限，请分批分享。'],
   WECHAT_TRANSCRIPT_EXPIRED: ['INVALID_STATE', '微信聊天记录预览已失效，请从微信重新分享。'],
   ATTACHMENT_DISK_FULL: ['INVALID_STATE', '保存附件的磁盘空间不足，请释放空间后重试。'],
+  ATTACHMENT_STORAGE_FULL: ['INVALID_STATE', '附件副本空间不足，请在设置的「文件与存储」中清理副本或调高容量上限。'],
+  STORAGE_LAYOUT_INVALID: ['INVALID_STATE', '存储配置格式异常或版本不兼容，请更新客户端或联系平台管理员。'],
+  STORAGE_LAYOUT_UNAVAILABLE: ['INVALID_STATE', '无法读取存储配置，请检查目录权限后重试。'],
+  STORAGE_DIRECTORY_INVALID: ['INVALID_STATE', '存储位置不可用，请选择可读写的本地文件夹。'],
+  STORAGE_OVERRIDE_UNAVAILABLE: ['INVALID_STATE', '自定义位置不可用，请恢复连接，或取消勾选「保留自定义位置」后重新确认。'],
+  STORAGE_LAYOUT_ACTIVE: ['INVALID_STATE', '已启用统一存储位置，请在高级设置中更改目录。'],
+  ATTACHMENT_STORAGE_UNAVAILABLE: ['INVALID_STATE', '附件存储不可用，请检查存储目录和读写权限。'],
+  ATTACHMENT_INDEX_INVALID: ['INVALID_STATE', '附件副本索引格式异常或版本不兼容，请更新客户端或联系平台管理员。'],
+  ATTACHMENT_MANIFEST_INVALID: ['INVALID_STATE', '无法完整读取历史附件清单，已保留原文件和备份。请检查存储目录或联系平台管理员。'],
+  ATTACHMENT_ORIGINAL_MISSING: ['NOT_FOUND', '原文件已变化、移动、删除或暂时不可用，请检查文件后重新添加。'],
+  ATTACHMENT_SOURCE_UNREADABLE: ['PERMISSION_DENIED', '无法读取附件，请检查文件访问权限，或关闭占用文件的程序后重试。'],
   ATTACHMENT_FOLDER_UNAVAILABLE: ['INVALID_ARGUMENT', '找不到或无法读取该文件夹，请检查路径和访问权限。'],
   ATTACHMENT_FOLDER_CHANGED: ['CONFLICT', '文件夹或选中的素材已变化，请重新查看并选择。'],
   ATTACHMENT_FOLDER_PREVIEW_EXPIRED: ['INVALID_STATE', '素材清单已失效，请重新查看并选择。'],
@@ -134,6 +145,10 @@ export function toEnvelope(error: unknown, context: { authenticated?: boolean; f
     return { code: error.code, message: error.userMessage, statusCode: error.statusCode,
       platformCode: error.businessCode, ...error.limit, diagnostic: safeApiDiagnostic(error.diagnostic) }
   }
+  if (error instanceof Error && !(error instanceof AppError) && Object.hasOwn(ATTACHMENT_ERRORS, error.message)) {
+    const [code, message] = ATTACHMENT_ERRORS[error.message]
+    return envelope(code, message)
+  }
   const result = mapEnvelope(error, context)
   const diagnostic = safeApiDiagnostic(error instanceof AuthApiError ? error.error.diagnostic
     : error instanceof AppError || error instanceof KnowledgeApiError ? error.diagnostic : undefined)
@@ -199,10 +214,6 @@ function mapEnvelope(error: unknown, context: { authenticated?: boolean }): IpcE
   if (error instanceof InvalidTaskTransitionError) return envelope('INVALID_STATE')
   if (error instanceof TaskScopeError) return envelope('AUTH_REQUIRED')
   if (error instanceof TaskPersistenceError) return envelope('PERSISTENCE_ERROR')
-  if (error instanceof Error && Object.hasOwn(ATTACHMENT_ERRORS, error.message)) {
-    const [code, message] = ATTACHMENT_ERRORS[error.message]
-    return envelope(code, message)
-  }
   if (error instanceof Error && SAFE_STORAGE.test(error.message)) return envelope('STORAGE_UNAVAILABLE')
   const transport = transportKind(error)
   if (transport) return envelope('NETWORK_ERROR', transport === 'timeout' ? '网络连接超时，请稍后重试。' : undefined)

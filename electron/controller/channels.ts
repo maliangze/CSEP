@@ -7,6 +7,7 @@
 
 /** renderer -> main，`ipcRenderer.invoke` / `ipcMain.handle`。 */
 export const INVOKE_CHANNELS = {
+  BROWSER_WORKSPACE_COMMAND: 'browser-workspace:command',
   MARKETPLACE_OPEN: 'marketplace:open',
   AUTH_OPEN_FORGOT_PASSWORD: 'auth:open-forgot-password',
   MULTIMEDIA_GET_SETTINGS: 'multimedia:get-settings',
@@ -41,6 +42,7 @@ export const INVOKE_CHANNELS = {
   SCHEDULE_DELETE: 'schedule:delete',
   SCHEDULE_CHECK: 'schedule:check',
   SCHEDULE_RETRY_FAILED: 'schedule:retry-failed',
+  SCHEDULE_RUN_NOW: 'schedule:run-now',
   SCHEDULE_CANCEL: 'schedule:cancel',
   SCHEDULE_RESUME_SCHEDULER: 'schedule:resume-scheduler',
   ATTACHMENT_BEGIN: 'attachment:begin',
@@ -50,6 +52,7 @@ export const INVOKE_CHANNELS = {
   ATTACHMENT_LIST: 'attachment:list',
   ATTACHMENT_REMOVE: 'attachment:remove',
   ATTACHMENT_CANCEL: 'attachment:cancel',
+  ATTACHMENT_STORAGE: 'attachment:storage',
   ATTACHMENT_IMPORT_FILES: 'attachment:import-files',
   ATTACHMENT_IMPORT_DROP: 'attachment:import-drop',
   ATTACHMENT_IMPORT_IMAGE: 'attachment:import-image',
@@ -177,6 +180,8 @@ export const INVOKE_CHANNELS = {
   ARRANGEMENT_DISCUSSION_SEND: 'arrangement:discussion-send',
   TASK_GET: 'task:get',
   TASK_GET_ALL: 'task:get-all',
+  SCRIPT_JOB_LIST: 'script-job:list',
+  SCRIPT_JOB_CONTROL: 'script-job:control',
   TASK_LIST_RUNS: 'task:list-runs',
   TASK_CONTEXT_USAGE: 'task:context-usage',
   TASK_GET_RUN: 'task:get-run',
@@ -218,6 +223,7 @@ export const INVOKE_CHANNELS = {
   WORKSPACE_PREPARE_DIRECTORY: 'workspace:prepare-directory',
   RESULT_ARCHIVE_SETTINGS: 'result-archive:settings',
   LOCAL_MEDIA_SETTINGS: 'local-media:settings',
+  FILE_STORAGE: 'file-storage:settings',
   WORKSPACE_SELECT_DEFAULT_DIRECTORY: 'workspace:select-default-directory',
   WORKSPACE_CLEAR_DEFAULT_DIRECTORY: 'workspace:clear-default-directory',
   WINDOW_SET_THEME: 'window:set-theme',
@@ -227,11 +233,13 @@ export const INVOKE_CHANNELS = {
 
 /** renderer -> main，单向 `ipcRenderer.send` / `ipcMain.on`。 */
 export const SEND_CHANNELS = {
+  BROWSER_WORKSPACE_VIEWPORT: 'browser-workspace:viewport',
   TOOL_APPROVAL_RESPONSE: 'pi:tool-approval-response',
 } as const
 
 /** main -> renderer，`webContents.send` / `ipcRenderer.on`。 */
 export const EVENT_CHANNELS = {
+  BROWSER_WORKSPACE_CHANGED: 'browser-workspace:changed',
   WINDOW_EXPANDED_CHANGED: 'window:expanded-changed',
   WINDOW_CLOSE_REQUESTED: 'window:close-requested',
   SKILL_IMPORT_STATE_CHANGED: 'skill-import:state-changed',
@@ -243,6 +251,7 @@ export const EVENT_CHANNELS = {
   TOOL_APPROVAL_REQUEST: 'pi:tool-approval-request',
   TASK_UPDATED: 'task:updated',
   TASK_LIST_UPDATED: 'task:list-updated',
+  SCRIPT_JOBS_CHANGED: 'script-job:changed',
   ARRANGEMENT_PLANNING_EVENT: 'arrangement:planning-event',
   ARRANGEMENT_RECORD_CHANGED: 'arrangement:record-changed',
   SCHEDULE_CREATIONS_CHANGED: 'schedule:creations-changed',
@@ -291,10 +300,10 @@ export const FEEDBACK_OPERATION_BY_CHANNEL: Partial<Record<InvokeChannel, import
   [INVOKE_CHANNELS.VIDEO_GET_TASK]: 'videoRead',
   [INVOKE_CHANNELS.VIDEO_GET_REFERENCES]: 'videoRead',
   [INVOKE_CHANNELS.VIDEO_IMPORT_REFERENCES]: 'videoImport',
-  [INVOKE_CHANNELS.VIDEO_IMPORT_VIDEO_REFERENCES]: 'videoImport',
-  [INVOKE_CHANNELS.VIDEO_UPLOAD_VIDEO_REFERENCE]: 'videoImport',
-  [INVOKE_CHANNELS.VIDEO_CANCEL_REFERENCE_UPLOAD]: 'videoImport',
-  [INVOKE_CHANNELS.VIDEO_REMOVE_VIDEO_REFERENCE]: 'videoImport',
+  [INVOKE_CHANNELS.VIDEO_IMPORT_VIDEO_REFERENCES]: 'videoReferenceImport',
+  [INVOKE_CHANNELS.VIDEO_UPLOAD_VIDEO_REFERENCE]: 'videoReferenceUpload',
+  [INVOKE_CHANNELS.VIDEO_CANCEL_REFERENCE_UPLOAD]: 'videoReferenceCancel',
+  [INVOKE_CHANNELS.VIDEO_REMOVE_VIDEO_REFERENCE]: 'videoReferenceRemove',
   [INVOKE_CHANNELS.VIDEO_GENERATE]: 'videoGenerate',
   [INVOKE_CHANNELS.VIDEO_PREVIEW]: 'videoPreview',
   [INVOKE_CHANNELS.VIDEO_EXPORT]: 'videoExport',
@@ -343,6 +352,8 @@ export const FEEDBACK_OPERATION_BY_CHANNEL: Partial<Record<InvokeChannel, import
   [INVOKE_CHANNELS.UTIL_SELECT_DIRECTORY]: 'directory',
   [INVOKE_CHANNELS.WORKSPACE_GET_DEFAULT_DIRECTORY]: 'settings',
   [INVOKE_CHANNELS.LOCAL_MEDIA_SETTINGS]: 'settings',
+  [INVOKE_CHANNELS.FILE_STORAGE]: 'settings',
+  [INVOKE_CHANNELS.ATTACHMENT_STORAGE]: 'settings',
   [INVOKE_CHANNELS.WORKSPACE_SELECT_DEFAULT_DIRECTORY]: 'settings',
   [INVOKE_CHANNELS.WORKSPACE_CLEAR_DEFAULT_DIRECTORY]: 'settings',
 }

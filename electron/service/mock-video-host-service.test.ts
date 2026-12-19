@@ -16,6 +16,8 @@ import { ArrangementMediaLinkStore } from '../data/arrangement-media-link-store'
 import type { ArrangementMediaLink } from '../domain/arrangement-media'
 import type { VideoScope } from '../domain/video-media'
 import { AppError } from '../errors/app-error'
+import { toEnvelope } from '../errors/error-mapper'
+import { videoToolFailureFrom } from '../errors/video-tool-error'
 import { MockVideoHostService, type MockVideoHostOptions } from './mock-video-host-service'
 import { SepRealVideoGateway } from '../data/sep-video-media-gateway'
 import { MOCK_MEDIA_PNG } from '../data/mock-media-gateway'
@@ -197,7 +199,7 @@ test('current V3 video checks operation minimum, file size and format before upl
   const host = new MockVideoHostService({ ...f.options, readReference: async () => ({ bytes, sha256 }) })
   const request: VideoGenerationInput = { ...input(), profileId: 'video_example', protocolVersion: 3, parameters: { durationSeconds: 4 }, requestedSpec: { durationSeconds: 4 }, parameterSources: { durationSeconds: 'user' }, specRevision: 1, localAssetIds: ['first', 'second'] }
   try {
-    await assert.rejects(host.generate('task-a', { ...request, localAssetIds: ['first'] }), { code: 'INVALID_ARGUMENT' })
+    await assert.rejects(host.generate('task-a', { ...request, localAssetIds: ['first'] }), { code: 'INVALID_ARGUMENT', message: /2 至 9 张参考图/ })
     await assert.rejects(host.generate('task-a', request), { code: 'INVALID_ARGUMENT' })
     const profile = f.state.runtime.profiles[0]!
     assert.ok('referenceSupport' in profile && profile.referenceSupport)
@@ -263,6 +265,38 @@ test('receipt v2 with an unconfirmed submission restores the same request instea
   assert.equal(f.state.uploads, 1)
 })
 
+for (const [canQuery, final, errorCode, expectedQueries] of [
+  [false, false, null, 0], [true, false, null, 1], [true, true, null, 1], [false, true, null, 0],
+  [true, false, 'QUERY_UNAVAILABLE', 0],
+] as const) test('V2 manual lookup when polling stopped: ' + JSON.stringify({ canQuery, final, errorCode }), async t => {
+  const f = await realSetup()
+  const source = f.options.gateway(scope)
+  let queries = 0
+  const host = new MockVideoHostService({ ...f.options, gateway: () => ({ ...source,
+    submit: async (request, signal) => videoReceiptSchema.parse({ ...await source.submit(request, signal),
+      status: final ? 'SUCCEEDED' : 'SUBMISSION_UNKNOWN', billingStatus: 'RECONCILING', receiptVersion: 2,
+      fileStatus: 'pending', outputs: [], pollAfterMs: null, errorCode,
+      recovery: { canQuery, canDownload: false, canCancel: false },
+      execution: { requestId: 'original', taskId: null, submissionStatus: final ? 'accepted' : 'unknown', generationStatus: final ? 'completed' : null,
+        isFinal: final, observedAt: null, statusSource: null, billing: { status: 'pending' } },
+      clientActions: { submissionFinished: final, generationFinished: final, shouldPoll: false, pollPurpose: 'none',
+        canStartNewRequest: false, canRetryDownload: false } }),
+    getReceipt: async (id, signal) => { queries++; return source.getReceipt(id, signal) },
+  }) })
+  t.after(async () => { await host.stopAll(); await f.host.stopAll() })
+  const job = await host.generate('task-a', input())
+  assert.equal(job.trackingStatus, 'STOPPED')
+  assert.equal(job.canResumeTracking, expectedQueries === 1)
+  const saved = (await host.getTaskVideo('task-a')).jobs.find(item => item.jobId === job.jobId)
+  assert.equal(saved?.canResumeTracking, expectedQueries === 1)
+  await host.track('task-a')
+  assert.equal(queries, 0)
+  await host.resume('task-a', job.jobId)
+  assert.equal(queries, expectedQueries)
+  assert.equal(f.gateway.calls.submit, 1)
+  assert.equal(f.gateway.calls.quote, 1)
+})
+
 test('real host keeps an existing video mode prefix and shows the frozen prompt for approval', async t => {
   const f = await realSetup()
   t.after(() => f.host.stopAll())
@@ -275,7 +309,17 @@ test('real host rejects a prefixed brief over the limit before any media request
   const f = await realSetup()
   t.after(() => f.host.stopAll())
   await assert.rejects(f.host.generate('task-a', { ...input(), creativeBrief: 'a'.repeat(4000) }),
-    { code: 'INVALID_ARGUMENT', message: '视频创作提示过长，请缩短正文，为自动添加的模式说明留出空间。' })
+    (error: unknown) => {
+      assert.ok(error instanceof AppError)
+      assert.equal(error.code, 'INVALID_ARGUMENT')
+      const expected = '视频创作提示过长，请缩短正文，为自动添加的模式说明留出空间。'
+      assert.equal(toEnvelope(error, { feedbackOperation: 'videoGenerate' }).message, expected)
+      const tool = videoToolFailureFrom(error).error
+      assert.equal(tool.message, expected)
+      assert.equal(tool.submissionState, 'not_submitted')
+      assert.equal(tool.billingState, 'not_reserved')
+      return true
+    })
   assert.equal(f.state.uploads, 0)
   assert.equal(f.gateway.calls.quote, 0)
   assert.equal(f.gateway.calls.submit, 0)

@@ -9,17 +9,20 @@ import type { ElectronAPI } from '../../src/shared/ipc'
 import * as channels from './channels'
 import { INVOKE_CHANNELS } from './channels'
 import { AppError } from '../errors/app-error'
-import type { Route } from './router'
+import type { Route, RouteOptions } from './router'
 import { getWindowChromeConfig } from '../common/window-layout'
+import { recordWechatShare, wechatShareLogScope } from '../common/wechat-share-log'
+import { addLogSink } from '../common/logger'
 
-function routes(): Route[] {
+function routes(selection: { canceled: boolean; filePaths?: string[] } = { canceled: true }): Route[] {
   const compiled = ts.transpileModule(readFileSync(new URL('./routes/attachments.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
   const module = { exports: {} as { attachmentRoutes: Route[] } }
   const dependencies: Record<string, unknown> = {
     'node:crypto': { randomUUID: () => 'operation-test' },
-    electron: { dialog: { showOpenDialog: async () => ({ canceled: true }) } },
+    electron: { dialog: { showOpenDialog: async () => selection } },
     zod: { z }, '../../../src/shared/attachment-contracts': contracts,
     '../../errors/app-error': { AppError }, '../channels': { INVOKE_CHANNELS },
+    '../../common/wechat-share-log': { recordWechatShare },
     '../router': { route: (channel: string, schema: z.ZodType, handle: Route['handle'], options: unknown) => ({ channel, schema, handle, options }) },
   }
   compileFunction(compiled, ['require', 'exports', 'module'])((id: string) => {
@@ -29,19 +32,51 @@ function routes(): Route[] {
   return module.exports.attachmentRoutes
 }
 
+test('WeChat preview records request and outcome without preview data or errors', async t => {
+  const open = routes().find(spec => spec.channel === INVOKE_CHANNELS.WECHAT_SHARE_OPEN)!
+  const stages: string[] = []
+  t.after(addLogSink(record => {
+    if (record.scope !== wechatShareLogScope) return
+    assert.deepEqual(record.fields, {})
+    stages.push(record.message)
+  }))
+  const preview = { text: 'private body', files: [{ displayName: 'private filename' }] }
+  const input = { memberId: 'private-member', enterpriseId: 'private-company', shareId: 'private-share', sessionId: 'private-session', composerId: 'home-private' }
+  const ctx = { attachments: { openWechatShare: async () => preview } }
+  assert.deepEqual(await open.handle(ctx as never, input as never), { success: true, data: preview })
+  const error = new Error('private exception')
+  ctx.attachments.openWechatShare = async () => { throw error }
+  await assert.rejects(open.handle(ctx as never, input as never) as Promise<unknown>, { message: error.message })
+  assert.deepEqual(stages, ['preview_requested', 'preview_prepared', 'preview_requested', 'preview_failed'])
+})
+
 test('all attachment routes require trusted main-frame calls and bounded strict inputs', () => {
   const list = routes()
-  assert.equal(list.filter(spec => spec.channel.startsWith('attachment:')).length, 11)
-  for (const route of list) assert.deepEqual((route as unknown as { options: unknown }).options, { trustedMainFrame: true })
+  assert.equal(list.filter(spec => spec.channel.startsWith('attachment:')).length, 12)
+  const storage = list.find(spec => spec.channel === INVOKE_CHANNELS.ATTACHMENT_STORAGE)!
+  assert.equal(storage.schema.safeParse({ action: 'choose', path: 'untrusted' }).success, false)
+  assert.equal(storage.schema.safeParse({ action: 'configure', options: { limitGB: -1 } }).success, false)
+  for (const route of list) assert.equal((route as unknown as { options: RouteOptions }).options.trustedMainFrame, true)
   const files = list.find(route => route.channel === INVOKE_CHANNELS.ATTACHMENT_IMPORT_FILES)!
   const input = { sessionId: 'session-a', operationId: 'op-a', paths: ['/tmp/report.txt'] }
   assert.deepEqual(files.schema.parse(input), input)
-  assert.equal(files.schema.safeParse({ ...input, paths: Array(10).fill('/tmp/report.txt') }).success, true)
-  for (const invalid of [{ ...input, sessionId: '../escape' }, { ...input, paths: [] }, { ...input, paths: Array(11).fill('/tmp/report.txt') }, { ...input, allowAll: true }]) assert.equal(files.schema.safeParse(invalid).success, false)
+  assert.equal(files.schema.safeParse({ ...input, paths: [], additionalImages: 128 }).success, true)
+  assert.equal(files.schema.safeParse({ ...input, additionalImages: 128 }).success, false)
+  for (const invalid of [{ ...input, sessionId: '../escape' }, { ...input, paths: [] }, { ...input, allowAll: true }]) assert.equal(files.schema.safeParse(invalid).success, false)
   const drop = list.find(route => route.channel === INVOKE_CHANNELS.ATTACHMENT_IMPORT_DROP)!
   const dropped = { ...input, composerId: 'composer-a' }
+  for (const [route, request] of [[files, input], [drop, dropped]] as const) {
+    const { invalidFeedback } = (route as unknown as { options: RouteOptions }).options
+    assert.equal(route.schema.safeParse({ ...request, paths: Array(128).fill('/private/path') }).success, true)
+    const overflow = route.schema.safeParse({ ...request, paths: Array(129).fill('/private/path') })
+    assert.equal(overflow.success, false)
+    assert.deepEqual(invalidFeedback?.(overflow.error!.issues), { reason: 'attachment-import-limit' })
+    const malformed = route.schema.safeParse({ ...request, paths: ['/x'.repeat(4097)] })
+    assert.equal(malformed.success, false)
+    assert.equal(invalidFeedback?.(malformed.error!.issues), undefined)
+  }
   assert.deepEqual(drop.schema.parse(dropped), dropped)
-  for (const invalid of [input, { ...dropped, composerId: '../escape' }, { ...dropped, paths: [] }, { ...dropped, paths: Array(11).fill('/tmp/report.txt') }, { ...dropped, allowAll: true }]) assert.equal(drop.schema.safeParse(invalid).success, false)
+  for (const invalid of [input, { ...dropped, composerId: '../escape' }, { ...dropped, paths: [] }, { ...dropped, allowAll: true }]) assert.equal(drop.schema.safeParse(invalid).success, false)
   assert.equal(files.schema.safeParse(dropped).success, false)
   const image = list.find(route => route.channel === INVOKE_CHANNELS.ATTACHMENT_IMPORT_IMAGE)!
   const base = { sessionId: 'session-a', operationId: 'op-a', name: 'screenshot.png', type: 'image/png' }
@@ -85,16 +120,16 @@ test('native drop and clipboard import use separate service paths', async () => 
   const calls: unknown[][] = []
   const session = { status: 'open' }
   const ctx = { attachments: {
-    async importDroppedFiles(...args: unknown[]) { calls.push(['drop', ...args]) },
-    async importFiles(...args: unknown[]) { calls.push(['paste', ...args]) },
+    async importDroppedFiles(...args: unknown[]) { calls.push(['drop', ...args]); return [] },
+    async importPastedFiles(...args: unknown[]) { calls.push(['paste', ...args]); return ['report.txt'] },
     async listSession() { return session },
   } }
   const input = { sessionId: 'session-a', operationId: 'op-a', paths: ['D:\\report.txt'] }
   assert.deepEqual(await drop.handle(ctx as never, drop.schema.parse({ ...input, composerId: 'composer-a' }) as never), { success: true, data: session })
-  await paste.handle(ctx as never, paste.schema.parse(input) as never)
+  assert.deepEqual(await paste.handle(ctx as never, paste.schema.parse(input) as never), { success: true, data: session, skippedEmpty: ['report.txt'] })
   assert.deepEqual(calls, [
     ['drop', input.sessionId, input.operationId, 'composer-a', input.paths],
-    ['paste', input.sessionId, input.operationId, input.paths, 'paste-file'],
+    ['paste', input.sessionId, input.operationId, input.paths, undefined],
   ])
 })
 
@@ -109,12 +144,15 @@ test('folder preview accepts one local drive path and confirmation accepts only 
   }
   const input = { sessionId, previewId: 'preview-a', candidateIds: ['media-a'] }
   assert.ok(confirm.schema.safeParse(input).success)
+  const candidateIds = Array.from({ length: 129 }, (_, index) => `media-${index}`)
+  assert.equal(confirm.schema.safeParse({ ...input, candidateIds: candidateIds.slice(0, 128) }).success, true)
+  assert.equal(confirm.schema.safeParse({ ...input, candidateIds }).success, false)
   for (const rejected of [{ ...input, path: 'D:\\a' }, { ...input, candidateIds: ['../other'] }, { ...input, candidateIds: ['a', 'a'] }, { ...input, candidateIds: [] }]) {
     assert.equal(confirm.schema.safeParse(rejected).success, false)
   }
 })
 
-function mockAttachmentPreload() {
+function mockAttachmentPreload(skippedEmpty?: string[]) {
   const source = readFileSync(new URL('../preload.ts', import.meta.url), 'utf8')
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   let api!: ElectronAPI
@@ -122,7 +160,7 @@ function mockAttachmentPreload() {
   const dependencies: Record<string, unknown> = {
     electron: { contextBridge: { exposeInMainWorld: (_name: string, value: ElectronAPI) => { api = value } },
       webUtils: { getPathForFile: (file: { nativePath?: string }) => file.nativePath ?? '' },
-      ipcRenderer: { on() {}, invoke: async (...args: unknown[]) => { calls.push(args); return { success: true } } } },
+      ipcRenderer: { on() {}, invoke: async (...args: unknown[]) => { calls.push(args); return { success: true, ...(skippedEmpty && { skippedEmpty }) } } } },
     '../src/shared/attachment-contracts': contracts, './controller/channels': channels,
     './common/window-layout': { getWindowChromeConfig }, '../src/shared/window-close': {},
   }
@@ -190,20 +228,21 @@ test('trusted file drops batch only native files into the active, matching compo
   assert.equal(events[1]?.status, 'failed')
   assert.match(events[1]?.error ?? '', /无法读取拖入的文件/)
   events.length = 0
-  assert.equal(drop({ payload: Array(11).fill(files[0]) }), true)
+  assert.equal(drop({ payload: Array(129).fill(files[0]) }), true)
   assert.equal(events[1]?.status, 'failed')
-  assert.match(events[1]?.error ?? '', /10 个附件/)
+  assert.match(events[1]?.error ?? '', /128 个附件/)
   assert.deepEqual(calls, [])
   events.length = 0
 
-  assert.equal(drop(), true)
+  const fullBatch = Array.from({ length: 128 }, (_, index) => ({ nativePath: `D:\\file-${index}.txt` }))
+  assert.equal(drop({ payload: fullBatch }), true)
   await new Promise<void>(resolve => setImmediate(resolve))
   assert.deepEqual(events.map(event => event.status), ['started', 'completed'])
   assert.deepEqual(events.map(event => event.source), ['drop', 'drop'])
   const operationId = events[0]?.operationId
   assert.ok(operationId)
   assert.equal(events[1]?.operationId, operationId)
-  assert.deepEqual(calls, [[INVOKE_CHANNELS.ATTACHMENT_IMPORT_DROP, { sessionId: 'session', composerId: 'compose', operationId, paths: files.map(file => file.nativePath) }]])
+  assert.deepEqual(calls, [[INVOKE_CHANNELS.ATTACHMENT_IMPORT_DROP, { sessionId: 'session', composerId: 'compose', operationId, paths: fullBatch.map(file => file.nativePath) }]])
   assert.equal('importDroppedFiles' in api, false)
   dispose()
   unsubscribe()
@@ -211,7 +250,22 @@ test('trusted file drops batch only native files into the active, matching compo
   assert.equal(calls.length, 1)
 })
 
-test('trusted clipboard files still import as snapshots without original bindings', async () => {
+test('mixed paste reports all skipped files once and counts only nonempty image bytes', async () => {
+  const { api, calls, dispatch } = mockAttachmentPreload(['empty.txt'])
+  api.bindAttachmentPaste({ composerId: 'compose', sessionId: 'session', target: { kind: 'compose', composerId: 'compose' } })
+  const events: Parameters<Parameters<ElectronAPI['onAttachmentPaste']>[0]>[0][] = []
+  api.onAttachmentPaste(event => events.push(event))
+  dispatch('paste', { isTrusted: true, preventDefault() {}, target: { matches: () => true, closest: () => ({ getAttribute: () => 'compose' }) },
+    clipboardData: { getData: () => '', files: [{ nativePath: 'D:\\private\\empty.txt' }, { name: '/private/blank.png', size: 0 },
+      { name: 'screen.png', type: 'image/png', size: 1, arrayBuffer: async () => new ArrayBuffer(1) }] } })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.deepEqual(calls.map(call => call[0]), [INVOKE_CHANNELS.ATTACHMENT_IMPORT_FILES, INVOKE_CHANNELS.ATTACHMENT_IMPORT_IMAGE])
+  assert.equal((calls[0][1] as { additionalImages: number }).additionalImages, 1)
+  assert.deepEqual(events.map(event => event.status), ['started', 'completed'])
+  assert.deepEqual(events[1].skippedEmpty, ['blank.png', 'empty.txt'])
+})
+
+test('trusted clipboard paths use the import route without granting original write-back', async () => {
   const { api, calls, dispatch } = mockAttachmentPreload()
   const binding = { composerId: 'compose', sessionId: 'session', target: { kind: 'compose' as const, composerId: 'compose' } }
   const dispose = api.bindAttachmentPaste(binding)
@@ -238,6 +292,24 @@ test('canceling a native picker preserves the existing session without import', 
   const session = { sessionId: 'session-a', status: 'open', attachments: [] }
   const result = await select.handle({ window: () => ({}), attachments: { async listSession() { return session }, async importSelectedFiles() { assert.fail('must not import') } } } as never, { sessionId: 'session-a' } as never)
   assert.deepEqual(result, { success: true, cancelled: true, data: session })
+})
+
+test('a native picker accepts 128 selections, rejects 129, and keeps single-file mode', async () => {
+  const filePaths = Array.from({ length: 128 }, (_, index) => `/tmp/file-${index}.txt`)
+  const select = routes({ canceled: false, filePaths }).find(route => route.channel === INVOKE_CHANNELS.ATTACHMENT_SELECT)!
+  const session = { sessionId: 'session-a', status: 'open', attachments: [] }
+  const batches: string[][] = []
+  const context = { window: () => ({}), attachments: {
+    async listSession() { return session },
+    async importSelectedFiles(_sessionId: string, _operationId: string, paths: string[]) { batches.push([...paths]); return [] },
+  } }
+  const input = { sessionId: session.sessionId }
+  await select.handle(context as never, input as never)
+  assert.deepEqual(batches, [filePaths.slice()])
+  await assert.rejects(async () => select.handle(context as never, { ...input, single: true } as never), { code: 'INVALID_ARGUMENT' })
+  filePaths.push('/tmp/extra.txt')
+  await assert.rejects(async () => select.handle(context as never, input as never), { code: 'INVALID_ARGUMENT' })
+  assert.equal(batches.length, 1)
 })
 
 test('preview checks task access before reading attachment bytes', async () => {

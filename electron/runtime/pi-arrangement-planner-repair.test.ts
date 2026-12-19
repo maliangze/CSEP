@@ -1,6 +1,7 @@
-import { describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { PiArrangementPlanner } from './pi-arrangement-planner'
+import { parseModelOutputJson } from '../common/model-output-json'
 import { PiTaskWorker } from '../pi/sdk/pi-task-worker'
 import type { PiAgentSessionConfig } from '../pi/sdk/pi-agent-runtime'
 import type { ArrangementDraft } from '../domain/arrangement-plan'
@@ -49,7 +50,38 @@ function harness(replies: Reply[], beforePrompt?: (index: number) => void) {
   return { planner, prompts, get config() { return config }, get aborts() { return aborts }, get disposals() { return disposals } }
 }
 
-describe('planning validation repair requests', () => {
+describe('JSON planning validation repair requests', () => {
+  const previous = process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS
+  before(() => { process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS = '[]' })
+  after(() => {
+    if (previous === undefined) delete process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS
+    else process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS = previous
+  })
+  it('repairs only structural trailing commas without a second request or changes to strings', async () => {
+    const title = 'Keep ,} ,] and escaped "quotes" and \\ paths'
+    const text = `{"title":${JSON.stringify(title)},"nodes":[${JSON.stringify(node).slice(0, -1)},}, \n],}`
+    assert.throws(() => parseModelOutputJson(text), SyntaxError)
+    const h = harness([{ text, stopReason: 'stop' }])
+    const plan = await h.planner.plan({ planningId: 'p', draft, employees, onProgress() {} })
+    assert.equal(plan.title, title)
+    assert.equal(plan.nodes.length, 1)
+    assert.equal(h.prompts.length, 1)
+  })
+
+  it('does not invent values, close truncated output, or discard unrelated text', () => {
+    for (const text of ['{,}', '[,]', '[1,,]', '{"a":,}', '{"a":1,', valid + '{}', valid + ' note', 'note ' + valid]) {
+      assert.throws(() => parseModelOutputJson(text, { allowTrailingCommas: true }), SyntaxError)
+    }
+  })
+
+  it('still requires an authorized employee after local syntax repair', async () => {
+    const text = valid.replace('"sub"', '"missing"').slice(0, -1) + ',}'
+    const h = harness([{ text }, { text: valid }])
+    await h.planner.plan({ planningId: 'p', draft, employees, onProgress() {} })
+    assert.match(h.prompts[1]!, /员工有效性检查/)
+    assert.equal(h.prompts.length, 2)
+  })
+
   for (const [response, expected] of [
     [{ text: '', stopReason: 'stop' }, '响应完整性检查'],
     [{ text: valid, stopReason: 'length' }, '响应完整性检查'],
@@ -77,6 +109,31 @@ describe('planning validation repair requests', () => {
     assert.equal(h.config?.systemPrompt, undefined)
     assert.equal(h.disposals, 1)
   })
+
+  it('accepts a corrected plan just before the 120-second deadline', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const h = harness([{ text: '{"title":' }, { text: valid }], index => {
+      if (index === 1) t.mock.timers.tick(119_999)
+    })
+    const result = await h.planner.plan({ planningId: 'p', draft, employees, onProgress() {} })
+    assert.equal(result.title, 'Report')
+    assert.equal(h.prompts.length, 2)
+    assert.equal(h.disposals, 1)
+  })
+
+  for (const scheduledDelivery of [false, true]) {
+    it(`shares a single 120-second deadline across both corrections (scheduled: ${scheduledDelivery})`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      const h = harness([{ text: 'not JSON' }, { text: '{' }, { text: valid }], index => {
+        if (index > 0) t.mock.timers.tick(60_000)
+      })
+      await assert.rejects(h.planner.plan({ planningId: 'p', draft, employees, scheduledDelivery, onProgress() {} }),
+        { code: 'PLANNING_FAILED', details: { correctionStop: 'correction-timeout' } })
+      assert.equal(h.prompts.length, 3)
+      assert.ok(h.aborts > 0)
+      assert.equal(h.disposals, 1)
+    })
+  }
 
   it('stops on a repeated syntax rejection, even at a different offset', async () => {
     const h = harness([{ text: valid + '"', stopReason: 'stop' }, { text: ' ' + valid + '"', stopReason: 'stop' }])

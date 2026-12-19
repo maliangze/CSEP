@@ -12,7 +12,7 @@ import { z } from 'zod'
 import { AppError } from '../../errors/app-error'
 import { parseSkillMarkdown, validatedSkillMarkdown, approvedPackageBody, matchesApprovedSkillMarkdown } from './skill-package-parser'
 import { logger } from '../../common/logger'
-import { skillCacheIdentitySchema, skillInstallationKey, skillArtifactCacheKey, type SkillCacheIdentity } from './skill-install-layout'
+import { matchesSkillInstallationManifest, skillCacheIdentitySchema, skillInstallationKey, skillArtifactCacheKey, type SkillCacheIdentity } from './skill-install-layout'
 import { assertSkillFilePaths } from './skill-file-paths'
 import { readSkillZip, packageCache, packageManifestName, packageSha256, safePackagePath, verifyPackageCache, assertSkillPathParents, type SkillPackageFile } from './skill-package-zip'
 
@@ -149,7 +149,7 @@ function approvedEntry(bytes: Buffer, artifact: SkillArtifactAvailable, approved
 
 const preparations = new WriteChain()
 
-async function reuseTextSkill(target: string, content: Buffer, manifest: Buffer): Promise<boolean> {
+async function reuseTextSkill(target: string, content: Buffer, manifest: Buffer, rebuild: (path: string) => Buffer): Promise<boolean> {
   assertSkillPathParents(target)
   let directory: Awaited<ReturnType<typeof lstat>>
   try { directory = await lstat(toNamespacedPath(target)) }
@@ -162,26 +162,34 @@ async function reuseTextSkill(target: string, content: Buffer, manifest: Buffer)
     for (const [name, expected] of [['SKILL.md', content], ['manifest.json', manifest]] as const) {
       const path = join(target, name)
       const file = await lstat(toNamespacedPath(path))
-      if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1 || !(await readFile(toNamespacedPath(path))).equals(expected)) throw new Error()
+      if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1) throw new Error()
+      const actual = await readFile(toNamespacedPath(path))
+      if (name === 'manifest.json' ? !matchesSkillInstallationManifest(actual, expected, rebuild) : !actual.equals(expected)) throw new Error()
     }
   } catch { throw new Error('Immutable skill entry integrity mismatch.') }
   return true
 }
 
-async function reusePackage(packageRoot: string, entryPath: string, cache: Buffer): Promise<boolean> {
+async function reusePackage(packageRoot: string, entryPath: string, cache: Buffer, rebuild: (path: string) => Buffer): Promise<Buffer | undefined> {
   assertSkillPathParents(packageRoot)
   let directory: Awaited<ReturnType<typeof lstat>>
   try { directory = await lstat(toNamespacedPath(packageRoot)) }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
   }
   try {
     const entryFile = join(packageRoot, entryPath)
-    if (!directory.isDirectory() || directory.isSymbolicLink() || !(await readFile(toNamespacedPath(join(dirname(entryFile), packageManifestName)))).equals(cache)) throw new Error()
-    verifyPackageCache(entryFile, cache)
+    if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error()
+    const manifestPath = toNamespacedPath(join(dirname(entryFile), packageManifestName))
+    assertSkillPathParents(dirname(entryFile))
+    const file = await lstat(manifestPath)
+    if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1) throw new Error()
+    const manifest = await readFile(manifestPath)
+    if (!matchesSkillInstallationManifest(manifest, cache, rebuild)) throw new Error()
+    verifyPackageCache(entryFile, manifest)
+    return manifest
   } catch { throw new Error('Immutable skill entry integrity mismatch.') }
-  return true
 }
 
 export class SkillStore {
@@ -314,13 +322,20 @@ export class SkillStore {
             content: entry.content, sha256: artifact.entrySha256, path: target, artifact,
           }
           checkCurrent(input)
-          const installedFiles = artifact.format === 'single-file'
-            ? [...entry.files, { path: 'manifest.json', bytes: Buffer.from(JSON.stringify({ ...snapshot, cacheIdentity })) }]
-            : entry.files
-          const cache = Buffer.from(JSON.stringify({ ...snapshot, cacheIdentity, ...packageCache(installedFiles, artifact.entryPath) }))
+          const buildPackage = (path: string) => {
+            const identity = { ...snapshot, path, cacheIdentity }
+            const installedFiles = artifact.format === 'single-file'
+              ? [...entry.files, { path: 'manifest.json', bytes: Buffer.from(JSON.stringify(identity)) }]
+              : entry.files
+            const cache = Buffer.from(JSON.stringify({ ...identity, ...packageCache(installedFiles, artifact.entryPath) }))
+            return { installedFiles, cache }
+          }
+          const { installedFiles, cache } = buildPackage(target)
+          const reuse = () => reusePackage(packageRoot, artifact.entryPath, cache, path => buildPackage(path).cache)
           assertSkillFilePaths([packageRoot, join(skillRoot, '.staging-XXXXXX')],
             [...installedFiles.map(file => file.path), join(dirname(artifact.entryPath), packageManifestName)])
-          if (!await reusePackage(packageRoot, artifact.entryPath, cache)) {
+          let published = await reuse()
+          if (!published) {
             assertSkillPathParents(parent)
             await mkdir(toNamespacedPath(parent), { recursive: true, mode: 0o700 })
             assertSkillPathParents(parent)
@@ -337,7 +352,8 @@ export class SkillStore {
               verifyPackageCache(stagedEntry, cache)
               checkCurrent(input)
               await publishSkillDirectory(temporary, packageRoot, async () => {
-                if (!await reusePackage(packageRoot, artifact.entryPath, cache)) throw new Error('Immutable skill entry integrity mismatch.')
+                published = await reuse()
+                if (!published) throw new Error('Immutable skill entry integrity mismatch.')
               })
             } finally { await rm(toNamespacedPath(temporary), { recursive: true, force: true }) }
           }
@@ -350,7 +366,7 @@ export class SkillStore {
           }
           checkCurrent(input)
           paths.push(target)
-          installed.push(artifact.format === 'zip' ? { ...snapshot, packageManifestSha256: packageSha256(cache) } : snapshot)
+          installed.push(artifact.format === 'zip' ? { ...snapshot, packageManifestSha256: packageSha256(published ?? cache) } : snapshot)
           continue
         }
       }
@@ -421,9 +437,10 @@ export class SkillStore {
       }
       checkCurrent(input)
       const contentBytes = Buffer.from(entry.content, 'utf8')
-      const manifest = Buffer.from(JSON.stringify({ ...snapshot, cacheIdentity }), 'utf8')
+      const buildManifest = (path: string) => Buffer.from(JSON.stringify({ ...snapshot, path, cacheIdentity }), 'utf8')
+      const manifest = buildManifest(target)
       assertSkillFilePaths([target, join(skillRoot, '.staging-XXXXXX')], ['SKILL.md', 'manifest.json'])
-      if (!await reuseTextSkill(target, contentBytes, manifest)) {
+      if (!await reuseTextSkill(target, contentBytes, manifest, buildManifest)) {
         checkCurrent(input)
         assertSkillPathParents(parent)
         await mkdir(toNamespacedPath(parent), { recursive: true })
@@ -434,7 +451,7 @@ export class SkillStore {
           await writeFile(toNamespacedPath(join(temporary, 'manifest.json')), manifest, { mode: 0o600 })
           checkCurrent(input)
           await publishSkillDirectory(temporary, target, async () => {
-            if (!await reuseTextSkill(target, contentBytes, manifest)) throw new Error('Immutable skill entry integrity mismatch.')
+            if (!await reuseTextSkill(target, contentBytes, manifest, buildManifest)) throw new Error('Immutable skill entry integrity mismatch.')
           })
         } finally {
           // Only this operation's private staging tree can be deleted; published paths stay alive.

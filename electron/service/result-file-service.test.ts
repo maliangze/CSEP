@@ -157,14 +157,42 @@ test('opens an authorized, correctly typed attachment copy and never launches ex
   }
 })
 
+test('opens ordinary results without requiring a listed extension and keeps their original paths', async () => {
+  for (const name of ['index.html', 'style.css', 'scene.blend', 'README']) {
+    const source = join('/workspace', name)
+    const { service } = fixture({ path: source, name, version: '1' })
+    await service.openDefault(input, async path => { assert.equal(path, source); return '' })
+    assert.equal(await service.openWith(input, async (path, _signal, recheck) => {
+      await recheck()
+      assert.equal(path, source)
+      return true
+    }), true)
+  }
+})
+
+test('requires deliberate app selection for scripts and blocks direct launch of executable files', async () => {
+  for (const name of ['app.js', 'chart.umd.js', 'app.JS. ', 'script.ps1']) {
+    const path = join('/workspace', name)
+    const { service } = fixture({ path, name: 'result.txt', version: '1' })
+    await assert.rejects(service.openDefault(input, async () => assert.fail('Shell must not be invoked')), { code: 'INVALID_ARGUMENT' })
+    assert.equal(await service.openWith(input, async selected => { assert.equal(selected, path); return true }), true)
+  }
+  const { service } = fixture({ path: '/workspace/tool', name: 'tool', version: '1', executable: true })
+  await assert.rejects(service.openDefault(input, async () => assert.fail('Shell must not be invoked')), { code: 'INVALID_ARGUMENT' })
+  const copy = fixture({ path: '/workspace/stored', name: 'script.js', version: '1', temporaryOpen: true })
+  await assert.rejects(copy.service.openDefault(input, async () => assert.fail('Shell must not be invoked')), { code: 'INVALID_ARGUMENT' })
+})
+
 test('open-with accepts only a result identity and skips the picker for unsafe types', async () => {
   assert.ok(resultFileActionSchema.safeParse({ action: 'open-with', file: input }).success)
   for (const extra of [{ path: '/some/file.txt' }, { app: '/some/app' }]) {
     assert.equal(resultFileActionSchema.safeParse({ action: 'open-with', file: { ...input, ...extra } }).success, false)
     assert.equal(resultFileActionSchema.safeParse({ action: 'open-with', file: input, ...extra }).success, false)
   }
-  const blocked = fixture({ path: '/workspace/run.exe', name: 'result.txt', version: '1' })
-  await assert.rejects(blocked.service.openWith(input, async () => assert.fail('Must not open the picker')), { code: 'INVALID_ARGUMENT' })
+  for (const name of ['run.exe', 'shortcut.LNK. ', 'site.url']) {
+    const blocked = fixture({ path: join('/workspace', name), name: 'result.txt', version: '1' })
+    await assert.rejects(blocked.service.openWith(input, async () => assert.fail('Must not open the picker')), { code: 'INVALID_ARGUMENT' })
+  }
 })
 
 test('open-with discards a temporary copy on cancellation and retains it after launch', async t => {

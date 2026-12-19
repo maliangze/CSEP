@@ -7,7 +7,8 @@ import { AuthenticationRequiredError } from './authentication-required-error'
 import { platformSourceHeaders } from './platform-source-headers'
 import { logger } from '../logger'
 import { AuthApiError } from './platform-api'
-import { readApiDiagnostic, safeApiDiagnostic, transportApiDiagnostic } from './api-diagnostic'
+import { isAuthenticationRateLimit, readApiDiagnostic, safeApiDiagnostic, transportApiDiagnostic } from './api-diagnostic'
+import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
 import { createRateLimitBudget, responseRetryDelay } from '../rate-limit-retry'
 
@@ -20,7 +21,8 @@ export class KnowledgeApiError extends Error {
     public readonly retryAfterMs?: number,
     diagnostic?: ApiDiagnostic,
   ) {
-    super(diagnostic?.source === 'upstream' ? '知识库依赖的上游服务暂不可用，请联系平台管理员。' : knowledgeErrorMessage(statusCode, platformCode))
+    super(statusCode === 429 && isAuthenticationRateLimit(diagnostic) ? RUNTIME_FAILURE_MESSAGES.MODEL_AUTH_RATE_LIMITED
+      : diagnostic?.source === 'upstream' ? '知识库依赖的上游服务暂不可用，请联系平台管理员。' : knowledgeErrorMessage(statusCode, platformCode))
     this.name = 'KnowledgeApiError'; this.diagnostic = safeApiDiagnostic(diagnostic)
   }
   get isUnauthorized(): boolean { return this.statusCode === 401 && this.diagnostic?.source !== 'upstream' }
@@ -152,7 +154,7 @@ export class KnowledgeApi {
           if (error.isUnauthorized && !refreshed) {
             refreshed = true; forceRefresh = true; continue
           }
-          if (response.status === 429) {
+          if (response.status === 429 && error.diagnostic?.retryable !== false) {
             const delay = error.retryAfterMs || 2000 * 2 ** retries
             if (!reserve(delay)) throw error
             retries++

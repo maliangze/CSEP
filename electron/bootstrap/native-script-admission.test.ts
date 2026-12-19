@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
-import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission } from './native-script-admission'
+import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission, windowsScriptJobsAdmitted } from './native-script-admission'
 
 const pins = { version: 1, files: {} }
 const ordinary = { packaged: true, platform: 'win32', arch: 'x64', candidate: false, candidatePins: null, standardPins: null }
@@ -17,6 +17,16 @@ test('macOS native Python is the default for packaged arm64 and x64 only', () =>
 
 test('ordinary builds cannot enable native scripts through the inherited candidate flag', () => {
   assert.equal(nativeScriptAdmission({ ...ordinary, candidateOptIn: '1' }), undefined)
+})
+
+test('background jobs can be opted into only on Windows x64 in development or an isolated native candidate', () => {
+  const input = { packaged: true, platform: 'win32', arch: 'x64', isolatedCandidate: true, candidateOptIn: '1', jobsOptIn: '1' }
+  assert.equal(windowsScriptJobsAdmitted(input), true)
+  assert.equal(windowsScriptJobsAdmitted({ ...input, packaged: false, isolatedCandidate: false, candidateOptIn: undefined }), true)
+  for (const rejected of [{ isolatedCandidate: false }, { candidateOptIn: undefined }, { jobsOptIn: undefined },
+    { jobsOptIn: '0' }, { arch: 'arm64' }, { platform: 'darwin' }]) {
+    assert.equal(windowsScriptJobsAdmitted({ ...input, ...rejected }), false)
+  }
 })
 
 test('unpackaged native execution requires explicitly supplied resources and a supported host', () => {

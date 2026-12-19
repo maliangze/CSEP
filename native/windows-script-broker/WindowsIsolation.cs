@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
@@ -23,6 +22,9 @@ internal static partial class ScriptBroker {
     [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetSecurityDescriptorSacl(IntPtr descriptor, out bool present, out IntPtr sacl, out bool defaulted);
     [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr memory);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation info);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] private static extern IntPtr FindFirstFileW(string pattern, out FindData data);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] private static extern bool FindNextFileW(IntPtr search, out FindData data);
+    [DllImport("kernel32.dll")] private static extern bool FindClose(IntPtr search);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr CreateDesktopW(string name, IntPtr device, IntPtr mode, uint flags, uint access, IntPtr attributes);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr OpenDesktopW(string name, uint flags, bool inherit, uint access);
@@ -94,33 +96,28 @@ internal static partial class ScriptBroker {
         }
     }
 
-    private static void GrantStageWrite(DirectoryInfo directory, SecurityIdentifier sid) {
-        var acl = directory.GetAccessControl();
-        acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.Modify,
-            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-        directory.SetAccessControl(acl);
-        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "icacls.exe"),
-            "\"" + directory.FullName + "\" /setintegritylevel (OI)(CI)L") {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-        };
-        using (var label = Process.Start(start)) {
-            label.BeginOutputReadLine();
-            label.BeginErrorReadLine();
-            if (!label.WaitForExit(5000)) throw new TimeoutException("Staging integrity setup did not finish.");
-            if (label.ExitCode != 0) throw new InvalidOperationException("Staging integrity setup failed.");
-        }
-    }
-
     [StructLayout(LayoutKind.Sequential)] private struct FileInformation {
         internal uint Attributes;
         internal System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write;
         internal uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct FindData {
+        internal uint Attributes;
+        internal System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write;
+        internal uint SizeHigh, SizeLow, Reserved0, Reserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] internal string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] internal string AlternateName;
+    }
+
+    // Layout supplies canonical drive paths; descendants come from the pinned directory,
+    // not from script arguments. Use extended paths without changing system settings.
+    private static string ExtendedPath(string path) { return @"\\?\" + path; }
+
     private static FileAttributes PinCopyEntry(string path, uint access, List<SafeFileHandle> pinned) {
         const uint readAttributes = 0x80, openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
         // Do not follow reparse points or let checked entries be renamed during security setup.
-        var file = CreateFileW(path, access | readAttributes, 3, IntPtr.Zero, 3, openReparsePoint | backupSemantics, IntPtr.Zero);
+        var file = CreateFileW(ExtendedPath(path), access | readAttributes, 3, IntPtr.Zero, 3, openReparsePoint | backupSemantics, IntPtr.Zero);
         pinned.Add(file);
         Check(!file.IsInvalid, "open staged input entry");
         FileInformation info;
@@ -132,57 +129,83 @@ internal static partial class ScriptBroker {
         return attributes;
     }
 
+    private const uint StageSecurityAccess = 0x80000 | 0x20000 | 0x40000; // WRITE_OWNER, READ_CONTROL, WRITE_DAC
+
     private static void PinInputTree(string path, int depth, List<SafeFileHandle> pinned, List<bool> directories) {
-        const uint writeOwner = 0x80000, readControl = 0x20000, writeDac = 0x40000;
         const int maxDepth = 17, maxEntries = 256; // A named directory import may contain 16 additional levels.
         if (depth > maxDepth || directories.Count > maxEntries) throw new IOException("The staged input tree is too large.");
-        var attributes = PinCopyEntry(path, writeOwner | readControl | writeDac, pinned);
+        var attributes = PinCopyEntry(path, StageSecurityAccess, pinned);
         bool directory = (attributes & FileAttributes.Directory) != 0;
         directories.Add(directory);
         if (directory) {
-            foreach (var child in Directory.EnumerateFileSystemEntries(path)) PinInputTree(child, depth + 1, pinned, directories);
+            FindData entry;
+            var search = FindFirstFileW(ExtendedPath(path) + @"\*", out entry);
+            if (search == new IntPtr(-1)) {
+                int error = Marshal.GetLastWin32Error();
+                if (error != 2) throw new Win32Exception(error, "enumerate staged input directory");
+                return;
+            }
+            try {
+                do {
+                    if (entry.Name != "." && entry.Name != "..") PinInputTree(path + @"\" + entry.Name, depth + 1, pinned, directories);
+                } while (FindNextFileW(search, out entry));
+                int error = Marshal.GetLastWin32Error();
+                if (error != 18) throw new Win32Exception(error, "enumerate staged input directory");
+            } finally { FindClose(search); }
         } else if (depth == 0) throw new IOException("The input copy root is not a directory.");
     }
 
-    private static void GrantInputCopyWrite(Layout layout, SecurityIdentifier sid) {
+    private static void GrantStageWrite(Layout layout, SecurityIdentifier sid) {
         var pinned = new List<SafeFileHandle>();
         try {
             foreach (var path in new[] { layout.Root, layout.Work }) {
                 if ((PinCopyEntry(path, 0, pinned) & FileAttributes.Directory) == 0)
                     throw new IOException("The input copy parent is not a directory.");
             }
-            int inputRoot = pinned.Count;
+            int firstRoot = pinned.Count;
             var directories = new List<bool>();
-            // The host creates independent, inheriting entries. Validate the whole tree before granting any write access.
+            // Pin the existing input tree and both empty output roots before lowering integrity.
             PinInputTree(layout.Inputs, 0, pinned, directories);
-            const int fileObject = 1;
-            const uint daclInfo = 4;
-            var root = pinned[inputRoot];
-            IntPtr dacl, descriptor;
-            uint status = GetFileDacl(root, fileObject, daclInfo, IntPtr.Zero, IntPtr.Zero, out dacl, IntPtr.Zero, out descriptor);
-            if (status != 0) throw new Win32Exception((int)status, "read staged input ACL");
-            try {
-                if (dacl == IntPtr.Zero) throw new IOException("The staged input ACL is missing.");
-                var current = new byte[(ushort)Marshal.ReadInt16(dacl, 2)];
-                Marshal.Copy(dacl, current, 0, current.Length);
-                var acl = new DiscretionaryAcl(true, false, new RawAcl(current, 0));
-                acl.AddAccess(AccessControlType.Allow, sid, (int)FileSystemRights.Modify,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None);
-                var bytes = new byte[acl.BinaryLength];
-                acl.GetBinaryForm(bytes, 0);
-                var pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
-                try {
-                    status = SetSecurityInfo(root.DangerousGetHandle(), fileObject, daclInfo,
-                        IntPtr.Zero, IntPtr.Zero, pin.AddrOfPinnedObject(), IntPtr.Zero);
-                    if (status != 0) throw new Win32Exception((int)status, "set staged input ACL");
-                } finally { pin.Free(); }
-            } finally { LocalFree(descriptor); }
+            int outputs = pinned.Count;
+            foreach (var path in new[] { layout.Outputs, layout.Scratch }) {
+                if ((PinCopyEntry(path, StageSecurityAccess, pinned) & FileAttributes.Directory) == 0)
+                    throw new IOException("Invalid staging directory.");
+                directories.Add(true);
+            }
+            foreach (var index in new[] { firstRoot, outputs, outputs + 1 }) SetStageAccess(pinned[index], sid);
             for (int i = 0; i < directories.Count; i++) {
-                // Label existing children by handle; descendants created later inherit the directory label.
-                SetLowIntegrity(pinned[inputRoot + i].DangerousGetHandle(), fileObject,
+                SetLowIntegrity(pinned[firstRoot + i].DangerousGetHandle(), 1,
                     directories[i] ? "S:(ML;OICI;NW;;;LW)" : "S:(ML;;NW;;;LW)");
             }
         } finally { foreach (var file in pinned) file.Dispose(); }
+    }
+
+    private static void SetStageAccess(SafeFileHandle root, SecurityIdentifier sid) {
+        const int fileObject = 1;
+        const uint daclInfo = 4;
+        IntPtr dacl, descriptor;
+        uint status = GetFileDacl(root, fileObject, daclInfo, IntPtr.Zero, IntPtr.Zero, out dacl, IntPtr.Zero, out descriptor);
+        if (status != 0) throw new Win32Exception((int)status, "read staging ACL");
+        try {
+            if (dacl == IntPtr.Zero) throw new IOException("The staging ACL is missing.");
+            var current = new byte[(ushort)Marshal.ReadInt16(dacl, 2)];
+            Marshal.Copy(dacl, current, 0, current.Length);
+            var acl = new DiscretionaryAcl(true, false, new RawAcl(current, 0));
+            // Parent DELETE_CHILD can authorize deletion independently of the file's
+            // DELETE check. Keep per-file DELETE for the owning run through Modify.
+            acl.AddAccess(AccessControlType.Deny, new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                (int)FileSystemRights.DeleteSubdirectoriesAndFiles, InheritanceFlags.ContainerInherit, PropagationFlags.None);
+            acl.AddAccess(AccessControlType.Allow, sid, (int)FileSystemRights.Modify,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None);
+            var bytes = new byte[acl.BinaryLength];
+            acl.GetBinaryForm(bytes, 0);
+            var pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+            try {
+                status = SetSecurityInfo(root.DangerousGetHandle(), fileObject, daclInfo,
+                    IntPtr.Zero, IntPtr.Zero, pin.AddrOfPinnedObject(), IntPtr.Zero);
+                if (status != 0) throw new Win32Exception((int)status, "set staging ACL");
+            } finally { pin.Free(); }
+        } finally { LocalFree(descriptor); }
     }
 
     private static string UserObjectName(IntPtr handle) {

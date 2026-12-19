@@ -66,6 +66,24 @@ test('restores and rebinds retained attachments without starting or cancelling t
   restored.unmount()
 })
 
+test('switching work during discussion defers cancellation until submission settles', async () => {
+  const cancelled: string[] = []
+  const api = {
+    beginAttachmentImport: async () => ({ success: true, data: { sessionId: 'turn', status: 'open', attachments: [] } }),
+    cancelAttachmentImport: async ({ sessionId }: { sessionId: string }) => { cancelled.push(sessionId) },
+  }
+  const hook = mountHook(api, { target: { kind: 'compose', composerId: 'discussion' } })
+  hook.render()
+  await Promise.resolve()
+  const composer = hook.render()
+  const release = composer.holdSession(composer.session!.sessionId)
+  hook.unmount()
+  assert.deepEqual(cancelled, [])
+  release()
+  release()
+  assert.deepEqual(cancelled, ['turn'])
+})
+
 test('ordinary composers still cancel their open import session on unmount', async () => {
   const cancelled: string[] = []
   const api = { beginAttachmentImport: async () => ({ success: true, data: { sessionId: 'ordinary', status: 'open', attachments: [] } }), cancelAttachmentImport: async (input: { sessionId: string }) => { cancelled.push(input.sessionId) } }
@@ -75,6 +93,25 @@ test('ordinary composers still cancel their open import session on unmount', asy
   assert.equal(hook.render().session?.sessionId, 'ordinary')
   hook.unmount()
   assert.deepEqual(cancelled, ['ordinary'])
+})
+
+test('empty files produce one warning per import and never select an older attachment as a new reference', async () => {
+  const warnings: string[] = []
+  const retained = { session: { sessionId: 'draft', status: 'open' }, attachments: [{ attachmentId: 'existing' }] } as unknown as RetainedAttachmentState
+  let receive!: (event: unknown) => void
+  const hook = mountHook({
+    onAttachmentPaste: (callback: typeof receive) => { receive = callback; return () => {} },
+    selectAttachments: async () => ({ success: true, data: retained.attachments, skippedEmpty: ['empty.txt'] }),
+    listAttachments: async () => ({ success: true, data: [...retained.attachments, { attachmentId: 'new' }] }),
+  }, { target: { kind: 'compose', composerId: 'a' }, retainedState: retained, onWarning: message => warnings.push(message), onError: assert.fail })
+  assert.equal(await hook.render().select(true), null)
+  const event = { composerId: 'a', sessionId: 'draft', operationId: 'batch' }
+  receive({ ...event, status: 'started' })
+  for (let i = 0; i < 2; i++) receive({ ...event, status: 'completed', skippedEmpty: ['a.txt', 'b.txt'] })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.deepEqual(hook.render().attachments.map(item => item.attachmentId), ['existing', 'new'])
+  assert.deepEqual(warnings, ['已跳过 1 个空文件：\nempty.txt', '已跳过 2 个空文件：\na.txt\nb.txt'])
+  hook.unmount()
 })
 
 test('file import keeps the composer busy until the refreshed attachments are available', async () => {

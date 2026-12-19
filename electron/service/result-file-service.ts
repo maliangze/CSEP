@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { dirname, extname, join } from 'node:path'
-import { cadPreviewToolRequestSchema, canOpenResultFile, resultFileRequestSchema, resultFileReleaseSchema, resultMediaPreviewRequestSchema, type CadPreviewToolRequest, type CadPreviewToolResult, type ResultMediaPreviewRequest, type ResultFileRequest, type ResultFilePreview, type ResultArchiveStatus, type ResultSaveIntent } from '../../src/shared/result-files'
+import { basename, dirname, extname, join } from 'node:path'
+import { cadPreviewToolRequestSchema, canOpenResultFile, resultFileRequestSchema, resultFileReleaseSchema, resultMediaPreviewRequestSchema, type CadPreviewToolRequest, type CadPreviewToolResult, type ResultMediaPreviewRequest, type ResultFileOpenAction, type ResultFileRequest, type ResultFilePreview, type ResultArchiveStatus, type ResultSaveIntent } from '../../src/shared/result-files'
 import { createResultOpenCopy, saveResultCopy, type CommittedResultSave, type OpenResultFile, type ResultActionFile, type ResultFileStorePort } from '../data/result-file-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { requireScope, type ScopeSource } from './scope-guard'
@@ -9,10 +9,13 @@ import { alternateArchiveConfirmation, archiveFileName, ResultArchiveConfirmatio
 import type { ResultArchiveService } from './result-archive-service'
 import { logger } from '../common/logger'
 import type { CadgenInlineSession } from '../runtime/cadgen-inline-preview'
+import type { AttachmentRef } from '../../src/shared/attachment-contracts'
 
+type SelectDestination = (name: string) => Promise<string | null>
 interface Options { scope: ScopeSource; store: ResultFileStorePort; reveal(path: string): void | Promise<void>; archive?: ResultArchiveService;
+  attachmentPath?: (scope: TaskOwnerScope, file: AttachmentRef & { taskId: string }) => Promise<{ path: string; fallback: boolean }>
   openCadApp?: (file: OpenResultFile, signal: AbortSignal, assert: () => void) => Promise<CadgenInlineSession | undefined> }
-interface Lease { scope: TaskOwnerScope; file: OpenResultFile; abort: AbortController; cadApp?: CadgenInlineSession }
+interface Lease { scope: TaskOwnerScope; file: OpenResultFile; abort: AbortController; cadApp?: CadgenInlineSession; attachmentHash?: string }
 const cadAppUrl = /^sep-result:\/\/([a-f0-9]{64})\.cad-app\/index\.html$/
 const cadAppCsp = "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data: blob:; worker-src blob:; connect-src data: blob:; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-same-origin"
 const archiveFailure = '原文件已生成，副本未保存。请重试。'
@@ -45,6 +48,10 @@ export class ResultFileService {
   private readonly unrecordedFailures = new Map<string, { version: string; reason?: ResultArchiveFailureReason }>()
   constructor(private readonly options: Options) {}
 
+  isPreviewing(sha256: string): boolean {
+    return [...this.leases.values()].some(lease => lease.attachmentHash === sha256)
+  }
+
   clear(): void {
     this.epoch++
     this.openWithRequest?.abort()
@@ -76,7 +83,7 @@ export class ResultFileService {
       if (this.leases.size >= 64) this.dispose(this.leases.keys().next().value!)
       const token = randomBytes(32).toString('hex')
       url = `sep-result://preview/${token}`
-      const lease: Lease = { scope, file, abort: new AbortController() }
+      const lease: Lease = { scope, file, abort: new AbortController(), attachmentHash: 'attachmentId' in input ? input.sha256 : undefined }
       this.leases.set(url, lease)
       const assert = () => { this.assert(scope, epoch); lease.abort.signal.throwIfAborted() }
       if ('inlineCad' in input && file.kind === 'cad' && this.options.openCadApp) {
@@ -108,16 +115,29 @@ export class ResultFileService {
     if (lease) { this.assert(lease.scope); this.dispose(url) }
   }
 
-  async reveal(raw: ResultFileRequest): Promise<boolean> {
-    return this.withPreferredPath(raw, this.options.reveal)
+  async reveal(raw: ResultFileRequest, select?: SelectDestination): Promise<boolean> {
+    return this.withPreferredPath(raw, this.options.reveal, select)
   }
 
-  async copyPath(raw: ResultFileRequest, write: (path: string) => void): Promise<void> {
-    await this.withPreferredPath(raw, write)
+  async copyPath(raw: ResultFileRequest, write: (path: string) => void, select?: SelectDestination): Promise<boolean> {
+    const fallback = await this.withPreferredPath(raw, write, select)
+    return 'attachmentId' in raw && fallback
   }
 
-  private async withPreferredPath(raw: ResultFileRequest, use: Options['reveal']): Promise<boolean> {
+  private async withPreferredPath(raw: ResultFileRequest, use: Options['reveal'], select?: SelectDestination): Promise<boolean> {
     const input = resultFileRequestSchema.parse(raw), scope = requireScope(this.options.scope), epoch = this.epoch
+    if ('attachmentId' in input && this.options.attachmentPath) {
+      const result = await this.options.attachmentPath(scope, input).catch(async error => {
+        if (!select || !(error instanceof Error) || error.message !== 'ATTACHMENT_STORAGE_FULL') throw error
+        this.assert(scope, epoch)
+        const path = await this.saveTo(input, select)
+        return path ? { path, fallback: true } : null
+      })
+      this.assert(scope, epoch)
+      if (!result) return false
+      await use(result.path)
+      return result.fallback
+    }
     const archive = this.options.archive, identity = archiveIdentity(input)
     const assertOwner = archive && identity ? archive.assertOwner(scope) : undefined
     const entry = archive && identity ? await archive.store.entry(scope, input.taskId, identity) : undefined
@@ -375,7 +395,8 @@ export class ResultFileService {
   }
 
   async openDefault(raw: ResultFileRequest, launch: (path: string) => Promise<string>): Promise<void> {
-    await this.withOpenableFile(raw, async path => {
+    await this.withOpenableFile(raw, 'open', async (path, recheck) => {
+      await recheck()
       if (await launch(path)) throw new AppError('INTERNAL_ERROR', { message: '无法在默认应用中打开，请检查系统文件关联。' })
       return true
     })
@@ -385,14 +406,26 @@ export class ResultFileService {
     if (this.openWithRequest) throw new AppError('INVALID_STATE', { message: '请先关闭已打开的应用选择窗口。' })
     const controller = new AbortController()
     this.openWithRequest = controller
-    try { return await this.withOpenableFile(raw, (path, recheck) => launch(path, controller.signal, recheck)) }
+    try { return await this.withOpenableFile(raw, 'open-with', (path, recheck) => launch(path, controller.signal, recheck)) }
     finally { if (this.openWithRequest === controller) this.openWithRequest = null }
   }
 
-  private async withOpenableFile(raw: ResultFileRequest, launch: (path: string, recheck: () => Promise<void>) => Promise<boolean>): Promise<boolean> {
+  private async withOpenableFile(raw: ResultFileRequest, action: ResultFileOpenAction, launch: (path: string, recheck: () => Promise<void>) => Promise<boolean>): Promise<boolean> {
     return this.withFile(raw, async (file, scope, assert) => {
-      if (!canOpenResultFile(file.name) || (!file.temporaryOpen && !canOpenResultFile(file.path))) {
-        throw new AppError('INVALID_ARGUMENT', { message: '此格式不能在外部应用中打开。' })
+      if (!canOpenResultFile(file.name, action) || (!file.temporaryOpen &&
+        (!canOpenResultFile(basename(file.path), action) || (action === 'open' && file.executable)))) {
+        throw new AppError('INVALID_ARGUMENT', { message: action === 'open' ? '此文件不能用系统默认应用打开。' : '此文件不能在外部应用中打开。' })
+      }
+      if ('attachmentId' in raw && this.options.attachmentPath) {
+        const resolve = this.options.attachmentPath
+        const { path } = await resolve(scope, raw)
+        assert()
+        if (!canOpenResultFile(basename(path), action)) throw new AppError('INVALID_ARGUMENT')
+        return launch(path, async () => {
+          assert()
+          if ((await resolve(scope, raw)).path !== path) throw new AppError('INVALID_STATE')
+          assert()
+        })
       }
       const copy = file.temporaryOpen ? await createResultOpenCopy(file) : null
       try {
@@ -415,16 +448,19 @@ export class ResultFileService {
     })
   }
 
-  async saveAs(raw: ResultFileRequest, select: (name: string) => Promise<string | null>): Promise<boolean> {
+  async saveAs(raw: ResultFileRequest, select: SelectDestination): Promise<boolean> {
+    return !!await this.saveTo(raw, select)
+  }
+
+  private async saveTo(raw: ResultFileRequest, select: SelectDestination): Promise<string | null> {
     return this.withFile(raw, async (file, scope, assert) => {
       const destination = await select(file.name)
-      if (!destination) return false
+      if (!destination) return null
       assert()
       const current = await this.options.store.actionFile(scope, raw)
       assert()
       if (current.path !== file.path || current.version !== file.version) throw new AppError('INVALID_STATE', { message: '源文件已改变，请重新选择文件。' })
-      await saveResultCopy(current, destination)
-      return true
+      return saveResultCopy(current, destination)
     })
   }
 

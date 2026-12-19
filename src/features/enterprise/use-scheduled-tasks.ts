@@ -90,6 +90,11 @@ export function useScheduledTasks(api: ElectronAPI = window.electronAPI, scopeKe
       const result = await api.retryFailedScheduledRun(run.id)
       return result.success ? { ...result, data: scheduledRetryResultSchema.parse(result.data) } : result
     }, { id: run.definitionId, action: 'run', reportError: false }),
+    runNow: (definition: ScheduledDefinition, requestId: string) => client?.command(async () => {
+      const result = await api.runScheduledTaskNow({ id: definition.id, requestId, expectedRevision: definition.revision,
+        expectedRequirementsRevision: definition.outputRequirementsRevision ?? 0 })
+      return result.success ? { ...result, data: scheduledRetryResultSchema.parse(result.data) } : result
+    }, { id: definition.id, action: 'run', reportError: false }),
     cancel: (run: ScheduledOccurrence) => client?.command(() => api.cancelScheduledRun(run.id), { id: run.definitionId, action: 'run' }),
     resume: () => client?.command(() => api.resumeScheduledTasks()),
   }

@@ -100,7 +100,10 @@ test('queue read errors are not reported as message send failures', () => {
   const queueError = toEnvelope(error, { feedbackOperation: FEEDBACK_OPERATION_BY_CHANNEL[queueRoute.channel] })
   const sendError = toEnvelope(error, { feedbackOperation: FEEDBACK_OPERATION_BY_CHANNEL[route.channel] })
   assert.match(queueError.message, /^对话队列读取失败/)
-  assert.match(sendError.message, /^消息发送失败/)
+  assert.match(sendError.message, /参数无效/)
+  assert.doesNotMatch(sendError.message, /队列读取|无法确认|未能确认/)
+  assert.match(toEnvelope(new Error('private transport error'), { feedbackOperation: FEEDBACK_OPERATION_BY_CHANNEL[route.channel] }).message,
+    /未能确认消息是否已发送.*避免重复发送/)
 })
 
 test('conversation skip requires a snapshot token and does not accept a replay or replacement prompt', async () => {

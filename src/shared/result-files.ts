@@ -12,6 +12,16 @@ import { documentPreviewRequestSchema } from './document-preview'
 import { attachmentPreviewRequestSchema } from './attachment-contracts'
 
 const localId = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/)
+export const localMediaReceiptSchema = z.object({
+  assetId: z.string().regex(/^local_[a-f0-9]{32}$/), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  size: z.number().int().positive().safe(), createdAt: z.number().int().nonnegative(),
+  sourceIds: z.array(localId).max(256),
+  runId: localId.optional(),
+  operation: z.string().regex(/^[a-z_]+$/).max(32).optional(),
+  durationSeconds: z.number().positive().optional(),
+  trimRange: z.tuple([z.number().nonnegative(), z.number().positive()]).optional(),
+}).strict()
+export type LocalMediaReceipt = z.infer<typeof localMediaReceiptSchema>
 export const resultFileRequestSchema = z.union([
   documentPreviewRequestSchema,
   z.object({ taskId: localId, assetId: localId }).strict(),
@@ -45,10 +55,17 @@ export const resultSaveIntentSchema = z.object({
 }).strict()
 export type ResultSaveIntent = z.infer<typeof resultSaveIntentSchema>
 
-const openableExtensions = new Set('pdf doc docx xls xlsx ppt pptx odt ods odp txt md markdown csv tsv json xml yaml yml log png jpg jpeg webp gif bmp tif tiff avif heic ico mp4 webm mov mp3 wav m4a ogg flac zip 7z step stp'.split(' '))
-export function canOpenResultFile(name: string): boolean {
-  const dot = name.lastIndexOf('.')
-  return dot > 0 && openableExtensions.has(name.slice(dot + 1).toLowerCase())
+const externalLaunchExtensions = new Set('exe com scr pif cpl dll sys ocx msi msp mst msix msixbundle appx appxbundle app appref-ms application lnk url website scf desktop webloc inetloc reg'.split(' '))
+const scriptExtensions = new Set('bat cmd ps1 ps1xml psc1 psd1 psm1 js jse mjs cjs jsx ts tsx vbs vbe wsf wsh hta sct sh bash zsh fish command terminal tool py pyw rb pl php'.split(' '))
+export type ResultFileOpenAction = 'open' | 'open-with'
+
+export function canOpenResultFile(name: string, action: ResultFileOpenAction): boolean {
+  // Windows can ignore trailing spaces/dots and interpret a colon as a stream separator.
+  if (/[:/\\]/u.test(name)) return false
+  const normalized = name.replace(/[ .]+$/u, '').toLowerCase()
+  if (!normalized) return false
+  const extension = normalized.includes('.') ? normalized.slice(normalized.lastIndexOf('.') + 1) : ''
+  return !externalLaunchExtensions.has(extension) && (action === 'open-with' || !scriptExtensions.has(extension))
 }
 export const resultFileReleaseSchema = z.object({ url: z.string().regex(/^sep-result:\/\/preview\/[a-f0-9]{64}$/) }).strict()
 export const cadPreviewToolRequestSchema = resultFileReleaseSchema.extend({

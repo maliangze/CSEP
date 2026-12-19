@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createWindowsWechatShareInstaller } from './create-windows-wechat-share-installer'
 import { shareDigest, ShareSigningDownloadError } from './windows-wechat-share-local-signing'
+import type { WindowsWechatShareProgress } from '../../src/shared/windows-wechat-share-contracts'
 
 async function fixture(t: TestContext, bundled = '1.10.0.0', mode: Parameters<typeof createWindowsWechatShareInstaller>[2] = 'manage', local = false) {
   const parent = resolve(tmpdir())
@@ -19,7 +20,7 @@ async function fixture(t: TestContext, bundled = '1.10.0.0', mode: Parameters<ty
   await writeFile(msix, 'fixture')
   if (local) await writeFile(join(dir, 'unsigned-sha256.txt'), shareDigest(Buffer.from('fixture')))
   await writeFile(join(dir, 'version.txt'), bundled)
-  const state = { installed: '', protocol: 'missing', installs: 0, removes: 0, registrations: 0, failure: '', removeFailure: false, views: 0, reads: 0, preparations: 0, disposals: 0, trusted: false, userTrusted: false, intact: true, downloadFails: false }
+  const state = { installed: '', protocol: 'missing', command: '', stableInstall: '', installs: 0, removes: 0, registrations: 0, failure: '', removeFailure: false, views: 0, reads: 0, preparations: 0, disposals: 0, trusted: false, userTrusted: false, intact: true, downloadFails: false }
   const staged = join(dir, 'signed.msix')
   const app = {
     isDefaultProtocolClient: () => state.protocol === 'own',
@@ -33,7 +34,11 @@ async function fixture(t: TestContext, bundled = '1.10.0.0', mode: Parameters<ty
       assert.equal(environment?.YUANJI_WECHAT_SHARE_THUMBPRINT, 'A'.repeat(40))
       return state.trusted ? 'trusted' : state.userTrusted ? 'user-only' : 'missing'
     }
-    if (script.includes('UserChoice')) return state.protocol === 'override' ? 'override' : state.protocol === 'missing' ? '' : 'present'
+    if (script.includes('UserChoice')) {
+      if (state.protocol === 'override') return 'override'
+      if (state.protocol === 'missing') return ''
+      return mode === 'develop' ? JSON.stringify({ command: state.command, locations: [state.stableInstall] }) : 'present'
+    }
     if (script.includes('Remove-AppxPackage')) {
       state.removes++
       if (state.removeFailure) throw new Error('fixture removal failure')
@@ -49,16 +54,34 @@ async function fixture(t: TestContext, bundled = '1.10.0.0', mode: Parameters<ty
       return ''
     }
     assert.fail('unexpected PowerShell command')
-  }, async (bytes, version) => {
+  }, async (bytes, version, _run, report) => {
     assert.ok(local)
     assert.equal(version, bundled)
     assert.equal(bytes.toString(), 'fixture')
     state.preparations++
+    report?.({ phase: 'downloading', receivedBytes: 3, totalBytes: 10 })
     if (state.downloadFails) throw new ShareSigningDownloadError()
+    report?.({ phase: 'signing' })
     return { msix: staged, certificate: join(dir, 'local.cer'), certificateFingerprint: 'A'.repeat(40), intact: async () => state.intact, dispose: async () => { state.disposals++ } }
   })
   return { installer, state, msix }
 }
+
+test('reports download and signing before trust, then installation and registration only after trust', async t => {
+  const { installer, state } = await fixture(t, '1.0.0.0', 'manage', true)
+  const progress: WindowsWechatShareProgress[] = []
+  const report = (update: WindowsWechatShareProgress) => { progress.push(update) }
+
+  assert.equal((await installer.install(false, report)).status, 'untrusted')
+  assert.deepEqual(progress.splice(0), [{ phase: 'downloading', receivedBytes: 3, totalBytes: 10 }, { phase: 'signing' }])
+  assert.equal((await installer.install(true, report)).status, 'untrusted')
+  assert.deepEqual(progress.splice(0), [{ phase: 'checking-trust' }])
+  assert.equal(state.installs, 0)
+
+  state.trusted = true
+  assert.equal((await installer.install(true, report)).status, 'enabled')
+  assert.deepEqual(progress, [{ phase: 'checking-trust' }, { phase: 'installing' }, { phase: 'registering' }])
+})
 
 test('an unconfigured desktop dev build reports installed packages without taking ownership', async t => {
   const { installer, state } = await fixture(t, '', 'inspect')
@@ -75,6 +98,46 @@ test('an unconfigured desktop dev build reports installed packages without takin
   assert.equal(await installer.openCertificate(), false)
   assert.equal(state.protocol, 'foreign')
   assert.equal(state.installs + state.removes + state.registrations + state.views, 0)
+})
+
+test('desktop development defers to the registered stable installation without changing its component or protocol', async t => {
+  const { installer, state } = await fixture(t, '1.10.0.0', 'develop', true)
+  state.protocol = 'stable'
+  state.stableInstall = 'D:\\Programs\\longsilicon'
+  state.command = '"D:\\Programs\\longsilicon\\元机AI.exe" "--user-data-dir=D:\\元机AI\\本地数据" "%1"'
+  for (const version of ['', '1.0.0.0']) {
+    state.installed = version
+    const status = await installer.inspect()
+    assert.equal(status.status, 'external')
+    assert.equal(status.installed, !!version)
+    assert.match(status.message, version ? /由正式版管理/ : /组件未安装/)
+    assert.deepEqual(await installer.install(), status)
+    assert.deepEqual(await installer.install(true), status)
+    assert.deepEqual(await installer.uninstall(), status)
+  }
+  assert.equal(state.protocol, 'stable')
+  assert.equal(state.installs + state.removes + state.registrations + state.preparations, 0)
+})
+
+test('desktop development blocks unrelated handlers and can manage its own registration', async t => {
+  const { installer, state } = await fixture(t, '1.10.0.0', 'develop')
+  state.installed = '1.10.0.0'
+  state.stableInstall = 'D:\\Programs\\longsilicon'
+  state.command = '"D:\\Other\\元机AI.exe" "%1"'
+  for (const protocol of ['foreign', 'override']) {
+    state.protocol = protocol
+    assert.equal((await installer.inspect()).status, 'conflict')
+    assert.equal((await installer.install()).status, 'conflict')
+    assert.equal((await installer.uninstall()).status, 'conflict')
+  }
+  assert.equal(state.installs + state.removes + state.registrations, 0)
+  state.protocol = 'missing'
+  assert.equal((await installer.install()).status, 'enabled')
+  assert.equal((await installer.inspect()).status, 'enabled')
+  assert.equal((await installer.uninstall()).status, 'disabled')
+  assert.equal(state.registrations, 1)
+  assert.equal(state.removes, 1)
+  assert.equal(state.protocol, 'missing')
 })
 
 test('unsupported platforms never query or change Windows', async t => {

@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
+import { isScheduledWebsiteSource } from '../../src/shared/browser-navigation'
 import { isScheduledCreationFinished, isScheduledCreationWorking, scheduledCreationProgressAction, scheduledCreationRequestSchema, scheduleInterpretationSchema, type ScheduledCreation, type ScheduledCreationRequest, type ScheduledCreationInterpreterInput, type ConversationScheduleDraft, type ConversationScheduleReceipt, type ScheduleInterpretation } from '../../src/shared/scheduled-creation'
 import { isWechatScheduledFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduledClientImagesMissing, type ModelScheduledInput, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
-import { occurrenceId, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledWorkspaceErrorMessage } from '../domain/scheduled-task'
+import { occurrenceId, requestsRestrictedWindowsSchedulePath, scheduledGoalDestination, scheduledPathDenied, scheduledWorkspaceErrorMessage, scheduledWorkspacePathCheck } from '../domain/scheduled-task'
 import { applyConversationScheduleTime, conversationScheduleClock, conversationScheduleRestart, conversationScheduleRetry, reviseConversationScheduleClock, scheduleCandidateInput, ScheduleCandidateError } from '../domain/scheduled-creation'
 import { cronPreview } from '../../src/shared/cron-schedule'
 import { AppError } from '../errors/app-error'
@@ -19,6 +21,24 @@ import { assertWechatWorkspace } from '../data/wechat-workspace'
 import { scheduledWechatRequestText } from '../../src/shared/scheduled-wechat-delivery'
 
 type CreationReview = ConversationCreationReview & { reissueSource?: ScheduledCreation; turnId?: string }
+
+function draftWebsiteSources(record: ScheduledCreation, previous: ScheduledCreation | undefined,
+  candidate: ScheduleInterpretation, reviewedSource?: string): string[] {
+  const current = browserWorkspaceSourceUrls(record.messages.at(-1)?.content ?? record.request.message)
+  if (reviewedSource) current.push(reviewedSource)
+  if (current.length) return [...new Set(current)].filter(isScheduledWebsiteSource).slice(0, 8)
+
+  // Compare raw goals. The persisted definition also includes formatted deliverables.
+  const previousGoal = record.interpretation?.task.goal
+  if (previousGoal && candidate.task.goal && previousGoal !== candidate.task.goal) return []
+  // An empty checkpoint deliberately supersedes all sites from earlier turns.
+  const saved = previous?.definitionInput?.browserSources ?? previous?.draftBrowserSources ?? record.draftBrowserSources
+  if (saved) return saved.filter(isScheduledWebsiteSource)
+  const history = record.messages.slice(0, -1).reverse().flatMap(message => browserWorkspaceSourceUrls(message.content))
+  if (record.browserSource) history.push(record.browserSource)
+  return [...new Set(history)].filter(isScheduledWebsiteSource).slice(0, 8)
+}
+
 const draftRef = (item: ScheduledCreation): ConversationScheduleDraft => ({ id: item.id, revision: item.revision })
 const awaiting = (item: ScheduledCreation) => item.stage === 'needs_input' || item.stage === 'needs_confirmation'
 const verifiedLegacy = (item: ScheduledCreation, records: ScheduledCreation[], sources?: ReadonlyMap<string, string>) =>
@@ -183,13 +203,13 @@ export class ScheduledCreationService {
       ...(savedDraft ? { draft: savedDraft } : {}),
       ...(record.interpretation?.questions.length && record.interpretation.questions.every(question => question.field === 'schedule') ? { timeOnly: true } : {}) }
     if (record.stage === 'blocked') return { status: 'blocked', message: record.interpretation?.reasons.map(item => item.message).join('\n').slice(0, 3800) || '当前请求不能创建定时任务。' }
-    if (record.stage === 'cancelled') return { status: 'cancelled', message: '未获确认，定时任务未启用。' }
+    if (record.stage === 'cancelled') return { status: 'cancelled', message: record.error ?? '未获确认，定时任务未启用。' }
     return { status: 'failed', message: record.error ?? '定时任务未启用，请查看后重试。' }
   }
   private start(raw: ScheduledCreationRequest, review?: CreationReview): Promise<ScheduledCreation> {
     const request = scheduledCreationRequestSchema.parse(raw), scope = this.scope(), generation = this.generation
     const { requestId, expectedRevision, resumeFromProgress, ...input } = request
-    if (review && resumeFromProgress) throw new AppError('INVALID_ARGUMENT')
+    if (review && (resumeFromProgress || input.execution)) throw new AppError('INVALID_ARGUMENT')
     const submission = resumeFromProgress ? ['creation-progress', resumeFromProgress, expectedRevision, input]
       : review ? ['conversation', input, ...(expectedRevision === undefined ? [] : [expectedRevision])] : input
     const submissionKey = createHash('sha256').update(JSON.stringify(review?.contextSources?.length
@@ -270,6 +290,7 @@ export class ScheduledCreationService {
         if (existing.messages.length >= 20) throw new AppError('INVALID_ARGUMENT', { message: '补充次数已达上限，请重新描述并新建任务。' })
         const input = review ? { ...existing.request, message: submitted.message } : submitted
         Object.assign(existing, { request: input, submissionKey, ...(review?.conversationId ? { conversationId: review.conversationId } : {}),
+          ...(review?.browserSource ? { browserSource: review.browserSource } : {}),
           ...(workspaceIdentity ? { workspaceIdentity } : {}),
           ...(review?.turnId ? { conversationTurnId: review.turnId } : {}),
           ...(sourceIds.length ? { contextSourceTurns: [...new Set([...(existing.contextSourceTurns ?? []), ...sourceIds])].slice(-19) } : {}),
@@ -286,6 +307,7 @@ export class ScheduledCreationService {
         ...sources, messageWithReferences].slice(-20) : reissue ? history : [messageWithReferences]
       const created: ScheduledCreation = { id: requestId, revision: 1, request: reissue?.request ?? submitted, submissionKey,
         ...(review ? { fromConversation: true } : {}),
+        ...(review?.browserSource || reissue?.browserSource ? { browserSource: review?.browserSource ?? reissue?.browserSource } : {}),
         ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
         ...(workspaceIdentity ? { workspaceIdentity } : {}),
         ...(review?.conversationId ? { conversationId: review.conversationId } : {}),
@@ -342,8 +364,11 @@ export class ScheduledCreationService {
       const previousDraft = stored.success ? stored.data : null
       const catalog = z.array(employeeSchema).max(1000).parse(await withTimeout(this.options.catalog(), 30000, 'scheduled-creation-catalog'))
       guard()
-      const planningEmployee = catalog.find(item => (!input.parserSubscriptionId || item.subscriptionId === input.parserSubscriptionId) && item.allowedModels.includes(input.modelId))
-      if (!planningEmployee) throw new AppError('MODEL_NOT_ALLOWED')
+      const selection = input.execution
+      const selectedEmployee = selection?.mode === 'employee' ? catalog.find(item => item.subscriptionId === selection.subscriptionId) : undefined
+      if (selection?.mode === 'employee' && !selectedEmployee) throw new AppError('EMPLOYEE_UNAVAILABLE')
+      const planningEmployee = selectedEmployee ?? catalog.find(item => (!input.parserSubscriptionId || item.subscriptionId === input.parserSubscriptionId) && item.allowedModels.includes(input.modelId))
+      if (!planningEmployee?.allowedModels.includes(input.modelId)) throw new AppError('MODEL_NOT_ALLOWED')
       await withTimeout(this.options.authorize(planningEmployee.subscriptionId, input.modelId), 30000, 'scheduled-creation-authorization')
       guard()
       await this.validateWorkspace(input.workDir, 'scheduled-creation-workspace')
@@ -364,6 +389,7 @@ export class ScheduledCreationService {
           try {
             const result = await withTimeout(this.options.interpret({ subscriptionId: planningEmployee.subscriptionId, modelId: input.modelId,
               ...(record.fromConversation ? { fromConversation: true } : {}),
+              ...(selection ? { execution: selection } : {}),
               referenceNow: record.referenceNow, timezone: input.timezone, employeeCatalog: catalog,
               currentDraft: previousDraft, messages: record.messages }, signal, (attempt, reason) => progress('interpreting', attempt, reason)), 45000, 'scheduled-creation-interpretation')
             guard()
@@ -394,17 +420,38 @@ export class ScheduledCreationService {
         if (clock && !previousDraft && proposal && review?.continuation === 'contextual' && parsed.status !== 'blocked') {
           parsed = reviseConversationScheduleClock(parsed, clock) ?? parsed
         }
+        if (selection) {
+          // Only the validated composer selection can override model-inferred execution.
+          const execution = selection.mode === 'employee' ? selection : { mode: selection.mode, subscriptionId: null } as const
+          parsed = { ...parsed, task: { ...parsed.task, execution } }
+        }
+        if (parsed.status === 'ready' && parsed.task.goal) {
+          const requested = scheduledGoalDestination(record.messages.at(-1)?.content ?? input.message)
+          const planned = scheduledGoalDestination([parsed.task.goal, ...parsed.task.deliverables].join('\n'))
+          if (requested.conflict) {
+            parsed = { ...parsed, status: 'needs_input', questions: [{ field: 'goal', question: '请确认这项任务唯一的交付位置。' }], reasons: [] }
+          } else if (requested.target && !planned.target && !planned.conflict) {
+            const location = requested.target === 'desktop' ? '桌面' : `「${requested.target}」`
+            parsed = { ...parsed, task: { ...parsed.task, goal: `${parsed.task.goal}\n保存到${location}。` } }
+          }
+        }
         // The conversation tool can supply a ready proposal without invoking the intent interpreter.
         const candidate: ScheduleInterpretation = parsed.status === 'ready' && !parsed.task.clientImages &&
           (mentionsCountedScheduledClientImages(input.message) || mentionsCountedScheduledClientImages([parsed.task.goal, ...parsed.task.deliverables].join('，')))
           ? { ...parsed, status: 'needs_input', questions: [{ field: 'deliverables', question: scheduledClientImagesMissing }], reasons: [] }
           : parsed
-        await change(item => { item.interpretation = candidate; item.parsedSubmissionKey = submissionKey; item.stage = candidate.status === 'ready' ? 'planning' : candidate.status })
+        await change(item => {
+          if (!identity) item.draftBrowserSources = draftWebsiteSources(item, savedGrant, candidate, review?.browserSource)
+          item.interpretation = candidate
+          item.parsedSubmissionKey = submissionKey
+          item.stage = candidate.status === 'ready' ? 'planning' : candidate.status
+        })
         if (candidate.status !== 'ready') return record
       }
       const candidate = scheduleInterpretationSchema.parse(record.interpretation)
       if (candidate.status === 'ready' && requestsRestrictedWindowsSchedulePath(input.permissions,
-        ...(record.fromConversation ? record.messages.map(message => message.content) : [input.message]), candidate.task.goal ?? '', ...candidate.task.deliverables)) {
+        ...[...(record.fromConversation ? record.messages.map(message => message.content) : [input.message]), candidate.task.goal ?? '', ...candidate.task.deliverables]
+          .map(text => !localIdentity && input.permissions.preset === 'workspace-edit' ? scheduledWorkspacePathCheck(text, input.workDir) : text))) {
         await change(item => {
           item.stage = 'blocked'
           item.interpretation = { ...candidate, status: 'blocked', questions: [],
@@ -413,7 +460,7 @@ export class ScheduledCreationService {
         return record
       }
       const execution = candidate.task.execution
-      if (execution.mode === 'auto' && !(execution.collaborationRequest && record.messages.some(message => message.content.includes(execution.collaborationRequest!)))) {
+      if (execution.mode === 'auto' && selection?.mode !== 'auto' && !(execution.collaborationRequest && record.messages.some(message => message.content.includes(execution.collaborationRequest!)))) {
         await change(item => {
           item.stage = 'needs_input'; item.error = null
           item.interpretation = { ...candidate, status: 'needs_input', reasons: [], questions: [{ field: 'execution', question: '请确认这项任务是否需要多员工协作或独立复核。' }] }
@@ -423,7 +470,7 @@ export class ScheduledCreationService {
       const selected = execution.mode === 'employee' ? catalog.find(item => item.subscriptionId === execution.subscriptionId) : planningEmployee
       if (!selected) throw new AppError('EMPLOYEE_UNAVAILABLE')
       if (!selected.allowedModels.includes(input.modelId)) throw new AppError('MODEL_NOT_ALLOWED')
-      if (execution.mode === 'employee' && !record.messages.some(message =>
+      if (execution.mode === 'employee' && selection?.mode !== 'employee' && !record.messages.some(message =>
         [selected.name, selected.subscriptionId].some(value => value && message.content.toLowerCase().includes(value.toLowerCase())))) {
         await change(item => {
           item.stage = 'needs_input'; item.error = null
@@ -442,6 +489,8 @@ export class ScheduledCreationService {
         })
         return record
       }
+      const browserSources = record.draftBrowserSources ?? draftWebsiteSources(record, savedGrant, candidate, review?.browserSource)
+      if (browserSources.length && !localIdentity && !workspaceIdentity) configured = { ...configured, browserSources }
       const snapshot = await this.options.repository.read(scope)
       guard()
       let definition = record.definitionId ? snapshot.definitions.find(item => item.id === record.definitionId) : undefined
@@ -485,13 +534,25 @@ export class ScheduledCreationService {
           await change(item => { item.stage = 'needs_confirmation'; item.confirmationOutcome = approved })
           return record
         }
-        if (approved !== true) {
+        if (typeof approved === 'object') {
+          if ('loginError' in approved) {
+            await change(item => {
+              delete item.confirmationOutcome
+              item.stage = approved.cancelled ? 'cancelled' : 'failed'
+              item.error = approved.loginError
+            })
+            return record
+          }
+          const [url] = browserWorkspaceSourceUrls(approved.verifiedWebsite)
+          if (!url || url !== approved.verifiedWebsite || !isScheduledWebsiteSource(url) || localIdentity || workspaceIdentity) throw new AppError('INVALID_ARGUMENT')
+          configured = { ...configured, browserSources: [...new Set([url, ...(configured.browserSources ?? [])])].slice(0, 8) }
+        } else if (approved !== true) {
           await change(item => { item.stage = 'cancelled' })
           return record
         }
       }
       if (transient) {
-        // Persist only after this exact proposal was approved. Until then, scope and lifetime are the active turn.
+        // Persist only after this exact proposal passed validation and remained bound to the active turn.
         if (configured.recurrence?.frequency === 'once' && configured.scheduledAt <= this.now()) {
           await change(item => { item.stage = 'needs_input'; item.interpretation = timeOnly(candidate) })
           return record

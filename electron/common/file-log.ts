@@ -2,12 +2,12 @@ import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } f
 import { join } from 'node:path'
 import { addLogSink, logger, type LogSink } from './logger'
 
-/** A bounded diagnostic journal; content/debug records are deliberately excluded. */
-export function installFileLogging(directory: string, maxBytes = 1_048_576): () => void {
-  const path = join(directory, 'errors.jsonl')
+/** A bounded diagnostic journal; the default journal only persists warnings and errors. */
+export function installFileLogging(directory: string, maxBytes = 1_048_576, journal?: { name: string; accepts: (record: Parameters<LogSink>[0]) => boolean }): () => void {
+  const path = join(directory, journal?.name ?? 'errors.jsonl')
   let disabled = false
   const sink: LogSink = record => {
-    if (disabled || (record.level !== 'warn' && record.level !== 'error')) return
+    if (disabled || !(journal ? journal.accepts(record) : record.level === 'warn' || record.level === 'error')) return
     try {
       mkdirSync(directory, { recursive: true, mode: 0o700 })
       let line = JSON.stringify(record) + '\n'

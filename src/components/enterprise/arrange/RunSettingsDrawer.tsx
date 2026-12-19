@@ -14,6 +14,7 @@ interface SharedProps {
   settings: RunSettings;
   models: string[];
   conversation?: boolean;
+  allowEmptyModel?: boolean;
   portalWithinControl?: boolean;
   onChange: (patch: Partial<RunSettings>) => void;
 }
@@ -41,7 +42,8 @@ export function RunPermissionSelect({ preset, onChange, allowedPresets, disabled
   scheduled?: boolean;
 }) {
   const permission = RUN_PERMISSIONS.find(item => item.id === preset);
-  const hint = scheduled ? (preset === 'full-local' ? '此定时任务每次运行可读写工作区外受支持的本机文件。' : '此定时任务只在本次工作区内新建成果。')
+  const hint = scheduled ? (preset === 'full-local' ? '此定时任务每次运行可读写工作区外受支持的本机文件。'
+    : preset === 'read-only' ? '此定时任务可以读取和搜索，不生成或修改文件。' : '此定时任务可在所选工作区内新建成果。')
     : conversation && preset === 'full-local' ? '授权后，此会话及其续聊可访问工作区外的本机文件。'
     : conversation && preset === 'read-only' ? '可以读取和搜索；新建或修改文件均需逐次审批。' : permission?.hint ?? '访问权限';
   return <label className="ent-rs-compact ent-rs-permission" title={hint}>
@@ -129,7 +131,7 @@ export function RunSettingsDirectory({ settings, onChange, onChooseFolder, allow
   );
 }
 
-export function RunSettingsBar({ settings, models, conversation = false, portalWithinControl = false, onChange }: SharedProps) {
+export function RunSettingsBar({ settings, models, conversation = false, allowEmptyModel = false, portalWithinControl = false, onChange }: SharedProps) {
   const modelLabel = settings.modelId || (conversation ? models[0] : '') || '模型';
 
   return (
@@ -139,7 +141,7 @@ export function RunSettingsBar({ settings, models, conversation = false, portalW
         models={models}
         value={models.includes(settings.modelId) ? settings.modelId : conversation ? models[0] ?? '' : ''}
         title={modelLabel}
-        allowEmpty={!conversation}
+        allowEmpty={allowEmptyModel}
         onChange={modelId => onChange({ modelId })}
       />
     </div>
@@ -151,7 +153,7 @@ export function RunSettingsDrawer(props: Props) {
   return (
     <div className="ent-rs-legacy">
       <RunSettingsDirectory settings={props.settings} onChange={props.onChange} onChooseFolder={props.onChooseFolder} />
-      <RunSettingsBar settings={props.settings} models={props.models} conversation={props.conversation} onChange={props.onChange} />
+      <RunSettingsBar settings={props.settings} models={props.models} conversation={props.conversation} allowEmptyModel={props.allowEmptyModel} onChange={props.onChange} />
     </div>
   );
 }

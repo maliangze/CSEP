@@ -52,6 +52,15 @@ describe('platform error diagnostics', () => {
     assert.deepEqual(result.body, body)
   })
 
+  it('does not use echoed request fields as the diagnostic reason', async () => {
+    const result = await readApiDiagnostic(json({ message: 'Upstream error', body: JSON.stringify({ request: { message: '余额不足' } }) }, 429))
+    assert.equal(result.message, 'Upstream error')
+    const mixed = await readApiDiagnostic(json({ message: '[Provider] Rejected', body: JSON.stringify({
+      request: { message: '余额不足' }, error: { message: 'Invalid parameter' },
+    }) }, 400))
+    assert.equal(mixed.message, '[Provider] Rejected; Invalid parameter')
+  })
+
   it('retains nested provider details after a second pass at the IPC boundary', async () => {
     const body = { body: { error: { code: 12, details: { dimensions: { width: 1300 }, checks: [{ actual: { count: 2 } }] } } } }
     const diagnostic = await readApiDiagnostic(json(body, 502))
@@ -172,5 +181,11 @@ describe('platform error diagnostics', () => {
     assert.equal(parseRetryAfter('0', now), 0)
     assert.equal(parseRetryAfter(new Date(now + 5000).toUTCString(), now), 5000)
     for (const value of [null, '', '-1', '1e3', 'Infinity']) assert.equal(parseRetryAfter(value, now), undefined)
+  })
+
+  it('classifies retry policy before secret redaction can alter diagnostic field names', async () => {
+    const response = new Response(JSON.stringify({ error: { retryable: false } }), { status: 429 })
+    const diagnostic = await readApiDiagnostic(response, 'test', { secrets: ['t'] })
+    assert.equal(diagnostic.retryable, false)
   })
 })

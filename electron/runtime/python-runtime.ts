@@ -55,7 +55,17 @@ function boundedOutput(stream: NodeJS.ReadableStream | null) {
   return () => ({ text: redactText(Buffer.concat(chunks).toString('utf8'), outputLimit), truncated })
 }
 
-export type PythonResult = ScriptExecutionResult
+export type PythonResult = ScriptExecutionResult & {
+  wasiFailure?: 'ZIP_COMPRESSION_UNAVAILABLE' | 'MODULE_UNAVAILABLE' | 'EXECUTION_BUDGET_EXCEEDED'
+}
+
+function wasiFailure(result: ScriptExecutionResult): PythonResult['wasiFailure'] {
+  if (result.status !== 'finished' || !result.exitCode) return
+  if (/^\s*\d+: wasm trap: all fuel consumed by WebAssembly\s*$/m.test(result.stderr)) return 'EXECUTION_BUDGET_EXCEEDED'
+  if (/^RuntimeError: (?:Compression|Decompression) requires the \(missing\) zlib module\s*$/m.test(result.stderr) ||
+      /^ModuleNotFoundError: No module named ['"]zlib['"]\s*$/m.test(result.stderr)) return 'ZIP_COMPRESSION_UNAVAILABLE'
+  if (/^ModuleNotFoundError: No module named /m.test(result.stderr)) return 'MODULE_UNAVAILABLE'
+}
 
 export async function inspectPythonFile(path: string, limit: number) {
   const before = await lstat(path, { bigint: true })
@@ -115,6 +125,7 @@ export async function runPython(executable: string, code: string, signal?: Abort
     }
     signal?.throwIfAborted()
     const result = await executePython(executable, root, work, lib, code, signal, options.timeoutMs ?? PYTHON_TIMEOUT_SECONDS * 1_000)
+    const failure = wasiFailure(result)
     const files = new Map<string, Buffer>()
     let binaryFile: Buffer | undefined
     await withSuccessfulScriptOutput(result, signal, async () => {
@@ -130,7 +141,7 @@ export async function runPython(executable: string, code: string, signal?: Abort
       }
       await options.visitOutputs?.(folder)
     })
-    return { ...result, files, ...(binaryFile !== undefined ? { binaryFile } : {}) }
+    return { ...result, files, ...(failure ? { wasiFailure: failure } : {}), ...(binaryFile !== undefined ? { binaryFile } : {}) }
   } finally {
     if (dirname(await realpath(root)) === tmp) await rm(root, { recursive: true, force: true })
   }
