@@ -71,7 +71,7 @@ export async function guardGatewayResponse(response: Response, options: {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   const queue: string[] = []
-  const calls = new ResponsesCallStream(MAX_FRAME_BYTES)
+  const calls = new ResponsesCallStream(MAX_FRAME_BYTES, options.onCallIdObservation)
   let complete = false
   let sawTrailer = false
   let ended = false
@@ -135,8 +135,6 @@ export async function guardGatewayResponse(response: Response, options: {
         for (const frame of calls.accept(type, item, data, terminal, nested.output)) {
           queue.push(`data: ${frame.replace(/\n/g, '\ndata: ')}\n\n`)
         }
-        const latest = calls.getObservations().at(-1)
-        if (latest) options.onCallIdObservation?.(latest)
       } catch (error) {
         if (!(error instanceof ResponsesCallError)) throw error
         failure = error
@@ -185,7 +183,8 @@ export async function guardGatewayResponse(response: Response, options: {
             report('sse', diagnostic)
             failure = new Error(`${diagnostic.computeStatus === 429 ? '429: ' : ''}${gatewayFailureMessage(diagnostic)}`)
           } else if (failure instanceof ResponsesCallError) {
-            options.onCallIdObservation?.({ stage: 'error', callIdState: 'conflict' })
+            options.onCallIdObservation?.({ stage: 'error', callIdState: failure.state, outputIndex: failure.outputIndex,
+              itemId: failure.itemId, callId: failure.callId })
             report('sse', { message: failure.message, httpStatus: response.status, retryable: false })
           } else if (failure) {
             const diagnostic = await readApiDiagnostic(new Response(null, { headers: response.headers }), 'gateway.responses', { secrets: options.secrets })

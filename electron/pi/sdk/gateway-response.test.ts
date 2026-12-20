@@ -28,17 +28,45 @@ it('rejects missing, conflicting and duplicate function call IDs without disclos
   const frame = (type: string, data: object) => 'data: ' + JSON.stringify({ type, ...data }) + '\n\n'
   const added = frame('response.output_item.added', { output_index: 0, item: valid })
   const end = frame('response.completed', { response: { status: 'completed', output: [] } })
-  for (const body of [
+  for (const [index, body] of [
     frame('response.output_item.done', { output_index: 0, item }),
     added + frame('response.output_item.done', { output_index: 0, item: { ...item, call_id: 'other' } }),
     added + frame('response.output_item.done', { output_index: 1, item: { ...valid, id: 'fc_two' } }),
-  ]) {
+  ].entries()) {
     const failures: GatewayResponseFailure[] = []
-    const stream = await guardGatewayResponse(new Response(body + end, { headers }), { onFailure: f => failures.push(f) })
+    const observations: ResponsesCallObservation[] = []
+    const stream = await guardGatewayResponse(new Response(body + end, { headers }), {
+      onFailure: f => failures.push(f), onCallIdObservation: o => observations.push(o),
+    })
     await assert.rejects(stream.text(), (error: Error) => /call_id/.test(error.message) && !error.message.includes('private-id'))
+    assert.equal(observations.at(-1)?.callIdState, ['missing', 'conflict', 'duplicate'][index])
     assert.equal(failures.length, 1)
     assert.doesNotMatch(JSON.stringify(failures), /private-id/)
   }
+})
+
+it('drops unresolved calls and their argument frames without dropping text or terminal usage', async () => {
+  const observations: ResponsesCallObservation[] = []
+  const bad = { type: 'function_call', id: 'fc_missing', name: 'read', arguments: '{}' }
+  const message = { type: 'message', id: 'msg_one', content: [{ type: 'output_text', text: 'still useful' }] }
+  const events = [
+    { type: 'response.output_item.added', output_index: 0, item: bad },
+    { type: 'response.function_call_arguments.delta', output_index: 0, delta: 'discard me' },
+    { type: 'response.output_item.added', output_index: 1, item: { ...message, content: [] } },
+    { type: 'response.output_text.delta', output_index: 1, delta: 'still useful' },
+    { type: 'response.function_call_arguments.done', item_id: bad.id, arguments: 'discard me' },
+    { type: 'response.output_item.done', output_index: 0, item: bad },
+    { type: 'response.output_item.done', output_index: 1, item: message },
+    { type: 'response.completed', response: { status: 'completed', output: [bad, message], usage: { input_tokens: 10 } } },
+  ]
+  const stream = await guardGatewayResponse(new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''), { headers }),
+    { onFailure() { assert.fail() }, onCallIdObservation: o => observations.push(o) })
+  const wire = await stream.text()
+  assert.doesNotMatch(wire, /fc_missing|function_call|discard me/)
+  const frames = wire.trim().split('\n\n').map(frame => JSON.parse(frame.slice(6)))
+  assert.deepEqual(frames.slice(0, 3), [events[2], events[3], events[6]])
+  assert.deepEqual(frames[3].response, { status: 'completed', output: [message], usage: { input_tokens: 10 } })
+  assert.deepEqual(observations.map(o => o.stage), ['added', 'done', 'terminal', 'skipped'])
 })
 
 it('reports redacted call_id observations for upstream diagnosis', async () => {
@@ -54,6 +82,7 @@ it('reports redacted call_id observations for upstream diagnosis', async () => {
   await stream.text()
   assert.deepEqual(observations.map(item => item.callIdState), ['missing', 'present', 'present'])
   assert.equal(observations[1].callId, 'call_one')
+  assert.equal(observations[1].recovered, true)
 })
 
 it('matches late IDs by item identity across sparse parallel output indexes', async () => {
