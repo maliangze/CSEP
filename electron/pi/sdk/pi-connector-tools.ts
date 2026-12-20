@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, realpath, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { managedFileWriteAccess } from '../../../pi-extension/guard';
 import { resolveWorkspaceResult } from '../../data/workspace-result-path';
 import { isSafeDeliveryPath } from '../../domain/arrangement-plan';
@@ -29,14 +29,17 @@ function queryAction(provider: ConnectorCommandBinding, args: string[]): string 
     return args.slice(0, end < 0 ? 2 : Math.min(end, 2)).join(' ') || undefined;
 }
 export function connectorWorkspaceOutput(config: Pick<PiAgentSessionConfig,
-  'workspaceDir' | 'toolPolicy' | 'registerWrittenFile' | 'scheduledTools' | 'assertToolCurrent' | 'scheduledConnectorDeliverables'>): ConnectorWorkspaceOutput | undefined {
+  'workspaceDir' | 'toolPolicy' | 'registerWrittenFile' | 'scheduledTools' | 'assertToolCurrent' | 'scheduledConnectorDeliverables' | 'scheduledBrowserPaths'>,
+  browser = false): ConnectorWorkspaceOutput | undefined {
   const policy = config.toolPolicy
   const output = policy?.conversationOutput
   const register = config.registerWrittenFile
   if (!policy?.fileAccess || policy.workspaceDir !== config.workspaceDir || policy.preset === 'read-only' || !policy.allowedTools.includes('write')) return
   const conversation = register && !policy.unattended && !config.scheduledTools && output && output.status !== 'unsafe' ? output : undefined
-  const planned = new Map(policy.unattended && config.scheduledTools ? (config.scheduledConnectorDeliverables ?? []).map(item => [item.id, item.path]) : [])
-  if (!conversation && !planned.size) return
+  const planned = new Map(!browser && policy.unattended && config.scheduledTools ? (config.scheduledConnectorDeliverables ?? []).map(item => [item.id, item.path]) : [])
+  const paths = browser && policy.unattended && config.scheduledTools ? (config.scheduledBrowserPaths ?? [])
+    .filter(path => isSafeDeliveryPath(path) && validOutputName(basename(path), 'browser')) : []
+  if (!conversation && !planned.size && !paths.length) return
   const save = async (relativePath: string, bytes: Uint8Array, signal: AbortSignal, registerResult: boolean) => {
       const path = managedFileWriteAccess(relativePath, policy)?.path
       if (!path) throw new Error('Result path denied')
@@ -71,7 +74,13 @@ export function connectorWorkspaceOutput(config: Pick<PiAgentSessionConfig,
       } catch { return { path: relativePath, registered: false } }
   }
   return {
+    ...(paths.length ? { plannedFilenames: paths.map(path => basename(path)) } : {}),
     async publish(filename, bytes, signal) {
+      if (paths.length) {
+        const matches = paths.filter(path => basename(path) === filename)
+        if (matches.length !== 1) throw new ConnectorInputError('请指定本次任务中唯一的计划文件名。')
+        return save(matches[0], bytes, signal, false)
+      }
       if (!conversation || !validOutputName(filename, 'connector')) throw new ConnectorInputError('当前成果位置或文件名无效。')
       return save(conversation.relativePath + '/' + filename, bytes, signal, true)
     },

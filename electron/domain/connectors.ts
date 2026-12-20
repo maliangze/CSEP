@@ -77,6 +77,7 @@ export interface ConnectorFileReader {
   read(path: string, maxBytes: number, signal: AbortSignal): Promise<{ path: string; bytes: Buffer; displayName?: string }>
 }
 export interface ConnectorWorkspaceOutput {
+  readonly plannedFilenames?: readonly string[]
   publish(filename: string, bytes: Uint8Array, signal: AbortSignal): Promise<{ path: string; registered: boolean }>
   publishPlanned?(id: string, bytes: Uint8Array, signal: AbortSignal): Promise<{ path: string; registered: boolean }>
 }

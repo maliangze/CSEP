@@ -798,11 +798,13 @@ export class ArrangementExecutor {
       const scheduledTextDeliveryPrompt = scheduledTextDeliverables.length
         ? `\n【定时文本交付绑定】${JSON.stringify(scheduledTextDeliverables)}。对这些 ID，优先调用 ${SCHEDULED_TEXT_DELIVERY_TOOL}，只提交 deliverableId 和完整 content。客户端负责在本次运行目录按计划路径保存，不要拼接绝对路径。使用工具返回的相对路径核验和提交；仅当文件超出工具限制或用户明确要求不同的文件名时，才用支持的工具和工作区相对路径保存。`
         : ''
-      const scheduledConnectorDeliverables = plan.scheduledOrigin && toolPolicy.preset !== 'read-only' && toolPolicy.allowedTools.includes('write')
+      const scheduledBrowserDeliverables = plan.scheduledOrigin && toolPolicy.preset !== 'read-only' && toolPolicy.allowedTools.includes('write')
         ? (executionNode.deliverables ?? []).filter(file => (!file.artifact || file.artifact.source === 'workspace') &&
             file.artifact?.kind !== 'image' && file.artifact?.kind !== 'video' && file.contentPolicy !== 'empty' &&
-            file.format.toLowerCase() === 'xlsx' && matchesDeliveryPath(file, file.path, true)).map(({ id, path }) => ({ id, path }))
+            matchesDeliveryPath(file, file.path, true))
         : []
+      const scheduledConnectorDeliverables = scheduledBrowserDeliverables.filter(file => file.format.toLowerCase() === 'xlsx')
+        .map(({ id, path }) => ({ id, path }))
       if (!scheduledFileNode) diagnosticPhase = 'media-setup'
       if (requiresMediaBridge && !localOnly) mediaSession = await this.options.arrangementMedia!.prepareNode({
         taskId, arrangementRunId, nodeRunId, attempt: checkpoint.attempt, planHash: plan.planHash, node,
@@ -988,6 +990,7 @@ export class ArrangementExecutor {
           arrangementNodeId: node.id,
           scheduledTextDeliverables,
           scheduledConnectorDeliverables,
+          scheduledBrowserPaths: scheduledBrowserDeliverables.map(file => file.path),
           ...(structured ? {
             useNativeSystemPrompt: true,
             modelRequestAwareness: false,

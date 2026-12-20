@@ -730,13 +730,29 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       captureDownload: async (signal, dispatch) => {
         const revision = tab.revision
         assertSameDocument(revision)
-        const bytes = await captureButtonDownload(contents, signal, dispatch, () => {
-          if (revision !== tab.revision || work.tabs.get(contents.id) !== tab || work.operation !== operation) {
+        // A Content-Disposition response starts a navigation but never commits a new document.
+        const original = contents.getURL()
+        let changed = false
+        const invalidate = () => { changed = true }
+        const check = () => {
+          if (changed || contents.isDestroyed() || contents.getURL() !== original ||
+              work.tabs.get(contents.id) !== tab || work.operation !== operation) {
             throw new BrowserWorkspaceNavigationFailed('下载页面已变化，未保存文件。')
           }
-        })
-        assertSameDocument(revision)
-        return bytes
+        }
+        contents.on('did-navigate', invalidate)
+        contents.on('did-navigate-in-page', invalidate)
+        contents.on('render-process-gone', invalidate)
+        try {
+          const bytes = await captureButtonDownload(contents, signal, dispatch, check)
+          check()
+          assertActive()
+          return bytes
+        } finally {
+          contents.off('did-navigate', invalidate)
+          contents.off('did-navigate-in-page', invalidate)
+          contents.off('render-process-gone', invalidate)
+        }
       },
       download: async (raw, signal) => {
         const revision = tab.revision

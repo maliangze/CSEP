@@ -16,6 +16,25 @@ import { evaluateToolCall } from '../../../pi-extension/guard'
 import type { CloudDocumentResult } from '../../../src/shared/cloud-document-result'
 import type { ScheduledConnectorCatalog, ScheduledConnectorTool } from '../../../src/shared/scheduled-tasks'
 
+test('scheduled browser downloads publish only the planned file without overwriting it', async t => {
+  const workspaceDir = await mkdtemp(join(await realpath(tmpdir()), 'csep-browser-output-'))
+  t.after(() => rm(workspaceDir, { recursive: true, force: true }))
+  const config = { workspaceDir, scheduledBrowserPaths: ['reports/bill.csv', '../unsafe.csv'],
+    scheduledTools: { async issue() { return undefined }, async submit(_tool, _op, _signal, invoke) { return invoke() } },
+    toolPolicy: { workspaceDir, allowedTools: ['read', 'write'], allowedPaths: [], deniedPaths: [], unattended: true,
+      fileAccess: 'workspace', preset: 'workspace-edit', commandPolicy: 'disabled', approvalMode: 'confirm-each' },
+  } satisfies Partial<PiAgentSessionConfig>
+  assert.equal(connectorWorkspaceOutput(config), undefined)
+  const output = connectorWorkspaceOutput(config, true)!
+  assert.deepEqual(output.plannedFilenames, ['bill.csv'])
+  const save = (file: string) => output.publish(file, Buffer.from('bill'), new AbortController().signal)
+  await assert.rejects(save('other.csv'))
+  await assert.rejects(save('../unsafe.csv'))
+  assert.deepEqual(await save('bill.csv'), { path: 'reports/bill.csv', registered: true })
+  await assert.rejects(save('bill.csv'))
+  assert.equal(await readFile(join(workspaceDir, 'reports', 'bill.csv'), 'utf8'), 'bill')
+})
+
 test('CAD connector delivers the script and declared artifacts through the managed conversation result directory', async t => {
   const workspaceDir = await mkdtemp(join(await realpath(tmpdir()), 'csep-cadgen-output-'))
   t.after(() => rm(workspaceDir, { recursive: true, force: true }))
