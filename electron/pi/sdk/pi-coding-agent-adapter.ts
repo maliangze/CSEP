@@ -103,7 +103,7 @@ import { powerShellTool, powerShellToolAllowed, pythonFixtureTool, pythonTool, p
 import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-model-trace'
 import { fetchWithModelDiagnostics } from './model-transport-diagnostics'
 import { guardGatewayResponse } from './gateway-response'
-import { callIdTrace, summarizeResponsesInput, validateResponsesInput } from './responses-call-id'
+import { callIdTrace, ResponsesInputError, summarizeResponsesInput, validateResponsesInput } from './responses-call-id'
 import { ToolBatch } from './pi-tool-batch'
 import { gatewayDisallowsRetry } from '../../errors/gateway-response-error'
 import { evaluateOfficeCommand, OFFICE_TOOL_NAME } from './pi-office-policy'
@@ -1575,6 +1575,10 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
               normalized = normalizeGatewayPayload(replacement === undefined ? payload : replacement)
             } catch (error) {
               settingsManager.setRetryEnabled(false)
+              if (error instanceof ResponsesInputError) {
+                log.warn('Responses input rejected', { ...fields, traceRequestId: requestId, code: error.code, reason: error.message })
+                void requestRecord({ phase: '', kind: 'status', text: `Responses 请求未发送 ${error.code}\n${error.message}` })
+              }
               throw error
             }
             const wire = requestKind !== 'compaction' && config.jsonObjectResponse === true && config.disableTools === true &&
@@ -1633,14 +1637,18 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             return guardGatewayResponse(response, {
               signal: init?.signal, secrets: [accessToken],
               onCallIdObservation: observation => {
-                void requestRecord({ phase: '', kind: 'status',
-                  text: `Responses 回执 call_id 观测\n${readableTraceValue({
-                    stage: observation.stage, outputIndex: observation.outputIndex,
-                    itemIdTrace: observation.itemId ? callIdTrace(observation.itemId) : undefined,
-                    callIdState: observation.callIdState,
-                    callIdTrace: observation.callId ? callIdTrace(observation.callId) : undefined,
-                    source: 'SEP 原始 SSE 回执经客户端边界校验',
-                  })}` })
+                const code = observation.stage === 'skipped' ? 'call_id_missing_skipped'
+                  : observation.recovered ? 'call_id_recovered'
+                  : observation.stage === 'error' ? 'call_id_' + observation.callIdState : undefined
+                const detail = {
+                  code, stage: observation.stage, outputIndex: observation.outputIndex,
+                  itemIdTrace: observation.itemId ? callIdTrace(observation.itemId) : undefined,
+                  callIdState: observation.callIdState,
+                  callIdTrace: observation.callId ? callIdTrace(observation.callId) : undefined,
+                  source: 'SEP 原始 SSE 回执经客户端边界校验',
+                }
+                if (code) log.debug('Responses call_id', { runId: config.runId, traceRequestId: requestId, ...detail })
+                void requestRecord({ phase: '', kind: 'status', text: `Responses 回执 call_id 观测\n${readableTraceValue(detail)}` })
               },
               onFailure: ({ kind, diagnostic }) => {
                 retryWait.inspectDiagnostic(diagnostic)
