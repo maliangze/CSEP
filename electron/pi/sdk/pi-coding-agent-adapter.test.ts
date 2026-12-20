@@ -892,6 +892,7 @@ describe('browser instructions in real provider requests', () => {
         assert.equal(bodies[0].tools?.some(tool => tool.function.name === visual.name), vision === true)
         assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_click_sequence'), true)
         assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_extract_batch'), false)
+        assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_collect_table'), false)
         assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_download'), false)
         if (vision) {
           assert.deepEqual(bodies.map(body => JSON.stringify(body.input).includes('data:image/jpeg;base64,/9j/2Q==')), [false, false, true, false],
@@ -900,6 +901,9 @@ describe('browser instructions in real provider requests', () => {
         }
       }
       const extract = { name: 'mcp__playwright__browser_extract', input: { container: 'main', fields: [{ key: 'value', kind: 'text' }] } }
+      const collection = await mediaSession({ ...overrides, executePython: async () => assert.fail(),
+        toolPolicy: { ...readOnlyPolicy, fileAccess: 'workspace', allowedTools: ['read', extract.name] } })
+      assert.equal(collection.bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_collect_table'), true)
       const automatic = await mediaSession({ ...overrides, vision: true, modelTrace: async entry => { traces.push(entry) },
         toolPolicy: { ...readOnlyPolicy, allowedTools: [...readOnlyPolicy.allowedTools, extract.name] } },
         [{ ...extract, additionalCalls: [{ ...extract, input: { ...extract.input, container: 'canvas' } }] }, snapshot])

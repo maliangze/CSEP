@@ -154,6 +154,8 @@ export interface McpRuntime {
 export interface BrowserCallContext {
   vision: boolean
   allowExtract?: boolean
+  canDownload?: boolean
+  tableInputs?: Map<string, Buffer>
   output?: import('../../domain/connectors').ConnectorWorkspaceOutput
 }
 

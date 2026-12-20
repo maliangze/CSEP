@@ -18,6 +18,7 @@ const BROWSER_LABELS: Readonly<Record<string, string>> = {
   browser_visual_snapshot: '识别网页图表和图片数据',
   browser_click_sequence: '批量操作网页控件',
   browser_extract_batch: '并行读取网页区域',
+  browser_collect_table: '翻页采集网页表格',
   browser_download: '保存网页文件',
 }
 

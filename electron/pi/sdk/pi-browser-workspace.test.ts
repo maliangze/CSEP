@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
 import { browserWorkspaceFixture } from './browser-workspace-fixture'
-import { compactBrowserHistory } from './pi-browser-workspace'
+import { browserContinuationTools, compactBrowserHistory } from './pi-browser-workspace'
 import { SharedBrowserOwner } from './pi-browser-owner'
 import { browserWorkspaceAllowsPage } from '../../bootstrap/browser-workspace-network'
 import { buildExtensions } from './pi-coding-agent-adapter'
@@ -28,6 +28,34 @@ test('reviewed login can land on a sibling host without widening background navi
   assert.equal(isScheduledWebsiteSource('http://example.com/orders'), false)
   assert.equal(isScheduledWebsiteSource('https://127.0.0.1/orders'), false)
   assert.equal(isScheduledWebsiteSource('https://example.com:8443/orders'), false)
+})
+
+test('scheduled collection distinguishes the same next button on consecutive pages', async t => {
+  const seen = new Set<string>()
+  const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
+    async issue() { return undefined },
+    async submit(_tool, operation, _signal, invoke) {
+      const key = JSON.stringify(operation)
+      assert.ok(!seen.has(key))
+      seen.add(key)
+      return invoke()
+    },
+  })
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const inspect = page.inspect
+  page.inspect = async input => input.action === 'readTable'
+    ? { headers: ['number'], rows: [[String(f.clicks()+1)]], current: f.clicks()+1, next: f.clicks() < 2 ? 0 : undefined }
+    : inspect(input)
+  f.prepare('snapshot', 's')
+  await f.execute('snapshot', 's')
+  const input = { expectedRows: 3 }
+  const permission = f.runtime.prepareBrowserCall!(name('collect_table'), 'c', input,
+    { allowExtract: true, vision: false, tableInputs: new Map() })
+  assert.equal(permission?.kind, 'allow')
+  const response = await f.execute('collect_table', 'c', input)
+  assert.equal(response.details.isError, false, response.content[0].text)
+  assert.equal(seen.size, 2)
 })
 
 test('scheduled navigation can reread after a post-dispatch document change', async t => {
@@ -370,6 +398,38 @@ test('history trims old controls without mutating tool identities, evidence or t
   assert.deepEqual(JSON.parse(first.content[0].text), { source: view.source, text: view.text, detailText: view.detailText, previousControlCount: 1 })
 })
 
+test('browser-only continuations defer unrelated schemas until tab listing, download or other tool use', () => {
+  const tools = [name('tabs'), name('click'), 'create_scheduled_task', 'media_generate_image', 'run_python', 'read']
+    .map(name => ({ name, description: 'description' }))
+  const result = (toolName: string) => ({ role: 'toolResult' as const, toolCallId: '1', toolName, isError: false,
+    timestamp: 1, content: [{ type: 'text' as const, text: '{}' }] })
+  const click = result(name('click'))
+  const projected = browserContinuationTools([click], tools)!
+  assert.deepEqual(projected.map(tool => tool.name), [name('tabs'), name('click'), 'run_python', 'read'])
+  assert.match(projected[0].description, /create_scheduled_task/)
+  assert.equal(tools[0].description, 'description')
+  assert.equal(browserContinuationTools([], tools), tools)
+  for (const n of [name('tabs'), name('download'), 'read']) {
+    assert.equal(browserContinuationTools([result(n), click], tools), tools)
+  }
+  assert.equal(browserContinuationTools([click, { role: 'user', content: 'next', timestamp: 2 }], tools), tools)
+})
+
+test('identical bodies are omitted only for the same URL and only on the inference copy', () => {
+  const text = 'abc'.repeat(400)
+  const messages = ['a', 'b', 'a'].map((url, index) => ({ role: 'toolResult' as const, toolCallId: String(index),
+    toolName: name('click'), isError: index === 2, timestamp: 1, content: [{ type: 'text' as const,
+      text: JSON.stringify({ observed: { source: 'untrusted-web-page', url, text, controls: [], detailText: 'unique' } }) }] }))
+  const [first, second, last] = compactBrowserHistory(messages)
+  assert.ok(first.role === 'toolResult' && first.content[0].type === 'text')
+  assert.equal(JSON.parse(first.content[0].text).observed.repeatedPageText, true)
+  assert.equal(JSON.parse(first.content[0].text).observed.detailText, 'unique')
+  assert.ok(!first.content[0].text.includes(text))
+  assert.ok(messages[0].content[0].text.includes(text))
+  assert.equal(second, messages[1])
+  assert.equal(last, messages[2])
+})
+
 test('scheduled sequence stops on a login challenge after a click and records it once', async t => {
   const blocked: string[] = []
   const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
@@ -414,6 +474,47 @@ test('batch extracts overlap on one page, preserve order and isolate a failed re
   assert.equal(results[2].rows[0].value, '3')
 })
 
+test('unchanged actions trigger a route change and block replay while allowing observation', async t => {
+  const f = fixture()
+  t.after(() => f.runtime.dispose())
+  f.prepare('snapshot', 'start')
+  await f.execute('snapshot', 'start')
+  const input = { target: 'e1' }
+  for (const id of ['1','2','3']) {
+    assert.equal(f.prepare('click', id, input)?.kind, 'allow')
+    const result = await f.execute('click', id, input)
+    assert.equal(!!JSON.parse(result.content[0].text).stuck, id === '3')
+  }
+  assert.equal(f.prepare('click', '4', input)?.kind, 'blocked')
+  assert.equal(f.prepare('snapshot', 'observe')?.kind, 'allow')
+  assert.equal(f.clicks(), 3)
+})
+
+test('alternating states stop the repeated route but keep a new action and inspection available', async t => {
+  const f = browserWorkspaceFixture(undefined, undefined, false)
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const inspect = page.inspect
+  page.inspect = async action => action.action === 'snapshot' ? {
+    text: f.clicks() % 2 ? 'expanded' : 'collapsed', limited: false,
+    controls: ['First', 'Second', 'Other'].map(label => ({ label, role: 'button' })),
+  } : inspect(action)
+  f.prepare('snapshot', 'initial')
+  await f.execute('snapshot', 'initial')
+  for (const [i, target] of ['e1', 'e2', 'e1'].entries()) {
+    const id = String(i)
+    assert.equal(f.prepare('click', id, { target })?.kind, 'allow')
+    const result = JSON.parse((await f.execute('click', id, { target })).content[0].text)
+    assert.equal(!!result.stuck, i === 2)
+    if (result.stuck) assert.doesNotMatch(result.changeRoute, /截图/)
+  }
+  assert.equal(f.prepare('click', 'again', { target: 'e2', element: 'Second' })?.kind, 'blocked')
+  assert.equal(f.prepare('snapshot', 'observe')?.kind, 'allow')
+  assert.equal(f.prepare('click', 'other', { target: 'e3' })?.kind, 'allow')
+  await f.execute('click', 'other', { target: 'e3' })
+  assert.equal(f.prepare('click', 'after', { target: 'e1' })?.kind, 'allow')
+})
+
 test('sequence stops after a missing second target and never reuses its permit', async t => {
   const f = fixture()
   t.after(() => f.runtime.dispose())
@@ -426,6 +527,8 @@ test('sequence stops after a missing second target and never reuses its permit',
   assert.equal(result.details.isError, true)
   assert.equal(result.details.notExecuted, undefined)
   assert.equal(JSON.parse(result.content[0].text).completedSteps, 1)
+  assert.ok(JSON.parse(result.content[0].text).observed.controls.length)
+  assert.equal(JSON.parse(result.content[0].text).reason, 'not_found')
   assert.equal((await f.execute('click_sequence', 'run', input)).details.notExecuted, true)
   assert.equal(f.clicks(), 1)
 })
