@@ -75,8 +75,9 @@ export function pythonFixtureTool(execute: NativeExecutionFixture) {
   })
 }
 
-export function pythonTool(config: PiAgentSessionConfig, executable: string, execute = runPython, skillAlias?: SkillDirectoryAlias) {
-  return scriptFileTool(config, executable, execute, RUN_PYTHON_TOOL, skillAlias)
+export function pythonTool(config: PiAgentSessionConfig, executable: string, execute = runPython, skillAlias?: SkillDirectoryAlias,
+  tableInputs?: ReadonlyMap<string, Buffer>) {
+  return scriptFileTool(config, executable, execute, RUN_PYTHON_TOOL, skillAlias, tableInputs)
 }
 
 export function powerShellToolAllowed(config: PiAgentSessionConfig): boolean {
@@ -92,7 +93,7 @@ export function powerShellTool(config: PiAgentSessionConfig, execute: NonNullabl
 }
 
 function scriptFileTool(config: PiAgentSessionConfig, executable: string, execute: typeof runPython,
-  toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL, skillAlias?: SkillDirectoryAlias) {
+  toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL, skillAlias?: SkillDirectoryAlias, tableInputs?: ReadonlyMap<string, Buffer>) {
   const isPython = toolName === RUN_PYTHON_TOOL
   const isWasi = isPython && execute === runPython
   const language = isPython ? 'Python' : 'PowerShell'
@@ -200,6 +201,13 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
           directories.set(dir.name, await prepareScriptInputDirectory(dir.path, policy!, skillAlias, !config.disableSkills))
         }
         for (const file of inputs) {
+          if (file.path.startsWith('@browser-table/')) {
+            const bytes = isPython && tableInputs?.get(file.path)
+            if (!bytes || bytes.length > remaining || file.mode === 'office-compat') throw denied()
+            files.set(file.name, Buffer.from(bytes))
+            remaining -= bytes.length
+            continue
+          }
           const activePolicy = policy!
           let path = managedFilePath(file.path, activePolicy)
           if (!path && isManagedReadException(file.path, activePolicy)) {
