@@ -10,6 +10,40 @@ import { workspaceExtension } from './pi-workspace-extension'
 import type { BrowserPageAction, BrowserWorkspacePage } from '../../domain/browser-workspace'
 
 const localRequire = createRequire(import.meta.url)
+const marksSchema = z.array(z.object({ index: z.number().int().min(0).max(179), x: z.number().int(), y: z.number().int(),
+  left: z.number().int(), top: z.number().int() })).max(180)
+
+// Draw on the masked JPEG only. No overlay or reference IDs are exposed to the website.
+export async function markWorkspaceImage(image: Buffer, positions: unknown, refs: string[]) {
+  const marks = marksSchema.safeParse(positions).data
+  if (!marks?.length) return
+  const { createCanvas, loadImage } = localRequire('@napi-rs/canvas') as typeof import('@napi-rs/canvas')
+  const source = await loadImage(image)
+  if (source.width * source.height > 12_000_000) return
+  const canvas = createCanvas(source.width, source.height)
+  const ctx = canvas.getContext('2d')
+  ctx.drawImage(source, 0, 0)
+  ctx.font = 'bold 11px sans-serif'
+  const placed: Array<{ x: number; y: number; width: number }> = []
+  const marked: string[] = []
+  for (const { index, left: edge, top: upper } of marks) {
+    const ref = refs[index]
+    if (!ref || marked.length >= 60) continue
+    const width = Math.ceil(ctx.measureText(ref).width) + 4
+    const left = Math.max(0, Math.min(edge, source.width - width))
+    const top = Math.max(0, Math.min(upper - 8, source.height - 15))
+    if (placed.some(p => left < p.x + p.width && p.x < left + width && Math.abs(top - p.y) < 15)) continue
+    placed.push({ x: left, y: top, width })
+    marked.push(ref)
+    ctx.fillStyle = '#111827'
+    ctx.fillRect(left, top, width, 15)
+    ctx.fillStyle = '#ffed62'
+    ctx.fillText(ref, left + 2, top + 12)
+  }
+  if (!marked.length) return
+  const bytes = canvas.toBuffer('image/jpeg', 90)
+  if (bytes.length <= 2 * 1024 * 1024) return { bytes, marked }
+}
 const response = z.object({ isError: z.boolean().optional(), content: z.array(z.union([
   z.object({ type: z.literal('text'), text: z.string() }),
   z.object({ type: z.literal('image'), mimeType: z.literal('image/png'), data: z.string() }),
@@ -89,6 +123,13 @@ export async function openWorkspaceMcp(host: BrowserWorkspacePage, signal: Abort
       },
       async call(action, input = {}) {
         signal.throwIfAborted()
+        // The workspace already verified this path and reads its own post-click snapshot.
+        // Keep Playwright actionability and navigation checks without the MCP settle pass.
+        if (action === 'click' && typeof input.target === 'string' && input.target.startsWith('css:light=') &&
+            !input.doubleClick && (!input.button || input.button === 'left')) {
+          await page.locator(input.target).click({ timeout: 5000 })
+          return []
+        }
         const result = response.parse(await client.callTool({ name: 'browser_' + action, arguments: input }, undefined, { signal }))
         if (result.isError) throw new Error('Playwright operation failed')
         return result.content

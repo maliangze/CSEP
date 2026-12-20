@@ -30,8 +30,12 @@ export interface BrowserWorkspaceOwner {
 }
 
 export type BrowserPageAction =
-  | { action: 'snapshot'; generation: string; clicked?: { generation: string; index: number } }
+  | { action: 'snapshot'; generation: string; clicked?: { generation: string; index: number }; waitForChange?: 'open' | 'search'
+      nextControl?: { label: string; role?: string; group?: string; writing: boolean; occurrence?: number; maskedContext?: string } }
+  | { action: 'marks'; generation: string }
   | { action: 'authentication' }
+  | { action: 'readTable'; generation: string; table: string; pager?: string; page: number }
+  | { action: 'waitForText'; text: string }
   | { action: 'verify'; generation: string; index: number; submit?: boolean; preview?: boolean; sequence?: boolean; writingText?: boolean; downloadButton?: boolean }
   | { action: 'matchesValue'; generation: string; index: number; value: string }
   | { action: 'verifyKey'; key: string }
