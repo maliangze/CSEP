@@ -53,6 +53,62 @@ describe('current-time tool', () => {
 
 const chunk = writeResponseDelta
 
+it('executes only the recoverable call and replays only its matching result', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sep-partial-calls-'))
+  const requests: Array<{ input: Array<{ type?: string; call_id?: string }>; store: boolean }> = []
+  const server = createServer(async (request, response) => {
+    let raw = ''
+    for await (const part of request) raw += part
+    requests.push(JSON.parse(raw))
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    if (requests.length > 1) {
+      writeResponseDelta(response, { content: 'finished' }, 'stop')
+      endResponse(response)
+      return
+    }
+    const bad = { type: 'function_call', id: 'fc_discard', name: CURRENT_TIME_TOOL_NAME, arguments: '{}' }
+    const good = { ...bad, id: 'fc_keep', call_id: 'original-call' }
+    for (const event of [
+      { type: 'response.output_item.added', output_index: 0, item: bad },
+      { type: 'response.output_item.added', output_index: 1, item: good },
+      { type: 'response.output_item.done', output_index: 1, item: { ...good, call_id: undefined } },
+      { type: 'response.output_item.done', output_index: 0, item: bad },
+      { type: 'response.completed', response: { status: 'completed', output: [bad, good] } },
+    ]) response.write('data: ' + JSON.stringify(event) + '\n\n')
+    response.end()
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    await rm(root, { recursive: true, force: true })
+  })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const traces: string[] = []
+  const executed: unknown[] = []
+  const session = await new PiCodingAgentAdapter().createSession({ modelId: 'test', runId: 'mixed', workspaceDir: root,
+    sessionDir: join(root, 'sessions'), agentDir: join(root, 'agent'), gatewayUrl: `http://127.0.0.1:${address.port}/v1`,
+    getAccessToken: async () => 'test-token', authorizeTool: async () => false, disableSkills: true, mcpServers: [],
+    modelTrace: async entry => { if (entry.text.startsWith('Responses 回执')) traces.push(entry.text) } })
+  try {
+    session.subscribe(event => {
+      if (event.type === 'tool_execution_start') executed.push((event.data as { toolId: string }).toolId)
+    })
+    await session.prompt('Time')
+    assert.deepEqual(session.getSettledResponse?.(), { text: 'finished', stopReason: 'stop' })
+  } finally { await session.dispose() }
+  assert.deepEqual(executed, ['original-call|fc_keep'])
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].store, false)
+  const pairs = requests[1].input.filter(i => i.type?.startsWith('function_call'))
+  assert.deepEqual(pairs.map(i => [i.type, i.call_id]), [['function_call', 'original-call'], ['function_call_output', 'original-call']])
+  assert.doesNotMatch(JSON.stringify(requests[1].input), /fc_discard/)
+  assert.match(traces.join(''), /call_id_recovered/)
+  assert.match(traces.join(''), /call_id_missing_skipped/)
+  assert.doesNotMatch(traces.join(''), /fc_discard|original-call|fc_keep/)
+})
+
 for (const [api, previousModel] of [['openai-completions', 'test'], ['openai-completions', 'older-model'],
   ['openai-responses', 'older-model']] as const) it(`resumes ${api} from ${previousModel} and preserves distinct call IDs over two Responses tool rounds`, async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-responses-history-'))
