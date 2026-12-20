@@ -13,7 +13,8 @@ assert.equal(dirname(fixture), scratch)
 const server = createServer((request, response) => {
   response.setHeader('Content-Type', 'text/html; charset=utf-8')
   if (request.url === '/app') return response.end('<!doctype html><div id="root"></div>')
-  if (request.url === '/check-session') return response.end(`<main></main><script>
+  if (request.url === '/check-session') return response.end(`<main></main><a href="/download">下载文件</a>
+    <button onclick="location.href='/download'">导出账单</button><button>立即付款</button><button>删除订单</button><script>
     document.querySelector('main').textContent = document.cookie.includes('fixture=ok') && localStorage.ready === 'yes'
       ? 'authenticated fixture' : 'anonymous fixture'
   </script>`)
@@ -144,12 +145,14 @@ try {
           const nativeView = () => ui.contentView.children.find(view => view.webContents && view.webContents !== ui.webContents
             && view.getBounds().x + view.getBounds().width > 0)
           const toolName = name => 'mcp__playwright__browser_' + name
+          const tableInputs = new Map()
           const prepare = (name, id, input, browser = runtime) => {
-            const decision = browser.prepareBrowserCall(toolName(name), id, input, { vision: true, allowExtract: true })
+            const decision = browser.prepareBrowserCall(toolName(name), id, input, { vision: true, allowExtract: true, canDownload: true, tableInputs })
             if (decision?.kind === 'confirm') throw new Error('Unexpected browser approval request')
             return decision?.kind
           }
           globalThis.browserTest = {
+            tableRows(path) { return JSON.parse(tableInputs.get(path).toString()).rows },
             beginTurn() { this.finishTurn = host.beginConversationTurn(owner, 'chat') },
             async openAgentTab() {
               const browser = host.agent(owner, 'chat')
@@ -188,6 +191,7 @@ try {
                 const background = host.scheduledAgent(member, run, sources)
                 const blocked = []
                 const worker = createEmbeddedBrowserRuntime(background, undefined, undefined, undefined, {
+                  submit: async (_tool, _operation, _signal, invoke) => invoke(),
                   recordBlocked: async (_, reason) => blocked.push(reason)
                 })
                 try {
@@ -198,6 +202,24 @@ try {
                     return (await worker.tools.find(t => t.name === toolName('navigate')).execute(id, input)).content[0].text
                   }
                   const result = await navigate(base + '/check-session')
+                  if (run === 'shared') {
+                    const controls = JSON.parse(result).controls
+                    const target = label => controls.find(c => c.label === label).ref
+                    const output = { plannedFilenames: ['bill.txt'], publish: async (filename, bytes) => {
+                      if (filename !== 'bill.txt' || Buffer.from(bytes).toString() !== 'fixture download') throw new Error('Wrong download')
+                      return { path: 'reports/bill.txt', registered: true }
+                    } }
+                    for (const label of ['立即付款','删除订单','下载文件','导出账单']) {
+                      const blocked = ['立即付款','删除订单'].includes(label)
+                      const name = toolName(blocked ? 'click' : 'download')
+                      const input = { target: target(label), ...(blocked ? {} : { filename: 'bill.txt' }) }
+                      const id = String(++call)
+                      if (!blocked && worker.prepareBrowserCall(name, id+'bad', { ...input, filename: 'other.txt' }, { vision:false, output }).kind !== 'blocked') throw new Error('Unplanned file allowed')
+                      if (worker.prepareBrowserCall(name, id, input, { vision:false, output }).kind !== 'allow') throw new Error('Scheduled approval unexpected')
+                      const receipt = await worker.tools.find(t=>t.name===name).execute(id,input)
+                      if (blocked ? !receipt.details.notExecuted : JSON.parse(receipt.content[0].text).path !== 'reports/bill.txt') throw new Error(label+receipt.content[0].text)
+                    }
+                  }
                   background.reveal(true)
                   if (host.backgroundWindow?.isVisible() !== false || background.state().handoff ||
                     worker.tools.some(t => t.name === toolName('set_mode')) ||
@@ -216,17 +238,16 @@ try {
               } finally { ui.show(); host.refresh() }
             },
             tabState: () => host.agent(owner, 'chat').state().tabs.find(t => t.id === host.agent(owner, 'chat').current()?.id),
-            async download(target, approved) {
+            async download(target, writable) {
               const name = toolName('download')
               const id = String(++call)
               const input = { target, filename: 'fixture.txt' }
               const output = { publish: async (filename, bytes) => {
-                if (filename !== input.filename || !approved) throw new Error('Invalid publication')
+                if (filename !== input.filename || !writable) throw new Error('Invalid publication')
                 return { saved: Buffer.from(bytes).toString() }
               } }
-              const admission = runtime.prepareBrowserCall(name, id, input, { vision: false, output })
-              if (admission?.kind !== 'confirm') throw new Error('Download approval missing')
-              admission.settle(approved)
+              const admission = runtime.prepareBrowserCall(name, id, input, { vision: false, output: writable ? output : undefined })
+              if (admission?.kind !== (writable ? 'allow' : 'blocked')) throw new Error('Unexpected download admission')
               return runtime.tools.find(tool => tool.name === name).execute(id, input)
             },
             failNextType: () => { failAfterType = true },
@@ -435,8 +456,9 @@ try {
       const rect = target.getBoundingClientRect()
       return { target: target.getAttribute('aria-label') || target.innerText,
         centered: Math.abs(rect.left + rect.width / 2 - x) < 2 && Math.abs(rect.top + rect.height / 2 - y) < 2,
-        click: cue.ring.getAnimations().length > 0 || matchMedia('(prefers-reduced-motion: reduce)').matches,
-        pixel: [...cue.canvas.getContext('2d').getImageData(54, 58, 1, 1).data] }
+        arrowOnly: !cue.ring && cue.canvas.getContext('2d').getImageData(73, 84, 1, 1).data[3] === 0,
+        pixel: [...cue.canvas.getContext('2d').getImageData(54, 58, 1, 1).data],
+        badgeAlpha: cue.canvas.getContext('2d').getImageData(106, 96, 1, 1).data[3] }
     })()` }])
   })
   const toggle = app.getByRole('button', { name: '浏览器工作区' })
@@ -492,10 +514,10 @@ try {
   const y = dividerBox.y + dividerBox.height / 2
   await app.mouse.move(x, y)
   await app.mouse.down()
-  await app.mouse.move(x - 120, y, { steps: 12 })
+  await app.mouse.move(x - 120, y)
   await app.mouse.up()
   const draggedWidth = (await panel.boundingBox()).width
-  assert.ok(draggedWidth >= initialWidth + 110, 'drag widens the right pane')
+  assert.ok(draggedWidth >= initialWidth + 110, `drag widens the right pane (${initialWidth} -> ${draggedWidth}, x=${x})`)
   await divider.press('ArrowRight')
   const adjustedWidth = (await panel.boundingBox()).width
   assert.ok(Math.abs(draggedWidth - adjustedWidth - 20) < 2, 'arrow keys adjust the available split')
@@ -575,10 +597,10 @@ try {
   const nativeFile = (await readdir(join(fixture, 'downloads'))).find(name => name.endsWith('-fixture.txt'))
   assert.equal(await readFile(join(fixture, 'downloads', nativeFile), 'utf8'), 'fixture download')
   assert.equal(JSON.parse((await tool('tabs', { action: 'list' })).content[0].text).length, 1)
-  console.log('PASS: popup bill, approval, native download and opener restoration')
+  console.log('PASS: direct bill download, native download and opener restoration')
   const htmlTarget = controls.find(control => control.label === 'New page').ref
   const html = await electron.evaluate((_electron, target) => globalThis.browserTest.download(target, true), htmlTarget)
-  assert.match(html.content[0].text, /未取得可保存的文件/)
+  assert.equal(html.details.notExecuted,true,'ordinary navigation is not a download')
   assert.equal(protectedView.details.isError, true)
   assert.equal(protectedView.browserImage, undefined)
   assert.match(protectedView.content[0].text, /未附图/)
@@ -598,8 +620,9 @@ try {
   assert.equal(nextReceipt.details.isError, false)
   const cue = await pointer()
   assert.equal(cue?.target, 'Next', JSON.stringify(cue))
-  assert.ok(cue.centered && cue.click, JSON.stringify(cue))
-  assert.deepEqual(cue.pixel, [24, 100, 220, 255])
+  assert.ok(cue.centered && cue.arrowOnly, JSON.stringify(cue))
+  assert.deepEqual(cue.pixel, [0, 0, 0, 255])
+  assert.equal(cue.badgeAlpha, 0)
   const pointerPixels = await electron.evaluate(async ({ webContents }) => {
     const contents = webContents.fromId(globalThis.browserTest.tabState().id)
     const [left, top] = await contents.executeJavaScript(`(() => {
@@ -609,14 +632,14 @@ try {
     const image = await contents.capturePage()
     const { width, height } = image.getSize()
     const pixels = image.toBitmap()
-    let blue = 0
+    let black = 0
     for (let y = 0; y < 32; y++) for (let x = 0; x < 36; x++) {
       const offset = ((Math.floor(top * height) + y) * width + Math.floor(left * width) + x) * 4
-      if (pixels[offset] > 180 && pixels[offset + 1] < 145 && pixels[offset + 2] < 75) blue++
+      if (pixels[offset] < 45 && pixels[offset + 1] < 45 && pixels[offset + 2] < 45) black++
     }
-    return blue
+    return black
   })
-  assert.ok(pointerPixels > 35, 'visible pointer near button, blue pixels=' + pointerPixels)
+  assert.ok(pointerPixels > 35, 'visible pointer near button, black pixels=' + pointerPixels)
   assert.equal((await tool('take_screenshot')).details.isError, false)
   assert.ok(await pointer(), 'capture restores the AI cursor')
   const afterClick = JSON.parse(nextReceipt.content[0].text).observed
@@ -626,6 +649,7 @@ try {
   const reveal = afterClick.controls.find(c => c.maskedContext?.includes('订单乙'))
   assert.equal(reveal.label, '查看完整信息')
   const revealed = await tool('click', { target: reveal.ref })
+  console.log('Fixture detail with 350ms response', revealed.details.browserTiming)
   const details = JSON.parse(revealed.content[0].text).observed
   assert.match(details.detailText, /乙测试02 次数1/)
   assert.ok(details.controls.some(c => c.maskedContext?.includes('甲****01')))
@@ -633,7 +657,9 @@ try {
   const oldTarget = details.controls.find(c => c.maskedContext?.includes('订单甲'))
   await electron.evaluate(({ webContents }) => webContents.fromId(globalThis.browserTest.tabState().id)
     .executeJavaScript('document.querySelector("b").textContent = "丙****03"'))
-  assert.equal((await tool('click', { target: oldTarget.ref })).details.notExecuted, true, 'reused row rejected')
+  const stale = await tool('click', { target: oldTarget.ref })
+  assert.equal(stale.details.notExecuted, true, 'reused row rejected')
+  assert.ok(JSON.parse(stale.content[0].text).observed.controls.some(c => c.maskedContext?.includes('丙****03')))
   const exportButton = details.controls.find(c => c.label === '导出 CSV')
   const exported = await tool('click', { target: exportButton.ref })
   assert.equal(exported.details.isError, false, exported.content[0].text)
@@ -685,17 +711,335 @@ try {
   })()`)
   await tool('snapshot')
   const filtered = await tool('click_sequence', { steps: [{ label: '筛选' }], waitForText: '筛选完成', resultContainer: '#dates' })
+  console.log('Fixture filter with 350ms response', filtered.details.browserTiming)
   assert.equal(filtered.details.isError, false, filtered.content[0].text)
   assert.equal(filtered.details.browserTiming.reuses, 1)
   assert.deepEqual(JSON.parse(filtered.content[0].text).region.rows, [{ text: '筛选完成 14 条' }])
   assert.equal(JSON.parse(filtered.content[0].text).observed, undefined)
   await fixtureScript('document.querySelector("#dates").remove()')
+  await fixtureScript(`(() => {
+    const widget = document.createElement('section')
+    widget.id = 'quick-search'
+    widget.innerHTML = '<button>Search (Control+k)</button><div hidden><input type="search" placeholder="Search"><div id="search-result"></div></div>'
+    widget.querySelector('button').onclick = () => setTimeout(() => {
+      widget.querySelector('div').hidden = false
+      widget.querySelector('#search-result').textContent = '搜索就绪'
+    }, 120)
+    widget.querySelector('input').oninput = () => {
+      widget.querySelector('#search-result').textContent = 'No results found for locator'
+      setTimeout(() => widget.querySelector('#search-result').textContent = 'Locators', 350)
+    }
+    document.body.prepend(widget)
+  })()`)
+  await tool('snapshot')
+  const openSearch = await tool('click_sequence', { steps: [{ label: 'Search (Control+k)' }] })
+  assert.equal(openSearch.details.isError, false, openSearch.content[0].text)
+  const searchBox = JSON.parse(openSearch.content[0].text).observed.controls.find(c => c.inputType === 'search')
+  assert.ok(searchBox, 'click includes the asynchronously opened search field')
+  const matches = await tool('type', { target: searchBox.ref, text: 'locator' })
+  assert.match(JSON.parse(matches.content[0].text).observed.text, /Locators/)
+  await fixtureScript('document.querySelector("#quick-search").remove()')
+  await fixtureScript(`(() => {
+    const widget = document.createElement('section')
+    widget.id = 'async-panel'
+    widget.innerHTML = '<button role="tab">库存</button><button>华东</button><p></p><div role="dialog" hidden><button role="option">华东</button><input placeholder="品类"><div></div></div>'
+    widget.querySelector('p').textContent = '长列表'.repeat(1300)
+    widget.querySelector('[role=tab]').onclick = () => setTimeout(() => {
+      widget.querySelector('[role=dialog]').hidden = false
+    }, 180)
+    widget.querySelector('[role=option]').onclick = () => setTimeout(() => {
+      widget.querySelector('div div').textContent = '分区已就绪'
+    }, 160)
+    widget.querySelector('input').oninput = () => setTimeout(() => {
+      widget.querySelector('div div').textContent = '可用库存 36 件'
+    }, 230)
+    document.body.prepend(widget)
+  })()`)
+  await tool('snapshot')
+  const panelBatch = await tool('click_sequence', { steps: [
+    { label: '库存', role: 'tab' }, { label: '华东', role: 'option', waitForText: '分区已就绪' }, { label: '品类', value: '打印机' },
+  ], waitForText: '可用库存' })
+  console.log('Fixture async panel with 570ms combined delays', panelBatch.details.browserTiming)
+  assert.equal(panelBatch.details.isError, false, panelBatch.content[0].text)
+  const panelResult = JSON.parse(panelBatch.content[0].text)
+  assert.equal(panelResult.completedSteps, 3)
+  assert.match(panelResult.observed.changedText, /可用库存 36 件/)
+  assert.equal(panelResult.observed.controls[0].role, 'option')
+  await fixtureScript('document.querySelector("#async-panel").remove()')
+  await fixtureScript(`(() => {
+    const box = document.createElement('section')
+    box.id = 'signals'
+    box.innerHTML = '<div style="cursor:pointer"><span>一组</span><span>二组</span></div><input readonly value="2026年"><input value="private-field"><button role="tab">更多选项</button>'
+    box.querySelector('button').onclick = () => {
+      const popup = document.createElement('div')
+      popup.style.cssText = 'position:fixed;top:10px;left:20px;z-index:999;background:white;opacity:0;transition:opacity .14s'
+      popup.innerHTML = '<section><h3>十一月</h3><span style="cursor:pointer">1</span></section><section><h3>十二月</h3><span style="cursor:pointer">1</span></section><button>确定</button><button style="width:36px;height:36px;margin-left:70px"></button>'
+      box.append(popup)
+      popup.getBoundingClientRect()
+      popup.style.opacity = 1
+    }
+    document.body.prepend(box)
+    for(let i=0;i<200;i++){
+      const b=document.createElement('button')
+      b.style.cssText='position:fixed;bottom:0;left:0'
+      b.textContent='background'+i
+      box.append(b)
+    }
+  })()`)
+  const baseView = JSON.parse((await tool('snapshot')).content[0].text)
+  assert.equal(baseView.controls.filter(c=>c.label==='一组'||c.label==='二组').length,2)
+  assert.ok(baseView.controls.some(c=>c.value==='2026年'))
+  assert.doesNotMatch(JSON.stringify(baseView),/private-field/)
+  const openRef = baseView.controls.find(c=>c.label==='更多选项').ref
+  const opened = JSON.parse((await tool('click_sequence',{steps:[{ref:openRef}]})).content[0].text)
+  assert.deepEqual(opened.observed.controls.slice(0,2).map(c=>c.group),['十一月','十二月'])
+  const collision = JSON.parse((await tool('click_sequence',{steps:[{label:'1'}]})).content[0].text)
+  assert.equal(collision.reason,'ambiguous')
+  assert.equal(collision.candidates.length,2)
+  const batchConfirm = await tool('click_sequence',{steps:[{label:'确定'}]})
+  assert.equal(batchConfirm.details.isError,false,batchConfirm.content[0].text)
+  const iconRef = collision.observed.controls.find(c=>c.role==='button'&&!c.label).ref
+  const markedView = await tool('visual_snapshot')
+  assert.ok(JSON.parse(markedView.content[0].text).markedRefs?.includes(iconRef),markedView.content[0].text)
+  await fixtureScript('document.querySelector("#signals").remove()')
+  await fixtureScript(`(() => {
+    const host = document.createElement('section')
+    host.id = 'collection'
+    host.innerHTML = '<input readonly value="2026-11-01-2026-12-02"><button>77</button><button>刷新列表</button><div></div>'
+    document.body.prepend(host)
+    const area = host.lastChild
+    area.insertAdjacentHTML('beforebegin','<div>'+'<button>行操作</button>'.repeat(190)+'</div>')
+    const show = page => {
+      const start = (page-1)*20
+      area.innerHTML = '<table><tr><th>编号</th><th>名称</th></tr>' +
+        Array.from({length:20},(_,i)=>'<tr><td>'+(start+i+1)+'</td><td>测试文本</td></tr>').join('') +
+        '</table><div>第 '+(start+1)+'-'+(start+20)+' 条，共 220 条<div>' +
+        Array.from({length:11},(_,i)=>'<button>'+(i+1)+'</button>').join('')+'</div></div>'
+    }
+    host.onclick = event => {
+      if (event.target.localName!=='button') return
+      const page = Number(event.target.innerText) || 1
+      area.innerHTML = '<div>加载中...</div>'
+      setTimeout(()=>show(page),140)
+    }
+    show(1)
+  })()`)
+  const tableView = JSON.parse((await tool('snapshot')).content[0].text)
+  assert.ok(tableView.controls.some(c=>c.value==='2026-11-01-2026-12-02'))
+  const unrelated = await tool('click_sequence',{steps:[{label:'77'}]})
+  assert.equal(JSON.parse(unrelated.content[0].text).reason,'disallowed_in_batch')
+  const toSecond = await tool('click_sequence',{steps:[{label:'2',waitForText:'第 21-40 条'}]})
+  assert.equal(toSecond.details.isError,false,toSecond.content[0].text)
+  const refresh = JSON.parse(toSecond.content[0].text).observed.controls.find(c=>c.label==='刷新列表')
+  const refreshed = await tool('click',{target:refresh.ref})
+  assert.match(JSON.parse(refreshed.content[0].text).observed.text,/第 1-20 条/)
+  const allRows = await tool('collect_table',{table:'#collection table',expectedRows:220,maxPages:11,keyColumn:1})
+  assert.equal(allRows.details.isError,false,allRows.content[0].text)
+  const collected = JSON.parse(allRows.content[0].text)
+  assert.equal(collected.pages,11)
+  assert.equal(collected.rowCount,220)
+  assert.doesNotMatch(allRows.content[0].text,/测试文本/)
+  const records = await electron.evaluate((_,path)=>globalThis.browserTest.tableRows(path),collected.inputs[0].path)
+  assert.deepEqual(records.map(row=>row[0]),Array.from({length:220},(_,i)=>String(i+1)))
+  await fixtureScript('document.querySelector("#collection").remove()')
+  await fixtureScript(`(() => {
+    const host = document.createElement('section')
+    host.id = 'split-report'
+    host.innerHTML = '<div class="el-table"><div><table><thead><tr><th>编号</th></tr></thead></table></div>' +
+      '<div><table><tbody><tr aria-hidden="true" class="ant-table-measure-row"><td></td></tr><tr><td>1</td></tr></tbody></table></div></div>' +
+      '<nav class="pagination"><span>1-1 of 3</span><button aria-label="Next page">›</button><button>»</button></nav>'
+    document.body.prepend(host)
+    const next=host.querySelector('button')
+    let page=1
+    next.onclick=()=>{
+      page++
+      host.querySelector('tr:last-child td').textContent=page
+      host.querySelector('span').textContent=page+'-'+page+' of 3'
+      if(page===3) next.style.opacity='0.5'
+    }
+  })()`)
+  await tool('snapshot')
+  const split = await tool('collect_table',{table:'#split-report table',pager:'#split-report nav',expectedRows:3,keyColumn:1})
+  assert.equal(split.details.isError,false,split.content[0].text)
+  assert.equal(JSON.parse(split.content[0].text).pages,3)
+  await fixtureScript(`document.querySelector('#split-report').innerHTML='<div role="grid"><div role="row"><div role="columnheader">编号</div></div><div role="row"><div role="gridcell">001</div></div></div>'`)
+  await tool('snapshot')
+  const aria = await tool('collect_table',{table:'#split-report [role=grid]',expectedRows:1})
+  assert.equal(aria.details.isError,false,aria.content[0].text)
+  await fixtureScript('document.querySelector("#split-report").remove()')
+  await fixtureScript(`(() => {
+    const host = document.createElement('div')
+    host.id = 'late-panel'
+    host.innerHTML = '<span style="cursor:pointer">仓库</span>'
+    host.firstChild.addEventListener('click',()=>setTimeout(()=>{
+      const option = document.createElement('div')
+      option.style.cursor = 'pointer'
+      option.textContent = '一号仓'
+      host.append(option)
+    },130))
+    document.body.prepend(host)
+  })()`)
+  const warehouse = JSON.parse((await tool('snapshot')).content[0].text).controls.find(c=>c.label==='仓库')
+  const warehouseView = JSON.parse((await tool('click',{target:warehouse.ref})).content[0].text)
+  assert.equal(warehouseView.observed.controls[0].label,'一号仓')
+  await fixtureScript('document.querySelector("#late-panel").remove()')
+  await fixtureScript(`(() => {
+    const host = document.createElement('section')
+    host.id = 'delegated'
+    host.innerHTML = '<button aria-haspopup="dialog">选择区间</button>' +
+      '<div role="menuitem" style="cursor:pointer"><span>渠道明细</span></div>' +
+      '<div class="card" style="cursor:pointer"><svg width="10" height="10"></svg><span>订单卡</span><span>状态</span></div>' +
+      '<canvas style="cursor:pointer"></canvas><table>' +
+      ('<tr style="cursor:pointer">' + '<td>重复列</td>'.repeat(10) + '</tr>').repeat(50) +
+      '</table><button>列表末尾</button>'
+    host.firstChild.onclick = () => {
+      const picker = document.createElement('div')
+      picker.style.cssText = 'position:fixed;top:0;left:0;background:white;z-index:500'
+      picker.innerHTML = [11,12].map(month => '<section><div class="heading"><span>2026年 </span><span>'+month+'月</span></div>' +
+        '<table><tr>'+[...'日一二三四五六'].map(day=>'<th>'+day+'</th>').join('')+'</tr>'+
+        Array.from({length:6},(_,w)=>'<tr>'+Array.from({length:7},(_,d)=>{
+          const day = (w*7+d)%31+1
+          const attr = day===1 ? ' title="2026-'+month+'-01"' : ''
+          return '<td style="cursor:pointer"'+attr+'><div>'+day+'</div></td>'
+        }).join('')+'</tr>').join('')+'</table></section>').join('') +
+        '<input placeholder="请选择时间"><button>确认区间</button><button aria-disabled="true">失效操作</button>'
+      host.append(picker)
+    }
+    document.body.prepend(host)
+  })()`)
+  const delegated = JSON.parse((await tool('snapshot')).content[0].text).controls
+  assert.ok(delegated.some(c=>c.role==='menuitem' && c.label==='渠道明细'))
+  assert.ok(delegated.some(c=>c.label==='列表末尾'))
+  assert.equal(delegated.filter(c=>c.label==='重复列'||c.label==='订单卡'||c.role==='canvas').length,0)
+  const rangePanel = JSON.parse((await tool('click',{target:delegated.find(c=>c.label==='选择区间').ref})).content[0].text).observed
+  assert.equal(rangePanel.controls.filter(c=>c.role==='td').length,84)
+  assert.ok(rangePanel.controls.some(c=>c.label==='2026-11-01' && c.role==='td'))
+  assert.ok(rangePanel.controls.some(c=>c.label==='请选择时间'))
+  assert.ok(rangePanel.controls.some(c=>c.label==='确认区间'))
+  assert.ok(!rangePanel.controls.some(c=>c.label==='失效操作'))
+  const thirtieth = rangePanel.controls.filter(c=>c.label==='30')
+  assert.deepEqual(thirtieth.map(c=>c.group).sort(),['2026年 11月','2026年 12月'])
+  const november = thirtieth.find(c=>c.group==='2026年 11月')
+  await fixtureScript('document.querySelector("#delegated .heading").textContent="2027-01"')
+  assert.equal((await tool('click',{target:november.ref})).details.notExecuted,true)
+  const updatedMonths = JSON.parse((await tool('snapshot')).content[0].text)
+  assert.ok(updatedMonths.controls.some(c=>c.label==='30' && c.group==='2027-01'))
+  await fixtureScript('document.querySelector("#delegated").remove()')
+  await fixtureScript(`(() => {
+    const box = document.createElement('div')
+    box.id = 'range-case'
+    box.innerHTML = '<input readonly aria-label="日期区间"><input aria-label="验证码" value="2026-11-01 ~ 2026-11-05">' +
+      '<input aria-label="非法日期" value="2026-11-31 至 2026-12-25">' +
+      '<div style="position:fixed;z-index:100;top:0;right:0">' + '<button style="position:absolute;right:0">侧栏</button>'.repeat(90) + '</div>'
+    const field = box.querySelector('input')
+    field.onclick = () => {
+      const pop = document.createElement('div')
+      pop.style.cssText = 'position:fixed;top:0;left:0;background:white;z-index:1050'
+      pop.innerHTML = '<div><span>11月</span><span>12月</span></div><div style="display:flex">' +
+        [11,12].map(()=>'<table><tr>'+[...'一二三四五六日'].map(day=>'<th>'+day+'</th>').join('')+'</tr>'+
+          Array.from({length:6},(_,w)=>'<tr>'+Array.from({length:7},(_,d)=>{
+            const day=w*7+d+1
+            return '<td style="cursor:pointer">'+(day<=30?day:'-')+'</td>'
+          }).join('')+'</tr>').join('')+'</table>').join('')+'</div>' +
+        '<button style="position:absolute;top:2000px">确认范围</button>'
+      let start
+      pop.querySelector('table').onclick = e => {
+        if(!start) start=e.target.textContent
+        else {
+          field.value='2026-11-0'+start+' 00:00:00 ~ 2026-11-0'+e.target.textContent+' 23:59:59'
+          pop.remove()
+        }
+      }
+      box.append(pop)
+    }
+    document.body.prepend(box)
+  })()`)
+  const readRange = async () => JSON.parse((await tool('snapshot')).content[0].text).controls
+  const fields = await readRange()
+  assert.ok(fields.filter(c=>['验证码','非法日期'].includes(c.label)).every(c=>!c.value))
+  const clickRange = async c=>JSON.parse((await tool('click',{target:c.ref})).content[0].text).observed.controls
+  const months = await clickRange(fields.find(c=>c.label==='日期区间'))
+  assert.ok(months.some(c=>c.label==='确认范围'))
+  assert.deepEqual(months.filter(c=>c.label==='1').map(c=>c.group),['11月','12月'])
+  const afterStart = await clickRange(months.find(c=>c.group==='11月'&&c.label==='1'))
+  const afterEnd = await clickRange(afterStart.find(c=>c.group==='11月'&&c.label==='5'))
+  assert.equal(afterEnd.find(c=>c.label==='日期区间')?.value,'2026-11-01 00:00:00 ~ 2026-11-05 23:59:59')
+  await fixtureScript('document.querySelector("#range-case").remove()')
+  await fixtureScript(`(() => {
+    const host=document.createElement('section')
+    host.id='month-pair'
+    host.innerHTML='<input readonly placeholder="日期区间"><div class="picker-panel"><header><input readonly value="2026年">11月<input readonly value="2026年">12月</header><div>快捷选择</div><div class="tables-wrap"></div></div>'
+    const wrap=host.querySelector('.tables-wrap')
+    wrap.innerHTML=[11,12].map(m=>'<table><tr>'+[...'一二三四五六日'].map(d=>'<th>'+d+'</th>').join('')+'</tr>'+
+      Array.from({length:6},(_,w)=>'<tr>'+Array.from({length:7},(_,d)=>{
+        const day=new Date(2026,m-1,1+w*7+d-(m===11?6:1)).getDate()
+        return '<td><div role="date-cell" style="cursor:pointer">'+day+'</div></td>'
+      }).join('')+'</tr>').join('')+'</table>').join('')
+    let start
+    wrap.onclick=e=>{
+      if (!start) { start=e.target.innerText; wrap.innerHTML=wrap.innerHTML }
+      else {
+        host.firstChild.value='2026-12-0'+start+' ~ 2026-12-0'+e.target.innerText
+        wrap.parentElement.remove()
+      }
+    }
+    document.body.prepend(host)
+  })()`)
+  const paired = await readRange()
+  assert.equal(paired.filter(c=>c.label==='2026-12-01').length,1)
+  for (const header of ['2026 年 11 月 2026 年 12 月','2026-11 2026-12','2026/11 2026/12']) {
+    await fixtureScript('document.querySelector("#month-pair header").textContent='+JSON.stringify(header))
+    const dates = (await readRange()).filter(c=>c.label.startsWith('2026-12-'))
+    assert.deepEqual(dates.map(c=>c.label).sort(),Array.from({length:31},(_,i)=>'2026-12-'+String(i+1).padStart(2,'0')))
+  }
+  const selectedRange = await tool('click_sequence',{steps:[{label:'2026-12-01'},{label:'2026-12-05'}]})
+  assert.equal(selectedRange.details.isError,false,selectedRange.content[0].text)
+  assert.equal(JSON.parse(selectedRange.content[0].text).observed.controls[0].value,'2026-12-01 ~ 2026-12-05')
+  await fixtureScript('document.querySelector("#month-pair").remove()')
   await tool('snapshot')
   const queries = ['p', '#report'].map(container => ({ container, fields: [{ key: 'data', kind: 'text' }] }))
   const batch = await tool('extract_batch', { queries })
   assert.deepEqual(JSON.parse(batch.content[0].text).results.map(r => r.rows[0].data), ['Page 2', '已打开'])
-  const denied = await tool('click_sequence', { steps: [{ label: '导出 CSV' }, { label: '报名详情' }] })
-  assert.equal(denied.details.notExecuted, true)
+  await fixtureScript(`document.body.insertAdjacentHTML('afterbegin','<section id="checks"><button>提交</button><button>确认导出</button><button>删除订单</button><button>删除记录</button><button>立即支付</button><button>下载支付明细</button></section>')`)
+  const checkView = JSON.parse((await tool('snapshot')).content[0].text)
+  for (const label of ['立即支付','删除订单','删除记录']) {
+    const single = await tool('click',{target:checkView.controls.find(c=>c.label===label).ref})
+    assert.equal(single.details.notExecuted,true)
+    const blocked = await tool('click_sequence',{steps:[{label}]})
+    assert.equal(blocked.details.notExecuted,true)
+  }
+  const allowedBatch = await tool('click_sequence',{steps:[{label:'提交'},{label:'确认导出'},{label:'下载支付明细'}]})
+  assert.equal(allowedBatch.details.isError,false,allowedBatch.content[0].text)
+  assert.equal(JSON.parse(allowedBatch.content[0].text).completedSteps,2)
+  await fixtureScript('document.querySelector("#checks").remove()')
+  await fixtureScript(`(() => {
+    const host=document.createElement('section')
+    host.id='status-filter'
+    host.innerHTML=['待付款','已付款','未付款','待支付','已支付','已删除','微信支付','货到付款','WeChat Pay'].map(s=>'<button role="option">'+s+'</button>').join('')+
+      '<div role="dialog">请勿删除表头字段<button>确认</button></div><button role="option">确认支付</button>'+
+      '<a href="javascript:void(0)">下载报表</a><div role="menuitem">导出 Excel</div>'
+    for (const el of host.querySelectorAll('a,[role=menuitem]')) el.onclick=()=>window.open('/download','_blank')
+    document.body.prepend(host)
+  })()`)
+  const statusView = await readRange()
+  const pay = statusView.find(c=>c.label==='确认支付')
+  assert.equal((await tool('click',{target:pay.ref})).details.notExecuted,true)
+  for (const labels of [['待付款','已付款','未付款','待支付','已支付','已删除'],['微信支付','货到付款','WeChat Pay','确认']]) {
+    const chosen = await tool('click_sequence',{steps:labels.map(label=>({label}))})
+    assert.equal(chosen.details.isError,false,chosen.content[0].text)
+  }
+  for (const label of ['下载报表','导出 Excel']) {
+    const currentControls = await readRange()
+    const redirect = JSON.parse((await tool('click_sequence',{steps:[{label:'待付款'},{label}]})).content[0].text)
+    assert.equal(redirect.completedSteps,1)
+    assert.equal(redirect.completed,false)
+    const ref = redirect.downloadTarget
+    assert.equal(ref,currentControls.find(c=>c.label===label).ref)
+    const file = await electron.evaluate((_electron,target)=>globalThis.browserTest.download(target,true),ref)
+    assert.equal(JSON.parse(file.content[0].text).saved,'fixture download',file.content[0].text)
+  }
+  await fixtureScript('document.querySelector("#status-filter").remove()')
+  await tool('snapshot')
   assert.equal((await readdir(join(fixture, 'downloads'))).length, 2)
   await electron.evaluate(({ webContents }) => webContents.fromId(globalThis.browserTest.tabState().id)
     .executeJavaScript("document.querySelectorAll('input').forEach(el => el.hidden = false)"))
@@ -705,6 +1049,7 @@ try {
   assert.equal((await pointer())?.target, 'Name')
   await delay(1200)
   assert.equal((await pointer())?.target, 'Name', 'pointer stays during model thinking')
+  await panel.getByText('AI 正在分析下一步').waitFor({ timeout: 3000 })
   await electron.evaluate(() => globalThis.browserTest.completeTurn())
   assert.equal(await pointer(), null, 'turn completion removes pointer on manual tab')
   await electron.evaluate(() => globalThis.browserTest.failNextType())
