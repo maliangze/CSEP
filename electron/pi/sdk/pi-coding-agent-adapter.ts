@@ -1609,11 +1609,15 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
                   网络首字节毫秒: failure.firstByteMs, 距离最后收包毫秒: failure.lastDataAgeMs,
                   是否主动取消: failure.signalAborted ? '是' : '否',
                 } })
-            }, { secrets: [accessToken] })
+            }, { secrets: [accessToken], onFirstByte: elapsed => {
+              void requestRecord({ phase: '', kind: 'status', text: '收到模型响应体首包。', metrics: { 网络首字节毫秒: elapsed } })
+            } })
             headersMs = Date.now() - startedAt
             platformRequestId = safeApiDiagnostic({ sepRequestId: response.headers.get('x-request-id') ?? undefined }, [accessToken])?.sepRequestId
             providerStatus = response.status
-            void requestRecord({ phase: '', kind: 'status', text: `收到响应头；状态码 ${providerStatus}`, metrics: { 响应头耗时毫秒: headersMs, 平台请求标识: platformRequestId, 响应状态码: providerStatus } })
+            void requestRecord({ phase: '', kind: 'status', text: `收到响应头；状态码 ${providerStatus}`,
+              metrics: { 响应头耗时毫秒: headersMs, 平台请求标识: platformRequestId, 响应状态码: providerStatus,
+                请求体字节数: typeof init?.body === 'string' ? Buffer.byteLength(init.body) : undefined } })
             if (!retryWait.inspect(response)) settingsManager.setRetryEnabled(false)
             return guardGatewayResponse(response, {
               signal: init?.signal, secrets: [accessToken],
