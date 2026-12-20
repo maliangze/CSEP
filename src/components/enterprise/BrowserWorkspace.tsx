@@ -345,7 +345,7 @@ export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed, ful
     </header>
     {(state?.aiRunning || state?.paused || state?.handoff || !!handoff) && <div className="ent-browser-run-status" aria-label="浏览器运行状态">
       <span role="status">{state?.paused ? '已暂停，您可操作此网页' : state?.handoff || handoff ? '等待您完成登录或验证'
-        : 'AI 正在操作此网页'}</span>
+        : tab?.loading ? '正在加载网页' : state?.operating === false ? 'AI 正在分析下一步' : 'AI 正在操作此网页'}</span>
       {!handoff && <button type="button" className="ent-btn ghost sm" disabled={busy}
         onClick={() => { void command(state?.paused ? { action: 'resume' } : { action: 'pause' }) }}>
         {state?.paused ? '继续 AI' : '暂停并接管'}

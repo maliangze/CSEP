@@ -399,7 +399,8 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     return {
       revision: work?.revision ?? this.revision, activeId: work?.activeId ?? null, reveal: work?.reveal ?? 0, handoff: work?.handoff ?? false,
       paused: work?.paused ?? false,
-      aiRunning: !!(work?.operation || work?.aiTurn) && !work?.paused && !work?.handoff, controlRevision: work?.controlRevision ?? 0,
+      aiRunning: !!(work?.operation || work?.aiTurn) && !work?.paused && !work?.handoff, operating: !!work?.operation,
+      controlRevision: work?.controlRevision ?? 0,
       tabs: work ? [...work.tabs].flatMap(([id, tab]) => {
         const page = tab.view.webContents
         if (page.isDestroyed()) return []
