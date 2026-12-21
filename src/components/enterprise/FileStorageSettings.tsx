@@ -25,7 +25,7 @@ export function FileStorageSettings() {
       if (!result.success) throw responseError(result, 'settings')
       if (!result.data) return
       const next = result.data
-      setState(previous => ({ ...next, usage: next.usage ?? previous?.usage }))
+      setState(previous => next.usage ? next : { ...next, usage: previous?.usage, incompleteUsage: previous?.incompleteUsage })
       if (next.preview) setKeep(true)
       if (input.action === 'prepare-downgrade' || input.action === 'migrate') {
         setState(next)
@@ -40,7 +40,7 @@ export function FileStorageSettings() {
     } finally { if (request.current === id) setBusy(false) }
   }, [])
   useEffect(() => { void run({ action: 'get' }); return () => { request.current = null } }, [run])
-  const invalidate = useCallback(() => setState(old => old && { ...old, usage: undefined }), [])
+  const invalidate = useCallback(() => setState(old => old && { ...old, usage: undefined, incompleteUsage: undefined }), [])
   const confirm = async (action: 'reset' | 'migrate' | 'clean-temp' | 'prepare-downgrade') => {
     const [message, actionLabel] = {
       reset: ['所有分类将改用统一位置。已有文件保留在原处。', '全部恢复统一位置'],
@@ -52,7 +52,9 @@ export function FileStorageSettings() {
     if (await feedback.confirm({ key: `storage-${action}`, message, actionLabel, busyLabel: '正在处理…' }) && current === request.current) await run({ action })
   }
   const preview = state?.preview, usage = state?.usage
-  const total = usage && storageKinds.every(k => usage[k] !== null) ? storageKinds.reduce((n, k) => n + (usage[k] ?? 0), 0) : undefined
+  const incomplete = state?.incompleteUsage
+  const total = usage && !incomplete?.workspace && !incomplete?.archive && storageKinds.every(k => usage[k] !== null)
+    ? storageKinds.reduce((n, k) => n + (usage[k] ?? 0), 0) : undefined
   return <div className="ent-storage">
     <section className="ent-default-workspace-settings" aria-busy={busy}>
       <div className="ent-default-workspace-heading">
@@ -79,7 +81,12 @@ export function FileStorageSettings() {
         <div className="ent-account-actions"><button type="button" className="ent-btn" disabled={!state || busy || !!preview} onClick={() => void run({ action: 'usage' })}><RefreshCw size={15}/>{usage ? '刷新统计' : '统计占用'}</button>
           {usage && !!usage.temp && <button type="button" className="ent-btn" disabled={busy || !!preview} onClick={() => void confirm('clean-temp')}><Brush size={15}/>清理临时文件</button>}</div>
       </div>
-      {usage && <dl className="ent-storage-usage">{storageKinds.map(k => <div key={k}><dt>{storageLabels[k]}</dt><dd>{usage[k] === null ? '暂不可用' : formatStorage(usage[k])}</dd></div>)}</dl>}
+      {usage && <dl className="ent-storage-usage">{storageKinds.map(k => {
+        const skipped = k === 'workspace' || k === 'archive' ? incomplete?.[k] : 0
+        return <div key={k}><dt>{storageLabels[k]}</dt><dd>{usage[k] === null
+          ? '暂不可用' : skipped ? `已统计 ${formatStorage(usage[k])}` : formatStorage(usage[k])}</dd>
+          {!!skipped && <small>{skipped} 项工作未完整统计</small>}</div>
+      })}</dl>}
     </section>
     <AttachmentStorageSettings key={policyRevision} mode="policy" onClean={invalidate}/>
     {state && !preview && <details className="ent-storage-advanced"><summary>高级设置</summary>

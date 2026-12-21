@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -8,9 +8,12 @@ import { AttachmentStore } from '../data/attachment-store'
 import { selectedAttachmentOriginal } from '../data/attachment-original'
 import { LocalMediaSettingsStore } from '../data/local-media-settings-store'
 import { ResultArchiveStore } from '../data/result-archive-store'
-import { ScopePath } from '../data/scope-path'
+import { prepareUserDataDirectory, ScopePath, TaskScopeError } from '../data/scope-path'
+import { MediaStore } from '../data/media-store'
+import { VideoFiles } from '../data/video-files'
+import { AppError } from '../errors/app-error'
 import { StorageLayout } from '../data/storage-layout'
-import { registerScratch, releaseScratch, scratchUsage } from '../data/storage-usage'
+import { registerScratch, releaseScratch, scratchUsage, taskUsage } from '../data/storage-usage'
 import { TaskManager } from '../runtime/task-manager'
 import { AttachmentService } from './attachment-service'
 import { FileStorageService } from './file-storage-service'
@@ -37,7 +40,7 @@ async function fixture(t: TestContext) {
     if (current) return { path: current.paths.temp, custom: !!current.overrides.temp }
   })
   const service = new FileStorageService(source, layout, store.pool, results, media,
-    () => manager.getDefaultWorkspaceDirectory(), () => manager.getAllTasks())
+    () => manager.getDefaultWorkspaceDirectory(), () => manager.getAllTasks(), dir)
   const run = (input: FileStorageCommand, path?: string) => service.command(input, async () => path, async () => '')
   const apply = async (path: string, keepCustom = true) => {
     const { preview } = await run({ action: 'choose' }, path)
@@ -94,6 +97,130 @@ test('legacy workspace paths normalize trailing separators and a missing overrid
   assert.deepEqual(retry.custom, [])
   assert.ok(retry.paths?.workspace.startsWith(root))
   await assert.rejects(run({ action: 'apply', token, keepCustom: false }), { code: 'INVALID_STATE' })
+})
+
+test('usage follows a relocated profile and reports incomplete work without discarding verified bytes', async t => {
+  const { dir, root, old, archive, manager, paths, run } = await fixture(t)
+  const profile = join(root, 'relocated-profile')
+  await symlink(dir, profile, 'junction')
+  const healthy = await manager.createTask('healthy', '')
+  await writeFile(join(healthy.workDir!, 'data'), '123')
+  const blocked = await manager.createTask('blocked', '')
+  const linkedParent = join(dir, 'linked-parent')
+  await symlink(old, linkedParent, 'junction')
+  await mkdir(join(old, blocked.id))
+  await writeFile(join(old, blocked.id, 'external'), 'do not count')
+  await writeFile(join(old, 'source'), '12345')
+  const identity = 'archive-result'
+  const version = '1'
+  await archive.enqueue(owner, healthy.id, identity, {
+    root: old, when: Date.now(), title: 'healthy', request: { taskId: healthy.id, assetId: 'asset' }, name: 'result.txt', version,
+  }, () => {})
+  const entry = (await archive.entry(owner, healthy.id, identity))!
+  await archive.copy(owner, healthy.id, identity, { entry, source: { path: join(old, 'source') } }, () => {})
+  const taskDir = paths.taskDir(owner, blocked.id)
+  await mkdir(taskDir, { recursive: true })
+  await writeFile(join(taskDir, 'result-archive.json'), '{')
+  const tasks = [
+    { ...blocked, workDir: join(profile, 'linked-parent', blocked.id) },
+    { ...healthy, workDir: join(profile, healthy.workDir!.slice(dir.length + 1)) },
+    { id: 'explicit', workDir: old },
+  ]
+  for (const current of [profile, dir]) {
+    assert.deepEqual(await taskUsage(owner, tasks, archive, current, () => {}), {
+      usage: { workspace: 3, archive: 5 },
+      incomplete: { workspace: 1, archive: 1 },
+    })
+  }
+  assert.equal((await run({ action: 'usage' })).incompleteUsage?.archive, 1)
+  assert.equal(await readFile(join(taskDir, 'result-archive.json'), 'utf8'), '{')
+})
+
+test('workspace aliases require the active profile and unlinked descendants', async t => {
+  const { dir, root, old, archive } = await fixture(t)
+  const alias = join(root, 'alias'), foreign = join(root, 'foreign')
+  await symlink(dir, alias, 'junction')
+  await symlink(old, foreign, 'junction')
+  const paths = new ScopePath(alias)
+  const outside = new ScopePath(foreign).defaultWorkspaceDir(owner, 'outside')
+  await mkdir(outside, { recursive: true })
+  await writeFile(join(outside, 'private'), 'skip')
+  await mkdir(paths.defaultWorkspaceRoot(owner), { recursive: true })
+  const linked = paths.defaultWorkspaceDir(owner, 'linked')
+  await symlink(outside, linked, 'junction')
+  const measured = await taskUsage(owner, [
+    { id: 'outside', workDir: outside }, { id: 'linked', workDir: linked },
+    { id: 'missing', workDir: paths.defaultWorkspaceDir(owner, 'missing') },
+  ], archive, dir, () => {})
+  assert.equal(measured.usage.workspace, 0)
+  assert.equal(measured.incomplete.workspace, 3)
+})
+
+test('backend profile resolves once for media and video while task links remain blocked', async t => {
+  const { dir, root, old, paths } = await fixture(t)
+  const alias = join(root, 'alias')
+  await symlink(dir, alias, 'junction')
+  const profile = await prepareUserDataDirectory(alias)
+  assert.equal(profile, dir)
+  const media = new MediaStore(profile), video = new VideoFiles(profile)
+  await new MediaStore(dir).archive(owner, 'archived')
+  assert.equal(await media.isArchived(owner, 'archived'), true)
+  assert.equal(await media.isArchived(other, 'archived'), false)
+  assert.equal(await media.isArchived(owner, 'normal'), false)
+  await video.assertPath(join(paths.taskDir(owner, 'normal'), 'video'))
+  const linked = paths.taskDir(owner, 'linked')
+  await symlink(old, linked, 'junction')
+  await assert.rejects(media.isArchived(owner, 'linked'))
+  await assert.rejects(video.assertPath(join(linked, 'video')))
+})
+
+test('old default attachment locations must match both the profile and the owner', async t => {
+  const { dir, root, old, paths, store } = await fixture(t)
+  const alias = join(root, 'alias')
+  await symlink(dir, alias, 'junction')
+  const home = join(paths.ownerRoot(owner), 'attachment-storage')
+  await mkdir(home, { recursive: true })
+  const file = join(home, 'index.json')
+  const ledger = (location: string) => JSON.stringify({ version: 1, options: {}, records: [
+    { hash: 'a'.repeat(64), size: 3, location, stored: true, used: 1, refs: [] },
+  ] })
+  const original = ledger(join(new ScopePath(alias).ownerRoot(owner), 'attachment-storage', 'files'))
+  await writeFile(file, original)
+  const settings = await store.pool.settings(owner, { action: 'get' })
+  assert.equal(settings.usedBytes, 3)
+  assert.equal(settings.path, join(home, 'files'))
+  assert.equal(await readFile(file, 'utf8'), original)
+  for (const wrong of [new ScopePath(alias).ownerRoot(other), new ScopePath(old).ownerRoot(owner)]) {
+    await writeFile(file, ledger(join(wrong, 'attachment-storage', 'files')))
+    await assert.rejects(store.pool.settings(owner, { action: 'get' }), /ATTACHMENT_INDEX_INVALID/)
+  }
+})
+
+test('usage isolates unavailable inputs and cleanup requires readable settings', async t => {
+  const { run, manager, media, store } = await fixture(t)
+  const task = await manager.createTask('healthy', '')
+  await writeFile(join(task.workDir!, 'data'), '123')
+  const failure = async () => { throw new Error('unavailable') }
+  const settings = t.mock.method(media, 'settings', failure)
+  assert.deepEqual((await run({ action: 'usage' })).usage, { workspace: 3, archive: 0, temp: null, attachments: 0 })
+  await assert.rejects(run({ action: 'clean-temp' }), /unavailable/)
+  settings.mock.restore()
+  t.mock.method(manager, 'getAllTasks', failure)
+  assert.deepEqual((await run({ action: 'usage' })).usage, { workspace: null, archive: null, temp: 0, attachments: 0 })
+  t.mock.method(store.pool, 'settings', failure)
+  assert.deepEqual((await run({ action: 'usage' })).usage, { workspace: null, archive: null, temp: 0, attachments: null })
+})
+
+test('usage rejects stale sessions and explicit scope failures', async t => {
+  const { run, manager, media, invalidate } = await fixture(t)
+  const tasks = t.mock.method(manager, 'getAllTasks', async () => { throw new TaskScopeError() })
+  await assert.rejects(run({ action: 'usage' }), TaskScopeError)
+  tasks.mock.restore()
+  const settings = t.mock.method(media, 'settings', async () => { throw new AppError('AUTH_REQUIRED') })
+  await assert.rejects(run({ action: 'usage' }), { code: 'AUTH_REQUIRED' })
+  settings.mock.restore()
+  t.mock.method(manager, 'getAllTasks', async () => { invalidate(); throw new Error('unavailable') })
+  await assert.rejects(run({ action: 'usage' }), { code: 'AUTH_REQUIRED' })
 })
 
 test('first adoption keeps the effective archive workspace instead of a dormant workspace preference', async t => {

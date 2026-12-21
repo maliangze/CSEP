@@ -26,7 +26,14 @@
  * 任务目录只接收真实 taskId；run、对话会话和安排方案各自使用明确的路径方法。
  */
 import { createHash } from 'node:crypto'
+import { mkdir, realpath } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
+
+/** Pin Electron's trusted profile before deriving managed paths and write keys. */
+export async function prepareUserDataDirectory(profile: string): Promise<string> {
+  await mkdir(profile, { recursive: true })
+  return realpath(profile)
+}
 
 /**
  * 数据归属范围。所有持久化路径都从它派生，所以"跨租户读到别人的数据"这件事
@@ -127,7 +134,7 @@ export class ScopePath {
   private readonly scriptStorageRoot: string
   private readonly workspaceRoot: string
 
-  constructor(userDataDir: string) {
+  constructor(readonly userDataDir: string) {
     this.taskDataRoot = join(userDataDir, 'task-data', 'v3')
     this.browserProfileRoot = join(userDataDir, 'browser-profiles-v1')
     this.scriptStorageRoot = join(userDataDir, 'script-staging', 'v1')

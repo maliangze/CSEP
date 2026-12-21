@@ -97,7 +97,7 @@ export async function createResultOpenCopy(file: ResultActionFile): Promise<{ pa
 
 export class ResultFileStore implements ResultFileStorePort {
   private readonly paths: ScopePath
-  constructor(root: string, private readonly deliveries: DocumentPreviewStore, private readonly getTask: (taskId: string) => Promise<TaskReadView>,
+  constructor(private readonly root: string, private readonly deliveries: DocumentPreviewStore, private readonly getTask: (taskId: string) => Promise<TaskReadView>,
     private readonly media?: MediaStorePort & Partial<Pick<import('./media-store').MediaStore, 'saveIntents' | 'verifiedAssetPath'>>,
     private readonly videos?: VideoStorePort & Partial<Pick<import('./video-store').VideoStore, 'saveIntents'>>,
     private readonly attachment?: (scope: TaskOwnerScope, taskId: string, attachmentId: string, sha256: string) => Promise<{ path: string; name: string; size: number }>,
@@ -151,7 +151,7 @@ export class ResultFileStore implements ResultFileStorePort {
       return { path, name: `视频${extname(path)}`, format: output.mimeType.slice(output.mimeType.indexOf('/') + 1), version: `${asset.localAssetId}:${output.sha256}:${asset.relativePath}`, expected: { size: output.byteLength, sha256: output.sha256.toLowerCase() } }
     }
     if ('fileId' in input) {
-      const output = await resolveArrangementOutput(scope, task, input.fileId)
+      const output = await resolveArrangementOutput(scope, task, input.fileId, this.root)
       if (output) return { path: output.path, name: basename(output.path), format: extname(output.path).slice(1).toLowerCase(),
         version: arrangementOutputVersion(output.stat) }
       const file = await resolveConversationResult(scope, task, input.fileId)

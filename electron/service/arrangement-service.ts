@@ -58,6 +58,7 @@ type StartedArrangement = { plan: WorkPlan; execution: { id: string; status: 'qu
 
 export interface ArrangementServiceDependencies {
   scope: ScopeSource
+  userDataDir?: string
   drafts: ArrangementDraftStorePort
   employees: EmployeeAuthorizer
   workPlans: WorkPlanStorePort
@@ -483,7 +484,7 @@ export class ArrangementService {
       this.deps.taskManager.getTask(taskId).then(task => {
         this.assertPlanningScope(scope, generation)
         return task?.ownerId === scope.memberId && task.ownerEnterpriseId === scope.enterpriseId
-          ? listArrangementOutputFiles(task) : []
+          ? listArrangementOutputFiles(task, this.deps.userDataDir) : []
       }),
     ])
     this.assertPlanningScope(scope, generation)

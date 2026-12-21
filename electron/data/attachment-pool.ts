@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, statfs, unlink } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { attachmentStorageOptions, type AttachmentRef, type AttachmentStorageAction, type AttachmentStorageState, type AttachmentView } from '../../src/shared/attachment-contracts'
 import { isUnlinkedAttachmentPath, localAttachment, scanAttachment, verifyLocalAttachment, type LocalAttachment } from './attachment-original'
@@ -117,6 +117,25 @@ export class AttachmentPool {
   }
   private path(entry: Entry) { return join(entry.location, entry.hash, 'source') }
   private exportPath(copy: z.infer<typeof exported>) { return join(copy.location, 'exports', copy.folder, copy.name) }
+  /** Older ledgers use the original profile spelling even after Electron switches drives. */
+  private async restoreDefaultLocations(scope: TaskOwnerScope, index: Index): Promise<void> {
+    const profile = this.paths.userDataDir
+    const current = join(this.home(scope), 'files')
+    const suffix = sep + relative(profile, current)
+    const aliases = new Set<string>()
+    const locations = new Set([...index.records, ...index.exports].map(row => row.location))
+    for (const row of index.records) for (const path of row.retired) locations.add(path)
+    for (const path of locations) {
+      if (path === current || !path.endsWith(suffix)) continue
+      const prefix = path.slice(0, -suffix.length)
+      if (isAbsolute(prefix) && await realpath(prefix).catch(() => null) === profile) aliases.add(path)
+    }
+    if (!aliases.size) return
+    const normalize = (path: string) => aliases.has(path) ? current : path
+    for (const row of [...index.records, ...index.exports]) row.location = normalize(row.location)
+    for (const row of index.records) row.retired = [...new Set(row.retired.map(normalize))]
+  }
+
   private async run<T>(scope: TaskOwnerScope, fn: (index: Index, save: () => Promise<void>) => Promise<T>, refresh = false) {
     const file = join(this.home(scope), 'index.json')
     return writes.run(file, async () => {
@@ -127,6 +146,7 @@ export class AttachmentPool {
         if (!missing(error)) throw new Error('ATTACHMENT_STORAGE_UNAVAILABLE')
         index = { version: 1, options: attachmentStorageOptions.parse({}), records: [], exports: [] }
       }
+      await this.restoreDefaultLocations(scope, index)
       const locations = [...index.records, ...index.exports].map(row => row.location)
       for (const row of index.records) {
         if (row.retired.some(path => !relative(path, row.location)) || (!row.stored && row.retired.length)) throw new Error('ATTACHMENT_INDEX_INVALID')

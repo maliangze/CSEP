@@ -587,6 +587,19 @@ it('archives media tasks without deleting their history and filters them from th
   assert.equal((await service.get(task.id)).id, task.id)
 })
 
+it('excludes unreadable archive markers individually and propagates authentication failures', async () => {
+  const service = harness({
+    taskManager: { async getAllTasks() { return [task, { ...task, id: 'broken' }, { ...task, id: 'archived' }] } },
+    media: { async isArchived(id: string) {
+      if (id === 'broken') throw new Error('archive unavailable')
+      return id === 'archived'
+    } },
+  })
+  assert.deepEqual((await service.list()).map(item => item.id), [task.id])
+  const unauthorized = harness({ media: { async isArchived() { throw new AppError('AUTH_REQUIRED') } } })
+  await assert.rejects(unauthorized.list(), { code: 'AUTH_REQUIRED' })
+})
+
 it('does not hide a record when archival fails or the authenticated owner changes', async () => {
   for (const changedScope of [false, true]) {
     let activeScope = scope

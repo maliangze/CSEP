@@ -31,7 +31,7 @@ export async function writeWordCopy(path: string, bytes: Uint8Array, format: str
 
 export class DocumentPreviewStore {
   private readonly paths: ScopePath
-  constructor(root: string, private readonly plans: WorkPlanStorePort, private readonly checkpoints: ArrangementCheckpointStorePort) {
+  constructor(private readonly root: string, private readonly plans: WorkPlanStorePort, private readonly checkpoints: ArrangementCheckpointStorePort) {
     this.paths = new ScopePath(root)
   }
 
@@ -103,7 +103,7 @@ export class DocumentPreviewStore {
   }
 
   async getConversationPath(scope: TaskOwnerScope, task: TaskReadView, fileId: string) {
-    return (await resolveArrangementOutput(scope, task, fileId) ?? await resolveConversationResult(scope, task, fileId))?.path ?? null
+    return (await resolveArrangementOutput(scope, task, fileId, this.root) ?? await resolveConversationResult(scope, task, fileId))?.path ?? null
   }
 
   read(scope: TaskOwnerScope, taskId: string, file: FinalDeliveryFile, workspace: string) {
@@ -111,7 +111,7 @@ export class DocumentPreviewStore {
   }
 
   async readConversation(scope: TaskOwnerScope, task: TaskReadView, fileId: string) {
-    const arrangement = await resolveArrangementOutput(scope, task, fileId)
+    const arrangement = await resolveArrangementOutput(scope, task, fileId, this.root)
     const source = arrangement ? { ...arrangement, name: basename(arrangement.path), external: false as const }
       : await resolveConversationResult(scope, task, fileId)
     if (!source) return null

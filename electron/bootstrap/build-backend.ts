@@ -106,7 +106,7 @@ import { AppError } from '../errors/app-error'
 import { videoSubmissionRejected } from '../domain/video-media'
 import { isMediaSubmissionUnconfirmed, mediaReplayJobs } from '../../src/shared/media-retry'
 import { mediaGenerationState } from '../../src/shared/media-execution'
-import { ScopePath } from '../data/scope-path'
+import { prepareUserDataDirectory, ScopePath } from '../data/scope-path'
 import { DocumentPreviewService } from '../service/document-preview-service'
 import { DocumentPreviewStore, writeWordCopy } from '../data/document-preview-store'
 import type { DocumentPreviewRuntime } from '../runtime/document-preview-runtime'
@@ -660,7 +660,7 @@ class BackendRuntime {
       if (current) return { path: current.paths.temp, custom: !!current.overrides.temp }
     })
     this.fileStorage = new FileStorageService(this, layout, this.attachmentStore.pool, this.resultArchive, this.localMediaSettings,
-      () => this.taskManager.getDefaultWorkspaceDirectory(), () => this.taskManager.getAllTasks())
+      () => this.taskManager.getDefaultWorkspaceDirectory(), () => this.taskManager.getAllTasks(), userDataDir)
     this.resultFiles = new ResultFileService({
       scope: this,
       attachmentPath: async (scope, file) => {
@@ -703,6 +703,7 @@ class BackendRuntime {
     const platformSession = this.authSession
     this.arrangements = new ArrangementService({
       scope: this,
+      userDataDir,
       mediaToolAvailability: async subscriptionId => {
         const runtime = await this.employees.authorizeRuntime(subscriptionId)
         let image: import('../../src/shared/media').MediaCapabilities | null = null
@@ -1227,7 +1228,8 @@ export type Backend = BackendRuntime
  * 否则用户拿到的是一个"能打开但坏掉"的应用（C3）。
  */
 export async function createBackend(options: BackendOptions): Promise<Backend> {
-  const backend = new BackendRuntime(options)
+  const userDataDir = await prepareUserDataDirectory(options.userDataDir)
+  const backend = new BackendRuntime({ ...options, userDataDir })
   await backend.taskManager.initialize()
   // 不记 userData 路径：里面有用户目录名（第 5.3 节）。
   log.info('backend assembled')

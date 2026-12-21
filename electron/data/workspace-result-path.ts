@@ -33,6 +33,23 @@ export async function resolveUnlinkedChild(parent: string, name: string, kind: '
   throw new ResultFilePathError('outside')
 }
 
+/** Only the profile prefix may be an alias. Validate every managed directory below it. */
+export async function resolveTaskWorkspace(workspace: string, profile?: string): Promise<string> {
+  if (!profile || !isAbsolute(workspace)) return resolveUnlinkedDirectory(workspace)
+  const absolute = resolve(workspace)
+  const { root } = parse(absolute)
+  const parts = absolute.slice(root.length).split(sep)
+  const index = parts.findIndex((name, i) => name === 'task-workspaces' && parts[i + 1] === 'v1')
+  if (index > 0) {
+    const prefix = join(root, ...parts.slice(0, index))
+    const canonical = await realpath(profile)
+    if (prefix === canonical || await realpath(prefix) === canonical) {
+      return resolveUnlinkedDirectory(join(canonical, ...parts.slice(index)))
+    }
+  }
+  return resolveUnlinkedDirectory(absolute)
+}
+
 /** Managed paths, unlike configured workspace roots, must not traverse links at any level. */
 export async function resolveUnlinkedDirectory(input: string): Promise<string> {
   if (!isAbsolute(input)) throw new ResultFilePathError('invalidPath')
