@@ -105,9 +105,33 @@ export function browserWorkspaceDisplayUrl(raw: string): string {
   return displayUrl(raw, 0)
 }
 
+// A Chinese instruction can immediately follow an unquoted URL. Do not split on Han characters in general.
+const instructionTail = /(?:中|里|上)(?:拉取|抓取|获取|查询|读取|提取|采集|下载|导出|查看|搜索)[\p{Script=Han}\d]{1,64}$/u
+
+export function reconcileWebsiteSource(source: string, targets: readonly string[]): string {
+  if (targets.includes(source)) return source
+  const url = browserWorkspaceUrl(source)
+  if (!url || url.search || url.hash) return source
+  for (const target of targets) {
+    const candidate = browserWorkspaceUrl(target)
+    if (!candidate || candidate.origin !== url.origin || candidate.search || candidate.hash ||
+      !url.pathname.startsWith(candidate.pathname) || candidate.pathname.endsWith('/')) continue
+    try {
+      const suffix = decodeURIComponent(url.pathname.slice(candidate.pathname.length))
+      if (suffix.search(instructionTail) === 0) return target
+    } catch { /* Keep malformed percent escapes unchanged. */ }
+  }
+  return source
+}
+
 export function browserWorkspaceSourceUrls(text: string): string[] {
-  const urls = [...text.matchAll(/https:\/\/[^\s<>"'`，。；、！？（）【】《》]+/gi)].flatMap(([match]) => {
-    const raw = match.replace(/[),.;!?\]}]+$/, '')
+  const urls = [...text.matchAll(/https:\/\/[^\s<>"'`，。；、！？（）【】《》“”‘’]+/gi)].flatMap(entry => {
+    const [match] = entry
+    let raw = match.replace(/[),.;!?\]}]+$/, '')
+    const offset = raw.search(instructionTail)
+    const before = text[entry.index - 1] ?? ''
+    if (offset > 0 && !/[?#]/.test(raw) && /\/[a-z0-9._~-]+$/i.test(raw.slice('https://'.length, offset)) &&
+        !/["'\x60<（【《(“‘]/u.test(before)) raw = raw.slice(0, offset)
     const url = browserWorkspaceUrl(raw)
     return url?.protocol === 'https:' ? [browserWorkspaceDisplayUrl(raw)].filter(Boolean) : []
   })
