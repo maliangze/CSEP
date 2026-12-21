@@ -259,7 +259,10 @@ function requestsWindowsSchedulePathAccess(text: string): boolean {
   return false
 }
 
+export const scheduledOccurrenceRule = `每次定时触发是一次独立业务执行。同一轮内已经提交成功或提交结果不明的操作不得重复提交（包括本轮中断后恢复）。除非用户原始任务要求明确规定跨轮比较、去重、增量处理或历史业务时间条件，否则不要在计划或执行中增加上轮发送记录、首次启用时间等前置条件，不因缺少历史记录或过去轮次发送结果不明而停止本轮操作。计划自行增加的这类条件以用户原始要求为准。保留用户明确指定的业务条件；必要条件无法确认时如实报告。`
+
 export const scheduledDeliveryPlanningRules = (fullFileAccess = false) => [
+  scheduledOccurrenceRule,
   '钉钉多维表格 aitable record create、update、delete 的 target 使用已知的 base-id/table-id（两个 ID 用 / 连接）。不要猜测 ID。',
   '每个节点都保留 deliverables 字段。无需产出文件的查询、发送、更新等任务返回 "deliverables": []。在 instruction 中明确必要操作、条件和核验方式，expectedOutput 写实际预期结果。不得编造占位文件；明确要求的文件、媒体和下游所需文件不能省略。',
   '把工作内容里的相对数据日期与调度时间分开。相对数据日期原样保留，不得用创建日、首次执行日或规划时钟换算成具体日期。客户端提供本轮已计算的数据范围时，工作指令和验收要求必须使用该范围；固定日期照原样保留。',

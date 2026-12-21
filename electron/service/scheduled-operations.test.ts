@@ -41,6 +41,59 @@ test('pre-dispatch connection failures can be checked again, while uncertain wri
   assert.equal(attempts, 3)
 })
 
+test('legacy connection failures cannot mask later matching submissions in the same occurrence', async () => {
+  const owner = { enterpriseId: 'e', memberId: 'm' }
+  const run = { id: 'run', definitionId: 'def', revision: 1, taskId: 'task', status: 'running' } as ScheduledOccurrence
+  const data = { definitions: [{ id: 'def', revision: 1 }], occurrences: [run] } as never
+  const tools = new ScheduledOperations({ async read() { return data }, async update(_scope, mutate) { return mutate(data) } }, () => owner)
+    .bind(owner, { definitionId: 'def', occurrenceId: 'run' }, 'task', 'run:1')
+  const message = (path: string) => ({ identity: ['send', path], replayIdentity: ['same message'] })
+  // Older versions saved separate entries for the same attachment under different paths.
+  await tools.submit('mail_assistant_execute', message('a'), undefined, async () =>
+    ({ text: 'offline', isError: true, notExecuted: true, scheduledReason: 'connection-unavailable' }))
+  await tools.submit('mail_assistant_execute', message('b'), undefined, async () => ({ text: 'sent', isError: false }))
+  const recorded = run.operations![1]!
+  let calls = 0
+  for (const status of ['succeeded', 'submitting', 'unknown', 'failed'] as const) {
+    recorded.status = status
+    const before = structuredClone(run.operations)
+    for (const path of ['b', 'a', 'c']) {
+      const result = await tools.submit('mail_assistant_execute', { ...message(path), occurrenceScoped: true }, undefined,
+        async () => { calls++; return { text: 'duplicate', isError: false } })
+      assert.equal(calls, 0, status)
+      assert.equal(result.isError, status !== 'succeeded')
+      assert.equal(!!result.executionUncertain, status === 'submitting' || status === 'unknown')
+      assert.deepEqual(run.operations, before)
+    }
+  }
+})
+
+test('only occurrence-scoped submissions bypass previous uncertain outcomes and legacy blocks', async () => {
+  const owner = { enterpriseId: 'e', memberId: 'm' }
+  const definition = { id: 'def', revision: 1 } as ScheduledDefinition
+  const data = { definitions: [definition], occurrences: [] as ScheduledOccurrence[] }
+  const repository = { async read() { return data }, async update(_scope: typeof owner, mutate: (value: typeof data) => unknown) { return mutate(data) } } as unknown as ScheduledRepository
+  const operations = new ScheduledOperations(repository, () => owner)
+  let calls = 0
+  const submit = (id: string, occurrenceScoped?: true, uncertain = false) => {
+    if (!data.occurrences.some(run => run.id === id)) data.occurrences.push({ id, taskId: id, definitionId: 'def', revision: 1, status: 'running' } as ScheduledOccurrence)
+    return operations.bind(owner, { definitionId: 'def', occurrenceId: id }, id, `${id}:1`)
+      .submit('connector_execute', { identity: ['write'], replayIdentity: ['write'], occurrenceScoped }, undefined, async () => {
+        calls++
+        return uncertain ? { text: 'unknown', isError: true, executionUncertain: true } : { text: 'ok', isError: false }
+      })
+  }
+  assert.equal((await submit('first', undefined, true)).executionUncertain, true)
+  assert.equal((await submit('second')).scheduledReason, 'previous-submission-uncertain')
+  assert.equal(calls, 1)
+  assert.equal((await submit('second', true)).isError, false)
+  assert.equal((await submit('second', true)).isError, false)
+  assert.equal((await submit('third', true)).isError, false)
+  assert.equal((await submit('fourth')).scheduledReason, 'previous-submission-uncertain')
+  assert.equal(calls, 3)
+  assert.equal(data.occurrences[0]?.operations?.[0]?.status, 'unknown')
+})
+
 test('conditions require a successful business query and a typed value, never a model claim', async () => {
   const owner = { enterpriseId: 'e', memberId: 'm' }
   const run = { id: 'run', definitionId: 'def', revision: 1, taskId: 'task', status: 'running',

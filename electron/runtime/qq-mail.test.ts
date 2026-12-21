@@ -59,7 +59,7 @@ test('mail login verifies services and saves scoped credentials before exposing 
   assert.deepEqual(f.calls, ['verify', 'identity.whoami'])
 })
 
-test('scheduled mail suppresses only matching uncertain submissions for the bound mailbox', async t => {
+test('scheduled mail sends independently each occurrence and deduplicates equivalent requests within it', async t => {
   const f = await fixture(); t.after(() => f.runtime.cancel())
   const input = { goal: 'Send scheduled mail' } as ScheduledOccurrence['input']
   const definition = { id: 'schedule', revision: 1, pausedAt: null, input } as ScheduledDefinition
@@ -76,7 +76,7 @@ test('scheduled mail suppresses only matching uncertain submissions for the boun
   let command = await bindMail(credentials.email)
   const submit = (id: string, args: string[], manualRetry?: ScheduledOccurrence['manualRetry']) => {
     const run = { id, definitionId: definition.id, taskId: id, revision: 1, input, status: 'running', stopReason: null, manualRetry } as ScheduledOccurrence
-    snapshot.occurrences.push(run)
+    if (!snapshot.occurrences.some(item => item.id === id)) snapshot.occurrences.push(run)
     const bound = operations.bind(owner, { definitionId: definition.id, occurrenceId: id }, id, `${id}:1`)
     return bound.submit('qqmail_execute', command.scheduledOperation!(args)!, undefined, () => command.execute(args, f.root, undefined, true))
   }
@@ -89,10 +89,13 @@ test('scheduled mail suppresses only matching uncertain submissions for the boun
   }
   assert.equal((await submit('first-send', argv('message.send', send))).executionUncertain, true)
   assert.equal((await submit('first-reply', argv('message.reply', reply))).executionUncertain, true)
+  assert.equal((await submit('first-send', argv('message.send', { ...send, to: [...send.to].reverse() }))).executionUncertain, true)
+  assert.equal(calls.length, 2)
   f.api.execute = async (account, request) => { calls.push(`${account.email}:${request.method}`); return {} }
-  assert.equal((await submit('repeat-send', argv('message.send', { ...send, to: [...send.to].reverse() }))).scheduledReason, 'previous-submission-uncertain')
-  assert.equal((await submit('repeat-reply', argv('message.reply', { folder: 'INBOX', ...reply }))).notExecuted, true)
-  assert.equal(snapshot.occurrences.at(-1)?.operations?.[0]?.status, 'not-executed')
+  assert.equal((await submit('repeat-send', argv('message.send', { ...send, to: [...send.to].reverse() }))).isError, false)
+  assert.equal((await submit('repeat-send', argv('message.send', send))).isError, false)
+  assert.equal((await submit('repeat-reply', argv('message.reply', { folder: 'INBOX', ...reply }))).isError, false)
+  assert.equal(snapshot.occurrences.at(-1)?.operations?.[0]?.status, 'succeeded')
   assert.equal((await submit('manual-send', argv('message.send', send), { sourceRunId: 'first-send', definitionRevision: 1 })).isError, false)
   assert.equal(snapshot.occurrences.at(-1)?.operations?.[0]?.status, 'succeeded')
   assert.equal(command.scheduledOperation!(argv('message.list')), undefined)
@@ -112,7 +115,7 @@ test('scheduled mail suppresses only matching uncertain submissions for the boun
   command = await bindMail('another@qq.com')
   assert.equal((await submit('other-mailbox', argv('message.send', send))).isError, false)
   assert.deepEqual(calls, [
-    'sample@qq.com:message.send', 'sample@qq.com:message.reply', 'sample@qq.com:message.send', 'sample@qq.com:message.list',
+    'sample@qq.com:message.send', 'sample@qq.com:message.reply', 'sample@qq.com:message.send', 'sample@qq.com:message.reply', 'sample@qq.com:message.send', 'sample@qq.com:message.list',
     'sample@qq.com:message.send', 'sample@qq.com:message.send', 'sample@qq.com:message.send',
     'sample@qq.com:message.reply', 'sample@qq.com:message.send', 'another@qq.com:message.send',
   ])

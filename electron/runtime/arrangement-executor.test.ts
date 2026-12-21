@@ -504,6 +504,20 @@ describe('TaskRuntime arrangement integration', () => {
 })
 
 describe('arrangement node prompt media contract', () => {
+  it('uses the workspace goal for scheduled business rules without exposing the final publication path', () => {
+    const workPlan = plan('task-scheduled-history')
+    const node = { ...workPlan.nodes[0]!, instruction: '先核实上轮记录，再发送邮件' }
+    const ordinary = buildArrangementNodeSystemPrompt(workPlan, node, [], employee)
+    assert.doesNotMatch(ordinary, /本次定时执行规则/)
+    const scheduled = buildArrangementNodeSystemPrompt({ ...workPlan, goal: '每天发送邮件，报告保存到工作目录', scheduledOrigin: {
+      definitionId: 'def', occurrenceId: 'run', requestedGoal: '每天发送邮件，报告保存到 D:/PrivateReports',
+    } }, node, [], employee)
+    assert.match(scheduled, /每次定时触发是一次独立业务执行/)
+    assert.match(scheduled, /每天发送邮件，报告保存到工作目录/)
+    assert.doesNotMatch(scheduled, /PrivateReports/)
+    assert.match(scheduled, /保留用户明确指定的业务条件/)
+  })
+
   it('does not state a validation attempt limit in current or legacy structured prompts', () => {
     const base = plan('task-prompt-validation')
     const node = { ...base.nodes[0]!,

@@ -335,7 +335,7 @@ test('scheduled table writes bind the base and table without guessing missing or
   }
 })
 
-test('scheduled DingTalk deduplicates uncertain plain text sends to direct IDs, not names or file paths', async t => {
+test('scheduled DingTalk sends independently across occurrences and deduplicates equivalent direct-ID sends within one', async t => {
   const f = await fixture(); t.after(() => f.runtime.cancel())
   await f.runtime.connect(owner)
   await f.finish()
@@ -361,7 +361,7 @@ test('scheduled DingTalk deduplicates uncertain plain text sends to direct IDs, 
   const operations = new ScheduledOperations(repository, () => owner)
   const submit = (id: string, args: string[]) => {
     const run = { id, definitionId: definition.id, taskId: id, revision: 1, input, status: 'running', stopReason: null } as ScheduledOccurrence
-    snapshot.occurrences.push(run)
+    if (!snapshot.occurrences.some(item => item.id === id)) snapshot.occurrences.push(run)
     const bound = operations.bind(owner, { definitionId: definition.id, occurrenceId: id }, id, `${id}:1`)
     return bound.submit('dingtalk_execute', command.scheduledOperation!(args)!, undefined, () => command.execute(args, f.root, undefined, true))
   }
@@ -369,16 +369,19 @@ test('scheduled DingTalk deduplicates uncertain plain text sends to direct IDs, 
   f.submissionUncertain = true
   assert.equal((await submit('first-group', groupSend)).executionUncertain, true)
   assert.equal((await submit('first-person', personSend)).executionUncertain, true)
-  f.submissionUncertain = false
-  assert.equal((await submit('repeat-group', equivalentGroup)).scheduledReason, 'previous-submission-uncertain')
-  assert.equal((await submit('repeat-person', personSend)).notExecuted, true)
+  assert.equal((await submit('first-group', equivalentGroup)).executionUncertain, true)
   assert.equal(f.calls.length, before + 2)
-  assert.equal(snapshot.occurrences.at(-1)?.operations?.[0]?.status, 'not-executed')
+  f.submissionUncertain = false
+  assert.equal((await submit('repeat-group', equivalentGroup)).isError, false)
+  assert.equal((await submit('repeat-group', groupSend)).isError, false)
+  assert.equal((await submit('repeat-person', personSend)).isError, false)
+  assert.equal(f.calls.length, before + 4)
+  assert.equal(snapshot.occurrences.at(-1)?.operations?.[0]?.status, 'succeeded')
   assert.equal((await submit('another-group', groupSend.map(arg => arg === 'cidExample==' ? 'cidOther==' : arg))).isError, false)
   const newBody = [...personSend.slice(0, -1), 'Updated report']
   assert.equal((await submit('another-body', newBody)).isError, false)
   assert.equal((await submit('known-success', newBody)).isError, false)
-  assert.equal(f.calls.length, before + 5)
+  assert.equal(f.calls.length, before + 7)
 })
 
 test('only scheduled local file sends attach workspace evidence; a missing file does not affect connector invocation', async t => {

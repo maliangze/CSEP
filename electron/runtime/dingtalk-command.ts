@@ -134,7 +134,7 @@ export function describeScheduledDingTalkOperation(args: string[], bindingRevisi
   const decision = evaluateDingTalkCommand(args)
   if (decision?.kind === 'approval' && decision.summary.kind === 'dingtalk-message') {
     const { target, body, targetType } = decision.summary
-    return { identity: ['message', targetType, target, body], target, ...description }
+    return { identity: ['message', targetType, target, body], target, occurrenceScoped: true, ...description }
   }
   const replayIdentity = bindingRevision ? scheduledDingTalkReplayIdentity(args, bindingRevision) : undefined
   let target = replayIdentity?.[3]
@@ -147,7 +147,8 @@ export function describeScheduledDingTalkOperation(args: string[], bindingRevisi
     const base = id('--base-id'), table = id('--table-id')
     if (base && table) target = `${base}/${table}`
   }
-  return { identity: ['command', args], ...description, ...(target ? { target } : {}), ...(replayIdentity ? { replayIdentity } : {}) }
+  return { identity: ['command', args], ...description, ...(target ? { target } : {}),
+    ...(dingTalkAction === 'chat +messages-send' ? { occurrenceScoped: true as const } : {}), ...(replayIdentity ? { replayIdentity } : {}) }
 }
 
 export function dingTalkFailureReason(text: string): ConnectorCommandResult['scheduledReason'] {

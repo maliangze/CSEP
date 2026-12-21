@@ -30,7 +30,7 @@ const credentials = { email: 'test@163.com', authorizationCode: 'fixture-private
 const send = { args: ['message', 'send', '--json', JSON.stringify({ to: ['recipient@example.com'], subject: 'Hello', text: 'Message body' })] }
 const argv = (method: string, data: unknown): string[] => [...method.split('.'), '--json', JSON.stringify(data)]
 
-test('scheduled mail uses verified attachment content to suppress uncertain retries across paths', async t => {
+test('scheduled mail deduplicates attachment copies within one occurrence and sends in later ones', async t => {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'csep-mail-replay-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const firstPath = join(root, 'first.txt')
@@ -58,24 +58,38 @@ test('scheduled mail uses verified attachment content to suppress uncertain retr
   const repository: ScheduledRepository = { read: async () => structuredClone(snapshot), update: async (_scope, mutate) => mutate(snapshot) }
   const operations = new ScheduledOperations(repository, () => owner)
   const submit = (id: string, attachment: MailAttachment, method = 'message.send') => {
-    snapshot.occurrences.push({ id, definitionId: definition.id, taskId: id, revision: 1, input, status: 'running', stopReason: null } as ScheduledOccurrence)
+    if (!snapshot.occurrences.some(item => item.id === id)) snapshot.occurrences.push({ id, definitionId: definition.id, taskId: id, revision: 1, input, status: 'running', stopReason: null } as ScheduledOccurrence)
     const run = operations.bind(owner, { definitionId: definition.id, occurrenceId: id }, id, `${id}:1`)
     const args = argv(method, { to: ['recipient@example.com'], text: 'Body', attachments: [attachment],
       ...(method === 'message.send' ? { subject: 'Report' } : { uid: 1, uid_validity: '7' }) })
     return run.submit('mail_assistant_execute', command.scheduledOperation!(args)!, undefined, () => command.execute(args, root, undefined, true, undefined, files))
   }
   assert.equal((await submit('first', first)).executionUncertain, true)
-  assert.equal((await submit('copy', copy)).scheduledReason, 'previous-submission-uncertain')
+  assert.equal((await submit('first', copy)).executionUncertain, true)
   assert.equal(calls, 1)
+  uncertain = false
+  assert.equal((await submit('copy', copy)).isError, false)
+  assert.equal((await submit('copy', first)).isError, false)
+  assert.equal(calls, 2)
   await writeFile(copyPath, 'other content')
   const changed = { ...await inspect(copyPath), filename: first.filename }
   uncertain = false
   assert.equal((await submit('changed', changed)).isError, false)
-  assert.equal(calls, 2)
+  assert.equal(calls, 3)
   uncertain = true
   assert.equal((await submit('reply', changed, 'message.reply')).executionUncertain, true)
-  assert.equal((await submit('reply-repeat', changed, 'message.reply')).notExecuted, true)
-  assert.equal(calls, 3)
+  assert.equal((await submit('reply', changed, 'message.reply')).executionUncertain, true)
+  uncertain = false
+  assert.equal((await submit('reply-repeat', changed, 'message.reply')).isError, false)
+  assert.equal(calls, 5)
+
+  // The old copy no longer matches the inspected hash. Only the corrected path may dispatch.
+  assert.equal((await submit('corrected', copy)).notExecuted, true)
+  assert.equal(calls, 5)
+  assert.equal((await submit('corrected', first)).isError, false)
+  assert.equal((await submit('corrected', copy)).isError, false)
+  assert.equal(calls, 6)
+  assert.deepEqual(snapshot.occurrences.at(-1)?.operations?.map(item => item.status), ['not-executed', 'succeeded'])
 })
 
 test('mail attachments reject excess bytes, excessive counts and Nodemailer overrides', () => {
