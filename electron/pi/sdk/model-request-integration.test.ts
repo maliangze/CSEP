@@ -116,6 +116,55 @@ async function fixture(t: TestContext, handle: (body: RequestBody, response: Ser
 }
 
 describe('real SDK model request awareness', () => {
+  for (const mode of ['http', 'sse', 'repeat', 'partial', 'blocked'] as const) {
+    it(`handles stale Responses history after a tool result (${mode})`, async t => {
+      let calls = 0
+      let executions = 0
+      const f = await fixture(t, (_body, response) => {
+        if (++calls === 1) {
+          response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+          chunk(response, { reasoning_content: 'read the input' })
+          chunk(response, { tool_calls: [{ index: 0, id: 'call_read', type: 'function',
+            function: { name: 'read', arguments: JSON.stringify({ path: 'input.txt' }) } }] })
+          chunk(response, {}, 'tool_calls')
+          endResponse(response)
+        } else if (calls === 2 || mode === 'repeat') {
+          const error = { type: 'invalid_request_error', message: '模型请求参数无效：会话上下文引用已失效，请开启新会话后重试' }
+          if (mode === 'sse' || mode === 'partial') {
+            response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+            if (mode === 'partial') chunk(response, { content: 'partial' })
+            response.end(`event: error\ndata: ${JSON.stringify({ error })}\n\n`)
+          } else {
+            if (mode === 'blocked') response.setHeader('x-should-retry', 'false')
+            response.writeHead(502, { 'Content-Type': 'application/json' })
+            response.end(JSON.stringify({ error }))
+          }
+        } else answer(response, 'Recovered')
+      })
+      await writeFile(join(f.root, 'input.txt'), 'retained result')
+      const failures: string[] = []
+      f.session.subscribe(event => {
+        if (event.type === 'tool_execution_start') executions++
+        if (event.failure) failures.push(event.failure)
+      })
+      await f.session.prompt('Read input')
+      const blocked = mode === 'partial' || mode === 'blocked'
+      assert.equal(calls, blocked ? 2 : 3)
+      assert.equal(executions, 1)
+      assert.equal(failures.length > 0, blocked || mode === 'repeat')
+      assert.deepEqual(f.payloadErrors, [])
+      if (blocked) return
+      assert.deepEqual(f.kinds, ['execution', 'execution', 'recovery'])
+      const inputs = f.requests.map(request => gatewayRequestSchema.shape.input.parse(Reflect.get(request, 'input')))
+      assert.ok(inputs[1].some(item => item.type === 'reasoning'))
+      assert.ok(inputs[1].some(item => item.type === 'function_call' && item.id))
+      assert.ok(!inputs[2].some(item => item.type === 'reasoning' || item.id))
+      assert.deepEqual(inputs[2].filter(item => item.call_id).map(item => item.call_id), ['call_read', 'call_read'])
+      assert.match(JSON.stringify(inputs[2].find(item => item.type === 'function_call_output')), /retained result/)
+      assert.ok(f.traces.some(trace => trace.text.includes('已重建请求副本')))
+    })
+  }
+
   for (const status of [200, 400, 422, 502, 503]) it(`does not retry provider invalid_request_error wrapped in HTTP ${status}`, { timeout: 5000 }, async t => {
     const f = await fixture(t, (_body, response) => {
       const error = { code: 'UPSTREAM_ERROR', message: 'Invalid JSON schema: regex lookaround is not supported.',
