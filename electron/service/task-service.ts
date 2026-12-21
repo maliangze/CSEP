@@ -152,7 +152,7 @@ export class TaskService {
   /** Provision a regular conversation without creating any user message or model run. */
   async createEmptyConversation(owner: TaskOwnerScope, taskId: string, model: { modelId: string; subscriptionId: string },
     captureWorkspace: (path: string) => Promise<WechatWorkspaceLocation>, assertCurrent: () => void,
-    permissionPreset = DEFAULT_WECHAT_PERMISSION): Promise<WechatWorkspaceLocation> {
+    permissionPreset = DEFAULT_WECHAT_PERMISSION, title = '个人微信 ClawBot'): Promise<WechatWorkspaceLocation> {
     const guard = () => { assertCurrent(); this.assertScope(owner) }
     const plans = this.deps.workPlans
     if (!plans) throw new AppError('INVALID_STATE')
@@ -160,7 +160,6 @@ export class TaskService {
     const lease = this.creationGate.begin(owner)
     let success = false
     try {
-      const title = '个人微信 ClawBot'
       const existing = await this.deps.taskManager.getTask(taskId)
       guard()
       const task = existing ?? await this.deps.taskManager.createTask(title, '', undefined, model.subscriptionId, taskId)

@@ -19,6 +19,7 @@ export function createDefaultSharedPiSession(): SharedPiSession {
 
 export interface PiTaskWorkerContext {
   resolveConnectorBinding?: () => Promise<import('../../domain/connectors').ConnectorBinding | undefined>
+  wecomOnly?: 'single' | 'group'
   resolveConnectorBindingFor?: PiAgentSessionConfig['resolveConnectorBindingFor']
   scheduledConnectorCatalog?: PiAgentSessionConfig['scheduledConnectorCatalog']
   modelTrace?: PiAgentSessionConfig['modelTrace']

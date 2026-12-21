@@ -115,12 +115,13 @@ export const CONNECTOR_CATALOG: readonly ConnectorDefinition[] = [
     ],
   },
   {
-    id: 'wecom', name: '企业微信', category: '协同办公', description: '会话、消息与通讯录',
+    id: 'wecom', name: '企业微信', category: '协同办公', description: '机器人双向会话与企业办公',
     logoUrl: wecomLogo, authorizationAvailable: true,
     capabilities: [
       { name: '会话与消息查询', description: '查询本次授权可访问的会话和消息，开放范围以企业策略为准。' },
-      { name: '消息发送', description: '按指令发送文本消息，具体身份和可发送对象以官方接口权限为准。' },
-      { name: '身份与通讯录', description: '核对当前授权身份，查询有权访问的人员信息。' },
+      { name: '机器人会话', description: '使用同一机器人的长连接接收及回复消息。' },
+      { name: '文档与表格', description: '搜索、读取、创建及编辑授权范围内的在线文档和表格。' },
+      { name: '邮件、日程与会议', description: '操作授权范围内的邮件、日程、会议、待办及微盘。' },
     ],
   },
   {

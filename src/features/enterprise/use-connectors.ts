@@ -30,15 +30,16 @@ export function useConnectors(id: ConnectorId = 'dingtalk') {
   }, [available, id]);
   useEffect(() => { mounted.current = true; void refresh(); return () => { mounted.current = false; }; }, [refresh]);
   const databaseBusy = id === 'database' && Boolean(pendingAction);
+  const hasWecomChannel = id === 'wecom' && Boolean(state.wecomChannel);
   useEffect(() => {
-    if (!databaseBusy && state.status !== 'preparing' && state.status !== 'authorizing' && state.status !== 'connected') return;
-    const delay = databaseBusy || state.status === 'preparing' || hasDependency ? 500 : state.status === 'authorizing' ? 1500 : id === 'cad-toolbox' ? 2000 : 15000;
+    if (!databaseBusy && state.status !== 'preparing' && state.status !== 'authorizing' && state.status !== 'connected' && !hasWecomChannel) return;
+    const delay = databaseBusy || state.status === 'preparing' || hasDependency ? 500 : state.status === 'authorizing' ? 1500 : id === 'cad-toolbox' || id === 'wecom' ? 2000 : 15000;
     let stopped = false;
     let timer: number;
     const poll = async (): Promise<void> => { await refresh(); if (!stopped) timer = window.setTimeout(() => { void poll(); }, delay); };
     timer = window.setTimeout(() => { void poll(); }, delay);
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [databaseBusy, id, state.status, hasDependency, refresh]);
+  }, [databaseBusy, id, state.status, hasWecomChannel, hasDependency, refresh]);
   const act = async (action: 'connect' | 'disconnect', credentials?: ConnectorCredentials): Promise<boolean> => {
     if (acting.current || !available) return false;
     acting.current = true;
