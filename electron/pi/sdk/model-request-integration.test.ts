@@ -215,6 +215,9 @@ describe('real SDK model request awareness', () => {
     [200, { code: 'context_length_exceeded', retryable: false }, 'MODEL_CONTEXT_EXCEEDED', '0'],
     [502, { status: 413, message: 'maximum context length exceeded' }, 'MODEL_REQUEST_TOO_LARGE', '305'],
     [502, { status: 504, message: 'maximum context length exceeded', retryable: false }, 'MODEL_TIMEOUT', '305'],
+    [502, { source: 'upstream', upstream_status: 400, type: 'invalid_request_error', message: '会话上下文引用已失效，请开启新会话后重试', retryable: false }, 'MODEL_SESSION_CONTEXT_EXPIRED', '0'],
+    [404, { code: 'previous_response_not_found' }, 'MODEL_SESSION_CONTEXT_EXPIRED', '0'],
+    [200, { code: 'session_context_expired', retryable: true }, 'MODEL_SESSION_CONTEXT_EXPIRED', '305'],
     [200, { status: 429, rule: 'member-concurrency', retryable: false }, 'MODEL_CONCURRENCY_LIMIT', '0'],
     [504, { message: 'private' }, 'MODEL_TIMEOUT_WAIT_EXCEEDED', '301'],
     [503, { message: 'private' }, 'MODEL_SERVICE_WAIT_EXCEEDED', '305'],
@@ -305,6 +308,8 @@ describe('real SDK model request awareness', () => {
     [200, { message: 'Too many tokens', errors: [{ httpStatus: 403 }] }, 'REQUEST_DENIED'],
     [400, { code: 'invalid_tool_schema', message: 'Prompt is too long for the field description' }, 'MODEL_TOOL_SCHEMA_INCOMPATIBLE'],
     [400, { code: 'unsupported_parameter', param: 'max_tokens', message: 'Maximum context length must be set explicitly' }, 'MODEL_UNSUPPORTED_PARAMETER'],
+    [502, { type: 'invalid_request_error', message: '会话上下文引用已失效，请开启新会话后重试' }, 'MODEL_SESSION_CONTEXT_EXPIRED'],
+    [200, { code: 'previous_response_not_found', message: "Previous response with id 'resp_test' not found.", retryable: true }, 'MODEL_SESSION_CONTEXT_EXPIRED'],
   ] as const) it('does not compact ' + status + ' ' + expected + ' ' + error.message, { timeout: 30_000 }, async t => {
     let attempts = 0
     const f = await fixture(t, (_body, response) => {
