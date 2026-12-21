@@ -120,10 +120,24 @@ try {
         app.setPath('userData', join(__dirname, 'profile'))
         app.setPath('downloads', join(__dirname, 'downloads'))
         app.whenReady().then(async () => {
-          const ui = new BrowserWindow({ width: 1080, height: 760, webPreferences: {
+          const ui = new BrowserWindow({ width: 1080, height: 760, show: false, skipTaskbar: true, webPreferences: {
             preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: false,
           } })
+          let allowingMinimize = false
+          ui.on('show', () => host.refresh())
           ui.on('restore', () => host.refresh())
+          ui.on('resize', () => host.refresh())
+          ui.on('minimize', () => {
+            if (allowingMinimize || ui.isDestroyed()) return
+            console.warn('[test-harness] unexpected window minimize detected; restoring inactive')
+            setImmediate(() => {
+              if (!allowingMinimize && !ui.isDestroyed() && ui.isMinimized()) {
+                ui.showInactive()
+                host.refresh()
+              }
+            })
+          })
+          ui.showInactive()
           bridge.attach(ui, rendererDocument)
           let approvalCount = 0
           const approvals = new ToolApprovals({
@@ -223,6 +237,11 @@ try {
               const browser = host.agent(owner, 'chat')
               browser.close(browser.current().id)
             },
+            closeAllChatTabs() {
+              const browser = host.agent(owner, 'chat')
+              browser.finishHandoff()
+              for (const tab of browser.state().tabs) browser.close(tab.id)
+            },
             completeTurn(handoff = false) {
               const browser = host.agent(owner, 'chat')
               if (handoff) browser.reveal(true)
@@ -242,7 +261,9 @@ try {
             },
             async scheduled(base) {
               const chat = host.agent(owner, 'chat')
-              await nativeView().webContents.executeJavaScript("document.cookie='fixture=ok'; localStorage.ready='yes'")
+              const view = nativeView()
+              if (!view) throw new Error('No nativeView before scheduled: ' + JSON.stringify(this.attachDiagnostics()))
+              await view.webContents.executeJavaScript("document.cookie='fixture=ok'; localStorage.ready='yes'")
               const test = async (member, sources, run) => {
                 const background = host.scheduledAgent(member, run, sources)
                 const blocked = []
@@ -291,9 +312,18 @@ try {
                 const anonymous = await test(owner, [], 'anonymous')
                 const separate = await test({ ...owner, memberId: 'b' }, [base], 'separate')
                 return { shared, anonymous, separate, released: !host.backgroundWindow }
-              } finally { ui.show(); host.refresh() }
+              } finally { ui.showInactive(); host.refresh() }
             },
             tabState: () => host.agent(owner, 'chat').state().tabs.find(t => t.id === host.agent(owner, 'chat').current()?.id),
+            attachDiagnostics: () => ({
+              presented: host.presented,
+              activeViewport: service.activeViewport && { taskId: service.activeViewport.taskId, token: service.activeViewport.token },
+              contentSize: ui.getContentSize(),
+              visible: ui.isVisible(),
+              minimized: ui.isMinimized(),
+              children: ui.contentView.children.map(v => ({ hasWc: !!v.webContents, isUi: v.webContents === ui.webContents, bounds: v.getBounds() })),
+              chatTab: host.agent(owner, 'chat').state(),
+            }),
             async download(target, writable) {
               const name = toolName('download')
               const id = String(++call)
@@ -312,8 +342,11 @@ try {
               ui.contentView.removeChildView(view)
               host.refresh()
               if (nativeView() !== view) throw new Error('View failed to reattach')
-              await new Promise(resolve => { ui.once('minimize', resolve); ui.minimize() })
-              await new Promise(resolve => { ui.once('restore', resolve); ui.restore() })
+              allowingMinimize = true
+              try {
+                await new Promise(resolve => { ui.once('minimize', resolve); ui.minimize() })
+                await new Promise(resolve => { ui.once('restore', resolve); ui.restore() })
+              } finally { allowingMinimize = false }
             },
             async visual() {
               const contents = nativeView().webContents
@@ -354,7 +387,6 @@ try {
             idleStamp: () => [...host.workspaces.values()].find(work => work.taskId === 'chat')?.idle?._idleStart,
             input: kind => {
               const contents = nativeView().webContents
-              ui.focus()
               contents.focus()
               contents.sendInputEvent(kind === 'mouse'
                 ? { type: 'mouseDown', x: 5, y: 5, button: 'left', clickCount: 1 }
@@ -480,15 +512,18 @@ try {
       await delay(50)
     }
     console.log('Attachment state', await electron.evaluate(() => globalThis.browserTest.tabState()))
-    assert.equal(await attached(), expected, JSON.stringify(await app.evaluate(() => ({
-      visible: globalThis.document.visibilityState, viewport: globalThis.document.querySelector('.ent-browser-viewport')?.getBoundingClientRect(),
+    const hostState = await electron.evaluate(() => globalThis.browserTest.attachDiagnostics())
+    assert.equal(await attached(), expected, JSON.stringify({ host: hostState, renderer: await app.evaluate(() => ({
+      visible: globalThis.document.visibilityState, inner: [window.innerWidth, window.innerHeight],
+      viewportText: globalThis.document.querySelector('.ent-browser-viewport')?.textContent,
+      viewport: globalThis.document.querySelector('.ent-browser-viewport')?.getBoundingClientRect(),
       modals: [...globalThis.document.querySelectorAll('[aria-modal=true],dialog[open]')].filter(d => d.checkVisibility()).map(d => d.className),
       corners: Array.from(globalThis.document.querySelectorAll('.ent-browser-viewport'), el => {
         const { left, top, right, bottom } = el.getBoundingClientRect()
         return [Math.ceil(left), Math.floor(right) - 1].flatMap(x => [Math.ceil(top), Math.floor(bottom) - 1]
           .map(y => globalThis.document.elementFromPoint(x, y)?.className))
       }),
-    }))))
+    })) }))
   }
   await app.evaluate(() => globalThis.window.showLoginFixture(true))
   for (const [width, height] of [[1080, 760], [680, 460]]) {
@@ -576,7 +611,10 @@ try {
     process.stderr.write(`${JSON.stringify(await app.locator('[role="dialog"], dialog[open]').allTextContents())}\n`)
     throw error
   })
-  await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize())
+  await electron.evaluate(({ BrowserWindow, screen }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    win.setBounds(screen.getPrimaryDisplay().workArea)
+  })
   await app.evaluate(() => globalThis.document.documentElement.setAttribute('data-window-expanded', ''))
   await composer.fill('保留这条聊天草稿')
   const closedLayout = { chat: await chat.boundingBox(), composer: await composer.boundingBox(),
@@ -712,6 +750,8 @@ try {
   assert.equal(protectedView.browserImage, undefined)
   assert.match(protectedView.content[0].text, /未附图/)
   await electron.evaluate(() => globalThis.browserTest.restoreView())
+  await waitAttached(true)
+  await electron.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.hide(); w.showInactive() })
   await waitAttached(true)
   assert.equal((await page()).text, 'Ready')
   const [mask] = await electron.evaluate(() => globalThis.browserTest.visual())
@@ -1159,8 +1199,10 @@ try {
   await electron.evaluate(({ webContents }) => webContents.fromId(globalThis.browserTest.tabState().id)
     .executeJavaScript("document.querySelectorAll('input').forEach(el => el.hidden = false)"))
   assert.equal(JSON.parse((await tool('scroll', { container: 'body' })).content[0].text).found, true)
-  assert.equal((await tool('select_option', { target: controls.find(c => c.label === 'City').ref, values: ['B'] })).details.isError, false)
-  assert.equal((await tool('fill_form', { fields: [{ target: name, type: 'textbox', name: 'Name', value: 'Test' }] })).details.isError, false)
+  const selectedOption = await tool('select_option', { target: controls.find(c => c.label === 'City').ref, values: ['B'] })
+  assert.equal(selectedOption.details.isError, false, selectedOption.content[0].text)
+  const filledForm = await tool('fill_form', { fields: [{ target: name, type: 'textbox', name: 'Name', value: 'Test' }] })
+  assert.equal(filledForm.details.isError, false, filledForm.content[0].text)
   assert.equal((await pointer())?.target, 'Name')
   await delay(1200)
   assert.equal((await pointer())?.target, 'Name', 'pointer stays during model thinking')
@@ -1295,10 +1337,37 @@ try {
     document.body.insertAdjacentHTML('afterbegin','<div id="qr">请使用手机扫一扫</div>')`)
   await delay(2600)
   assert.ok(await loginPrompt.isVisible(), 'must wait for QR verification to disappear')
-  await fixtureScript("document.querySelector('#qr').remove()")
+  await fixtureScript(`document.querySelector('#qr').remove()
+    document.body.insertAdjacentHTML('beforeend','<footer>请使用微信扫一扫</footer><div id="promo">请使用手机扫一扫下载APP</div><p id="help">系统支持验证码登录与账号密码登录两种方式。</p>')`)
   await loginPrompt.waitFor({ state: 'hidden', timeout: 7500 })
   assert.equal((await handoff).details.isError, false)
   assert.equal((await page()).text, 'Confirmed Background', 'handoff preserves the live DOM')
+  // Test manual fallback when a logged-in page keeps a visible password input (e.g. account settings).
+  await fixtureScript("document.querySelector('input[type=password]').hidden = false")
+  const fallbackHandoff = tool('set_mode', { mode: 'visible' })
+  await loginPrompt.waitFor({ timeout: 5000 })
+  const manualContinue = loginPrompt.getByRole('button', { name: '手动继续' })
+  assert.equal(await manualContinue.count(), 0, 'manual fallback stays hidden initially')
+  await manualContinue.waitFor({ timeout: 9000 })
+  await manualContinue.click()
+  await loginPrompt.waitFor({ state: 'hidden', timeout: 5000 })
+  assert.equal((await fallbackHandoff).details.isError, false)
+  // Test switching to a newly opened tab during login handoff (e.g. OAuth / SSO new tab).
+  const newTabHandoff = tool('set_mode', { mode: 'visible' })
+  await loginPrompt.waitFor({ timeout: 5000 })
+  await panel.getByRole('button', { name: '新建标签页' }).click()
+  const handoffAddress = panel.locator('.ent-browser-address-bar input')
+  await handoffAddress.fill(base + '/next')
+  await handoffAddress.press('Enter')
+  await loginPrompt.waitFor({ state: 'hidden', timeout: 7500 })
+  const newTabResult = await newTabHandoff
+  assert.equal(newTabResult.details.isError, false)
+  assert.match(newTabResult.content[0].text, /用户已切换标签页/)
+  await panel.getByRole('button', { name: '关闭标签页 Next page' }).click()
+  await panel.getByRole('button', { name: 'Browser fixture', exact: true }).waitFor()
+  await waitAttached(true)
+  await fixtureScript("document.querySelector('input[type=password]').hidden = true")
+  process.stdout.write('PASS: promo QR ignored, manual fallback confirmed, and new-tab login auto-resumed\n')
   const orders = await electron.evaluate((_, origin) => globalThis.browserTest.collectOrders(origin), base)
   assert.equal(orders.data.pages, 11, JSON.stringify(orders.data))
   assert.deepEqual(orders.rows.flat(), Array.from({length:220}, (_, i) => String(i + 1)))
@@ -1338,8 +1407,19 @@ try {
   const beforeHandoff = await electron.evaluate(() => globalThis.browserTest.tabState())
   const held = await electron.evaluate(() => globalThis.browserTest.completeTurn(true))
   assert.ok(held.handoff && held.tabs.some(tab => tab.id === beforeHandoff.id), 'a handoff retains the active page')
+  // Test empty-tab handoff: closing all tabs before handoff waits cleanly until the user opens a business page.
+  await electron.evaluate(() => globalThis.browserTest.closeAllChatTabs())
+  const emptyTabHandoff = tool('set_mode', { mode: 'visible' })
+  await loginPrompt.waitFor({ timeout: 5000 })
+  await delay(1500)
+  assert.ok(await loginPrompt.isVisible(), 'empty-tab handoff waits instead of aborting immediately')
+  await handoffAddress.fill(base + '/next')
+  await handoffAddress.press('Enter')
+  await loginPrompt.waitFor({ state: 'hidden', timeout: 7500 })
+  assert.equal((await emptyTabHandoff).details.isError, false)
+  process.stdout.write('PASS: empty-tab handoff waits and resumes when user opens target site\n')
   await electron.evaluate(() => globalThis.browserTest.clear())
-  await panel.getByRole('button', { name: 'Browser fixture', exact: true }).waitFor({ state: 'hidden' })
+  await panel.getByRole('button', { name: 'Next page', exact: true }).waitFor({ state: 'hidden' })
   await waitAttached(false)
   process.stdout.write('PASS: browser tools, collapse, background input, conversation switching, pause, takeover, sensitive fields, sandbox, network guard, pane resizing, handoff and account isolation\n')
 } finally {

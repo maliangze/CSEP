@@ -41,9 +41,37 @@ test('draft browsing and scheduled login controls are isolated', async () => {
   await service.command({ taskId: draft, command: { action: 'new' } })
   await service.command({ taskId: draft, command: { action: 'releaseLogin' } })
   await service.command({ taskId: run, command: { action: 'cancelRunLogin' } })
+  await service.command({ taskId: run, command: { action: 'confirmHandoff' } })
   assert.equal(browserWorkspaceCommand.safeParse({ taskId: run, command: { action: 'checkRunLogin' } }).success, false)
   await assert.rejects(service.command({ taskId: run, command: { action: 'new' } }))
   await assert.rejects(service.command({ taskId: draft, command: { action: 'cancelRunLogin' } }))
+})
+
+test('a late releaseLogin never revokes a newer viewport attach on the same login task', async () => {
+  let releaseGate!: () => void
+  let calls = 0
+  const { presented } = fixture()
+  const slow = new BrowserWorkspaceService(
+    {
+      command: () => ({ revision: 1, activeId: 1, reveal: 0, handoff: false, tabs: [] }),
+      viewport: (_owner, input) => presented.push(input),
+    },
+    () => owner,
+    { get: async id => work(id) },
+    () => 1,
+    async () => {
+      if (++calls === 1) await new Promise<void>(resolve => { releaseGate = resolve })
+      return true
+    },
+  )
+  const taskId = 'schedule-login-fixture'
+  const token = randomUUID()
+  const lateRelease = slow.command({ taskId, command: { action: 'releaseLogin' } })
+  await slow.command({ taskId, command: { action: 'attach', token } })
+  releaseGate()
+  await lateRelease
+  slow.viewport({ taskId, token, bounds })
+  assert.deepEqual(presented, [{ taskId, token, bounds }])
 })
 
 test('binds viewport geometry to the authorized task and renderer token until release', async () => {

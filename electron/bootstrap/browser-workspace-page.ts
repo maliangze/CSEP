@@ -232,9 +232,24 @@ export function browserPageScript(input: BrowserPageAction, visibleTab = false):
     if (input.action === 'authentication') {
       const body = (document.body?.innerText || '').slice(0, 10000);
       if (input.requireContent && (!body.trim() || /^(?:加载中|loading)[.。…]*$/i.test(body.trim()))) return true;
-      if (input.requireContent && /(?:扫码登[录陆]|扫描二维码登[录陆]|请.{0,16}扫码验证|二维码已失效|请使用.{0,20}扫一扫|验证码登录|账号密码登录|scan (?:the )?qr code to sign in)/i.test(body)) return true;
+      const lines = body.split(/\\n/).map(line => line.trim()).filter(Boolean);
+      if (input.requireContent) {
+        const qrLogin = /(?:扫码登[录陆]|扫描二维码登[录陆]|请.{0,16}扫码验证|二维码已失效|^(?:手机)?(?:短信)?验证码登[录陆]$|^(?:账号|密码|账密|账号密码)登[录陆]$|scan (?:the )?qr code to sign in)/i;
+        if (lines.some(line => line.length < 80 && qrLogin.test(line))) return true;
+        const scanPrompt = /请使用.{0,20}扫一扫/i;
+        const promoQr = /关注|公众号|订阅|下载|客户端|小程序|客服|联系|咨询|加群|福利|优惠|商城|分享|转发|反馈|投诉|\\bapp\\b/i;
+        if (lines.some(line => line.length < 60 && scanPrompt.test(line) && !promoQr.test(line))) {
+          const candidates = [...document.querySelectorAll('div,p,span,section,article,aside,header,dialog,[role=dialog],[aria-modal=true]')];
+          const activeQr = candidates.some(el => {
+            if (!visible(el) || el.closest('footer,nav')) return false;
+            const text = tidy(el.innerText);
+            return text.length > 0 && text.length < 120 && scanPrompt.test(text) && !promoQr.test(text);
+          });
+          if (activeQr) return true;
+        }
+      }
       const signIn = /(?:扫码登录|扫码登陆|扫描二维码登录|登录已过期|登录已失效|请(?:先|重新)登录|^(?:您的?)?登录(?:状态)?异常(?:$|[，,。！!：:\\s])|登录后继续|^(?:您|当前)?(?:尚未|未)登录(?:$|[，,。！!\\s])|请完成(?:安全|人机|滑块)验证|请拖动滑块完成验证|sign in to continue|session has expired|verify (?:that )?you are human)/i;
-      if (body.split(/\\n/).some(line => signIn.test(line.trim()) && line.length < 100)) return true;
+      if (lines.some(line => line.length < 100 && signIn.test(line))) return true;
       const controls = 'input[type=password],[autocomplete~="one-time-code" i],iframe[title*="captcha" i],iframe[title*="challenge" i],iframe[src*="/login" i],iframe[src*="passport." i],iframe[title*="登录"]';
       if ([...document.querySelectorAll(controls)].some(visible)) return true;
       if ([...document.querySelectorAll('input[autocomplete="one-time-code"],input[placeholder*="验证码"],[role=dialog] iframe[src*="captcha" i]')].some(visible)) return true;
@@ -428,12 +443,37 @@ export function browserPageScript(input: BrowserPageAction, visibleTab = false):
     }
     // Visibility can change without another mutation during an opacity transition.
     if (input.clicked && !detail) {
-      const animations = document.getAnimations().filter(a => a.playState === 'running' && a.effect?.target &&
+      const findAnimations = () => document.getAnimations().filter(a => a.playState === 'running' && a.effect?.target &&
         (a.effect.target.matches(overlay) || !previous?.seen?.has(a.effect.target) &&
           (a.effect.target.matches(candidates) || a.effect.target.querySelector(semantic))) &&
-        a.effect?.getComputedTiming().endTime <= 1000 &&
+        Number(a.effect?.getComputedTiming().endTime) <= 1000 &&
         a.effect.getKeyframes().some(frame => 'opacity' in frame || 'transform' in frame));
-      if (animations.length) await Promise.race([Promise.allSettled(animations.map(a=>a.finished)),new Promise(r=>setTimeout(r,320))]);
+      let animations = findAnimations();
+      if (!animations.length && input.waitForChange) {
+        const hiddenFresh = [...document.querySelectorAll('div,section,ul,nav,' + overlay)].some(el =>
+          !previous?.seen?.has(el) && getComputedStyle(el).opacity === '0' &&
+          (el.matches(overlay) || ['fixed', 'absolute'].includes(getComputedStyle(el).position)) &&
+          (el.matches(candidates) || el.querySelector(semantic)));
+        if (hiddenFresh) {
+          await Promise.race([new Promise(r => requestAnimationFrame(r)), new Promise(r => setTimeout(r, 32))]);
+          animations = findAnimations();
+        }
+      }
+      if (animations.length) {
+        const maxEnd = Math.max(...animations.map(a => Number(a.effect?.getComputedTiming().endTime) || 0));
+        const budget = Math.min(900, Math.max(550, Math.ceil(maxEnd) + 350));
+        await Promise.race([Promise.allSettled(animations.map(a => a.finished)), new Promise(r => setTimeout(r, budget))]);
+        const stillHidden = () => animations.filter(a => a.playState === 'running' && a.effect?.target?.isConnected &&
+          Number(getComputedStyle(a.effect.target).opacity) === 0);
+        for (let i = 0; i < 10 && stillHidden().length; i++) await new Promise(r => setTimeout(r, 25));
+        for (const a of stillHidden()) {
+          const frames = a.effect?.getKeyframes?.() || [];
+          const last = frames[frames.length - 1];
+          if (last && 'opacity' in last && Number(last.opacity) > 0) {
+            try { a.finish(); } catch {}
+          }
+        }
+      }
     }
     monthGroups = new WeakMap();
     grids = new WeakMap();

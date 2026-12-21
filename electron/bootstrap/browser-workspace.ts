@@ -39,7 +39,7 @@ interface Workspace {
   autoHidden?: boolean
   owner: BrowserWorkspaceOwner
   scheduledSources?: readonly string[]
-  login?: { origin: string; cancel(): void }
+  login?: { origin: string; cancel(): void; confirm(): boolean; canConfirm: boolean }
   taskId: string
   tabs: Map<number, Tab>
   activeId: number | null
@@ -158,6 +158,10 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     if (taskId.startsWith(runLoginPrefix)) {
       if (!active?.login) return this.state()
       if (command.action === 'cancelRunLogin') active.login.cancel()
+      if (command.action === 'confirmHandoff') {
+        if (!active.login.confirm()) throw appError('INVALID_STATE', { message: '当前页面尚未进入可继续的业务页面，请先完成登录或等待加载完成。' })
+        return this.state(active.login ? active : undefined)
+      }
       if (!active.login || !['select', 'reload'].includes(command.action)) return this.state(active.login ? active : undefined)
     }
     if (command.action === 'state') return this.state(active)
@@ -169,6 +173,9 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     this.keepAlive(work)
     switch (command.action) {
       case 'cancelRunLogin': throw appError('INVALID_ARGUMENT')
+      case 'confirmHandoff':
+        if (!work.login?.confirm()) throw appError('INVALID_STATE', { message: '当前页面尚未进入可继续的业务页面，请先完成登录或等待加载完成。' })
+        break
       case 'pause': this.pause(work); break
       case 'resume':
         work.paused = false
@@ -374,13 +381,14 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   }
 
   private async waitForLogin(work: Workspace, signal: AbortSignal, source?: string): Promise<boolean> {
-    const initial = work.activeId && work.tabs.get(work.activeId)
-    if (!initial || work.operation || work.login || signal.aborted) return false
     const scheduled = !!work.scheduledSources
-    let origin = source ?? (scheduled || initial.loginRedirect ? initial.requestedOrigin : undefined)
-      ?? browserWorkspaceUrl(initial.view.webContents.getURL())?.origin
-    if (scheduled && (!origin || work.scheduledSources?.length && !work.scheduledSources.some(url => browserWorkspaceAllowsRedirect(url, origin!)))) return false
-    const redirect = scheduled ? initial.loginRedirect : undefined
+    const initial = work.activeId !== null ? work.tabs.get(work.activeId) : undefined
+    if (work.operation || work.login || signal.aborted || (scheduled && !initial)) return false
+    const origin = source ?? (scheduled || initial?.loginRedirect ? initial?.requestedOrigin : undefined)
+      ?? (scheduled && initial ? browserWorkspaceUrl(initial.view.webContents.getURL())?.origin : undefined)
+      ?? (!scheduled && initial?.requestedOrigin ? initial.requestedOrigin : undefined)
+    if (scheduled && (!origin || work.scheduledSources?.length && !work.scheduledSources.some(url => browserWorkspaceAllowsRedirect(url, origin)))) return false
+    const redirect = scheduled ? initial?.loginRedirect : undefined
     if (redirect && (!origin || !sameLoginSite(origin, redirect.href))) return false
     if (scheduled) {
       work.handoff = true
@@ -390,6 +398,8 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     return new Promise<boolean>(resolve => {
       let checking = false
       let stable: string | undefined
+      let stalledKey: string | undefined
+      let stalledSince: number | undefined
       const cancel = () => finish(false)
       const finish = (success: boolean) => {
         if (work.login !== login) return
@@ -397,6 +407,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         signal.removeEventListener('abort', cancel)
         work.login = undefined
         if (!scheduled) {
+          this.update(work)
           resolve(success)
           return
         }
@@ -408,34 +419,93 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         this.changed(work.taskId)
         resolve(success)
       }
+      const siteAllowed = (tab: Tab, url: string) => {
+        if (scheduled) {
+          return !!origin && (browserWorkspaceAllowsRedirect(origin, url) ||
+            (work.scheduledSources?.some(item => browserWorkspaceAllowsRedirect(item, url)) ?? false))
+        }
+        if (source) return browserWorkspaceAllowsRedirect(source, url) || sameLoginSite(source, url)
+        if (origin && tab === initial) return browserWorkspaceAllowsRedirect(origin, url) || sameLoginSite(origin, url)
+        return true
+      }
+      const baseReady = (tab: Tab, page: WebContents, revision: number) => {
+        if (work.login !== login || !work.handoff || work.paused || !usable(page) || page.id !== work.activeId || revision !== tab.revision) return false
+        if (page.isLoadingMainFrame() || tab.error || tab.loginBlocked || (tab.status ?? 200) >= 400 || tab.loginRedirect) return false
+        const url = page.getURL()
+        if (!browserWorkspaceAllowsPage(url, this.fixtureOrigin) || !siteAllowed(tab, url)) return false
+        return !isWebsiteLoginUrl(new URL(url))
+      }
+      const setCanConfirm = (value: boolean) => {
+        if (login.canConfirm === value) return
+        login.canConfirm = value
+        this.update(work)
+      }
+      const confirm = (): boolean => {
+        if (!login.canConfirm || work.login !== login || work.activeId === null) return false
+        const tab = work.tabs.get(work.activeId)
+        if (!tab || !baseReady(tab, tab.view.webContents, tab.revision)) return false
+        finish(true)
+        return true
+      }
       const check = async () => {
         if (checking || work.login !== login) return
-        const tab = work.activeId && work.tabs.get(work.activeId)
-        if (!tab) return cancel()
+        const tab = work.activeId !== null ? work.tabs.get(work.activeId) : undefined
+        if (!tab) {
+          if (scheduled) return cancel()
+          stable = undefined
+          stalledKey = undefined
+          stalledSince = undefined
+          setCanConfirm(false)
+          return
+        }
         const page = tab.view.webContents
         const revision = tab.revision
-        const ready = () => work.login === login && work.handoff && !work.paused && tab === initial && usable(page) && page.id === work.activeId && revision === tab.revision
-          && !page.isLoadingMainFrame() && !tab.error && !tab.loginBlocked && (tab.status ?? 200) < 400
-          && !tab.loginRedirect && !!origin && (browserWorkspaceAllowsRedirect(origin, page.getURL()) ||
-            !scheduled && sameLoginSite(origin, page.getURL())) && !isWebsiteLoginUrl(new URL(page.getURL()))
+        const ready = () => baseReady(tab, page, revision)
         checking = true
         try {
-          if (!origin && tab === initial && usable(page)) origin = browserWorkspaceUrl(page.getURL())?.origin
-          const valid = ready() && await page.executeJavaScriptInIsolatedWorld(1001, [{
+          if (!ready()) {
+            stable = undefined
+            stalledKey = undefined
+            stalledSince = undefined
+            setCanConfirm(false)
+            return
+          }
+          const key = `${page.id}:${revision}`
+          const valid = await page.executeJavaScriptInIsolatedWorld(1001, [{
             code: browserPageScript({ action: 'authentication', requireContent: true }, false),
           }]) === false && ready()
-          const key = valid ? `${page.id}:${revision}` : undefined
-          if (key && stable === key) return finish(true)
-          stable = key
-        } catch { stable = undefined } finally { checking = false }
+          if (valid) {
+            stalledKey = undefined
+            stalledSince = undefined
+            if (stable === key) return finish(true)
+            stable = key
+            return
+          }
+          stable = undefined
+          if (!ready()) {
+            stalledKey = undefined
+            stalledSince = undefined
+            setCanConfirm(false)
+            return
+          }
+          if (stalledKey !== key) {
+            stalledKey = key
+            stalledSince = Date.now()
+            setCanConfirm(false)
+          } else if (stalledSince !== undefined && Date.now() - stalledSince >= 5000) {
+            setCanConfirm(true)
+          }
+        } catch {
+          stable = undefined
+        } finally { checking = false }
       }
-      const login = { origin: origin ?? '', cancel }
+      const login = { origin: origin ?? '', cancel, confirm, canConfirm: false }
       const poll = setInterval(() => { void check() }, 1200)
       signal.addEventListener('abort', cancel, { once: true })
       work.login = login
-      if (scheduled) initial.loginRedirect = undefined
+      if (scheduled && initial) initial.loginRedirect = undefined
       this.update(work)
-      if (redirect) void this.load(work, initial, redirect.href).catch(() => undefined)
+      if (redirect && initial) void this.load(work, initial, redirect.href).catch(() => undefined)
     })
   }
 
@@ -482,6 +552,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   private state(work?: Workspace): BrowserWorkspaceState {
     return {
       revision: work?.revision ?? this.revision, activeId: work?.activeId ?? null, reveal: work?.reveal ?? 0, handoff: work?.handoff ?? false,
+      ...(work?.login?.canConfirm ? { handoffCanConfirm: true } : {}),
       paused: work?.paused ?? false,
       aiRunning: !!(work?.operation || work?.aiTurn) && !work?.paused && !work?.handoff, operating: !!work?.operation,
       controlRevision: work?.controlRevision ?? 0,

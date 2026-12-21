@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
 import { browserWorkspaceFixture } from './browser-workspace-fixture'
-import { browserContinuationTools, compactBrowserHistory } from './pi-browser-workspace'
+import { browserContinuationTools, compactBrowserHistory, createEmbeddedBrowserRuntime } from './pi-browser-workspace'
 import { SharedBrowserOwner } from './pi-browser-owner'
 import { browserWorkspaceAllowsPage } from '../../bootstrap/browser-workspace-network'
 import { buildExtensions } from './pi-coding-agent-adapter'
@@ -638,4 +638,26 @@ test('manual pause blocks calls and resuming invalidates calls prepared before t
   assert.equal(f.prepare('click', 'old-reference', { target: 'e1' })?.kind, 'blocked')
   assert.equal(f.prepare('snapshot', 'after-resume')?.kind, 'allow')
   assert.equal((await f.execute('snapshot', 'after-resume')).details.isError, false)
+})
+
+test('cancelling set_mode handoff returns browserSessionClosed cleanly even after workspace release throws on current()', async t => {
+  const f = fixture()
+  let released = false
+  const closedWorkspace = {
+    ...f.workspace,
+    current: () => {
+      if (released) throw new Error('浏览器会话已结束。')
+      return f.workspace.current()
+    },
+    release: () => { released = true },
+  }
+  const runtime = createEmbeddedBrowserRuntime(closedWorkspace, async () => false)
+  t.after(() => runtime.dispose())
+  const toolName = name('set_mode')
+  const input = { mode: 'visible', purpose: 'handoff' }
+  assert.equal(runtime.prepareBrowserCall!(toolName, 'cancel-1', input, { vision: false })?.kind, 'allow')
+  const result = await runtime.tools.find(tool => tool.name === toolName)!.execute('cancel-1', input, undefined)
+  assert.equal(released, true)
+  assert.equal(result.details.isError, true)
+  assert.equal(result.details.browserSessionClosed, true)
 })

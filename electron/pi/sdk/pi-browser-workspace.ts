@@ -192,9 +192,12 @@ export function createEmbeddedBrowserRuntime(
     return toolOperationKey(tool, { target, button, doubleClick })
   }
   const stateKey = () => {
-    const page = workspace.current()
-    const view = page && snapshots.get(page.id)
-    if (view && view.revision === page?.revision && view.url === page.url) return view.stateKey
+    try {
+      const page = workspace.current()
+      const view = page && snapshots.get(page.id)
+      if (view && view.revision === page?.revision && view.url === page.url) return view.stateKey
+    } catch { /* A cancelled handoff or closed window may release the workspace before after-state lookup. */ }
+    return undefined
   }
   const calls = new Map<string, (id: string, input: unknown, context: BrowserCallContext) => BrowserCallAdmission>()
   const permits = new Map<string, BrowserCallPermit>()

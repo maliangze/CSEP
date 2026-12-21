@@ -20,6 +20,7 @@ interface Authorization {
 interface ViewportBinding extends Authorization {
   taskId: string
   token: string
+  seq: number
 }
 
 function sameOwner(expected: BrowserWorkspaceOwner, current: BrowserWorkspaceOwner | null): boolean {
@@ -34,6 +35,7 @@ export class BrowserWorkspaceService {
   private pendingViewport?: ViewportBinding
   private activeViewport?: ViewportBinding
   private suspendedGeneration?: number
+  private commandSeq = 0
 
   constructor(
     private readonly host: BrowserWorkspaceHost,
@@ -48,11 +50,12 @@ export class BrowserWorkspaceService {
     const generation = this.currentGeneration()
     if (!owner || generation === this.suspendedGeneration || !originCurrent()) throw appError('AUTH_REQUIRED')
     const authorization = { owner, generation, originCurrent }
+    const seq = ++this.commandSeq
     if (taskId.startsWith(runLoginPrefix)) {
-      if (!['state', 'attach', 'cancelRunLogin', 'select', 'reload'].includes(command.action)) throw appError('INVALID_ARGUMENT')
+      if (!['state', 'attach', 'cancelRunLogin', 'confirmHandoff', 'select', 'reload'].includes(command.action)) throw appError('INVALID_ARGUMENT')
     } else if (command.action === 'cancelRunLogin') throw appError('INVALID_ARGUMENT')
     if (command.action === 'attach') {
-      const binding = { ...authorization, taskId, token: command.token }
+      const binding = { ...authorization, taskId, token: command.token, seq }
       this.pendingViewport = binding
       try {
         await this.authorizeTask(authorization, taskId)
@@ -70,7 +73,7 @@ export class BrowserWorkspaceService {
     if (!this.isCurrent(authorization)) throw appError('AUTH_REQUIRED')
     if (command.action === 'openLogin' || command.action === 'releaseLogin') {
       if (!taskId.startsWith(scheduleLoginPrefix) && !(taskId.startsWith(draftBrowserPrefix) && command.action === 'releaseLogin')) throw appError('INVALID_ARGUMENT')
-      if (command.action === 'releaseLogin') this.revokeTask(owner, taskId)
+      if (command.action === 'releaseLogin') this.revokeTask(owner, taskId, seq)
     }
     return this.projectState(this.host.command(owner, { taskId, command }))
   }
@@ -94,8 +97,9 @@ export class BrowserWorkspaceService {
     this.detachViewport()
   }
 
-  revokeTask(owner: BrowserWorkspaceOwner, taskId: string): void {
-    const match = (binding?: ViewportBinding) => binding?.taskId === taskId && sameOwner(owner, binding.owner)
+  revokeTask(owner: BrowserWorkspaceOwner, taskId: string, beforeSeq?: number): void {
+    const match = (binding?: ViewportBinding) => binding?.taskId === taskId && sameOwner(owner, binding.owner) &&
+      (beforeSeq === undefined || binding.seq < beforeSeq)
     if (match(this.pendingViewport)) this.pendingViewport = undefined
     if (match(this.activeViewport)) this.detachViewport()
   }

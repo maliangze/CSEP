@@ -137,7 +137,10 @@ function ScheduledLoginPanel({ taskId, browser }: { taskId: string; browser: Ret
   return <aside className="ent-browser-workspace ent-run-login" aria-label="定时任务网站登录">
     <header className="ent-browser-header"><Globe2 size={16} aria-hidden /><strong>{site || '定时任务'} · 等待登录</strong></header>
     <section className="ent-browser-handoff">
-      <span role="status">请核对网站并完成登录或验证，返回业务页面后将自动继续。</span>
+      <span role="status">请核对网站并完成登录或验证，返回业务页面后将自动继续。
+        {state?.handoffCanConfirm ? '若页面已登录完成，可点击“手动继续”。' : null}</span>
+      {state?.handoffCanConfirm && <button type="button" className="ent-btn sm" disabled={busy}
+        onClick={() => void command({ action: 'confirmHandoff' })}>手动继续</button>}
       <button type="button" className="ent-btn sm" disabled={busy} onClick={() => void command({ action: 'cancelRunLogin' })}>取消执行</button>
     </section>
     {state && state.tabs.length > 1 && <div className="ent-browser-tabs">{state.tabs.map(item =>
@@ -177,7 +180,11 @@ function useNativeViewport(taskId: string, show: boolean, obscured: boolean) {
         const y = Math.max(0, Math.ceil(rect.top))
         const right = Math.min(window.innerWidth, Math.floor(rect.right))
         const bottom = Math.min(window.innerHeight, Math.floor(rect.bottom))
-        const corners = [[x, y], [right - 1, y], [x, bottom - 1], [right - 1, bottom - 1]]
+        const inset = right - x > 4 && bottom - y > 4 ? 1 : 0
+        const corners = [
+          [x + inset, y + inset], [right - 1 - inset, y + inset],
+          [x + inset, bottom - 1 - inset], [right - 1 - inset, bottom - 1 - inset],
+        ]
         if (right > x && bottom > y && corners.every(([left, top]) => element.contains(document.elementFromPoint(left, top)))) {
           bounds = { x, y, width: right - x, height: bottom - y }
         }
@@ -196,10 +203,41 @@ function useNativeViewport(taskId: string, show: boolean, obscured: boolean) {
       if (document.visibilityState !== 'visible') render()
       else schedule()
     }
+    let attaching = false
+    let retryTimer = 0
+    const attach = async (retriesLeft: number) => {
+      if (!active || authorized || attaching) return
+      attaching = true
+      try {
+        const result = await command({ taskId, command: { action: 'attach', token } })
+        if (!active) return
+        if (!result.success) {
+          if (retriesLeft > 0) {
+            retryTimer = window.setTimeout(() => { void attach(retriesLeft - 1) }, 120)
+            return
+          }
+          setAttachFailed(true)
+          return
+        }
+        setAttachFailed(false)
+        authorized = true
+        last = ''
+        render()
+        schedule()
+      } catch {
+        if (!active) return
+        if (retriesLeft > 0) retryTimer = window.setTimeout(() => { void attach(retriesLeft - 1) }, 120)
+        else setAttachFailed(true)
+      } finally {
+        attaching = false
+      }
+    }
     // Restore may leave the layout unchanged, or report a transient overlay without a resize.
     const recovery = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && authorized) resync()
-    }, 2000)
+      if (document.visibilityState !== 'visible') return
+      if (authorized) resync()
+      else if (!attaching) void attach(0)
+    }, 1500)
     const size = new ResizeObserver(schedule)
     // The viewport can move without resizing when another column or an overlay opens.
     size.observe(element)
@@ -211,20 +249,11 @@ function useNativeViewport(taskId: string, show: boolean, obscured: boolean) {
     window.addEventListener('pageshow', resync)
     document.addEventListener('scroll', schedule, true)
     document.addEventListener('visibilitychange', resync)
-    void (async () => {
-      try {
-        const result = await command({ taskId, command: { action: 'attach', token } })
-        if (!active) return
-        if (!result.success) { setAttachFailed(true); return }
-        authorized = true
-        render()
-      } catch {
-        if (active) setAttachFailed(true)
-      }
-    })()
+    void attach(2)
     return () => {
       active = false
       cancelAnimationFrame(frame)
+      window.clearTimeout(retryTimer)
       size.disconnect()
       observer.disconnect()
       window.removeEventListener('resize', schedule)
@@ -427,7 +456,10 @@ export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed, ful
     </form>
     {handoff && <section className="ent-browser-handoff" aria-label="浏览器人工接管">
       <span role="status">{handoffHost ? `请在 ${handoffHost} 完成登录或验证，返回业务页面后会自动继续。` : '请打开目标网站，登录后会自动继续。'}
-        {scheduleLogin ? '定时任务将复用该网站的登录状态。' : null}</span>
+        {scheduleLogin ? '定时任务将复用该网站的登录状态。' : null}
+        {state?.handoffCanConfirm ? '若页面已登录完成，可点击“手动继续”。' : null}</span>
+      {state?.handoffCanConfirm && <button type="button" className="ent-btn sm" disabled={busy}
+        onClick={() => void command({ action: 'confirmHandoff' })}>手动继续</button>}
       <button type="button" className="ent-btn sm" onClick={browser.cancelHandoff}>取消</button>
     </section>}
     {error && <p role="alert" className="ent-browser-error">{error}</p>}

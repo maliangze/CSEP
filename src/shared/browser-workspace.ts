@@ -12,6 +12,7 @@ export const browserWorkspaceCommand = z.object({
   command: z.discriminatedUnion('action', [
     z.object({ action: z.literal('state') }).strict(),
     z.object({ action: z.literal('cancelRunLogin') }).strict(),
+    z.object({ action: z.literal('confirmHandoff') }).strict(),
     z.object({ action: z.literal('openLogin'), url }).strict(),
     z.object({ action: z.literal('releaseLogin') }).strict(),
     z.object({ action: z.literal('attach'), token: z.string().uuid() }).strict(),
@@ -49,6 +50,7 @@ export const browserWorkspaceState = z.object({
   activeId: tabId.nullable(),
   reveal: z.number().int(),
   handoff: z.boolean(),
+  handoffCanConfirm: z.boolean().optional(),
   paused: z.boolean().optional(),
   aiRunning: z.boolean().optional(),
   operating: z.boolean().optional(),
