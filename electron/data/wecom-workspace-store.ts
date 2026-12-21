@@ -10,11 +10,14 @@ import { WriteChain } from './write-chain'
 const recordSchema = z.object({
   revision: z.string(), connectedAt: z.number(),
   token: z.string().min(1).max(16384), botId: z.string().min(1).max(256),
+  botSecret: z.string().min(1).max(4096).optional(),
+  receiveEnabled: z.boolean().optional(),
+  sendFrozen: z.boolean().optional(),
 })
 export type WecomRecord = z.infer<typeof recordSchema>
 export interface WecomDirectories { config: string; workspace: string }
 
-/** Import only the CLI bearer credential into safeStorage; business calls cannot refresh/replay writes. */
+/** Keep both credentials within the same encrypted connector record. */
 export class WecomWorkspaceStore {
   private readonly directories: ConnectorProcessDirectories
   private readonly writes = new WriteChain()
@@ -27,6 +30,20 @@ export class WecomWorkspaceStore {
   }
   async clear(scope: TaskOwnerScope): Promise<void> {
     await this.writes.run(JSON.stringify(scope), () => this.store.write(scope, null))
+  }
+  async updateChannel(scope: TaskOwnerScope, revision: string, changes: Partial<Pick<WecomRecord, 'botSecret' | 'receiveEnabled' | 'sendFrozen'>>,
+    valid = () => true): Promise<WecomRecord> {
+    return this.writes.run(JSON.stringify(scope), async () => {
+      const record = await this.read(scope)
+      if (!valid() || !record || record.revision !== revision) throw new Error('WeCom binding changed.')
+      const next = recordSchema.parse({ ...record, ...changes })
+      await this.store.write(scope, next)
+      if (!valid()) {
+        await this.store.write(scope, record)
+        throw new Error('WeCom binding changed.')
+      }
+      return next
+    })
   }
   async run<T>(scope: TaskOwnerScope, operation: (directories: WecomDirectories) => Promise<T>): Promise<T> {
     return this.directories.run(scope, async directory => {
@@ -42,7 +59,7 @@ export class WecomWorkspaceStore {
   async authorize(scope: TaskOwnerScope, valid: () => boolean, operation: (directories: WecomDirectories) => Promise<void>): Promise<WecomRecord> {
     return this.writes.run(JSON.stringify(scope), () => this.run(scope, async directories => {
       if (!valid()) throw new Error('WeCom authorization cancelled.')
-      await this.store.write(scope, null)
+      const previous = await this.read(scope)
       // 1.3.4 reads this key before keyring; it also writes a keyring entry namespaced by this unique path.
       await writeFile(join(directories.config, '.encryption_key'), randomBytes(32).toString('base64'), { mode: 0o600 })
       await operation(directories)
@@ -53,11 +70,13 @@ export class WecomWorkspaceStore {
       const decipher = createDecipheriv('aes-256-gcm', key, encrypted.subarray(0, 12))
       decipher.setAuthTag(encrypted.subarray(-16))
       const plaintext = Buffer.concat([decipher.update(encrypted.subarray(12, -16)), decipher.final()])
-      const credential = z.object({ token: z.string().min(1).max(16384), bot: z.object({ id: z.string().min(1).max(256) }) }).parse(JSON.parse(plaintext.toString('utf8')))
-      const record: WecomRecord = { revision: randomUUID(), connectedAt: Date.now(), token: credential.token, botId: credential.bot.id }
+      const credential = z.object({ token: z.string().min(1).max(16384), bot: z.object({ id: z.string().min(1).max(256), secret: z.string().min(1).max(4096).optional() }) }).parse(JSON.parse(plaintext.toString('utf8')))
+      const record: WecomRecord = { revision: randomUUID(), connectedAt: Date.now(), token: credential.token, botId: credential.bot.id,
+        botSecret: credential.bot.secret, receiveEnabled: previous?.botId === credential.bot.id ? previous.receiveEnabled ?? true : true,
+        sendFrozen: previous?.botId === credential.bot.id ? previous.sendFrozen : undefined }
       if (!valid()) throw new Error('WeCom authorization cancelled.')
       await this.store.write(scope, record)
-      if (!valid()) { await this.store.write(scope, null); throw new Error('WeCom authorization cancelled.') }
+      if (!valid()) { await this.store.write(scope, previous ?? null); throw new Error('WeCom authorization cancelled.') }
       return record
     }))
   }

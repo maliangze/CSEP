@@ -66,7 +66,7 @@ export interface AttachmentStorePort {
   findDraftClaim(scope: TaskOwnerScope, refs: readonly { attachmentId: string; sha256: string }[]): Promise<{ draftId: string; revision: number; sessionId: string; attachments: Array<{ attachmentId: string; sha256: string }> } | null>
 }
 
-function mimeFor(name: string): string {
+export function mimeFor(name: string): string {
   const extension = extname(name).slice(1).toLowerCase()
   return extension === 'doc' ? LEGACY_WORD_MIME : MIME[extension] ?? attachmentAudioVideoType(`.${extension}`) ?? 'application/octet-stream'
 }

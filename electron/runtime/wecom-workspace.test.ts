@@ -10,12 +10,14 @@ import { WecomWorkspaceStore } from '../data/wecom-workspace-store'
 import { WecomWorkspaceRuntime } from './wecom-workspace'
 import { runWecom, validateWecomArgs, wecomAuthorizationUrl, wecomSchemaArgs, type WecomRunner } from './wecom-command'
 import { WecomSuccessPage } from './wecom-success-page'
+import type { WecomChannelPort } from '../domain/wecom-channel'
+import type { ConnectorCommandResult } from '../domain/connectors'
 
 const owner = { enterpriseId: 'enterprise', memberId: 'owner' }
 const other = { ...owner, memberId: 'other' }
 const url = 'https://work.weixin.qq.com/ai/qc/gen?source=wecom_cli_external&scode=fixture'
 
-async function fixture() {
+async function fixture(channel?: WecomChannelPort) {
   const base = process.env.CSEP_TEST_TEMP ?? tmpdir()
   await mkdir(base, { recursive: true })
   const root = await mkdtemp(join(base, 'wecom-'))
@@ -23,18 +25,19 @@ async function fixture() {
   const store = new WecomWorkspaceStore(root, raw)
   let scope: TaskOwnerScope | null = owner
   let finish: (() => void) | undefined
-  let response = { text: '{"data":[]}', isError: false }
+  let response: ConnectorCommandResult = { text: '{"data":[]}', isError: false }
+  let businessResponse: WecomRunner | undefined
   let count = 0
   const calls: Parameters<WecomRunner>[0][] = []
   const opened: string[] = []
   let failSuccessOpen = false
-  const runtime = new WecomWorkspaceRuntime({ store, binary: 'fixture', currentScope: () => scope, open: async value => {
+  const runtime = new WecomWorkspaceRuntime({ store, channel, binary: 'fixture', currentScope: () => scope, open: async value => {
     opened.push(value)
     if (failSuccessOpen && value.startsWith('http://127.0.0.1:')) throw new Error('Browser unavailable')
   }, runner: async options => {
     calls.push(options)
     assert.equal(await readFile(join(options.cwd, '.env'), 'utf8'), '')
-    if (options.args[0] !== 'auth') return response
+    if (options.args[0] !== 'auth') return businessResponse ? businessResponse(options) : response
     if (options.args[1] === 'show') return { text: 'authorized\n', isError: false }
     const pending = new Promise<void>(resolve => { finish = resolve; options.signal.addEventListener('abort', () => resolve(), { once: true }) })
     assert.deepEqual(options.args, ['auth', 'init', '--noninteractive', '--no-browser'])
@@ -57,10 +60,118 @@ async function fixture() {
     for (let index = 0; index < 100 && opened.length === before; index++) await new Promise(resolve => setTimeout(resolve, 5))
     assert.equal(opened.length, before + 1)
   }
-  return { runtime, store, raw, root, calls, opened, complete, set scope(v: TaskOwnerScope | null) { scope = v }, set response(v: typeof response) { response = v }, set failSuccessOpen(v: boolean) { failSuccessOpen = v } }
+  return { runtime, store, raw, root, calls, opened, complete, set scope(v: TaskOwnerScope | null) { scope = v }, set response(v: typeof response) { response = v }, set businessResponse(v: WecomRunner) { businessResponse = v }, set failSuccessOpen(v: boolean) { failSuccessOpen = v } }
 }
 
-test('WeCom QR login imports only the bearer credential into the owner store and revokes stale bindings', async () => {
+const namedSend = ['csep.message.group.send', '--json', JSON.stringify({ group_name: '测试连接器', content: '你好' })]
+const robotGroup = { chat_id: 'encrypted-group-id', chat_name: '测试连接器', chat_type: 'group' }
+const sessions = (items: object[]): ConnectorCommandResult => ({ text: JSON.stringify({ errcode: 0, data: { sessions: items, sessions_count: items.length } }), isError: false })
+
+test('dotted and compound method names normalize before dispatch; named groups use the bot list and verified encrypted group ID', async t => {
+  const f = await fixture()
+  t.after(() => f.runtime.cancel())
+  await f.runtime.connect(owner); await f.complete()
+  const command = (await f.runtime.binding(owner))!.commands![0]
+  f.businessResponse = async options => {
+    if (options.args.slice(0, 4).join('.') === 'message.aibot.sessions.list') return sessions([
+      { ...robotGroup, chat_id: 'single-id', chat_type: 'single' }, robotGroup,
+      { ...robotGroup, chat_id: 'other-group', chat_name: '测试连接器1' },
+    ])
+    assert.deepEqual(options.args.slice(0, 3), ['message', 'aibot', 'send'])
+    assert.deepEqual(JSON.parse(options.args[4]), { chat_id: robotGroup.chat_id, msg_type: 'markdown', markdown: { content: '你好' } })
+    return { text: '{"errcode":0,"data":{"success":true}}', isError: false }
+  }
+  const start = f.calls.length
+  for (const args of [['message.aibot.sessions.list'], ['message aibot sessions list'], ['message', 'aibot', 'sessions', 'list']]) {
+    assert.equal((await command.execute(args, f.root)).isError, false)
+    assert.deepEqual(f.calls.at(-1)?.args.slice(0, 4), ['message', 'aibot', 'sessions', 'list'])
+  }
+  const schema = await command.schema('csep.message.group.send')
+  assert.match(schema.text, /CSEP local helper/)
+  assert.equal(f.calls.length, start + 3)
+  assert.deepEqual(command.scheduledOperation?.(namedSend),
+    command.scheduledOperation?.(['csep', 'message', 'group', 'send', ...namedSend.slice(1)]))
+  const result = await command.execute(namedSend, f.root)
+  assert.equal(result.isError, false)
+  assert.match(result.text, /已确认机器人向群「测试连接器」提交消息/)
+  assert.equal(f.calls.length, start + 5)
+  assert.equal(f.calls.at(-1)?.token, 'private-token-1')
+})
+
+test('named group sends fail closed on missing, ambiguous, malformed or denied discovery and do not guess IDs', async t => {
+  const f = await fixture()
+  t.after(() => f.runtime.cancel())
+  await f.runtime.connect(owner); await f.complete()
+  const command = (await f.runtime.binding(owner))!.commands![0]
+  for (const response of [
+    sessions([]),
+    sessions([{ ...robotGroup, chat_type: 'single' }]),
+    sessions([robotGroup, { ...robotGroup, chat_id: 'second-id' }]),
+    sessions([{ ...robotGroup, chat_name: '测试连接器2' }]),
+    { text: '{"sessions_count":2,"sessions":[]}', isError: false },
+    { text: '{"errcode":853006,"data":{"sessions":[]}}', isError: true },
+    { text: '{"errcode":853006,"data":{"sessions":[{"chat_type":"group","chat_id":"id","chat_name":"测试连接器"}]}}', isError: false },
+    { text: 'invalid response', isError: false },
+    { text: 'unconfirmed read', isError: true, executionUncertain: true as const },
+  ]) {
+    f.response = response
+    const start = f.calls.length
+    const result = await command.execute(namedSend, f.root)
+    assert.equal(result.isError, true, JSON.stringify(response))
+    assert.equal(result.notExecuted, true)
+    assert.equal(result.executionUncertain, undefined)
+    assert.equal(f.calls.length, start + 1)
+    assert.deepEqual(f.calls.at(-1)?.args.slice(0, 4), ['message', 'aibot', 'sessions', 'list'])
+  }
+  const start = f.calls.length
+  await assert.rejects(command.execute(['csep.message.group.send', '--json', '{"group_name":"测试连接器","content":"你好","chat_id":"guess"}'], f.root))
+  assert.equal(f.calls.length, start)
+})
+
+test('named group sends recheck cancellation and freezing and require positive send acknowledgement', async t => {
+  const f = await fixture()
+  t.after(() => f.runtime.cancel())
+  await f.runtime.connect(owner); await f.complete()
+  const command = (await f.runtime.binding(owner))!.commands![0]
+  const cancel = new AbortController()
+  let sends = 0
+  let status: ConnectorCommandResult = { text: '{"success":true}', isError: false }
+  let onList: (() => Promise<void>) | undefined
+  f.businessResponse = async options => {
+    if (options.args[2] === 'sessions') {
+      await onList?.()
+      return sessions([robotGroup])
+    }
+    sends++
+    return status
+  }
+  onList = async () => cancel.abort()
+  assert.equal((await command.execute(namedSend, f.root, cancel.signal)).notExecuted, true)
+  assert.equal(sends, 0)
+  onList = async () => f.runtime.configureWecomChannel(owner, { action: 'freeze', enabled: true })
+  assert.equal((await command.execute(namedSend, f.root)).notExecuted, true)
+  assert.equal(sends, 0)
+  onList = undefined
+  await f.runtime.configureWecomChannel(owner, { action: 'freeze', enabled: false })
+  for (const failure of [
+    { text: '{"errcode":0,"data":{"success":false}}', isError: false },
+    { text: '{"data":{"success":true,"error":{"code":1}}}', isError: false },
+    { text: 'unknown', isError: false },
+    { text: 'timeout', isError: true, executionUncertain: true as const },
+  ]) {
+    status = failure
+    const before: number = sends
+    const result = await command.execute(namedSend, f.root)
+    assert.equal(result.isError, true)
+    assert.equal(result.executionUncertain, true)
+    assert.equal(sends, before + 1)
+  }
+  status = { text: '{"errcode":853004}', isError: true }
+  assert.equal((await command.execute(namedSend, f.root)).isError, true)
+  assert.equal((await f.runtime.state(owner)).status, 'error')
+})
+
+test('WeCom QR login encrypts both credentials in the owner store and revokes stale bindings', async () => {
   const f = await fixture()
   assert.equal((await f.runtime.state(owner)).status, 'disconnected')
   await f.runtime.connect(owner)
@@ -73,7 +184,7 @@ test('WeCom QR login imports only the bearer credential into the owner store and
   assert.equal((await fetch(new URL('./qr', browser))).status, 404)
   assert.equal(await f.store.read(other), undefined)
   assert.equal(await f.store.read({ ...owner, enterpriseId: 'other' }), undefined)
-  assert.doesNotMatch(JSON.stringify(await f.raw.read(owner)), /must-not-import-secret/)
+  assert.equal((await f.store.read(owner))?.botSecret, 'must-not-import-secret')
   const disk = await readFile(join(new ScopePath(f.root).ownerRoot(owner), 'connectors', 'wecom.json'), 'utf8')
   assert.doesNotMatch(disk, /private-token|must-not-import-secret/)
   await assert.rejects(readFile(join(f.calls[0].directory, 'credentials.enc')))
@@ -83,7 +194,7 @@ test('WeCom QR login imports only the bearer credential into the owner store and
   const command = binding.commands[0]
   await command.schema('chat')
   assert.equal(f.calls.at(-1)?.token, 'private-token-1')
-  await command.execute(['chat', 'messages', '--json', '{"chat_id":"test"}'], f.root)
+  await command.execute(['chat', 'messages', 'list', '--json', '{"chat_id":"test","begin_time":"2026-12-18 00:00:00","end_time":"2026-12-18 23:59:59"}'], f.root)
   assert.notEqual(f.calls.at(-1)?.cwd, f.root)
   assert.match(await command.reference('SKILL.md'), /employee and bot|employee.*bot|bot.*employee/)
   await assert.rejects(command.reference('../credentials.enc'))
@@ -101,11 +212,11 @@ test('WeCom policy denial preserves connection while exact token expiry requires
   await f.runtime.connect(owner); await f.complete()
   const command = (await f.runtime.binding(owner))!.commands![0]
   f.response = { text: '{"errcode":853006,"errmsg":"policy denied"}', isError: true }
-  assert.match((await command.execute(['chat', 'messages'], f.root)).text, /853006/)
+  assert.match((await command.execute(['identity', 'whoami'], f.root)).text, /853006/)
   assert.equal((await f.runtime.state(owner)).status, 'connected')
   const count = f.calls.length
   f.response = { text: '{"error":{"code":853004,"type":"AuthError"}}', isError: true }
-  await command.execute(['message', 'send', '--json', '{"text":"test"}'], f.root)
+  await command.execute(['message', 'send', '--json', '{"chat_id":"test","msg_type":"text","text":{"content":"test"}}'], f.root)
   assert.equal(f.calls.length, count + 1)
   assert.equal((await f.runtime.state(owner)).status, 'error')
   assert.equal(await f.runtime.binding(owner), undefined)
@@ -132,6 +243,40 @@ test('WeCom cancel and account change reject late credentials and old tools', as
   assert.equal((await command.execute(['identity', 'whoami'], f.root)).isError, true)
   assert.equal(f.calls.length, count)
   f.runtime.cancel()
+})
+
+test('the scan starts the same bot by default and cancelling a rescan retains that binding', async () => {
+  const starts: Parameters<WecomChannelPort['start']>[] = []
+  const f = await fixture({ state: () => undefined, start: (...args) => { starts.push(args) }, stop() {}, async verify() {}, async configure() {} })
+  await f.runtime.connect(owner); await f.complete()
+  assert.equal(starts.length, 1)
+  assert.equal(starts[0][1].botId, 'bound-bot')
+  assert.equal(starts[0][1].botSecret, 'must-not-import-secret')
+  assert.equal(starts[0][1].receiveEnabled, true)
+  const initial = await f.store.read(owner)
+  await f.runtime.connect(owner)
+  await f.runtime.disconnect(owner)
+  assert.deepEqual(await f.store.read(owner), initial)
+  assert.equal(starts.length, 1)
+  await f.runtime.disconnect(owner)
+})
+
+test('pausing receive preserves business sending; freezing also blocks CLI and scheduled sends', async () => {
+  const f = await fixture()
+  await f.runtime.connect(owner); await f.complete()
+  const command = (await f.runtime.binding(owner))!.commands![0]
+  const args = ['message', 'aibot', 'send', '--json', '{"chat_id":"test","msg_type":"markdown","markdown":{"content":"test"}}']
+  await f.runtime.configureWecomChannel(owner, { action: 'receive', enabled: false })
+  assert.equal((await command.execute(args, f.root)).isError, false)
+  await f.runtime.configureWecomChannel(owner, { action: 'freeze', enabled: true })
+  const calls = f.calls.length
+  assert.equal((await command.execute(args, f.root)).notExecuted, true)
+  assert.equal(f.calls.length, calls)
+  assert.equal((await command.execute(['identity', 'whoami'], f.root)).isError, false)
+  await f.runtime.configureWecomChannel(owner, { action: 'freeze', enabled: false })
+  assert.equal((await command.execute(args, f.root)).isError, false)
+  assert.equal((await f.store.read(owner))?.receiveEnabled, false)
+  await f.runtime.disconnect(owner)
 })
 
 test('WeCom serves only the existing success page and revokes it with its connection', async () => {
@@ -186,9 +331,10 @@ test('WeCom opens the success page only after credential persistence finishes', 
 })
 
 test('WeCom schema and argv validation cannot execute through schema or override identity and paths', () => {
-  assert.deepEqual(wecomSchemaArgs('message aibot sessions list'), ['message', 'aibot', 'sessions', 'list', '--help'])
-  assert.deepEqual(wecomSchemaArgs('chat.messages'), ['schema', 'get', 'chat.messages'])
-  assert.deepEqual(validateWecomArgs(['chat', 'messages', '--json', '{ "chat_id": "a" }', '--page-count', '2']), ['chat', 'messages', '--json', '{"chat_id":"a"}', '--page-count', '2'])
+  assert.deepEqual(wecomSchemaArgs('message aibot sessions list'), ['schema', 'get', 'message.aibot.sessions.list'])
+  assert.deepEqual(wecomSchemaArgs('chat.messages.list'), ['schema', 'get', 'chat.messages.list'])
+  const query = '{"chat_id":"a","begin_time":"2026-12-18 00:00:00","end_time":"2026-12-18 23:59:59"}'
+  assert.deepEqual(validateWecomArgs(['chat', 'messages', 'list', '--json', query, '--page-count', '2']), ['chat', 'messages', 'list', '--json', query, '--page-count', '2'])
   assert.throws(() => validateWecomArgs(['message', 'send', '--page-count', '2']))
   assert.throws(() => validateWecomArgs(['message', 'aibot', 'send', '--json', '{"msg_type":"file"}']))
   for (const path of ['auth', 'chat --json {}', 'message;whoami', 'chat..list', 'contact download', 'identity --help', '../secret']) assert.throws(() => wecomSchemaArgs(path))

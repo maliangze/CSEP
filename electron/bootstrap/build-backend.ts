@@ -184,6 +184,7 @@ class BackendRuntime {
   readonly tasks: TaskService
   readonly conversations: ConversationService
   readonly conversationQueue: ConversationQueueService
+  private wecomChannel?: import('../service/wecom-channel-service').WecomChannelService
   readonly arrangements: ArrangementService
   readonly arrangementDiagnostics: ArrangementDiagnosticService
   readonly attachments: AttachmentService
@@ -249,6 +250,10 @@ class BackendRuntime {
     this.isEncryptionAvailable = isEncryptionAvailable
     this.connectorRuntime = loadOnce(async () => {
       const { createConnectorRegistry } = await import('./create-connectors')
+      const { createWecomChannel } = await import('./create-wecom-channel')
+      this.wecomChannel = createWecomChannel({ userDataDir, encryption: wechatEncryption, scope: this,
+        employees: this.employees, tasks: this.tasks, queue: this.conversationQueue, runs: this.taskRunStore,
+        attachments: this.attachmentStore })
       return createConnectorRegistry({
         userDataDir, packaged: app.isPackaged, resourcesPath: process.resourcesPath,
         encryption: {
@@ -256,7 +261,7 @@ class BackendRuntime {
           encrypt: (value: string) => safeStorage.encryptString(value).toString('base64'),
           decrypt: (value: string) => safeStorage.decryptString(Buffer.from(value, 'base64')),
         },
-        currentScope: () => this.currentScope(), open: url => shell.openExternal(url),
+        currentScope: () => this.currentScope(), open: url => shell.openExternal(url), wecomChannel: this.wecomChannel,
       })
     })
     this.connectors = new ConnectorService(this, () => this.connectorRuntime.get())
@@ -557,9 +562,18 @@ class BackendRuntime {
         const runtime = await this.getTaskRuntime()
         signal.throwIfAborted()
         const wechatTurn = entry.wechat ? await this.wechat.conversationTurn(taskId, entry.runId, entry.id, entry.wechat, signal) : undefined
+        const wecom = entry.wecom
+        const owner = this.currentScope()
+        const wecomGuard = wecom && owner ? () => {
+          if (!this.wecomChannel) throw new Error('企业微信会话不可用')
+          return this.wecomChannel.assertTurn(owner, wecom.revision, taskId)
+        } : undefined
+        if (wecom && !wecomGuard) throw new Error('企业微信会话授权已变化')
+        const wecomSignal = wecomGuard?.()
         await runtime.continueConversation(taskId, entry.prompt, { runId: entry.runId, messageId: entry.id, messageReceivedAt: entry.createdAt,
-          signal: wechatTurn ? AbortSignal.any([signal, wechatTurn.workspace.signal]) : signal, mode: entry.mode, confirmed: entry.confirmed,
-          knowledge: entry.knowledge, attachmentRefs: entry.attachmentRefs, scheduleDraftAction: entry.scheduleDraftAction, wechatTurn })
+          signal: wechatTurn ? AbortSignal.any([signal, wechatTurn.workspace.signal]) : wecomSignal ? AbortSignal.any([signal, wecomSignal]) : signal, mode: entry.mode, confirmed: entry.confirmed,
+          knowledge: entry.knowledge, attachmentRefs: entry.attachmentRefs, scheduleDraftAction: entry.scheduleDraftAction, wechatTurn,
+          wecomTurn: wecom && wecomGuard ? { group: wecom.group, assertCurrent: () => { wecomGuard().throwIfAborted() } } : undefined })
       },
       retry: async (taskId, signal) => {
         const runtime = await this.getTaskRuntime()
@@ -979,7 +993,7 @@ class BackendRuntime {
   resumeClientMonitor(): Promise<void> {
     this.runtime.peek()?.resumeScriptJobs()
     this.conversationQueue.start()
-    return Promise.all([this.sessionRecovery.resume(), this.wechat.resume()]).then(() => undefined)
+    return Promise.all([this.sessionRecovery.resume(), this.wechat.resume(), this.connectors.resumeWecom().catch(() => undefined)]).then(() => undefined)
   }
 
   async resumeScheduledTasks(): Promise<void> {
@@ -1134,6 +1148,7 @@ class BackendRuntime {
       scheduledFollowupPaths: this.previewFiles.scheduledFollowupPaths.bind(this.previewFiles),
       localMedia,
       connectorBinding: owner => this.connectors.binding(owner),
+      connectorBindingFor: (id, owner) => this.connectors.bindingFor(id, owner),
       scheduledConnectorBinding: (owner, entry, signal) => this.connectors.scheduledBinding(owner, entry, signal),
       scheduledConnectorTools: (owner, catalog) => this.connectors.withCachedTools(owner, catalog),
       scheduledOperations: this.scheduledOperations,

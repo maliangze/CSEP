@@ -68,6 +68,7 @@ export const INVOKE_CHANNELS = {
   WINDOWS_WECHAT_SHARE_CANCEL_SIGNING: 'windows-wechat-share:cancel-signing',
   KNOWLEDGE_REQUEST: 'knowledge:request',
   CONNECTOR_STATE: 'connector:state',
+  WECOM_CHANNEL_CONFIGURE: 'connector:wecom-channel-configure',
   CONNECTOR_CONNECT: 'connector:connect',
   CONNECTOR_QQ_MAIL_CONNECT: 'connector:qq-mail-connect',
   CONNECTOR_MAIL_ASSISTANT_CONNECT: 'connector:mail-assistant-connect',

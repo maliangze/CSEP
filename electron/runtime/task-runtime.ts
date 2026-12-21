@@ -103,6 +103,7 @@ export interface TaskRuntimeOptions {
   onArtifact?: ConversationExecutorOptions['onArtifact']
   beforeNodeCompletion?: ArrangementExecutionOptions['beforeNodeCompletion']
   connectorBinding?: (owner: import('../data/scope-path').TaskOwnerScope) => Promise<import('../domain/connectors').ConnectorBinding | undefined>
+  connectorBindingFor?: (id: import('../../src/shared/connectors').ConnectorId, owner: import('../data/scope-path').TaskOwnerScope) => Promise<import('../domain/connectors').ConnectorBinding | undefined>
   scheduledConnectorBinding?: (owner: import('../data/scope-path').TaskOwnerScope, entry: ScheduledConnectorEntry, signal: AbortSignal) => Promise<ConnectorBinding>
   scheduledConnectorTools?: (owner: import('../data/scope-path').TaskOwnerScope, catalog: ScheduledConnectorCatalog) => Promise<ScheduledConnectorCatalog>
   onConversationSettled?: (taskId: string, runId: string, owner: { memberId: string; enterpriseId: string }, wechat?: true) => Promise<void>
@@ -244,7 +245,9 @@ export class TaskRuntime {
         title: context.taskTitle ?? '对话任务', phase: context.tracePhase ?? (context.arrangementNodeId ? `节点：${context.nodeTitle ?? context.arrangementNodeId}` : '对话执行') })
       const owner = this.taskManager.getCurrentUserScope()
       const tracedOptions = { ...workerOptions, context: { ...context, modelTrace,
-        resolveConnectorBinding: context.toolPolicy?.unattended ? context.resolveConnectorBinding
+        resolveConnectorBinding: context.wecomOnly ? context.wecomOnly === 'single' && owner && options.connectorBindingFor
+          ? () => options.connectorBindingFor!('wecom', owner) : undefined
+          : context.toolPolicy?.unattended ? context.resolveConnectorBinding
           : owner && options.connectorBinding ? () => options.connectorBinding!(owner) : undefined,
       } }
       return options.createWorker?.(tracedOptions) ?? new PiTaskWorker(tracedOptions)
@@ -605,7 +608,7 @@ export class TaskRuntime {
     taskId: string,
     prompt: string,
     recovery: { mode?: SessionRecoveryMode; confirmed?: boolean; inputSnapshot?: InputSnapshotRef; attachmentRefs?: import('../../src/shared/attachment-contracts').AttachmentRef[]; knowledge?: import('../../src/shared/knowledge-selection').KnowledgeSelection; runId?: string; signal?: AbortSignal; messageId?: string; messageReceivedAt?: number;
-      scheduleDraftAction?: import('../../src/shared/scheduled-creation').ConversationScheduleDraftAction; wechatTurn?: QueuedRun['wechatTurn'] } = {},
+      scheduleDraftAction?: import('../../src/shared/scheduled-creation').ConversationScheduleDraftAction; wechatTurn?: QueuedRun['wechatTurn']; wecomTurn?: QueuedRun['wecomTurn'] } = {},
   ): Promise<void> {
     this.startLifecycleAudit()
     const knowledge = recovery.knowledge ?? await this.latestKnowledgeSelection(taskId)

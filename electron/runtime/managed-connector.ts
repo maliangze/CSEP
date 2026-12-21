@@ -119,6 +119,11 @@ export class ManagedConnector implements ConnectorRuntimePort {
     }
   }
   async localAuthorization(scope: TaskOwnerScope): Promise<LocalConnectorAuthorization | undefined> { return this.runtime.localAuthorization?.(scope) }
+  async resume(scope: TaskOwnerScope): Promise<void> { await this.runtime.resume?.(scope) }
+  async configureWecomChannel(scope: TaskOwnerScope, input: import('../../src/shared/wecom-channel').WecomChannelAction): Promise<void> {
+    if (!this.runtime.configureWecomChannel) throw new ConnectorInputError('企业微信会话功能不可用。')
+    await this.runtime.configureWecomChannel(scope, input)
+  }
   pendingRecovery(scope: TaskOwnerScope, remote?: boolean): Promise<unknown> | undefined { return this.runtime.pendingRecovery?.(scope, remote) }
   authorizationInvalid(scope: TaskOwnerScope, revision: string, remote?: boolean): boolean {
     return this.runtime.authorizationInvalid?.(scope, revision, remote) === true

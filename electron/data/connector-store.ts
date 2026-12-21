@@ -16,7 +16,7 @@ const envelopeSchema = z.object({ version: z.literal(1), encrypted: z.string().m
 
 export class ConnectorStore {
   private readonly paths: ScopePath
-  constructor(userDataDir: string, private readonly encryption: ConnectorEncryption, private readonly name: ConnectorId | `${ConnectorId}-workspace` | 'wechat-inbox' | 'wechat-binding' = 'dingtalk') { this.paths = new ScopePath(userDataDir) }
+  constructor(userDataDir: string, private readonly encryption: ConnectorEncryption, private readonly name: ConnectorId | `${ConnectorId}-workspace` | 'wechat-inbox' | 'wechat-binding' | 'wecom-channel' = 'dingtalk') { this.paths = new ScopePath(userDataDir) }
   async read(scope: TaskOwnerScope): Promise<unknown> {
     if (!this.encryption.available()) throw new ConnectorStorageError('unavailable')
     const path = this.path(scope)

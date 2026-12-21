@@ -18,6 +18,7 @@ const entrySchema = conversationQueueItemSchema.extend({
   mode: z.enum(['strict', 'confirm_rebuild', 'auto_rebuild_from_task_history']).optional(),
   confirmed: z.boolean().optional(),
   wechat: wechatConversationInput.optional(),
+  wecom: z.object({ revision: z.string().min(1).max(128), group: z.boolean() }).strict().optional(),
 }).refine(entry => !!entry.prompt || !!entry.attachmentRefs?.length)
 const queueSchema = z.object({
   version: z.literal(1), taskId: z.string(), owner: z.object({ memberId: z.string(), enterpriseId: z.string() }),

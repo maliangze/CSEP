@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import type { ConnectorId } from '../../src/shared/connectors'
 import { scheduledConnectorCatalogSchema, type ScheduledConnectorCatalog, type ScheduledConnectorEntry, type ScheduledConnectorTool } from '../../src/shared/scheduled-tasks'
 import type { TaskOwnerScope } from '../data/scope-path'
-import { SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError, type ConnectorBinding, type ConnectorCatalogSnapshot, type ConnectorRegistryPort, type ConnectorRuntimePort } from '../domain/connectors'
+import { connectorCommandMinArgs, SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError, type ConnectorBinding, type ConnectorCatalogSnapshot, type ConnectorRegistryPort, type ConnectorRuntimePort } from '../domain/connectors'
 import { waitWithSignal } from '../common/with-timeout'
 import { scheduledMcpServers } from './connector-tool-names'
 
@@ -48,7 +48,7 @@ export class ConnectorRegistry implements ConnectorRegistryPort {
           tools.push({ connectorId: id, kind: 'command', name: `${id.replaceAll('-', '_')}_${commandKind}`,
             label: `${command.name}：${commandKind}`, description: command.instructions[commandKind], promptSnippet: command.instructions[commandKind],
             commandKind, parameters: { type: 'object', properties: { [field]: commandKind === 'execute'
-              ? { type: 'array', minItems: 2, maxItems: 128, items: { type: 'string', maxLength: 64000 } }
+              ? { type: 'array', minItems: connectorCommandMinArgs(id), maxItems: 128, items: { type: 'string', maxLength: 64000 } }
               : { type: 'string', maxLength: 256 } }, required: [field], additionalProperties: false } })
         }
       }
