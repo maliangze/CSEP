@@ -13,6 +13,7 @@ export const RUNTIME_FAILURE_MESSAGES = {
   MODEL_INVALID_REQUEST: '模型请求参数未通过校验，请联系平台管理员。',
   MODEL_UNSUPPORTED_PARAMETER: '当前模型不支持本次请求中的参数，请更换模型或联系平台管理员检查配置。',
   MODEL_CONTEXT_EXCEEDED: '当前内容超过模型可处理的上下文长度，请精简输入、减少附件或新建对话。',
+  MODEL_SESSION_CONTEXT_EXPIRED: '会话上下文已失效，请开启新会话后重试。',
   MODEL_TOOL_SCHEMA_INCOMPATIBLE: '当前模型与所需工具的调用格式不兼容，请更换模型或联系平台管理员。',
   MODEL_OUTPUT_SCHEMA_INVALID: '模型输出格式配置未通过校验，请联系平台管理员。',
   RATE_LIMITED: '模型请求过于频繁，请稍后重试',

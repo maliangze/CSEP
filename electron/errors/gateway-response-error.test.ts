@@ -3,7 +3,58 @@ import * as assert from 'node:assert/strict'
 import { readApiDiagnostic } from '../common/platform/api-diagnostic'
 import { gatewayDisallowsRetry, gatewayFailureMessage, gatewayRetryMetadata, gatewaySdkErrorBody } from './gateway-response-error'
 import { runtimeFailureEvent, runtimeFeedback } from './runtime-feedback'
-import { RUNTIME_FAILURE_MESSAGES, formatRuntimeRetryMessage } from '../../src/shared/runtime-feedback'
+import type { ApiDiagnostic } from '../../src/shared/api-diagnostic'
+import { RUNTIME_FAILURE_MESSAGES, formatRuntimeRetryMessage, isRuntimeRetryCode, type RuntimeFailureCode } from '../../src/shared/runtime-feedback'
+
+it('preserves an expired session context as a distinct non-retryable failure', async () => {
+  const expected = 'MODEL_SESSION_CONTEXT_EXPIRED'
+  const message = '会话上下文已失效，请开启新会话后重试。'
+  const original = '会话上下文引用已失效，请开启新会话后重试'
+  const error = { message: original, source: 'upstream', type: 'invalid_request_error',
+    upstream_request_id: 'upstream-42', upstream_status: 400, retryable: false }
+  const diagnostic = await readApiDiagnostic(Response.json({ error }, { status: 502 }))
+  assert.equal(diagnostic.httpStatus, 502)
+  assert.match(diagnostic.message!, /会话上下文引用已失效/)
+  assert.deepEqual(diagnostic.body, { error })
+  const cases: ApiDiagnostic[] = [diagnostic,
+    { httpStatus: 404, body: { error: { code: 'PREVIOUS_RESPONSE_NOT_FOUND' } } },
+    { httpStatus: 502, body: { error: { body: JSON.stringify({ error: { code: 'session_context_expired' } }) } } },
+    { httpStatus: 400, message: 'The session context reference has expired.' },
+    { httpStatus: 404, message: "Previous response with id 'resp_test' not found." },
+  ]
+  for (const evidence of cases) {
+    assert.equal(gatewayFailureMessage(evidence), message)
+    assert.equal(gatewayDisallowsRetry(evidence), true)
+    assert.deepEqual(gatewayRetryMetadata(evidence), { reasonCode: expected })
+    const publicBody = gatewaySdkErrorBody(evidence)
+    assert.deepEqual(publicBody, { error: { message } })
+    assert.deepEqual(runtimeFeedback(new Error('502: ' + JSON.stringify(publicBody))), { code: expected, message })
+  }
+  assert.deepEqual(runtimeFeedback(new Error(message)), { code: expected, message })
+  assert.equal(isRuntimeRetryCode(expected), false)
+})
+
+it('keeps session expiry distinct from other failures and request echoes', () => {
+  const expired = '会话上下文引用已失效，请开启新会话后重试'
+  const cases: [NonNullable<ApiDiagnostic['body']>, RuntimeFailureCode][] = [
+    [{ type: 'invalid_request_error', message: 'Invalid parameter' }, 'MODEL_INVALID_REQUEST'],
+    [{ code: 'context_length_exceeded', message: 'maximum context length exceeded' }, 'MODEL_CONTEXT_EXCEEDED'],
+    [{ status: 401, message: expired }, 'MODEL_PROVIDER_AUTH_FAILED'],
+    [{ status: 403, message: expired }, 'REQUEST_DENIED'],
+    [{ status: 402, message: '余额不足', cause: { message: expired } }, 'MODEL_INSUFFICIENT_FUNDS'],
+    [{ status: 413, message: expired }, 'MODEL_REQUEST_TOO_LARGE'],
+    [{ status: 504, message: expired }, 'MODEL_TIMEOUT'],
+    [{ status: 429, message: expired }, 'RATE_LIMITED'],
+    [{ code: 'session_context_expired', cause: { code: 'context_length_exceeded' } }, 'MODEL_INVALID_REQUEST'],
+    [{ message: 'Rejected', request: { code: 'session_context_expired', message: expired }, input: expired }, 'SERVICE_UNAVAILABLE'],
+    [{ message: 'Invalid input: ' + expired }, 'SERVICE_UNAVAILABLE'],
+  ]
+  for (const [error, expected] of cases) {
+    const diagnostic = { httpStatus: 502, body: { error } }
+    assert.equal(gatewayFailureMessage(diagnostic), RUNTIME_FAILURE_MESSAGES[expected])
+    assert.notEqual(gatewayRetryMetadata(diagnostic).reasonCode, 'MODEL_SESSION_CONTEXT_EXPIRED')
+  }
+})
 
 it('keeps explicit rejection evidence across proxy, array and serialized envelopes', () => {
   for (const [error, expected] of [
