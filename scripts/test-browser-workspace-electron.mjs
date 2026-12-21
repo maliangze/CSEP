@@ -152,6 +152,18 @@ try {
             return decision?.kind
           }
           globalThis.browserTest = {
+            async manualLogin(base) {
+              const browser = host.scheduledAgent(owner, 'manual', [base], true)
+              try {
+                const signal = AbortSignal.timeout(20000)
+                const op = await browser.beginOperation(signal)
+                const page = browser.open()
+                const target = base + '/manual'
+                await page.navigate(target, signal, async () => webContents.fromId(page.id).loadURL(target))
+                op.finish()
+                return await browser.waitForLogin(signal)
+              } finally { browser.release() }
+            },
             tableRows(path) { return JSON.parse(tableInputs.get(path).toString()).rows },
             beginTurn() { this.finishTurn = host.beginConversationTurn(owner, 'chat') },
             async openAgentTab() {
@@ -327,9 +339,10 @@ try {
     stdin: source(`
       import { createRoot } from 'react-dom/client'
       import { useEffect, useState } from 'react'
-      import { BrowserHandoffs, BrowserWorkspacePanel, useBrowserWorkspace } from './src/components/enterprise/BrowserWorkspace'
+      import { BrowserHandoffs, BrowserWorkspacePanel, ScheduledLoginHost, useBrowserWorkspace } from './src/components/enterprise/BrowserWorkspace'
       import { FeedbackProvider } from './src/components/feedback/FeedbackProvider'
       import { WorkDetailPage } from './src/pages/enterprise/WorkDetailPage'
+      import { ArrangeWorkPage } from './src/pages/enterprise/ArrangeWorkPage'
       const work = {
         id: 'chat', title: '测试对话', goal: '读取测试网页', kind: 'conversation',
         workType: { state: 'resolved', kind: 'conversation' }, status: 'completed', progress: 100,
@@ -355,9 +368,14 @@ try {
       function Fixture() {
         const [workId, setWorkId] = useState(work.id)
         window.showLoginFixture = show => setWorkId(show ? 'login' : 'chat')
+        window.showDraft = () => setWorkId('draft')
         const [request, setRequest] = useState(null)
         useEffect(() => window.electronAPI.onToolApprovalRequest(setRequest), [])
         if (workId === 'login') return <LoginFixture />
+        if (workId === 'draft') return <FeedbackProvider><main className="ent-shell ent-work-shell">
+          <div className="ent-scroll ent-scroll-arrange"><ArrangeWorkPage mode="chat" workspace={{ ...workspace,
+            myEmployees: [{ id: 'test', name: '测试助手', allowedModels: ['fixture'] }] }} /></div>
+        </main></FeedbackProvider>
         return <BrowserHandoffs.Provider value={{ requests: request ? [request] : [], resolve: (requestId, approved) => {
           window.electronAPI.sendToolApprovalResponse({ requestId, approved })
           setRequest(null)
@@ -371,7 +389,7 @@ try {
           </div></div>
         </div></main></FeedbackProvider></BrowserHandoffs.Provider>
       }
-      createRoot(document.getElementById('root')).render(<Fixture />)
+      createRoot(document.getElementById('root')).render(<ScheduledLoginHost hidden={false}><Fixture /></ScheduledLoginHost>)
     `, 'tsx'),
     bundle: true, platform: 'browser', write: false, format: 'iife', jsx: 'automatic',
     loader: { '.css': 'empty', '.ico': 'dataurl', '.png': 'dataurl', '.svg': 'dataurl' },
@@ -397,7 +415,7 @@ try {
   app.on('pageerror', error => process.stderr.write(`${error.stack ?? error.message}\n`))
   await app.waitForURL(`${base}/app`)
   for (const css of ['src/index.css', 'src/styles/enterprise.css', 'src/styles/work-hub.css',
-    'src/styles/browser-workspace.css', 'src/styles/work-detail.css', 'src/styles/scheduled-tasks.css']) {
+    'src/styles/browser-workspace.css', 'src/styles/work-detail.css', 'src/styles/arrange.css', 'src/styles/scheduled-tasks.css']) {
     await app.addStyleTag({ path: css })
   }
   await app.addScriptTag({ content: renderer.outputFiles[0].text })
@@ -439,6 +457,29 @@ try {
   await app.evaluate(() => globalThis.window.showLoginFixture(false))
   await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1080, 760))
   process.stdout.write('PASS: login viewport and release at both sizes\n')
+  const manual = electron.evaluate((_, origin) => globalThis.browserTest.manualLogin(origin), base)
+  await app.getByRole('button', { name: '取消执行' }).waitFor()
+  await waitAttached(true)
+  assert.equal(await app.getByRole('button', { name: /已完成登录/ }).count(), 0)
+  await new Promise(resolve => setTimeout(resolve, 2600))
+  assert.ok(await app.locator('.ent-run-login').isVisible(), 'do not resume while the password form remains visible')
+  await waitAttached(true)
+  await electron.evaluate((_, url) => globalThis.browserTest.follow(url), base + '/next')
+  assert.equal(await manual, true)
+  await app.locator('.ent-run-login').waitFor({ state: 'detached' })
+  process.stdout.write('PASS: manual scheduled login refuses password form and resumes on business page\n')
+  await app.evaluate(() => globalThis.window.showDraft())
+  await app.getByText('开始一段对话').waitFor()
+  const draftToggle = app.getByRole('button', { name: '浏览器工作区' })
+  await draftToggle.click()
+  const draftAddress = app.locator('.ent-browser-address-bar input')
+  await draftAddress.fill(base + '/next')
+  await draftAddress.press('Enter')
+  await waitAttached(true)
+  await draftToggle.click()
+  await waitAttached(false)
+  await app.evaluate(() => globalThis.window.showLoginFixture(false))
+  process.stdout.write('PASS: open and close a draft browser before first message\n')
   const page = () => electron.evaluate(async ({ webContents }) => {
     const page = webContents.getAllWebContents().find(contents => contents.getTitle() === 'Browser fixture')
     if (!page) return null
@@ -516,6 +557,8 @@ try {
   await app.mouse.down()
   await app.mouse.move(x - 120, y)
   await app.mouse.up()
+  await app.waitForFunction(width => document.querySelector('.ent-browser-workspace')?.getBoundingClientRect().width >= width,
+    initialWidth + 110, { timeout: 2000 })
   const draggedWidth = (await panel.boundingBox()).width
   assert.ok(draggedWidth >= initialWidth + 110, `drag widens the right pane (${initialWidth} -> ${draggedWidth}, x=${x})`)
   await divider.press('ArrowRight')

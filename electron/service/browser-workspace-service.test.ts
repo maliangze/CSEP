@@ -34,6 +34,18 @@ function fixture(get = async (id: string) => work(id)) {
   return { service, commands, presented, nextGeneration: () => { generation++ } }
 }
 
+test('draft browsing and scheduled login controls are isolated', async () => {
+  const { service } = fixture()
+  const draft = 'chat-draft-' + randomUUID()
+  const run = 'run-login-' + randomUUID()
+  await service.command({ taskId: draft, command: { action: 'new' } })
+  await service.command({ taskId: draft, command: { action: 'releaseLogin' } })
+  await service.command({ taskId: run, command: { action: 'cancelRunLogin' } })
+  assert.equal(browserWorkspaceCommand.safeParse({ taskId: run, command: { action: 'checkRunLogin' } }).success, false)
+  await assert.rejects(service.command({ taskId: run, command: { action: 'new' } }))
+  await assert.rejects(service.command({ taskId: draft, command: { action: 'cancelRunLogin' } }))
+})
+
 test('binds viewport geometry to the authorized task and renderer token until release', async () => {
   const { service, presented } = fixture()
   const position = { taskId: 'task', token: randomUUID(), bounds }

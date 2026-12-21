@@ -453,6 +453,30 @@ test('scheduled sequence stops on a login challenge after a click and records it
   assert.equal(f.prepare('snapshot', 'after')?.kind, 'blocked')
 })
 
+for (const approved of [true, false]) test(`manual schedule login after a click does not replay it (approved=${approved})`, async t => {
+  const blocked: string[] = []
+  const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
+    async issue() { return undefined }, async submit(_tool, _operation, _signal, invoke) { return invoke() },
+    async recordBlocked(_tool, reason) { blocked.push(reason) },
+  })
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const inspect = page.inspect
+  let logins = 0
+  f.workspace.waitForLogin = async () => { logins++; return approved }
+  page.inspect = async input => input.action === 'authentication' ? f.clicks() > 0 && !logins : inspect(input)
+  f.prepare('snapshot', 'initial')
+  await f.execute('snapshot', 'initial')
+  const input = { steps: [{ label: 'Next' }, { label: 'Next' }] }
+  f.prepare('click_sequence', 'run', input)
+  const result = await f.execute('click_sequence', 'run', input)
+  assert.equal(logins, 1)
+  assert.equal(f.clicks(), 1)
+  assert.equal(!!result.details.websiteAuthenticationRequired, !approved)
+  assert.deepEqual(blocked, approved ? [] : ['website-authentication-required'])
+  if (approved) assert.match(JSON.stringify(result.content), /loginVerified/)
+})
+
 test('batch extracts overlap on one page, preserve order and isolate a failed region', async t => {
   let calls = 0
   let releaseGate!: () => void
