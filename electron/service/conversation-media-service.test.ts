@@ -544,6 +544,28 @@ test('conversation ordinals interleave sent attachments, generated images and pu
   ])
 })
 
+test('local media lists the two videos sent this turn separately from three historical videos', async () => {
+  const f = await fixture(), signal = new AbortController().signal
+  const attachment = (name: string) => ({ attachmentId: name, displayName: `${name}.mp4`, mediaType: 'video/mp4',
+    readPath: join(f.root, `${name}.mp4`), sha256: 'a'.repeat(64), byteLength: 1, extractionStatus: 'not-required' })
+  const current = [attachment('compose-z'), attachment('compose-a')]
+  const history = [attachment('video-4'), attachment('video-5'), attachment('video-6')]
+  const binding = new LocalMediaRuntime(f.root, async () => f.root).bind({ attachments: [...history, ...current],
+    resolveAttachment: async item => item, assertActive: bounded => bounded?.throwIfAborted(), runSignal: signal,
+    artifactPath: f.root, artifactRelativePath: 'results', checkArtifact: async () => true,
+    authorize: async () => assert.fail('listing the attachments does not need approval') })
+  cleanup.push(() => binding.dispose())
+  const { localMedia } = await f.service.prepareRun({ taskId: f.task.id, runId: 'follow-up', signal,
+    prompt: '分析这两个视频，先不导出', attachments: current, historicalAttachments: history, localMedia: binding })
+  const { files } = await localMedia!.execute({ operation: 'list' }) as {
+    files: Array<{ attachmentId: string; kind: string; currentAttachmentNumber?: number }>
+  }
+  assert.deepEqual(files.map(file => [file.attachmentId, file.kind, file.currentAttachmentNumber]), [
+    ['video-4', 'video', undefined], ['video-5', 'video', undefined], ['video-6', 'video', undefined],
+    ['compose-z', 'video', 1], ['compose-a', 'video', 2],
+  ])
+})
+
 test('an explicit global ordinal includes its item even beyond the latest sixteen', async () => {
   const f = await fixture(), image = await f.generateImage()
   const images = { getAsset: f.images.getAsset.bind(f.images), verifiedAssetPath: f.images.verifiedAssetPath.bind(f.images),
@@ -724,6 +746,13 @@ test(`${kind} conversation runtime connects current and previous attachments to 
     createWorker: options => ({ async run(prompt) {
       try {
         assert.match(prompt, /【会话附件】.*conversation_attachment/)
+        if (executed === 1) {
+          const catalog = prompt.split('【本轮附件编号】')[1]?.split('\n')[1]
+          assert.ok(catalog, 'current attachments must be shown even without an explicit number in the message')
+          assert.deepEqual(JSON.parse(catalog).map(({ number, name }: { number: number; name: string }) => [number, name]),
+            [[1, 'follow-up.png'], [2, 'product-notes.txt']])
+          assert.match(prompt, /历史目录中有更多候选不是追问理由/)
+        } else if (executed > 1) assert.doesNotMatch(prompt, /【本轮附件编号】/)
         let generatedJobId: string | undefined
         if (executed === 2) {
           const result = await options.context.mediaTools!.execute('media_generate_image', { creativeBrief: 'A new product photograph',
