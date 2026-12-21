@@ -144,7 +144,7 @@ export class MailAssistantWorkspaceRuntime implements ConnectorRuntimePort {
         try {
           const request = mailRequest(args)
           if (isMailWrite(request)) return {
-            identity: [request.method, request.data], action: request.method,
+            identity: [request.method, request.data], action: request.method, occurrenceScoped: true,
             replayIdentity: [record.credentials.email, record.credentials.servers?.smtp.host ?? '', request.method, JSON.stringify([...request.data.to].sort()), request.data.text ?? '',
               ...(request.method === 'message.send'
                 ? [JSON.stringify([...(request.data.cc ?? [])].sort()), request.data.subject]

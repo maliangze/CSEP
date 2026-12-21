@@ -1,12 +1,17 @@
 import type { WorkPlan, ArrangementNode } from '../domain/arrangement-plan'
 import type { FinalDeliveryFile } from '../domain/arrangement-delivery'
 import type { EmployeeRuntimeConfig } from './run-types'
-import { hasScheduledImageContract } from '../domain/scheduled-task'
+import { hasScheduledImageContract, scheduledOccurrenceRule } from '../domain/scheduled-task'
 
 export interface NodePromptDependency {
   node: ArrangementNode
   files?: readonly (FinalDeliveryFile & { readPath?: string })[]
   output?: string | null
+}
+
+export function scheduledExecutionPrompt(plan: Pick<WorkPlan, 'goal'>): string {
+  // The workspace goal leaves final publication to the client, including on recovery.
+  return `【本次定时执行规则】${scheduledOccurrenceRule}\n本次任务要求：${JSON.stringify(plan.goal)}`
 }
 
 /** Only host-resolved employee data, final-file snapshots and knowledge results go here. */
@@ -75,6 +80,7 @@ Skill 是员工额外具备的专业功能，提供特定工作的执行方法�
 
 执行指令：${node.instruction}
 
+${plan.scheduledOrigin ? `${scheduledExecutionPrompt(plan)}\n` : ''}
 前置依赖成果：
 ${dependenciesText}
 

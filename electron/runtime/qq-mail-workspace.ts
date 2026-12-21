@@ -128,7 +128,7 @@ export class QQMailWorkspaceRuntime implements ConnectorRuntimePort {
         try {
           const request = qqMailRequest(args)
           if (request.method === 'message.send' || request.method === 'message.reply') return {
-            identity: [request.method, request.data], action: request.method,
+            identity: [request.method, request.data], action: request.method, occurrenceScoped: true,
             replayIdentity: [record.credentials.email, request.method, JSON.stringify([...request.data.to].sort()), request.data.text,
               ...(request.method === 'message.send'
                 ? [JSON.stringify([...(request.data.cc ?? [])].sort()), request.data.subject]

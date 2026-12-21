@@ -47,7 +47,7 @@ import {
 import type { EmployeeRuntimeConfig, TaskWorkerPort } from './run-types'
 import type { PiTaskWorkerOptions } from '../pi/sdk/pi-task-worker'
 import { translatePiNativeSystemPrompt } from '../pi/sdk/pi-native-system-prompt'
-import { buildArrangementNodeSystemPrompt } from './arrangement-node-prompts'
+import { buildArrangementNodeSystemPrompt, scheduledExecutionPrompt } from './arrangement-node-prompts'
 import { advanceModelRequestProgress, type ModelRequestKind, type ModelRequestProgress } from '../domain/model-request-progress'
 import { ScheduledImageAuthorizationError, type MediaRunPort, type MediaHostTools } from '../domain/media-tools'
 import type { VideoRunPort, VideoHostTools } from '../domain/video-tools'
@@ -686,6 +686,7 @@ export class ArrangementExecutor {
         ? '沿用当前节点保存的会话和进度，继续完成未完成的工作，不要重做已完成操作。'
         : '沿用此会话中已保存的任务目标、工具结果和执行进度，从中断处继续完成当前节点。不要重新开始任务，也不要重复已经完成的操作；对结果不确定的操作先核实。'
       if (plan.scheduledOrigin) {
+        if (recovery) prompt += `\n\n${scheduledExecutionPrompt(plan)}`
         const fileRule = plan.permissions.preset === 'read-only' ? '仅可读取和搜索，不生成或修改文件；按计划提交文字结果。'
           : scheduledFullFileAccess ? scheduledFullFileAccessRule : scheduledCreateOnlyRule
         prompt += `\n\n【无人值守文件权限】${fileRule}`

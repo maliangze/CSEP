@@ -87,6 +87,8 @@ export interface ScheduledExternalOperation {
   wechatItem?: import('./scheduled-wechat-delivery').ScheduledWechatItem
   // Set only by an adapter that has verified both the destination and the actual payload.
   replayIdentity?: readonly string[]
+  // Trusted adapters mark independent message deliveries as scoped to one scheduled occurrence.
+  occurrenceScoped?: true
   dingTalkAction?: import('../../src/shared/scheduled-tasks').ScheduledOperation['dingTalkAction']
   localAttachmentPath?: string
   readDiagnostic?: true
