@@ -14,11 +14,11 @@ import type { PiAgentSessionConfig } from './pi-agent-runtime'
 const name = (action: string) => `mcp__playwright__browser_${action}`
 const fixture = (capture?: () => Promise<Buffer>) => browserWorkspaceFixture(capture, browserWorkspaceAllowsPage)
 
-test('reviewed login can land on a sibling host without widening background navigation', () => {
+test('authorized same-site redirects can land on a sibling host', () => {
   const source = 'https://www.example.com/'
   const target = 'https://merchant.example.com/orders'
   assert.equal(sameLoginSite(source, target), true)
-  assert.equal(browserWorkspaceAllowsRedirect(source, target), false)
+  assert.equal(browserWorkspaceAllowsRedirect(source, target), true)
   assert.equal(sameLoginSite(source, 'https://example.com.other.org/'), false)
   assert.equal(sameLoginSite('https://a.github.io/', 'https://b.github.io/'), false)
   assert.equal(isScheduledWebsiteSource(target), true)
@@ -336,21 +336,23 @@ test('a JSON 429 response stops further requests without pausing the browser for
   assert.equal(requests, 1)
 })
 
-test('navigation returns one snapshot for same-origin and apex-www normalization', async () => {
+test('navigation returns one snapshot for same-origin and same-site HTTPS redirects', async () => {
   for (const [from, to] of [
     ['https://example.com/path', 'https://example.com/path/?ref=site'],
     ['https://example.com', 'https://www.example.com/'],
+    ['https://mms.example.com/cashier/payment-bills', 'https://cashier.example.com/bills?from=merchant&next=%2Freports'],
   ]) {
     const f = fixture()
-    f.workspace.current()!.navigate = async () => { f.changeAddress(to); f.advanceDocument() }
+    f.workspace.current()!.navigate = async url => { assert.equal(url, new URL(from).href); f.changeAddress(to); f.advanceDocument() }
     const admission = f.prepare('navigate', 'normalized', { url: from })
     assert.equal(admission?.kind, 'allow')
     const result = await f.execute('navigate', 'normalized', { url: from })
+    assert.equal(f.workspace.current()!.url, to)
     assert.equal(result.details.isError, false)
     assert.equal(JSON.parse(result.content[0]!.text).source, 'untrusted-web-page')
     assert.equal(f.prepare('snapshot', 'already-read')?.kind, 'allow')
   }
-  for (const to of ['https://other.example.com', 'https://example.net', 'https://example.com:8443', 'http://example.com']) {
+  for (const to of ['https://other.example.com.invalid', 'https://example.net', 'https://example.com:8443', 'http://example.com']) {
     assert.equal(browserWorkspaceAllowsRedirect('https://example.com', to), false)
   }
   assert.equal(browserWorkspaceAllowsRedirect('https://co.uk', 'https://www.co.uk'), false)

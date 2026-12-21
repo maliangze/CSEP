@@ -624,6 +624,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     const websiteAuth = mode === 'website-auth'
     const browserSummaries: string[] = []
     const loginPage = websiteAuth ? browserWorkspaceFixture().workspace : undefined
+    let loginPrompts = 0
     if (loginPage) loginPage.current()!.inspect = async input => input.action === 'authentication'
     const usePi = websiteAuth || liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory || insideWrite || textDelivery || fullLocal
     const skillContent = '---\nname: report-research\ndescription: Research notes for reports.\n---\nUnique skill instruction: include verified findings.'
@@ -732,7 +733,11 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
         }
       }, onApprovalRequest() { approvalRequests++ },
       ...(loginPage ? { scheduledOperations: new ScheduledOperations(storage, () => tasks.getCurrentUserScope()),
-        browserWorkspace: { agent: () => loginPage, scheduledAgent: () => loginPage, close() {} } } : {}),
+        browserWorkspace: { agent: () => loginPage, scheduledAgent: (_owner, _run, sources, manualLogin) => {
+          assert.deepEqual(sources, ['https://example.com/orders'])
+          if (manualLogin) loginPage.waitForLogin = async () => { loginPrompts++; return false }
+          return loginPage
+        }, close() {} } } : {}),
       ...(dailyReport ? {
         scheduledOperations: new ScheduledOperations(storage, () => tasks.getCurrentUserScope()),
         scheduledConnectorBinding: async () => ({ revision: 'daily-report', fetch, servers: [], commands: [{ id: 'dingtalk' as const, name: '钉钉',
@@ -844,6 +849,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       ...(mode === 'general-conflict' || textDelivery || fullLocal ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: bound?.path ?? root,
       scheduledAt, timezone: 'Asia/Shanghai', permissions: fullLocal ? defaultScheduledPermissions : { preset: 'workspace-edit', approvalMode: mode === 'tool-path-denied' ? 'auto-approve' : 'confirm-each' },
       ...(textDelivery ? { dataRange: { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' } as const } : {}),
+      ...(websiteAuth ? { browserSources: ['https://example.com/orders'] } : {}),
       ...(bound ? wechatLocal ? { localWorkspaceIdentity: bound.identity } : { workspaceIdentity: bound.identity } : {}),
       ...(output ? { outputDirectory: { path: output } } : {}),
       ...(mode === 'empty-file' ? { recurrence: { frequency: 'cron', interval: 1, expression: '*/5 * * * *', preset: 'custom' } } : {}) }
@@ -937,6 +943,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || insideWrite || missingWorkspaceRead || dailyReport || dateDirectory || fullLocal ? 'completed' : 'failed')
     if (websiteAuth) {
       assert.equal(occurrence.error?.code, 'SCHEDULED_WEBSITE_AUTH_REQUIRED', JSON.stringify(occurrence.error))
+      assert.equal(loginPrompts, 1)
       assert.equal(requests, 1)
       assert.equal(validations, 0)
       assert.equal(occurrence.operations?.[0]?.reason, 'website-authentication-required')
