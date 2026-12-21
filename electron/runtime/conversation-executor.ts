@@ -589,10 +589,11 @@ export class ConversationExecutor {
               const targets = input.browserSources?.length ? input.browserSources :
                 browserWorkspaceSourceUrls(input.goal).filter(isScheduledWebsiteSource).map(url =>
                   classifyBrowserNavigation({ url }) === 'routine' ? url : new URL(url).origin + '/')
-              return prepareScheduledWebsite(browser, targets, () => this.options.approvals.requestDecision({
+              return prepareScheduledWebsite(browser, targets, source => this.options.approvals.requestDecision({
                 taskId, runId, subscriptionId: queued.subscriptionId, toolName: 'mcp__playwright__browser_set_mode',
-                input: { operation: 'manual-handoff', embedded: true, scheduleLogin: true },
-              }, undefined, mediaSignal), mediaSignal)
+                input: { operation: 'manual-handoff', embedded: true, scheduleLogin: true, autoDetect: !!browser.waitForHandoff },
+              }, browser.waitForHandoff ? { signal: mediaSignal, waitForCompletion: signal => browser.waitForHandoff!(signal, source) }
+                : undefined, mediaSignal), mediaSignal)
             }
             return true
           },

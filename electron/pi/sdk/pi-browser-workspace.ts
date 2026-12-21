@@ -1046,7 +1046,7 @@ export function createEmbeddedBrowserRuntime(
     if (!handoff) return { mode }
     snapshots.clear()
     try {
-      const completed = await waitForHuman!({ signal })
+      const completed = await waitForHuman!({ signal, waitForCompletion: workspace.waitForHandoff })
       if (!completed) {
         workspace.release()
         throw new HandoffClosed()

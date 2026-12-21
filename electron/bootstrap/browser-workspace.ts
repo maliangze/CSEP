@@ -321,6 +321,12 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       open: () => { const target = ensure(); return this.page(target, this.open(target, true)) },
       waitForLogin: scheduledSources && taskId.startsWith(runLoginPrefix)
         ? signal => this.waitForLogin(ensure(), signal) : undefined,
+      waitForHandoff: scheduledSources ? undefined : async (signal, source) => {
+        const target = existing()
+        if (!target?.handoff || !await this.waitForLogin(target, signal, source)) {
+          throw new BrowserWorkspaceActionDenied('网站登录已中断。')
+        }
+      },
       prepareLogin: url => {
         if (scheduledSources) throw new BrowserWorkspaceActionDenied('后台任务无法请求登录。')
         const target = ensure()
@@ -367,16 +373,20 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     }
   }
 
-  private async waitForLogin(work: Workspace, signal: AbortSignal): Promise<boolean> {
+  private async waitForLogin(work: Workspace, signal: AbortSignal, source?: string): Promise<boolean> {
     const initial = work.activeId && work.tabs.get(work.activeId)
     if (!initial || work.operation || work.login || signal.aborted) return false
-    const origin = initial.requestedOrigin ?? browserWorkspaceUrl(initial.view.webContents.getURL())?.origin
-    if (!origin || work.scheduledSources?.length && !work.scheduledSources.some(url => browserWorkspaceAllowsRedirect(url, origin))) return false
-    const redirect = initial.loginRedirect
-    if (redirect && !sameLoginSite(origin, redirect.href)) return false
-    work.handoff = true
-    work.controlRevision++
-    work.reveal = Math.abs(work.reveal) + 1
+    const scheduled = !!work.scheduledSources
+    let origin = source ?? (scheduled || initial.loginRedirect ? initial.requestedOrigin : undefined)
+      ?? browserWorkspaceUrl(initial.view.webContents.getURL())?.origin
+    if (scheduled && (!origin || work.scheduledSources?.length && !work.scheduledSources.some(url => browserWorkspaceAllowsRedirect(url, origin!)))) return false
+    const redirect = scheduled ? initial.loginRedirect : undefined
+    if (redirect && (!origin || !sameLoginSite(origin, redirect.href))) return false
+    if (scheduled) {
+      work.handoff = true
+      work.controlRevision++
+      work.reveal = Math.abs(work.reveal) + 1
+    }
     return new Promise<boolean>(resolve => {
       let checking = false
       let stable: string | undefined
@@ -386,6 +396,10 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         clearInterval(poll)
         signal.removeEventListener('abort', cancel)
         work.login = undefined
+        if (!scheduled) {
+          resolve(success)
+          return
+        }
         work.handoff = false
         work.reveal = -work.reveal
         work.controlRevision++
@@ -400,11 +414,13 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         if (!tab) return cancel()
         const page = tab.view.webContents
         const revision = tab.revision
-        const ready = () => work.login === login && tab === initial && usable(page) && page.id === work.activeId && revision === tab.revision
+        const ready = () => work.login === login && work.handoff && !work.paused && tab === initial && usable(page) && page.id === work.activeId && revision === tab.revision
           && !page.isLoadingMainFrame() && !tab.error && !tab.loginBlocked && (tab.status ?? 200) < 400
-          && browserWorkspaceAllowsRedirect(origin, page.getURL()) && !isWebsiteLoginUrl(new URL(page.getURL()))
+          && !tab.loginRedirect && !!origin && (browserWorkspaceAllowsRedirect(origin, page.getURL()) ||
+            !scheduled && sameLoginSite(origin, page.getURL())) && !isWebsiteLoginUrl(new URL(page.getURL()))
         checking = true
         try {
+          if (!origin && tab === initial && usable(page)) origin = browserWorkspaceUrl(page.getURL())?.origin
           const valid = ready() && await page.executeJavaScriptInIsolatedWorld(1001, [{
             code: browserPageScript({ action: 'authentication', requireContent: true }, false),
           }]) === false && ready()
@@ -413,11 +429,11 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
           stable = key
         } catch { stable = undefined } finally { checking = false }
       }
-      const login = { origin, cancel }
+      const login = { origin: origin ?? '', cancel }
       const poll = setInterval(() => { void check() }, 1200)
       signal.addEventListener('abort', cancel, { once: true })
       work.login = login
-      initial.loginRedirect = undefined
+      if (scheduled) initial.loginRedirect = undefined
       this.update(work)
       if (redirect) void this.load(work, initial, redirect.href).catch(() => undefined)
     })

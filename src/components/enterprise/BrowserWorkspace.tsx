@@ -103,10 +103,8 @@ export function useBrowserWorkspace(taskId?: string) {
     },
     close: () => { setOpen(false); setExpanded(false) },
     expand: () => setExpanded(value => !value),
-    resolveHandoff: async (approved: boolean) => {
-      if (!handoff) return
-      if (approved && !await command({ action: 'resume' })) return
-      handoffs?.resolve(handoff.requestId, approved)
+    cancelHandoff: () => {
+      if (handoff) handoffs?.resolve(handoff.requestId, false)
     },
     command,
   }
@@ -155,10 +153,8 @@ function ScheduledLoginPanel({ taskId, browser }: { taskId: string; browser: Ret
 
 function useNativeViewport(taskId: string, show: boolean, obscured: boolean) {
   const host = useRef<HTMLDivElement>(null)
-  const [showing, setShowing] = useState(false)
   const [attachFailed, setAttachFailed] = useState(false)
   useLayoutEffect(() => {
-    setShowing(false)
     setAttachFailed(false)
     const element = host.current
     const update = window.electronAPI?.browserWorkspaceViewport
@@ -190,7 +186,6 @@ function useNativeViewport(taskId: string, show: boolean, obscured: boolean) {
       if (next !== last) {
         last = next
         update({ taskId, token, bounds })
-        setShowing(!!bounds)
       }
     }
     const schedule = () => {
@@ -241,7 +236,7 @@ function useNativeViewport(taskId: string, show: boolean, obscured: boolean) {
       update({ taskId, token, bounds: null, release: true })
     }
   }, [obscured, show, taskId])
-  return { host, showing: show && !obscured && showing, attachFailed }
+  return { host, attachFailed }
 }
 
 const browserWidthPreference = 'sep.browser.split'
@@ -321,7 +316,7 @@ export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed, ful
   const [draft, setDraft] = useState<string | null>(null)
   const address = useRef<HTMLInputElement>(null)
   const loginActive = useContext(RunLoginActive)
-  const { host, showing, attachFailed } = useNativeViewport(taskId, true, obscured || loginActive)
+  const { host, attachFailed } = useNativeViewport(taskId, true, obscured || loginActive)
   const handoffHost = tab?.url && browserWorkspaceUrl(tab.url)?.host
   const scheduleLogin = handoff?.input && typeof handoff.input === 'object' && 'scheduleLogin' in handoff.input && handoff.input.scheduleLogin === true
   useEffect(() => { setDraft(null) }, [tab?.id])
@@ -431,11 +426,9 @@ export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed, ful
       <button type="submit" className="ent-browser-icon" aria-label="打开网址" title="打开网址" disabled={busy || !(draft ?? tab?.url)?.trim()}><ArrowRight size={17} aria-hidden /></button>
     </form>
     {handoff && <section className="ent-browser-handoff" aria-label="浏览器人工接管">
-      <span role="status">{scheduleLogin ? handoffHost ? `请核对 ${handoffHost} 的账号并进入业务页面，继续后定时任务将复用此站点登录态。` : '请打开定时任务要使用的网站，登录后进入业务页面。'
-        : handoffHost ? `请在 ${handoffHost} 完成登录或验证，然后继续。` : '请打开要操作的网页。'}</span>
-      <button type="button" className="ent-btn sm" onClick={() => browser.resolveHandoff(false)}>取消</button>
-      <button type="button" className="ent-btn primary sm" disabled={!state?.handoff || !showing || busy || Boolean(scheduleLogin && (!handoffHost || tab?.loading || tab?.error))}
-        onClick={() => browser.resolveHandoff(true)}>已完成，继续</button>
+      <span role="status">{handoffHost ? `请在 ${handoffHost} 完成登录或验证，返回业务页面后会自动继续。` : '请打开目标网站，登录后会自动继续。'}
+        {scheduleLogin ? '定时任务将复用该网站的登录状态。' : null}</span>
+      <button type="button" className="ent-btn sm" onClick={browser.cancelHandoff}>取消</button>
     </section>}
     {error && <p role="alert" className="ent-browser-error">{error}</p>}
     {tab?.notice && <p role="status" className="ent-browser-error">{tab.notice}

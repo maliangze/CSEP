@@ -232,6 +232,7 @@ export function browserPageScript(input: BrowserPageAction, visibleTab = false):
     if (input.action === 'authentication') {
       const body = (document.body?.innerText || '').slice(0, 10000);
       if (input.requireContent && (!body.trim() || /^(?:加载中|loading)[.。…]*$/i.test(body.trim()))) return true;
+      if (input.requireContent && /(?:扫码登[录陆]|扫描二维码登[录陆]|请.{0,16}扫码验证|二维码已失效|请使用.{0,20}扫一扫|验证码登录|账号密码登录|scan (?:the )?qr code to sign in)/i.test(body)) return true;
       const signIn = /(?:扫码登录|扫码登陆|扫描二维码登录|登录已过期|登录已失效|请(?:先|重新)登录|^(?:您的?)?登录(?:状态)?异常(?:$|[，,。！!：:\\s])|登录后继续|^(?:您|当前)?(?:尚未|未)登录(?:$|[，,。！!\\s])|请完成(?:安全|人机|滑块)验证|请拖动滑块完成验证|sign in to continue|session has expired|verify (?:that )?you are human)/i;
       if (body.split(/\\n/).some(line => signIn.test(line.trim()) && line.length < 100)) return true;
       const controls = 'input[type=password],[autocomplete~="one-time-code" i],iframe[title*="captcha" i],iframe[title*="challenge" i],iframe[src*="/login" i],iframe[src*="passport." i],iframe[title*="登录"]';

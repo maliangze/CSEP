@@ -73,6 +73,7 @@ export interface BrowserWorkspaceAgent {
   open(): BrowserWorkspacePage
   prepareLogin?(url?: string): void
   waitForLogin?(signal: AbortSignal): Promise<boolean>
+  waitForHandoff?(signal: AbortSignal, source?: string): Promise<void>
   select(id: number): void
   close(id: number): void
   reveal(handoff: boolean): void
