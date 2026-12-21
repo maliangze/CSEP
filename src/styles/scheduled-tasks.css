@@ -42,7 +42,11 @@
 .ent-sch-example > svg { flex: none; width: 14px; }
 .ent-sch-example:disabled { opacity: .6; cursor: default; }
 .ent-sch-home-compose { flex: none; width: 100%; max-width: 960px; align-self: center; margin: 0; }
-.ent-sch-home-compose-actions { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+.ent-sch-home-compose-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.ent-sch-home-compose-actions > button { margin-inline-start: auto; white-space: nowrap; }
+.ent-sch-home-compose-actions .ent-sch-mode { min-width: 0; max-width: 100%; }
+.ent-sch-home-compose-actions .ent-sch-mode > svg { flex: none; }
+.ent-sch-home-compose-actions .ent-sch-mode select { max-width: 100%; min-width: 0; flex: 1 1 auto; }
 .ent-sch-home-compose fieldset { position: relative; display: flex; flex-direction: column; min-height: 164px; max-height: calc(min(180px, 24dvh) + 64px); padding: 0; margin: 0; min-width: 0; box-shadow: 0 2px 12px rgb(20 25 30 / 4%); background: var(--ent-panel); }
 .ent-sch-home-compose .ent-sch-composer > .ent-file-mention-editor { flex: 1 1 auto; min-height: 100px; }
 .ent-sch-home-compose .ent-sch-composer textarea { min-height: 100px; height: auto; max-height: none; resize: none; font-size: var(--ent-fs-composer); }
@@ -157,14 +161,16 @@
 .ent-sch-editor .ent-sch-composer-tools > .ent-composer-resize { position: relative; right: auto; bottom: auto; flex: none; margin-left: auto; }
 .ent-sch-execution-selects { display: flex; flex: 1; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .ent-sch-execution-selects .ent-rs-compact { border: 1px solid transparent; border-radius: 6px; background: var(--ent-brand-soft); }
-.ent-sch-execution-selects .ent-rs-compact:hover { border-color: var(--ent-brand-border); }
-.ent-sch-execution-selects .ent-rs-compact:focus-within { outline: 2px solid var(--ent-brand); outline-offset: 2px; }
+.ent-sch-execution-selects .ent-rs-compact:not(.ent-sch-mode):hover { border-color: var(--ent-brand-border); }
 .ent-sch-execution-selects .ent-rs-model { border: 1px solid transparent; border-radius: 6px; background: var(--ent-brand-soft); }
 .ent-sch-execution-selects .ent-rs-model:hover { border-color: var(--ent-brand-border); }
-.ent-sch-execution-selects .ent-rs-model:focus-within { outline: 2px solid var(--ent-brand); outline-offset: 2px; }
-.ent-shell .ent-sch-execution-selects .ent-rs-model .ent-model-trigger:focus-visible { outline: none !important; box-shadow: none !important; }
-.ent-sch-execution-selects .ent-rs-compact select { border-color: transparent; background: transparent; }
-.ent-shell .ent-sch-execution-selects select:focus-visible { outline: none !important; box-shadow: none !important; }
+.ent-sch-execution-selects .ent-sch-mode > select { border: 0; background: transparent; }
+.ent-sch-execution-selects .ent-sch-mode:has(> select:focus-visible) { background: var(--ent-brand-border); }
+.ent-shell .ent-sch-execution-selects :is(.ent-model-trigger, .ent-chat-whobtn):focus-visible {
+  outline: 1px solid var(--ent-brand) !important;
+  outline-offset: -2px;
+  box-shadow: none !important;
+}
 .ent-sch-mode { color: var(--ent-brand); padding-left: 8px; }
 .ent-sch-execution-selects select { max-width: 220px; text-overflow: ellipsis; }
 .ent-sch-composer-tools .ent-rs-inline { min-width: 0; max-width: 100%; margin-left: 0; }
@@ -325,5 +331,6 @@
 }
 @container (max-width: 280px) {
   .ent-sch-home-grid { grid-template-columns: minmax(0, 1fr); }
+  .ent-sch-home-compose-actions > .ent-sch-execution-selects { flex-basis: 100%; }
   .ent-sch-home-compose .ent-sch-composer-settings .ent-sch-execution-selects { max-width: 120px; }
 }

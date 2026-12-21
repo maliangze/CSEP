@@ -1,7 +1,7 @@
 import { Users, UserRound } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { SiliconEmployee } from '../../../features/enterprise/types'
-import { authorizedScheduledModels, automaticPlanningSelection, type ScheduledTaskDraft } from '../../../features/enterprise/scheduled-task-home'
+import { authorizedScheduledModels, automaticPlanningSelection, isScheduledEmployeeAvailable, type ScheduledTaskDraft } from '../../../features/enterprise/scheduled-task-home'
 import { RunSettingsBar, RunSettingsDirectory } from '../arrange/RunSettingsDrawer'
 import { useModelPreference } from '../../workspace/model-preference-scope'
 import { resolveTaskModel } from '../../../shared/model-preferences'
@@ -20,18 +20,18 @@ interface Props {
 
 export function ScheduledExecutionFields({ value, employees, onChange, onChooseFolder, leadingAction, action, naturalLanguage = false }: Props) {
   const { defaultModelId } = useModelPreference()
-  const available = employees.filter(item => item.assignedToMe && !['unavailable', 'needs-auth'].includes(item.availability))
+  const available = employees.filter(isScheduledEmployeeAvailable)
   const employee = available.find(item => item.id === value.subscriptionId)
   const automatic = value.mode === 'auto'
   const general = value.mode === 'general'
-  const models = naturalLanguage || automatic || general ? authorizedScheduledModels(employees) : employee?.allowedModels ?? []
+  const models = automatic || general ? authorizedScheduledModels(employees) : employee?.allowedModels ?? []
   const onSettings = (patch: Partial<ScheduledTaskDraft['settings']>) => {
     if (!naturalLanguage && automatic && patch.modelId !== undefined) {
       const selection = automaticPlanningSelection(available, patch.modelId, value.subscriptionId)
       onChange({ subscriptionId: selection.subscriptionId, settings: { ...patch, modelId: selection.modelId } })
     } else onChange({ settings: patch })
   }
-  const environment = <div className="ent-sch-composer-environment"><RunSettingsDirectory scheduled settings={value.settings} onChange={onSettings} allowedPresets={['workspace-edit', 'full-local']} showConfiguredDefault={false} onChooseFolder={onChooseFolder} /></div>
+  const environment = <div className="ent-sch-composer-environment"><RunSettingsDirectory scheduled settings={value.settings} onChange={onSettings} allowedPresets={['read-only', 'workspace-edit', 'full-local']} showConfiguredDefault={false} onChooseFolder={onChooseFolder} /></div>
   const execution = <div className="ent-sch-execution-selects">
         {!naturalLanguage ? <label className="ent-rs-compact ent-sch-mode" title="执行方式">{automatic ? <Users size={16} /> : <UserRound size={16} />}<select aria-label="任务模式" value={general ? 'employee' : value.mode} onChange={event => {
           const mode = event.target.value as ScheduledTaskDraft['mode']

@@ -48,6 +48,22 @@ describe('platform HTTP error preservation', () => {
       assert.equal(calls, expected)
     }
   })
+  it('never replays a denied 429 even with a short retry hint', async () => {
+    for (const [body, headers] of [
+      [{ retryable: false }, {}],
+      [{ retryable: true }, { 'X-Should-Retry': 'False' }],
+      [{ error: { body: JSON.stringify({ error: { retryable: false } }) } }, {}],
+    ] as const) {
+      let calls = 0
+      globalThis.fetch = async () => {
+        calls++
+        return Response.json(body, { status: 429, headers: { 'Retry-After': '0.001', ...headers } })
+      }
+      await assert.rejects(api.getSubscriptions('access'), error => error instanceof api.AuthApiError
+        && error.statusCode === 429 && error.error.diagnostic?.retryable === false)
+      assert.equal(calls, 1)
+    }
+  })
   it('returns throttles directly for notifications, authentication and unkeyed writes', async () => {
     for (const call of [
       () => api.getUnreadNotificationCount('access'), () => api.markAllNotificationsRead('access'),

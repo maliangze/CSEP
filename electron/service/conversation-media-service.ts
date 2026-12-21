@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { redactText } from '../common/redact'
 import { z } from 'zod'
 import { videoToolGenerationInputSchema, videoToolJobInputSchema } from '../../src/shared/video-host'
 import { MAX_VIDEO_REFERENCE_BYTES, videoReferenceMimeSchema, videoReferenceViewSchema } from '../../src/shared/video-references'
@@ -20,8 +21,8 @@ import { requireScope, type ScopeSource } from './scope-guard'
 
 export interface ConversationMediaServiceOptions {
   scope: ScopeSource
-  images: Pick<MediaStorePort, 'listAssets' | 'getAsset'> & Partial<Pick<MediaStore, 'importReference'>>
-  videos?: Pick<VideoStore, 'getAsset' | 'verifiedAssetPath'>
+  images: Pick<MediaStorePort, 'getAsset'> & Pick<MediaStore, 'listAssets'> & Partial<Pick<MediaStore, 'importReference' | 'verifiedAssetPath' | 'listJobs'>>
+  videos?: Pick<VideoStore, 'getAsset' | 'verifiedAssetPath'> & Partial<Pick<VideoStore, 'listAssets' | 'listJobs'>>
   videoReferences?: Pick<VideoReferenceStore, 'importBound'> & Pick<VideoReferencePort, 'bindAttachment'>
   assets: Pick<ArrangementMediaAssetsPort, 'attachmentReference' | 'reference'>
   media: Pick<MediaRunPort, 'waitForRun'>
@@ -31,6 +32,54 @@ export interface ConversationMediaServiceOptions {
 const videoHistorySchema = z.object({ jobs: z.array(z.object({ jobId: videoLocalIdSchema, taskId: videoLocalIdSchema,
   savedOutputIds: z.array(videoLocalIdSchema).max(4).optional(), outputs: z.array(videoOutputSchema).max(4),
   createdAt: z.number().nonnegative() })).optional() })
+
+const localList = z.object({ files: z.array(z.object({ attachmentId: z.string(), runId: z.string().optional(),
+  kind: z.enum(['image', 'video', 'audio']), createdAt: z.number().optional() }).passthrough()) }).passthrough()
+
+type TimelineItem = { id: string; kind: 'image' | 'video' | 'audio'; createdAt: number; origin: 'uploaded' | 'generated' | 'processed' }
+
+function mediaPositions(items: TimelineItem[]) {
+  const counts = new Map<string, number>()
+  const next = (key: string) => {
+    const n = (counts.get(key) ?? 0) + 1
+    counts.set(key, n)
+    return n
+  }
+  // Stable sort preserves the user's order for attachments sent in one message.
+  return new Map(items.sort((a, b) => a.createdAt - b.createdAt).map(({ id, kind, origin }, i) => {
+    const originOrdinal = next(origin)
+    return [id, { origin, ordinal: i + 1, kindOrdinal: next(kind), originOrdinal, originKindOrdinal: next(`${origin}:${kind}`),
+      ...(origin === 'generated' && { generatedOrdinal: originOrdinal }) }] as const
+  }))
+}
+
+function excerpt(text: string) {
+  return redactText(text).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').replace(/(?:https?:\/\/|[a-z]:[\\/]|\\\\|\/)[^\s，。；]+/giu, '[位置]').trim().slice(0, 180)
+}
+
+// Rank before applying the per-turn verifier budget. Text overlap never authorizes a selection.
+function searchTerms(text: string) {
+  const terms = new Set<string>()
+  for (const word of text.toLowerCase().match(/[\p{Script=Han}]+|[a-z0-9_-]+/gu) ?? []) {
+    if (/^[a-z0-9_-]/.test(word)) terms.add(word)
+    else for (let i = 1; i < word.length; i++) terms.add(word.slice(i - 1, i + 1))
+  }
+  return terms
+}
+
+// Recall hints only: the conversation decides whether an ordinal refers to a batch or the whole task.
+function requestedPositions(prompt: string) {
+  const positions = new Set<number>()
+  const digits = '零一二三四五六七八九'
+  for (const match of prompt.normalize('NFKC').matchAll(/第\s*(\d+|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?![零一二三四五六七八九十百千万])/gu)) {
+    const value = match[1]!
+    const [tens, units] = value.split('十')
+    const position = Number(value) || (units === undefined ? digits.indexOf(value)
+      : 10 * digits.indexOf(tens || '一') + digits.indexOf(units || '零'))
+    if (position > 0) positions.add(position)
+  }
+  return positions
+}
 
 /** Reference conversion is local; authorization, uploads and billing stay host-owned. */
 export class ConversationMediaService implements ConversationMediaPort {
@@ -63,7 +112,7 @@ export class ConversationMediaService implements ConversationMediaPort {
       sources.set(attachment.attachmentId, { localAssetId: reference.artifactId, source: 'attachment', attachmentId: attachment.attachmentId,
         displayName: attachment.displayName })
     }
-    for (const attachment of input.attachments) await addAttachment(attachment, input.signal)
+    if (input.media || input.video) for (const attachment of input.attachments) await addAttachment(attachment, input.signal)
     const discovered = new Set(input.attachments.map(attachment => attachment.attachmentId))
     const discoverAttachments = async (signal: AbortSignal) => {
       for (const attachment of input.historicalAttachments ?? []) {
@@ -141,6 +190,113 @@ export class ConversationMediaService implements ConversationMediaPort {
       return { attachmentId: id, sha256: output.sha256.toLowerCase(), displayName: `生成片段-${id.slice(-8)}.${extension}`,
         mediaType: output.mimeType, byteLength: output.byteLength, extractionStatus: 'not-required' }
     }
+    const readVideoOutput = async (jobId: string, outputId: string, signal: AbortSignal): Promise<ResolvedAttachmentInput | undefined> => {
+      if (!videoScope || !store) return undefined
+      signal.throwIfAborted(); await check()
+      const asset = await store.getAsset(videoScope, input.taskId, jobId, outputId)
+      const output = asset?.status === 'SAVED' && videoOutputInput(jobId, asset.output)
+      if (!output) return undefined
+      const readPath = await store.verifiedAssetPath(videoScope, input.taskId, jobId, outputId)
+      signal.throwIfAborted(); await check()
+      return { ...output, readPath }
+    }
+    const local = input.localMedia
+    const messageInfo = (runId?: string) => {
+      const message = runId && input.userMessages?.get(runId)
+      return message ? { messageId: message.id, userRequest: excerpt(message.content) } : {}
+    }
+    const index = new Map<string, { createdAt: number; durationSeconds?: number; creativeBrief?: string;
+      operation?: string; userRequest?: string; messageId?: string; sourceIds?: string[] }>()
+    let truncated = false
+    const uploads = new Map<string, number>()
+    for (const message of input.userMessages?.values() ?? []) {
+      for (const ref of message.attachmentRefs ?? []) {
+        if (!uploads.has(ref.attachmentId) && message.createdAt !== undefined) uploads.set(ref.attachmentId, message.createdAt)
+      }
+    }
+    for (const id of originals.keys()) if (!uploads.has(id)) uploads.set(id, 0)
+    let generatedItems: TimelineItem[] = []
+    const numberFiles = (files: z.infer<typeof localList>['files']) => {
+      const listed = new Map(files.map(file => [file.attachmentId, file]))
+      const items: TimelineItem[] = []
+      for (const [id, createdAt] of uploads) {
+        const file = listed.get(id)
+        if (file && originals.has(id)) items.push({ id, createdAt, kind: file.kind, origin: 'uploaded' })
+      }
+      for (const file of files) {
+        if (file.createdAt !== undefined && file.attachmentId.startsWith('local_')) {
+          items.push({ id: file.attachmentId, kind: file.kind, createdAt: file.createdAt, origin: 'processed' })
+        }
+      }
+      return mediaPositions([...items, ...generatedItems])
+    }
+    const discoverLocalOutputs = async (files: z.infer<typeof localList>['files']) => {
+      if (!local) return
+      await check()
+      const { images } = this.options
+      const imagePath = images.verifiedAssetPath?.bind(images)
+      const listVideos = store?.listAssets?.bind(store)
+      const [imageAssets, videoAssets, imageJobs, videoJobs] = await Promise.all([
+        imagePath ? images.listAssets(scope, input.taskId, { recoverableOutputs: true }) : [],
+        videoScope && listVideos ? listVideos(videoScope, input.taskId) : [],
+        imagePath ? images.listJobs?.(scope, input.taskId) ?? [] : [],
+        videoScope && listVideos ? store?.listJobs?.(videoScope, input.taskId) ?? [] : [],
+      ])
+      await check()
+      const byImage = new Map(imageJobs.filter(job => job.taskId === input.taskId && job.subscriptionId === subscriptionId).map(job => [job.jobId, job]))
+      const byVideo = new Map(videoJobs.filter(job => job.taskId === input.taskId && isDeepStrictEqual(job.scope, videoScope)).map(job => [job.jobId, job]))
+      const query = searchTerms(input.prompt?.slice(0, 4096) ?? '')
+      const requested = requestedPositions(input.prompt ?? '')
+      // Keep missing manifests in the sequence so unavailable outputs never shift later numbers.
+      const generatedItem = (asset: { localAssetId: string; createdAt: number }, kind: TimelineItem['kind']): TimelineItem =>
+        ({ id: asset.localAssetId, createdAt: asset.createdAt, origin: 'generated', kind })
+      generatedItems = [
+        ...imageAssets.filter(asset => asset.source === 'output').map(asset => generatedItem(asset, 'image')),
+        ...videoAssets.map(asset => generatedItem(asset, 'video')),
+      ].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      const positions = numberFiles(files)
+      const candidates = <T extends { createdAt: number }>(assets: T[], describe: (asset: T) => string) => {
+        if (assets.length > 16) truncated = true
+        return assets.map(asset => {
+          const id = describe(asset), info = index.get(id)!
+          const terms = searchTerms(`${id} ${info.userRequest ?? ''} ${info.creativeBrief ?? ''}`)
+          const score = [...terms].filter(term => query.has(term)).length
+          const position = positions.get(id)!
+          const pinned = requested.has(position.ordinal) || requested.has(position.kindOrdinal) ||
+            requested.has(position.originOrdinal) || requested.has(position.originKindOrdinal)
+          return { asset, pinned, score: query.has(id.toLowerCase()) ? Infinity : score }
+        }).sort((a, b) => b.score - a.score || b.asset.createdAt - a.asset.createdAt)
+          .filter((item, i) => i < 16 || item.pinned).map(item => item.asset)
+      }
+      const originalIds = new Map(imageAssets.map(asset => [asset.localAssetId, asset.derivedFrom?.localAssetId ?? asset.localAssetId]))
+      for (const asset of candidates(imageAssets.filter(item => item.source === 'output' && item.status === 'SAVED'), item => {
+        const job = item.jobId && byImage.get(item.jobId)
+        index.set(item.localAssetId, { createdAt: item.createdAt, ...(job && { ...messageInfo(job.runId),
+          creativeBrief: excerpt(job.input.creativeBrief), operation: job.input.operation,
+          sourceIds: job.input.localAssetIds.map(id => originalIds.get(id) ?? id) }) })
+        return item.localAssetId
+      })) {
+        const source: ResolvedAttachmentInput = { attachmentId: asset.localAssetId, sha256: asset.sha256,
+          displayName: `生成图片-${asset.localAssetId.slice(-8)}.${asset.mime.split('/')[1]}`,
+          mediaType: asset.mime, byteLength: asset.size, extractionStatus: 'not-required' }
+        local.addSavedInput(source, async signal => {
+          signal.throwIfAborted(); await check()
+          const readPath = await imagePath!(scope, input.taskId, asset.localAssetId)
+          signal.throwIfAborted(); await check()
+          return { ...source, readPath }
+        })
+      }
+      for (const asset of candidates(videoAssets.filter(item => item.status === 'SAVED'), item => {
+        const job = byVideo.get(item.jobId)
+        index.set(item.localAssetId, { createdAt: item.createdAt, durationSeconds: item.output.durationSeconds,
+          ...(job && { ...messageInfo(job.runId), creativeBrief: excerpt(job.request.creativeBrief), operation: job.request.operation,
+            sourceIds: job.localReferenceIds?.map(id => originalIds.get(id) ?? id) }) })
+        return item.localAssetId
+      })) {
+        const source = videoOutputInput(asset.jobId, asset.output)
+        if (source) local.addSavedInput(source, signal => readVideoOutput(asset.jobId, asset.output.outputId, signal))
+      }
+    }
     const savedVideos = (view: unknown) => {
       if (!videoScope || !store || !video?.names.includes('video_from_video')) return []
       // The host's task-scoped snapshot already verified which outputs still exist.
@@ -204,21 +360,30 @@ export class ConversationMediaService implements ConversationMediaPort {
       const { jobId, savedOutputIds } = job.data
       const chainAssetIds: string[] = []
       for (const outputId of savedOutputIds) {
-        const read = async (bounded: AbortSignal): Promise<ResolvedAttachmentInput | undefined> => {
-          bounded.throwIfAborted(); await check()
-          const asset = await store.getAsset(videoScope, input.taskId, jobId, outputId)
-          const output = asset?.status === 'SAVED' && videoOutputInput(jobId, asset.output)
-          if (!output) return undefined
-          const readPath = await store.verifiedAssetPath(videoScope, input.taskId, jobId, outputId)
-          bounded.throwIfAborted(); await check()
-          return { ...output, readPath }
-        }
+        const read = (bounded: AbortSignal) => readVideoOutput(jobId, outputId, bounded)
         const saved = await read(signal)
         if (saved) { local.addSavedInput(saved, read); chainAssetIds.push(saved.attachmentId) }
       }
+      if (chainAssetIds.length) localDiscovery = undefined
       return { ...job.data, chainAssetIds }
     }
+    let localDiscovery: Promise<void> | undefined
     return {
+      localMedia: local && { ...local, execute: async (raw, signal, onProgress) => {
+        signal?.throwIfAborted()
+        if (typeof raw === 'object' && raw !== null && 'operation' in raw && raw.operation === 'list') {
+          localDiscovery ??= local.execute(raw, signal, onProgress).then(result => discoverLocalOutputs(localList.parse(result).files))
+            .catch(error => { localDiscovery = undefined; throw error })
+          await localDiscovery
+          const result = localList.parse(await local.execute(raw, signal, onProgress))
+          await check()
+          const positions = numberFiles(result.files)
+          return { ...result, ...(truncated && { truncated: true }), files: result.files.map(({ runId, ...file }) => ({
+            ...file, ...messageInfo(runId), ...index.get(file.attachmentId), ...positions.get(file.attachmentId),
+          })) }
+        }
+        return local.execute(raw, signal, onProgress)
+      } },
       media: media ? { names: media.names, execute: async (name, raw, parent) => {
         const signal = parent ? AbortSignal.any([input.signal, parent]) : input.signal
         signal.throwIfAborted()
@@ -238,11 +403,15 @@ export class ConversationMediaService implements ConversationMediaPort {
           for (const id of selected) ids.push(await reference(id, signal))
           await check()
           const result = await media.execute(name, { ...parsed, operation, localAssetIds: ids }, signal)
+          localDiscovery = undefined
           signal.throwIfAborted()
           await check()
           return result
         }
-        if (name === 'media_get_capabilities') await discoverGenerated(signal)
+        if (name === 'media_get_capabilities') {
+          await discoverGenerated(signal)
+          localDiscovery = undefined
+        }
         const result = await media.execute(name, raw, signal)
         signal.throwIfAborted()
         await check()

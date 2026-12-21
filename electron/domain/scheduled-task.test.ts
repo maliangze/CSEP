@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { occurrenceId, parseEmployeePlan, classifyScheduledError, employeePlanSchemaForGoal, hasScheduledImageContract, latestScheduledOccurrence, nextWakeAt, nextScheduledAt, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledCreateOnlyRule, scheduledDeliveryPlanningRules, scheduledFullFileAccessRule, scheduledWorkspaceGoal } from './scheduled-task'
 import type { ArrangementNode } from './arrangement-plan'
-import { scheduleInputSchema } from '../../src/shared/scheduled-tasks'
+import { scheduledExecutionBlocker, scheduledGoalDestination } from './scheduled-task'
+import { scheduledIssueSchema, scheduleInputSchema } from '../../src/shared/scheduled-tasks'
 
 test('a planned instant has one stable occurrence independent of definition revisions', () => {
   assert.equal(occurrenceId('task-a', 1000), occurrenceId('task-a', 1000))
@@ -25,12 +26,12 @@ test('Windows path preflight distinguishes explicit file access from literal tex
 test('a configured destination is recognized only in an exact output clause', () => {
   const permissions = { preset: 'workspace-edit', approvalMode: 'confirm-each' } as const
   const base = { permissions, outputDirectory: { path: 'D:\\客户资料\\报告成果', identity: 'verified' } } as ReturnType<typeof scheduleInputSchema.parse>
-  const outgoing = scheduledWorkspaceGoal({ ...base, goal: '生成报告，保存到 D:/客户资料/报告成果。' })
-  assert.match(outgoing, /保存到 已授权的产出目录/)
-  assert.match(outgoing, /遇同名时先备份再替换/)
-  assert.doesNotMatch(outgoing, /直接读写原件/)
+  const outgoing = scheduledWorkspaceGoal({ ...base, goal: '生成报告，保存到 D:/其他目录。' })
+  assert.match(outgoing, /保存到 工作目录/)
+  assert.match(outgoing, /客户端验收后发布/)
+  assert.doesNotMatch(outgoing, /其他目录|已授权的产出目录/)
   assert.equal(requestsRestrictedWindowsSchedulePath(permissions, outgoing), false)
-  for (const goal of ['读取 D:/客户资料/报告成果。', '保存到 D:/客户资料/报告成果/子目录。', '保存到 D:/其他目录。']) {
+  for (const goal of ['读取 D:/客户资料/报告成果。', '读取 D:/其他目录。']) {
     assert.equal(requestsRestrictedWindowsSchedulePath(permissions, scheduledWorkspaceGoal({ ...base, goal })), true, goal)
   }
 })
@@ -44,6 +45,35 @@ test('scheduled planning and execution separate input reads from verified output
     assert.match(rule, /不得把旧文件作为本次成果/)
     assert.match(rule, /不要直接写入产出目录；由客户端核验本次成果后按用户授权发布/)
   }
+})
+
+test('confirmed output clauses resolve a desktop or one absolute directory without adopting source paths', () => {
+  for (const goal of ['在当前用户的 Windows 桌面新建测试.md。', '在当前 Windows 用户桌面创建文件。', '保存到我的桌面。', 'Save the report to the desktop.']) {
+    assert.equal(scheduledGoalDestination(goal).target, 'desktop', goal)
+  }
+  const goal = '读取 D:/inputs 中的报表，保存到「D:/Team Reports」。'
+  const requested = scheduledGoalDestination(goal)
+  assert.equal(requested.target, 'D:/Team Reports')
+  assert.match(requested.workspaceGoal!, /读取 D:\/inputs/)
+  assert.doesNotMatch(requested.workspaceGoal!, /Team Reports/)
+  for (const fallback of ['读取桌面上的文件并汇总。', '不要保存到桌面。', '例如保存到 D:/example。', '保存到工作目录。']) {
+    assert.equal(scheduledGoalDestination(fallback).target, undefined, fallback)
+  }
+  assert.equal(scheduledGoalDestination('保存到桌面；再发布到 D:/out。').conflict, true)
+})
+
+test('an absolute filename after a user desktop creation clause is retained as a filename, not a directory', () => {
+  const file = String.raw`C:\Users\demo\Desktop\测试.md`
+  const goal = `到时使用 write 在用户桌面创建新文件 ${file}，文件内容仅为「定时任务立即执行测试。」。不要发送微信消息。\n\nDeliverables:\n- 桌面文件：${file}`
+  const requested = scheduledGoalDestination(goal)
+  assert.equal(requested.target, 'desktop')
+  assert.equal(requested.desktopFilePath, file)
+  assert.equal(requested.filename, '测试.md')
+  assert.match(requested.workspaceGoal!, /在 工作目录 创建新文件 测试\.md/)
+  assert.match(requested.workspaceGoal!, /桌面文件：测试\.md/)
+  assert.match(requested.workspaceGoal!, /不要发送微信消息/)
+  assert.ok(!requested.workspaceGoal!.includes(file))
+  assert.equal(scheduledGoalDestination(`读取用户桌面上的文件 ${file}，仅返回摘要。`).target, undefined)
 })
 
 test('employee planner accepts a bounded file contract, never a replacement employee', () => {
@@ -75,6 +105,14 @@ test('scheduled image planning binds each PNG to one host-generated result witho
   assert.throws(() => parseEmployeePlan(JSON.stringify({ ...mediaPlan, mediaRequirements: mediaPlan.mediaRequirements.slice(1) })), /逐张登记/)
   const [cover, ...body] = mediaPlan.mediaRequirements
   assert.throws(() => parseEmployeePlan(JSON.stringify({ ...mediaPlan, mediaRequirements: [{ ...cover, requiredSpec: { ...cover!.requiredSpec, count: 2 } }, ...body] })), /单张/)
+})
+
+test('execution blockers keep the cause but never persist node-only fields or retry an uncertain outcome', () => {
+  const cause = { code: 'NETWORK_ERROR', message: 'Connection interrupted' }
+  const blocker = { ...cause, path: 'task/file', deliverableId: 'file', submissionStage: 'manifest' }
+  assert.deepEqual(scheduledIssueSchema.parse(scheduledExecutionBlocker(blocker, 'interrupted')),
+    { ...cause, action: 'fail', outcomeUncertain: true })
+  assert.deepEqual(scheduledIssueSchema.parse(scheduledExecutionBlocker(blocker, 'failed')), { ...cause, action: 'fail' })
 })
 
 test('only explicit transient pre-execution failures permit automatic retries', () => {
@@ -246,6 +284,7 @@ test('schedule IPC input rejects unknown fields, relative paths and unsafe execu
   const input = { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000,
     timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
   assert.equal(scheduleInputSchema.safeParse(input).success, true)
+  assert.equal(scheduleInputSchema.safeParse({ ...input, permissions: { preset: 'read-only', approvalMode: 'confirm-each' } }).success, true)
   const full = { ...input, permissions: { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true } }
   assert.equal(scheduleInputSchema.safeParse(full).success, true)
   assert.equal(scheduleInputSchema.safeParse({ ...full, workspaceIdentity: '1:2:3' }).success, true)
@@ -256,7 +295,7 @@ test('schedule IPC input rejects unknown fields, relative paths and unsafe execu
   assert.equal(scheduleInputSchema.safeParse({ ...local, workspaceIdentity: '1:2:3' }).success, false)
   assert.equal(scheduleInputSchema.safeParse({ ...local, outputDirectory: { path: 'D:/other' } }).success, false)
   for (const patch of [{ workDir: './relative' }, { timezone: 'invalid/zone' }, { scheduledAt: NaN }, { refreshToken: 'never-persist' },
-    { subscriptionId: '../other' }, { permissions: { preset: 'read-only', approvalMode: 'auto-approve' } },
+    { subscriptionId: '../other' }, { permissions: { preset: 'read-only', approvalMode: 'auto-approve', unattendedFileAccess: true } },
     { permissions: { ...full.permissions, approvalMode: 'confirm-each' } }, { permissions: { ...input.permissions, unattendedFileAccess: true } }]) {
     assert.equal(scheduleInputSchema.safeParse({ ...input, ...patch }).success, false)
   }

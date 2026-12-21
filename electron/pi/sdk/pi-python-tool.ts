@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { realpath, lstat } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { defineTool } from '@earendil-works/pi-coding-agent'
+import type { PiDefineTool } from './pi-coding-agent-adapter'
 import { Type } from 'typebox'
 import { z } from 'zod'
 import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
@@ -20,6 +20,9 @@ import { canReplaceOriginalDocument, prepareOriginalDocument } from './pi-origin
 import { allowsScheduledNativeScripts } from '../../runtime/file-tool-policy'
 import { prepareScriptInputDirectory, type SkillDirectoryAlias } from './pi-scheduled-skill-read'
 import type { ScriptInputDirectory } from '../../data/python-file-tree'
+import type { ConversationScriptExecution } from '../../runtime/conversation-script-runtime'
+import { boundedScriptTimeout, DEFAULT_SCRIPT_JOB_TIMEOUT_MS, MAX_SCRIPT_JOB_TIMEOUT_MS, validScriptJobTimeout } from '../../runtime/script-run-limits'
+import type { ScriptJobPublication } from '../../runtime/scoped-script-jobs'
 
 const purposeLimit = 240
 const log = logger.child('script-tool')
@@ -38,6 +41,9 @@ const inputSchema = z.object({
   outputDir: filePath.optional(),
   replaceOriginal: fileInput.optional(),
   resumeExport: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  run_in_background: z.boolean().optional(),
+  timeoutMs: z.number().refine(validScriptJobTimeout).optional(),
+  summarize_after: z.boolean().optional(),
 }).strict()
 
 const within = (root: string, path: string): boolean => {
@@ -61,7 +67,7 @@ export function scriptToolSummary(input: unknown): { purpose?: string } {
   return { purpose: redactText(input.purpose.slice(0, purposeLimit)) }
 }
 
-export function pythonFixtureTool(execute: NativeExecutionFixture) {
+export function pythonFixtureTool(defineTool: PiDefineTool, execute: NativeExecutionFixture) {
   const inputSchema = z.object({ operation: z.enum(NATIVE_EXECUTION_FIXTURE_OPERATIONS) }).strict()
   return defineTool({
     name: RUN_PYTHON_TOOL,
@@ -75,9 +81,9 @@ export function pythonFixtureTool(execute: NativeExecutionFixture) {
   })
 }
 
-export function pythonTool(config: PiAgentSessionConfig, executable: string, execute = runPython, skillAlias?: SkillDirectoryAlias,
+export function pythonTool(defineTool: PiDefineTool, config: PiAgentSessionConfig, executable: string, execute: ConversationScriptExecution = runPython, skillAlias?: SkillDirectoryAlias,
   tableInputs?: ReadonlyMap<string, Buffer>) {
-  return scriptFileTool(config, executable, execute, RUN_PYTHON_TOOL, skillAlias, tableInputs)
+  return scriptFileTool(defineTool, config, executable, execute, RUN_PYTHON_TOOL, skillAlias, tableInputs)
 }
 
 export function powerShellToolAllowed(config: PiAgentSessionConfig): boolean {
@@ -88,11 +94,11 @@ export function powerShellToolAllowed(config: PiAgentSessionConfig): boolean {
       policy.allowedTools.includes('read') && policy.allowedTools.includes('write'))
 }
 
-export function powerShellTool(config: PiAgentSessionConfig, execute: NonNullable<PiAgentSessionConfig['executePowerShell']>, skillAlias?: SkillDirectoryAlias) {
-  return scriptFileTool(config, '', execute, RUN_POWERSHELL_TOOL, skillAlias)
+export function powerShellTool(defineTool: PiDefineTool, config: PiAgentSessionConfig, execute: NonNullable<PiAgentSessionConfig['executePowerShell']>, skillAlias?: SkillDirectoryAlias) {
+  return scriptFileTool(defineTool, config, '', execute, RUN_POWERSHELL_TOOL, skillAlias)
 }
 
-function scriptFileTool(config: PiAgentSessionConfig, executable: string, execute: typeof runPython,
+function scriptFileTool(defineTool: PiDefineTool, config: PiAgentSessionConfig, executable: string, execute: ConversationScriptExecution,
   toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL, skillAlias?: SkillDirectoryAlias, tableInputs?: ReadonlyMap<string, Buffer>) {
   const isPython = toolName === RUN_PYTHON_TOOL
   const isWasi = isPython && execute === runPython
@@ -101,6 +107,8 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
   const canRead = !!policy?.fileAccess && policy.allowedTools.includes('read')
   const canWrite = canRequestManagedFileWrite(policy)
   const canReplace = isPython && canReplaceOriginalDocument(config)
+  const jobs = execute.prepareJob && config.scriptJobs
+  const attachedTimeout = config.scriptTimeout
   const limitations = !isWasi
     ? policy?.fileAccess === 'local'
       ? 'This turn has full local file access: use ordinary file APIs with absolute paths to read or change files the desktop account can access, only as requested. Direct changes are immediate and are not automatically registered as deliverables or rolled back on cancellation. Use declared outputs for managed delivery. Do not spawn subprocesses or install packages.'
@@ -118,6 +126,8 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
         (isPython ? ' Use inputs mode raw for original bytes. Legacy Office inputs or mode office-compat use uncompressed ZIP copies.' : ' PowerShell imports files as original bytes.') : ' This run cannot import host files.') +
       (canWrite ? ` Use this instead of write for new UTF-8 files larger than 128 KiB. Generate the content in ${language} or use an authorized input rather than embedding a large payload in code. This does not grant permission to overwrite existing files.` : '') +
       (canWrite ? ` Set outputDir to an allowed workspace-relative directory ("." for the workspace root) and put final files under outputs/. Nested regular files are saved as bytes, without declaring each file or converting to text. Existing files are not overwritten by directory export. For a single file, output.name must exactly match the filename the code creates under outputs/, including its extension. output.path is the separate destination. Example: write outputs/report.txt and declare {"name":"report.txt","path":"results/report.txt"}. For a recoverable export failure, use resumeExport with the returned receipt and the same destination, without code. Do not rerun ${language} to repair registration.` : ` This run cannot save results to host files; use ${isPython ? 'print()' : 'Write-Output'} to return results.`) +
+      (jobs ? ' For a long-running script, set run_in_background to return a job ID. A running script may also move to the background after two minutes. Only new files in the authorized workspace can be published by a background job. Use job_output to inspect the existing job. A job ID is not a successful result; do not rerun a submitted job or poll in a loop.' : '') +
+      (attachedTimeout ? ' Script execution stays attached to this step. The default is 30 minutes. Set timeoutMs only when needed (maximum 2 hours). A scheduled run can shorten this limit. Check the result before continuing; do not automatically repeat a timed-out script with side effects.' : '') +
       (policy?.confirmFileWrites ? ' Each file saved to the host needs a fresh user approval, including in the workspace.' : '') +
       (canReplace ? ' Only when the user explicitly asks to modify the original DOCX, XLSX, PPTX or PDF, declare replaceOriginal {path: "@original/<attachmentId>", name: "document.<same-extension>"} instead of output. Read inputs/<name> and write the edited document to outputs/<name>. Office inputs are stored ZIP copies: use zipfile with ZIP_STORED and format-aware XML changes, preserving unmodified parts. Do not save extracted text as a document. State the precise intended changes in purpose. The host validates the result, applies the current write approval policy and keeps a backup.' : ''),
     parameters: Type.Object({
@@ -135,6 +145,9 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
         resumeExport: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
       } : {}),
       ...(canReplace ? { replaceOriginal: Type.Optional(Type.Object({ name: Type.String(), path: Type.String() }, { additionalProperties: false })) } : {}),
+      ...(jobs ? { run_in_background: Type.Optional(Type.Boolean()) } : {}),
+      ...(jobs || attachedTimeout ? { timeoutMs: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_SCRIPT_JOB_TIMEOUT_MS })) } : {}),
+      ...(jobs && config.summarizeScriptJob ? { summarize_after: Type.Optional(Type.Boolean({ description: 'Request a later read-only model turn only when the user needs a written interpretation or conclusion, not for displaying submitted files or a deterministic status.' })) } : {}),
     }, { additionalProperties: false }),
     async execute(id, raw, toolSignal) {
       if (!(isPython ? pythonToolAllowed(config) : powerShellToolAllowed(config))) throw new Error(`${language} is not available under this task policy.`)
@@ -148,8 +161,11 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
       checkLifetime()
       signal?.throwIfAborted()
       const parsed = inputSchema.safeParse(raw)
-      if (!parsed.success) throw new Error(`Provide a single-line purpose, valid file declarations, and up to 64 KiB of ${language} source.`)
-      const { purpose, code, inputs = [], inputDirs = [], output, outputDir, replaceOriginal, resumeExport } = parsed.data
+      if (!parsed.success) {
+        if (parsed.error.issues.some(issue => issue.path[0] === 'timeoutMs')) throw new Error('脚本执行时限必须是 1 毫秒到 2 小时之间的整数。')
+        throw new Error(`Provide a single-line purpose, valid file declarations, and up to 64 KiB of ${language} source.`)
+      }
+      const { purpose, code, inputs = [], inputDirs = [], output, outputDir, replaceOriginal, resumeExport, run_in_background, timeoutMs, summarize_after } = parsed.data
       if (!isPython && (replaceOriginal || output?.path.startsWith('@original/') || inputs.some(file => file.mode !== undefined))) {
         throw new Error('Python-specific file declarations are not supported by PowerShell.')
       }
@@ -165,13 +181,27 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
       if (new Set(inputNames.map(pythonPathKey)).size !== inputNames.length) throw new Error('Input names must be unique.')
       signal?.throwIfAborted()
       const cwd = await realpath(config.workspaceDir)
+      const requestedFile = output && !output.path.startsWith('@original/') && managedWriteTarget(output.path, policy!)
+      const candidate = requestedFile ? resolve(cwd, requestedFile) : undefined
+      const publication = jobs && config.scriptPublication &&
+        (outputDir || candidate && within(cwd, candidate) && !await lstat(candidate).then(() => true, error => {
+          if (!pythonErrno(error, 'ENOENT')) throw error
+          return false
+        })) ? config.scriptPublication : undefined
+      const managed = jobs && !replaceOriginal && !resumeExport && (!(output || outputDir) || publication) ? jobs : undefined
+      if (!managed && run_in_background) throw new Error('This script cannot be handed to a background job under the current runtime or file policy.')
+      if (timeoutMs !== undefined && !managed && (!attachedTimeout || resumeExport)) throw new Error('This call does not support a custom script timeout.')
+      if (summarize_after && (!managed || !config.summarizeScriptJob)) throw new Error('Automatic result analysis is not available for this job.')
+      const deadline = (managed || attachedTimeout) && !resumeExport ? timeoutMs ?? DEFAULT_SCRIPT_JOB_TIMEOUT_MS : undefined
+      const executionTimeout = () => deadline === undefined ? undefined : boundedScriptTimeout(deadline, attachedTimeout?.remainingScheduledTime)
       const lockKey = process.platform === 'win32' ? cwd.toLowerCase() : cwd
       if (running.has(lockKey)) throw new Error('Another script call is already pending or running in this workspace.')
       running.add(lockKey)
       try {
         signal?.throwIfAborted()
         const targetDescription = outputDir ?? (output && (boundOriginal(output.path, policy!)?.path ?? managedWriteTarget(output.path, policy!)))
-        if (!policy?.unattended && !await config.authorizeTool({ toolName, input: { purpose: redactText(purpose), timeoutSeconds: PYTHON_TIMEOUT_SECONDS,
+        if (!policy?.unattended && !await config.authorizeTool({ toolName, input: { purpose: redactText(purpose),
+          timeoutSeconds: (executionTimeout() ?? PYTHON_TIMEOUT_SECONDS * 1_000) / 1_000,
           ...(inputs.length || inputDirs.length ? { inputScope: [...inputs, ...inputDirs].map(item => redactText(item.path)) } : {}),
           ...(targetDescription ? { outputScope: redactText(resolve(cwd, targetDescription)) } : {}),
           ...(resumeExport ? { resumeExport: true } : {}),
@@ -235,9 +265,33 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
         }
         let exported: PythonExportResult = { status: exporter ? 'failed' : 'not_requested', files: [] }
         checkLifetime()
+        if (managed) {
+          const prepared = await execute.prepareJob!({ code: code!, signal, inputs: files, inputDirectories: directories,
+            assertJobCurrent: managed.assertCurrent,
+            ...(publication && exporter && { visitOutputs: jobOutputCollector(config, cwd, id, output, outputDir, toolName,
+              managed.assertCurrent, publication, exporter.key) }),
+          })
+          let receipt: Awaited<ReturnType<typeof managed.submit>>
+          try {
+            checkLifetime()
+            receipt = await managed.submit({ callId: id, runId: config.runId, engine: isPython ? 'python' : 'powershell',
+              purpose, timeoutMs: deadline, background: run_in_background, turnSignal: signal,
+              summarize: summarize_after ? config.summarizeScriptJob : undefined,
+              assertEligible: managed.assertCurrent, ...prepared })
+          } catch (error) { await prepared.discard(); throw error }
+          const { job } = receipt
+          if (receipt.type === 'background') return {
+            content: [{ type: 'text' as const, text: JSON.stringify({ jobId: job.jobId, engine: job.engine,
+              mode: 'background', status: job.state, timeoutMs: job.timeoutMs }) }], details: { isError: false },
+          }
+          checkLifetime()
+          if (!job.execution) throw new Error(job.state === 'unknown'
+            ? 'Script termination is unverified. Check the existing job and do not rerun it.' : `Script job ${job.state}.`)
+          return pythonResponse(job.execution, job.delivery?.result ?? exported, job.delivery?.receipt)
+        }
         if (process.defaultApp) log.info('script backend selected', { tool: isPython ? RUN_PYTHON_TOOL : RUN_POWERSHELL_TOOL, backend: execute === runPython ? 'wasi' : 'native' })
         const { binaryFile, status, exitCode, stdout, stderr, truncated, wasiFailure } = await execute(executable, code!, signal, {
-          inputs: files, inputDirectories: directories, binaryOutput: replaceOriginal?.name,
+          inputs: files, inputDirectories: directories, binaryOutput: replaceOriginal?.name, timeoutMs: executionTimeout(),
           visitOutputs: exporter && (async root => {
             try { exported = await exporter.store.collect(root) }
             catch (error) {
@@ -289,7 +343,8 @@ function pythonResponse(execution: PythonResult | undefined, exported: PythonExp
 
 async function prepareExport(config: PiAgentSessionConfig, workspace: string, id: string, output: { name: string; path: string } | undefined,
   outputDir: string | undefined, receipt: string | undefined, ownedOutputs: Map<string, string>,
-  toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL, signal?: AbortSignal) {
+  toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL, signal?: AbortSignal,
+  jobPublication?: { approveCreation: (path: string, bytes: number) => Promise<boolean> }) {
   const policy = config.toolPolicy!
   const assertCurrent = config.scriptLifetime?.assertCurrent
   const workspacePolicy = { ...policy, fileAccess: 'workspace' as const }
@@ -306,6 +361,7 @@ async function prepareExport(config: PiAgentSessionConfig, workspace: string, id
   }
   const candidate = resolve(workspace, requested)
   const external = !within(workspace, candidate)
+  if (jobPublication && (external || binding)) throw denied()
   const existingExternal = external ? await lstat(candidate).then(() => true, error => {
     if (!pythonErrno(error, 'ENOENT')) throw error
     return false
@@ -345,10 +401,12 @@ async function prepareExport(config: PiAgentSessionConfig, workspace: string, id
     requireExisting: !!binding || external && existingExternal,
     requirePrivateStage: external && existingExternal && policy.fileAccess !== 'local',
     approveCreation: policy.confirmFileWrites ? async (path, newFileBytes) => {
-      if (!await config.authorizeTool({ toolName: external ? 'file_save_as' : 'file_edit_once', input: { path, before: null, newFileBytes } })) throw denied()
+      const approved = jobPublication ? await jobPublication.approveCreation(path, newFileBytes) :
+        await config.authorizeTool({ toolName: external ? 'file_save_as' : 'file_edit_once', input: { path, before: null, newFileBytes } })
+      if (!approved) throw denied()
       signal?.throwIfAborted()
     } : undefined,
-    canReplaceExisting: (path, identity) => isManagedTextPath(path) && (!policy.unattended || ownedOutputs.get(path) === identity) &&
+    canReplaceExisting: (path, identity) => !jobPublication && isManagedTextPath(path) && (!policy.unattended || ownedOutputs.get(path) === identity) &&
       (!external || existingExternal) && (!binding || binding.identity === identity),
     approveReplacement: async (path, staged, previous, nextSha256) => {
       if (!managedFilePath(path, activePolicy, true)) throw denied()
@@ -372,4 +430,29 @@ async function prepareExport(config: PiAgentSessionConfig, workspace: string, id
     onSaved: (path, identity) => { if (output) ownedOutputs.set(path, identity) },
   })
   return { key, store }
+}
+
+function jobOutputCollector(config: PiAgentSessionConfig, workspace: string, id: string, output: { name: string; path: string } | undefined,
+  outputDir: string | undefined, toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL, assertCurrent: () => void,
+  publication: ScriptJobPublication, key: string) {
+  const { workspaceDir, agentDir, sessionDir, runId, modelId, gatewayUrl, pythonExportStateDir, toolPolicy } = config
+  const detached: PiAgentSessionConfig = { workspaceDir, agentDir, sessionDir, runId, modelId, gatewayUrl, pythonExportStateDir,
+    toolPolicy, getAccessToken: async () => '', authorizeTool: async () => false }
+  return async (outputs: string, context: import('../../runtime/script-job-manager').ScriptJobExecutionContext) => {
+    const signal = context.signal
+    context.collecting('collecting')
+    try {
+      const result = await publication.publish(signal, context.isBackground(), async approveCreation => {
+        const { store } = await prepareExport({ ...detached, scriptLifetime: { signal, assertCurrent },
+          registerWrittenFile: path => publication.register(path, signal) }, workspace, id, output, outputDir,
+        key, new Map(), toolName, signal, { approveCreation: async (path, bytes) => {
+          context.collecting('awaiting-approval')
+          try { return await approveCreation(path, bytes) }
+          finally { context.collecting('collecting') }
+        } })
+        return store.collect(outputs)
+      })
+      context.delivered(result, result.files.length ? key : undefined)
+    } catch (error) { context.delivered(failedExport(error)) }
+  }
 }

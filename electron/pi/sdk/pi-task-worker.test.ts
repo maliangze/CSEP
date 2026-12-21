@@ -405,12 +405,13 @@ describe('PiTaskWorker', () => {
     const configuration = {
       name: 'Updated task', scheduledAt: 1800000000000, timezone: 'Asia/Shanghai',
       recurrence: { frequency: 'once', interval: 1 }, goal: 'Updated goal',
-      executor: { mode: 'general', modelId: 'test-model' }, outputDirectory: null,
+      executor: { mode: 'general', modelId: 'test-model' },
     }
     for (const input of [
       { target },
       { target, inspect: true, title: 'Unexpected mixed field' },
       { target, configuration },
+      { target, configuration: { ...configuration, outputDirectory: null }, expectedRevision: 1 },
       { target, configuration, expectedRevision: 1, title: 'Unexpected mixed field' },
       { target, title: 'Task', timezone: 'Asia/Shanghai' },
     ]) {
@@ -1202,6 +1203,8 @@ it('never opens a shared browser lease after cancellation during connector setup
 
 
 it('requests JSON object mode only on explicitly verified tool-free gateway/model combinations', async () => {
+  const prior = process.env['SEP_VERIFIED_JSON_OBJECT_MODELS']
+  const inputs: string[] = []
   const bodies: Array<Record<string, unknown>> = []
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []
@@ -1217,21 +1220,28 @@ it('requests JSON object mode only on explicitly verified tool-free gateway/mode
   assert.ok(address && typeof address !== 'string')
   const gatewayUrl = `http://127.0.0.1:${address.port}/v1`
   try {
+    process.env['SEP_VERIFIED_JSON_OBJECT_MODELS'] = JSON.stringify([{ modelId: 'model-a', gatewayUrl },
+      { modelId: 'other-gateway', gatewayUrl: gatewayUrl + '/other' }])
     for (const { modelId, disableTools, jsonObjectResponse } of [
       { modelId: 'model-a', disableTools: true, jsonObjectResponse: true },
+      { modelId: 'other-gateway', disableTools: true, jsonObjectResponse: true },
       { modelId: 'unlisted', disableTools: true, jsonObjectResponse: true },
       { modelId: 'model-a', disableTools: false, jsonObjectResponse: true },
       { modelId: 'model-a', disableTools: true, jsonObjectResponse: false },
     ]) {
       const worker = new PiTaskWorker({
-        context: { ...context(await makeDirectory()), modelId, gatewayUrl, disableTools, jsonObjectResponse, mcpServers: [] },
-        runtime: new PiCodingAgentAdapter([{ modelId: 'model-a', gatewayUrl }]), createTokenManager: () => new FakeTokenManager(),
+        context: { ...context(await makeDirectory()), modelId, gatewayUrl, disableTools, jsonObjectResponse, mcpServers: [],
+          modelTrace: async entry => { if (entry.kind === 'input') inputs.push(entry.text) } },
+        createTokenManager: () => new FakeTokenManager(),
         getRefreshToken: () => 'test-refresh', onAuthenticationRequired() {}, onApprovalRequest: async () => false, onEvent() {},
       })
       try { await worker.run('Return a JSON object.') } finally { await worker.dispose() }
     }
-    assert.deepEqual(bodies.map(body => body.text), [{ format: { type: 'json_object' } }, undefined, undefined, undefined])
+    assert.deepEqual(bodies.map(body => body.text), [{ format: { type: 'json_object' } }, undefined, undefined, undefined, undefined])
+    assert.deepEqual(inputs.map(text => text.includes('"json_object"')), [true, false, false, false, false])
   } finally {
+    if (prior === undefined) delete process.env['SEP_VERIFIED_JSON_OBJECT_MODELS']
+    else process.env['SEP_VERIFIED_JSON_OBJECT_MODELS'] = prior
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
@@ -1492,7 +1502,12 @@ it('resumes the real SDK session with previous goal and successful tool results 
       })
       workers.push(worker)
       const promise = worker.run(attempt ? 'Continue from saved progress.' : 'Original unique task goal.')
-      if (attempt < 2) await assert.rejects(promise, /test interruption/)
+      if (attempt < 2) await assert.rejects(promise, (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.ok(error.message.includes(RUNTIME_FAILURE_MESSAGES.MODEL_INVALID_REQUEST))
+        assert.doesNotMatch(error.message, /test interruption/)
+        return true
+      })
       else await promise
       await worker.dispose()
     }

@@ -5,7 +5,7 @@ import type { MediaAssetView, MediaGenerationInput, MediaJobView, MediaOperation
 import { mediaGenerationLabels, mediaJobGenerationLabel, mediaInputProblem, mediaJobActions, mediaJobSaveLabel, mediaSaveLabels, mediaStopTrackingMessage, mediaTrackingLabels, selectMediaProfile } from '../../shared/media-view'
 import { mediaGenerationFinished } from '../../shared/media-execution'
 import { videoRuntimeSchema } from '../../shared/video-media'
-import { imageReferenceSupport, mediaReferenceProblem } from '../../shared/media-references'
+import { imageReferenceSupport, MAX_MEDIA_REFERENCES, mediaReferenceProblem } from '../../shared/media-references'
 import { VideoTaskPanel } from './VideoArtifactsPanel'
 import { mediaReplayJobs, mediaRetryState, type MediaJobSummary, type MediaRetryState } from '../../shared/media-retry'
 import { useMediaParameterPreferences } from './media-preference-scope'
@@ -220,7 +220,7 @@ export function MediaCreationForm({ profiles, protocolVersion, defaultProfileId,
       <button type="button" aria-pressed={operation === 'edit'} disabled={busy || archived || !profile?.operations.includes('edit') || !profile.capabilities.referenceImage} onClick={() => setOperation('edit')}>编辑参考图</button>
     </div>
     {operation === 'edit' && (!profile?.operations.includes('edit') || !profile.capabilities.referenceImage) && <p className="media-notice">当前配置不支持图片编辑</p>}
-    <div className="media-subheading"><span title={support ? `支持 ${support.mimeTypes.join('、')}，单张最多 ${support.maxInputBytes / 1024 / 1024} MiB` : undefined}>商品参考图{support ? ` · ${selectedIds.length}/${Math.min(32, support.maxCount)}` : ''}</span><button type="button" className="media-icon-button" title="从系统选择参考图" aria-label="从系统选择参考图" disabled={busy || archived || !profile?.capabilities.referenceImage} onClick={onImport}><ImagePlus size={16} /></button></div>
+    <div className="media-subheading"><span title={support ? `支持 ${support.mimeTypes.join('、')}，单张最多 ${support.maxInputBytes / 1024 / 1024} MiB` : undefined}>商品参考图{support ? ` · ${selectedIds.length}/${Math.min(MAX_MEDIA_REFERENCES, support.maxCount)}` : ''}</span><button type="button" className="media-icon-button" title="从系统选择参考图" aria-label="从系统选择参考图" disabled={busy || archived || !profile?.capabilities.referenceImage} onClick={onImport}><ImagePlus size={16} /></button></div>
     {references.length > 0 ? <MediaAssetGrid taskId={taskId} assets={references} references selected={selectedIds} disabled={busy || archived} selectionProblem={asset => support ? mediaReferenceProblem(selectedIds.includes(asset.localAssetId) ? [asset] : [...selectedAssets, asset], support) : '请选择图片模型'} onSelect={assetId => setSelected(value => value.includes(assetId) ? value.filter(item => item !== assetId) : [...value, assetId])} onPreview={onPreview} /> : <p className="artifact-empty">尚无参考图</p>}
     <div className="media-specs">
         <p className="media-notice">未填写的规格保持未指定，由模型协商或上游确认。</p>
@@ -385,8 +385,7 @@ function MediaTaskPanel({ taskId, retryRunId, visible = true, onSummary, present
       if (command !== 'export') await refresh()
     } catch {
       if (alive.current && epoch === lifetime.current && notice.isCurrent()) {
-        const message = command === 'generate' || command === 'redo' ? '图片提交结果尚未确认，请查看原任务，勿重复提交' : operationFailure(operation)
-        notice.show(message)
+        notice.show(operationFailure(operation))
         if (command !== 'export') await refresh()
       }
     } finally {

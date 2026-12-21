@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowLeft, ArrowUp, CalendarClock, ChevronDown, History, LoaderCircle, MoreHorizontal, Pause, Pencil, Play, Plus, Search, Trash2, X, Zap } from 'lucide-react'
+import { ArrowLeft, ArrowUp, CalendarClock, ChevronDown, History, LoaderCircle, MoreHorizontal, Pause, Pencil, Play, Plus, Search, Trash2, UserRound, Users, X, Zap } from 'lucide-react'
 import scheduledClock from '../../../assets/scheduled-clock.png'
 import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
 import { hasScheduledFullFileAccess } from '../../../shared/scheduled-tasks'
@@ -8,8 +8,8 @@ import { groupScheduledTasks, indexScheduledRuns, scheduledTaskGroupLabels, sche
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
 import { definitionLabel, localDateTime, recurrenceLabel, scheduledTaskActions } from '../../../features/enterprise/scheduled-task-model'
-import { authorizedScheduledModels, emptyScheduledTaskDraft, scheduledCreationLabels, scheduledPermissionsForPreset, SCHEDULE_EXAMPLES } from '../../../features/enterprise/scheduled-task-home'
-import { isScheduledCreationWorking, ownsScheduledDefinition, scheduledCreationProgressAction, type ScheduledCreation, type ScheduledCreationRequest } from '../../../shared/scheduled-creation'
+import { authorizedScheduledModels, emptyScheduledTaskDraft, isScheduledEmployeeAvailable, scheduledCreationLabels, scheduledPermissionsForPreset, SCHEDULE_EXAMPLES } from '../../../features/enterprise/scheduled-task-home'
+import { isScheduledCreationWorking, ownsScheduledDefinition, scheduledCreationProgressAction, type ScheduledCreation, type ScheduledCreationExecution, type ScheduledCreationRequest } from '../../../shared/scheduled-creation'
 import { creationAccepted } from '../../../features/enterprise/scheduled-task-client'
 import { previewScheduledWechatIntent, describeScheduledWechatIntent, scheduledWechatRequestText } from '../../../shared/scheduled-wechat-delivery'
 import { ScheduledExecutionFields } from './ScheduledExecutionFields'
@@ -17,6 +17,8 @@ import { ScheduledCreationList } from './ScheduledCreationList'
 import { CreationProgress } from './CreationProgress'
 import { ScheduledTaskDetail } from './ScheduledTaskDetail'
 import { ComposerResizeHandle } from '../ComposerResizeHandle'
+import { ConversationEmployeePicker } from '../ConversationEmployeePicker'
+import { generalAssistant, GENERAL_ASSISTANT_ID } from '../../../features/enterprise/general-assistant'
 import { useModelPreference } from '../../workspace/model-preference-scope'
 import { resolveTaskModel } from '../../../shared/model-preferences'
 import { FileMentionChips, FileMentionPicker } from '../attachments/FileMentionPicker'
@@ -28,6 +30,7 @@ import { useOperationFeedback } from '../../feedback/use-operation-feedback'
 
 interface Props { workspace: EnterpriseWorkspace; model: ScheduledTasksModel; selectedDefinition?: ScheduledDefinition; defaultDirectory?: string; onCreate(): void }
 type Example = typeof SCHEDULE_EXAMPLES[number]
+const defaultExecution = { mode: 'general' } satisfies ScheduledCreationExecution
 const taskMenuItems = {
   'run-now': { label: '立即执行', icon: Zap },
   edit: { label: '编辑任务', icon: Pencil },
@@ -47,6 +50,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
   const progressSectionId = useId()
   const groupElements = useRef<Partial<Record<ScheduledTaskGroup, HTMLDetailsElement | null>>>({})
   const [draft, setDraft] = useState(emptyScheduledTaskDraft)
+  const [execution, setExecution] = useState<ScheduledCreationExecution>(defaultExecution)
   const [replacement, setReplacement] = useState<Example | null>(null)
   const [error, setError] = useState<string | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -61,11 +65,15 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
   const data = model.data
   const continuation = data?.creations?.find(item => item.id === continuationId && !item.deleted)
   const canSupplement = continuation && scheduledCreationProgressAction(continuation) === 'supplement'
-  const models = authorizedScheduledModels(workspace.myEmployees)
+  const availableEmployees = workspace.myEmployees.filter(item => isScheduledEmployeeAvailable(item) && item.allowedModels.length > 0)
+  const automatic = execution.mode === 'auto'
+  const subscriptionId = execution.mode === 'employee' ? execution.subscriptionId : ''
+  const employee = availableEmployees.find(item => item.id === subscriptionId)
+  const authorizedModels = authorizedScheduledModels(workspace.myEmployees)
+  const models = execution.mode === 'employee' ? employee?.allowedModels ?? [] : authorizedModels
   const { defaultModelId } = useModelPreference()
-  const settings = { ...draft.settings, workDir: draft.settings.workDir || defaultDirectory, modelId: continuation
-    ? draft.settings.modelId || continuation.request.modelId
-    : resolveTaskModel(models, defaultModelId, draft.settings.modelId) }
+  const settings = { ...draft.settings, workDir: draft.settings.workDir || defaultDirectory,
+    modelId: resolveTaskModel(models, defaultModelId, draft.settings.modelId || continuation?.request.modelId) }
   const pending = model.pendingCreations ?? []
   const awaiting = pending.some(item => item.request.requestId === continuationId || item.request.requestId === submitted.current?.requestId) || (!continuationId && pending.length > 0)
   const sending = pending.some(item => item.sending && item.request.requestId === submitted.current?.requestId)
@@ -79,6 +87,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
       settings: { ...(request.expectedRevision === undefined ? value.settings : { ...value.settings, workDir: '', modelId: '' }),
         permissions: emptyScheduledTaskDraft().settings.permissions },
     }))
+    if (request.expectedRevision !== undefined) setExecution(defaultExecution)
     setContinuationId(null)
     submitted.current = null
   }, [data])
@@ -109,12 +118,11 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
   }
   const submit = () => {
     if (!draft.goal.trim() || awaiting || submitted.current || files.blocked || !settings.workDir.trim() || !models.includes(settings.modelId)) return
-    if (settings.permissions.preset === 'read-only') return
     if (continuationId && !canSupplement) return
     const request: ScheduledCreationRequest = {
       requestId: continuation?.id ?? crypto.randomUUID(), ...(continuation ? { expectedRevision: continuation.revision, resumeFromProgress: 'supplement' as const } : {}),
       message: mention.submissionText.trim(), modelId: settings.modelId, workDir: settings.workDir.trim(), timezone: continuation?.request.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-      permissions: scheduledPermissionsForPreset(settings.permissions.preset),
+      permissions: scheduledPermissionsForPreset(settings.permissions.preset), execution,
       ...(files.referenceFiles ? { referenceFiles: files.referenceFiles } : {}),
     }
     submitted.current = request
@@ -125,8 +133,9 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
   const resume = (creation: ScheduledCreation) => {
     if (pending.length || scheduledCreationProgressAction(creation) !== 'supplement') return
     setContinuationId(creation.id)
+    setExecution(creation.request.execution ?? defaultExecution)
     setDraft(value => ({ ...value, goal: '', settings: { ...value.settings, workDir: creation.request.workDir, modelId: '',
-      permissions: scheduledPermissionsForPreset(hasScheduledFullFileAccess(creation.request.permissions) ? 'full-local' : 'workspace-edit') } }))
+      permissions: scheduledPermissionsForPreset(hasScheduledFullFileAccess(creation.request.permissions) ? 'full-local' : creation.request.permissions.preset === 'read-only' ? 'read-only' : 'workspace-edit') } }))
     focusComposer()
   }
   const open = (id: string) => workspace.navigate({ name: 'scheduled', taskId: id, view: 'history' })
@@ -263,9 +272,31 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
         </div>
       </div>
     <form className="ent-sch-home-compose" onSubmit={event => { event.preventDefault(); submit() }}>
-      <small>默认执行：通用助手</small>
-      <div className="ent-sch-home-compose-actions"><button type="button" className="ent-btn ghost sm" title="设置任务时间和产出目录" onClick={onCreate}>手动设置</button>{!models.length && <small role="status">暂无可用于解析描述的模型。</small>}</div>
-      {continuation ? <div className="ent-sch-replying"><span>补充：{continuation.interpretation?.task.title ?? continuation.request.message}</span><button type="button" aria-label="退出补充" title="退出补充" disabled={awaiting} onClick={() => { setContinuationId(null); setDraft(emptyScheduledTaskDraft()) }}><X size={14} /></button></div> : null}
+      <div className="ent-sch-home-compose-actions">
+        <div className="ent-sch-execution-selects">
+          <label className="ent-rs-compact ent-sch-mode" title="执行方式">
+            {automatic ? <Users size={16} aria-hidden /> : <UserRound size={16} aria-hidden />}
+            <select aria-label="执行方式" value={automatic ? 'auto' : 'employee'} disabled={awaiting}
+              onChange={event => setExecution(event.target.value === 'auto' ? { mode: 'auto' } : defaultExecution)}>
+              <option value="employee">指定员工</option>
+              <option value="auto">多员工编排</option>
+            </select>
+          </label>
+          {!automatic && <ConversationEmployeePicker employees={[generalAssistant([]), ...availableEmployees]}
+            employeeId={execution.mode === 'general' ? GENERAL_ASSISTANT_ID : subscriptionId} label="执行员工" disabled={awaiting}
+            currentName={execution.mode === 'employee' && !employee ? '原员工暂不可用' : undefined}
+            onChange={id => {
+              const general = id === GENERAL_ASSISTANT_ID
+              setExecution(general ? defaultExecution : { mode: 'employee', subscriptionId: id })
+              const allowedModels = general ? authorizedModels : availableEmployees.find(item => item.id === id)?.allowedModels ?? []
+              const modelId = resolveTaskModel(allowedModels, defaultModelId, settings.modelId)
+              setDraft(value => ({ ...value, settings: { ...value.settings, modelId } }))
+            }} />}
+        </div>
+        <button type="button" className="ent-btn ghost sm" title="设置任务时间和执行权限" onClick={onCreate}>手动设置</button>
+      </div>
+      {!models.length && execution.mode !== 'employee' && <small role="status">暂无可用于解析描述的模型。</small>}
+      {continuation ? <div className="ent-sch-replying"><span>补充：{continuation.interpretation?.task.title ?? continuation.request.message}</span><button type="button" aria-label="退出补充" title="退出补充" disabled={awaiting} onClick={() => { setContinuationId(null); setDraft(emptyScheduledTaskDraft()); setExecution(defaultExecution) }}><X size={14} /></button></div> : null}
       {canSupplement && !!continuation.interpretation?.questions.length ? <ul className="ent-sch-creation-questions">{continuation.interpretation.questions.map((question, index) => <li key={index}>{question.question}</li>)}</ul> : null}
       {canSupplement ? continuation.interpretation?.reasons.map(reason => <p key={reason.code} className="ent-sch-help">{reason.message}</p>) : null}
       <fieldset ref={composer} disabled={sending} className="ent-sch-composer">
@@ -274,7 +305,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
         {wechatPreview.intent ? <p className="ent-sch-help">{describeScheduledWechatIntent(wechatPreview.intent)}</p>
           : wechatPreview.ambiguous ? <p className="ent-sch-help">微信投递内容待明确，请补充正文或具体文件。</p> : null}
         {(files.referenceFiles || files.error) && <div className="ent-file-reference-tools ent-sch-reference-status">{files.referenceFiles && <small>仅用于创建与补充</small>}{files.error && <span role="alert" className="ent-file-mention-error">{files.error}</span>}</div>}
-        <ScheduledExecutionFields naturalLanguage leadingAction={<FileMentionPicker mention={mention} />} value={{ ...draft, settings }} employees={workspace.myEmployees} onChange={patch => setDraft(value => ({ ...value, ...patch, settings: { ...value.settings, ...patch.settings } }))} action={<button type="submit" className="ent-sch-home-send" aria-label={continuation ? '提交补充并继续创建' : '创建并启用定时任务'} title={continuation ? '提交补充并继续创建' : '创建并启用'} disabled={awaiting || files.blocked || !draft.goal.trim() || !settings.workDir.trim() || !models.includes(settings.modelId) || (continuationId !== null && !canSupplement)}><ArrowUp size={19} aria-hidden /></button>} onChooseFolder={async path => {
+        <ScheduledExecutionFields naturalLanguage leadingAction={<FileMentionPicker mention={mention} />} value={{ ...draft, mode: execution.mode, subscriptionId, settings }} employees={workspace.myEmployees} onChange={patch => setDraft(value => ({ ...value, ...patch, settings: { ...value.settings, ...patch.settings } }))} action={<button type="submit" className="ent-sch-home-send" aria-label={continuation ? '提交补充并继续创建' : '创建并启用定时任务'} title={continuation ? '提交补充并继续创建' : '创建并启用'} disabled={awaiting || files.blocked || !draft.goal.trim() || !settings.workDir.trim() || !models.includes(settings.modelId) || (continuationId !== null && !canSupplement)}><ArrowUp size={19} aria-hidden /></button>} onChooseFolder={async path => {
           try { const chosen = await workspace.chooseFolder(path); setError(null); return chosen }
           catch { setError('无法选择目录，请重试。'); return null }
         }} />

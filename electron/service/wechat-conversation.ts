@@ -125,6 +125,7 @@ export function openSharedWechatConversation(options: Pick<BindingOptions, 'owne
 export async function openWechatConversation(options: BindingOptions): Promise<WechatConversationPort & {
   stop(): Promise<void>
   settled(runId: string): Promise<void>
+  whenIdle(operation: () => Promise<void>): Promise<void>
 }> {
   const { owner, taskId, bindingId, queueStore, runs } = options
   let stopped = false
@@ -158,6 +159,7 @@ export async function openWechatConversation(options: BindingOptions): Promise<W
     textOnlyQueue: queue, queueStore, runs, context: new ConversationContextStore(runs.getTaskDir(owner, taskId)) })
   return {
     stop() { stopped = true; queue.stop(); return queue.waitForWrites(owner, taskId) },
+    whenIdle: operation => queue.whenIdle(taskId, operation),
     settled: async runId => {
       if (!current()) return
       try { await queue.settled(taskId, runId, owner) } catch (error) { if (current()) throw error }

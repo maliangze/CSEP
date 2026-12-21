@@ -16,6 +16,7 @@ export interface RetainedAttachmentState {
 
 export interface AttachmentComposerOptions {
   onError?: (message: string) => void
+  onWarning?: (message: string) => void
   target: AttachmentImportTarget
   bindingKey?: string
   disabled?: boolean
@@ -28,7 +29,7 @@ export interface AttachmentComposerOptions {
   onSelectFinished?: (attachments: AttachmentView[] | null) => void
 }
 
-export function useAttachmentComposer({ target, bindingKey = '', disabled = false, allowFolderPaste = false, retainedState, onError, onPasteEdit, onPasteImported, onPasteStarted, onSelectStarted, onSelectFinished }: AttachmentComposerOptions) {
+export function useAttachmentComposer({ target, bindingKey = '', disabled = false, allowFolderPaste = false, retainedState, onError, onWarning, onPasteEdit, onPasteImported, onPasteStarted, onSelectStarted, onSelectFinished }: AttachmentComposerOptions) {
   const [session, setSession] = useState<AttachmentImportSession | null>(retainedState?.session ?? null)
   const [attachments, setAttachments] = useState<AttachmentView[]>(retainedState?.attachments ?? [])
   const [busy, setBusy] = useState(false)
@@ -37,6 +38,11 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
   const onErrorRef = useRef(onError)
   onErrorRef.current = onError
   const reportError = useCallback((message: string) => onErrorRef.current?.(message), [])
+  const warningRef = useRef(onWarning)
+  warningRef.current = onWarning
+  const reportSkipped = useCallback((names?: string[]) => {
+    if (names?.length) warningRef.current?.(`已跳过 ${names.length} 个空文件：\n${names.join('\n')}`)
+  }, [])
   const attempted = useRef(false)
   const busyRef = useRef(false)
   const disabledRef = useRef(disabled)
@@ -181,7 +187,8 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
       if (!result.success) throw new AttachmentOperationError(result.error?.message || '选择附件失败，请联系平台管理员')
       selectedItems = Array.isArray(result.data) ? result.data : result.data?.attachments ?? []
       setAttachments(selectedItems)
-      return result.cancelled ? null : selectedItems
+      reportSkipped(result.skippedEmpty)
+      return result.cancelled || (single && result.skippedEmpty?.length) ? null : selectedItems
     } catch (cause) {
       if (requestGeneration !== generation.current) return null
       const message = cause instanceof AttachmentOperationError ? cause.message : '选择附件失败，请联系平台管理员'
@@ -200,7 +207,7 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
         setBusy(false)
       }
     }
-  }, [api, begin, session, reportError])
+  }, [api, begin, session, reportError, reportSkipped])
 
   const addFile = useCallback(async (file: ResultFileRequest): Promise<AttachmentView[] | undefined> => {
     const identity = identityGeneration.current
@@ -255,6 +262,7 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
         if (result.success) {
           const items = Array.isArray(result.data) ? result.data : result.data?.attachments ?? []
           setAttachments(items)
+          if (!failed) reportSkipped(event.skippedEmpty)
           if (failed || event.status === 'completed') onPasteImportedRef.current?.(event.operationId, items)
         }
         else if (!failed) reportError(result.error?.message || '读取附件列表失败，请联系平台管理员')
@@ -267,7 +275,7 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
         setBusy(busyRef.current)
       })
     })
-  }, [api, composerId, session, reportError])
+  }, [api, composerId, session, reportError, reportSkipped])
 
   const remove = useCallback(async (attachmentId: string) => {
     if (!session) return

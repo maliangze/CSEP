@@ -1,10 +1,10 @@
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { logger, type LogFields } from '../common/logger'
-import { planningCorrectionIssues, planningErrorFields, type PlanningPhase } from '../errors/planning-diagnostics'
+import { planningCorrectionIssues, planningErrorFields, planningFieldFailure, type PlanningPhase } from '../errors/planning-diagnostics'
+import { planSubmissionEnabled } from '../common/runtime-config'
 import { AppError } from '../errors/app-error'
 import { scheduledDeliveryPlanningRules, scheduledCompletionPlanningRule } from '../domain/scheduled-task'
-import { scheduledAssessmentPlanningRule } from '../domain/scheduled-assessment'
 import type { TaskExecutionEvent } from '../../src/shared/types'
 import {
   parseArrangementPlannerOutput,
@@ -17,12 +17,14 @@ import {
   buildArrangementPlannerInput,
   buildArrangementPlannerUserPrompt,
   buildArrangementPlannerRepairPrompt,
+  arrangementPlannerRules,
+  buildPlanSubmissionRepair,
   buildArrangementReplacementPrompt,
   ARRANGEMENT_REPLACEMENT_RULES,
   isArrangementPlannerValidationPhase,
 } from '../domain/arrangement-planner-prompts'
 import { transformArrangementPlannerSystemPrompt } from '../pi/sdk/pi-planner-system-prompt'
-import type { PiAgentRuntime } from '../pi/sdk/pi-agent-runtime'
+import type { PiAgentRuntime, PlanSubmission } from '../pi/sdk/pi-agent-runtime'
 import { PiTaskWorker, type PiTaskWorkerOptions } from '../pi/sdk/pi-task-worker'
 import type { TaskToolPolicy, TaskWorkerPort } from './run-types'
 import type { ModelTraceFactory, ModelTraceRecorder } from '../domain/model-trace'
@@ -37,6 +39,7 @@ function stoppedCorrection(stop: ModelOutputStop): AppError {
 
 export interface ArrangementPlannerRuntimeOptions {
   createModelTrace?: ModelTraceFactory
+  development?: boolean
   gatewayUrl: string
   workspaceRoot: string
   getRefreshToken: () => string
@@ -199,16 +202,35 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
       context.modelId = plannerModelId
       context.subscriptionId = plannerEmployee.subscriptionId
       const planningData = buildArrangementPlannerInput(draft, employees, input.planningStage ?? input.diagnosticContext?.employeeScope ?? 'authorized')
-      const prompt = buildArrangementPlannerUserPrompt(planningData)
+      let submit = draft.mode === 'auto' && planSubmissionEnabled(this.options.gatewayUrl, plannerModelId)
+      const probe = submit && !input.scheduledDelivery && this.options.development === true && draft.probeSubmission === true
+      const prompt = buildArrangementPlannerUserPrompt(planningData, submit)
+      let submission: PlanSubmission | undefined
+      let unsupported = false
+      let previousPlan: string | undefined
+      context.submissionMode = submit ? 'submit_plan' : 'json'
+      const reportProbe = (status: string, call?: PlanSubmission) => {
+        if (!probe) return
+        const mode = submit ? 'submit_plan' : 'json-fallback'
+        const detail = call?.kind === 'submitted' ? `参数 ${call.raw.length} 字符` : call?.kind
+        const message = [mode, status, detail, `已修正 ${correction.attempts} 次`].filter(Boolean).join(' · ')
+        onProgress({ planningId, draftId: draft.id, draftRevision: draft.revision, occurredAt: Date.now(),
+          type: 'arrangement_submission_probe', data: { stage, message } })
+        log.info('planning submission probe', {
+          modelId: plannerModelId, employeeScope: stage, probeMode: context.submissionMode, status,
+          probeCall: call?.kind, probeLength: call?.kind === 'submitted' ? call.raw.length : undefined,
+          probeCorrections: correction.attempts,
+        })
+      }
+      reportProbe('等待工具提交')
 
-      // A planner returns JSON, never executes tools. Even a non-compliant gateway
-      // must not turn unexpected tool calls into an unbounded agent loop.
+      // submit_plan terminates at the provider boundary. No executable tools are permitted.
       let rejectToolCall!: (error: AppError) => void
       const invalidToolCall = new Promise<never>((_resolve, reject) => { rejectToolCall = reject })
       let settledResponse: { text: string; stopReason?: string } = { text: '' }
       let plannedResult: ArrangementPlanningResult | undefined
       let validationError: unknown
-      const worker = this.createWorker(planningId, plannerEmployee, plannerModelId, event => {
+      const createPlanWorker = () => this.createWorker(planningId, plannerEmployee, plannerModelId, event => {
         workerEvents.push(event)
         if (event.type === 'tool_execution_start') {
           rejectToolCall(new AppError('PLANNING_FAILED', {
@@ -220,6 +242,9 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
       }, async response => {
         throwIfAborted(planningSignal)
         settledResponse = response
+        const current = submission
+        submission = undefined
+        delete context.submissionLength
         plannedResult = undefined
         validationError = undefined
         nextPhase('response-assembly', summarizeWorkerEvents(workerEvents))
@@ -229,9 +254,13 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
           responseFingerprint: createHash('sha256').update(response.text).digest('hex'),
         })
         try {
-          validateSettledResponse(response)
-          plannedResult = parseArrangementPlannerOutput(response.text, draft, employees, nextPhase, input.scheduledDelivery)
+          validateSettledResponse(response, submit)
+          const raw = submit ? submittedPlan(current) : response.text
+          if (submit) context.submissionLength = raw.length
+          plannedResult = parseArrangementPlannerOutput(raw, draft, employees, nextPhase, input.scheduledDelivery, submit)
+          reportProbe('草稿校验通过', current)
         } catch (error) {
+          reportProbe('草稿校验失败', current)
           validationError = error
           if (!(error instanceof AppError) || error.code !== 'PLANNING_FAILED' ||
             !isArrangementPlannerValidationPhase(error.details?.phase) ||
@@ -247,11 +276,20 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
           }
           log.warn('planning output rejected; requesting correction', { ...context, ...planningErrorFields(error) })
           void trace?.({ phase: stageTitle, kind: 'status', text: `规划校验失败，继续修正\n${JSON.stringify(planningErrorFields(error), null, 2)}` }).catch(() => undefined)
-          const continueWith = buildArrangementPlannerRepairPrompt(error.details.phase, planningData, error)
+          if (current?.kind === 'submitted' && error.details.phase !== 'json-parse' && error.details.phase !== 'response-assembly') {
+            previousPlan = current.raw
+          }
+          const continueWith = submit ? buildPlanSubmissionRepair(error, previousPlan)
+            : buildArrangementPlannerRepairPrompt(error.details.phase, planningData, error)
           nextPhase('provider-request', { promptLength: continueWith.length })
           return { continueWith }
         }
-      }, trace, draft.goal, stageTitle, undefined, input.scheduledDelivery ? { fullFileAccess: draft.permissions.preset === 'full-local' } : undefined)
+      }, trace, draft.goal, stageTitle, undefined, input.scheduledDelivery ? { fullFileAccess: draft.permissions.preset === 'full-local' } : undefined,
+      submit ? result => {
+        if (result.kind === 'unsupported') unsupported = true
+        else submission = result
+      } : undefined)
+      let worker = createPlanWorker()
       let abortHandler: (() => void) | null = null
       const abortPromise = new Promise<never>((_resolve, reject) => {
         abortHandler = (): void => {
@@ -261,13 +299,21 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
         if (planningSignal.aborted) abortHandler()
         else planningSignal.addEventListener('abort', abortHandler, { once: true })
       })
-      let runPromise: Promise<void>
       nextPhase('provider-request', { promptLength: prompt.length })
-      try {
-        runPromise = worker.run(prompt)
-      } catch (error) {
-        runPromise = Promise.reject(error)
-      }
+      const runPromise = (async () => {
+        try { await worker.run(prompt) } catch (error) {
+          if (!submit || !unsupported || correction.attempts || planningSignal.aborted) throw error
+          // A rejected tools parameter is not an invalid plan. Retry once in a clean JSON session.
+          await worker.dispose()
+          throwIfAborted(planningSignal)
+          submit = false
+          context.submissionMode = 'json-fallback'
+          reportProbe('线路拒绝工具，回退正文 JSON', { kind: 'unsupported' })
+          log.warn('planning tools unsupported; using JSON', { ...context })
+          worker = createPlanWorker()
+          await worker.run(buildArrangementPlannerUserPrompt(planningData))
+        }
+      })()
       // A worker implementation should settle after abort. Keep a rejection
       // handler attached as well so a late SDK rejection cannot become unhandled
       // if the caller's AbortSignal wins the race first.
@@ -369,6 +415,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
     tracePhase?: string,
     systemRules?: string,
     scheduledDelivery?: { fullFileAccess: boolean },
+    onPlanSubmission?: (result: PlanSubmission) => void,
   ): TaskWorkerPort {
     const workspaceDir = this.options.workspaceRoot
     const context: PiTaskWorkerOptions['context'] = {
@@ -383,10 +430,16 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
       sessionDir: this.options.getSessionDir?.(planningId) ?? join(workspaceDir, '.pi-arrangement-planning', planningId, 'sessions'),
       additionalSkillPaths: this.options.additionalSkillPaths ? [...this.options.additionalSkillPaths] : undefined,
       disableTools: true,
-      jsonObjectResponse: !systemRules, // Replacement can also legitimately return null.
-      transformSystemPrompt: systemRules ? () => systemRules : scheduledDelivery
-        ? prompt => `${transformArrangementPlannerSystemPrompt(prompt)}\n\n【定时编排补充协议】\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledAssessmentPlanningRule}\n${scheduledCompletionPlanningRule}`
-        : transformArrangementPlannerSystemPrompt,
+      onPlanSubmission,
+      jsonObjectResponse: !systemRules && !onPlanSubmission, // Replacement can also legitimately return null.
+      scheduledPlanSubmission: !!onPlanSubmission && !!scheduledDelivery,
+      transformSystemPrompt: prompt => {
+        if (systemRules) return systemRules
+        const rules = onPlanSubmission ? arrangementPlannerRules(true) : transformArrangementPlannerSystemPrompt(prompt)
+        return scheduledDelivery
+          ? `${rules}\n\n【定时编排补充协议】\n在五个必填顶层字段之外，按下方执行条件规则填写或省略 completionRequirements。\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledCompletionPlanningRule}`
+          : rules
+      },
       toolPolicy: {
         ...PLANNER_POLICY,
         allowedPaths: [workspaceDir],
@@ -422,7 +475,16 @@ function parseReplacementJson(raw: string): { subscriptionId: string; rationale:
   return { subscriptionId: record.subscriptionId, rationale: record.rationale }
 }
 
-function validateSettledResponse(response: { text: string; stopReason?: string }): void {
+function submittedPlan(submission?: PlanSubmission): string {
+  if (submission?.kind === 'submitted') return submission.raw
+  const reason = submission?.kind ?? 'missing'
+  const detail = reason === 'multiple' ? '一次只能提交一份草稿，不能并行调用多个工具。'
+    : reason === 'unexpected' ? '规划阶段只允许 submit_plan，不允许调用其他工具。'
+      : reason === 'incomplete' ? '上次工具调用未完整结束，请补交完整参数。' : '没有收到 submit_plan 调用，正文不作为草稿。'
+  throw planningFieldFailure('response-assembly', `submission-${reason}`, [], detail)
+}
+
+function validateSettledResponse(response: { text: string; stopReason?: string }, submit = false): void {
   if (response.stopReason === 'length') {
     throw new AppError('PLANNING_FAILED', {
       message: '规划模型输出达到上限，回复未完整生成。',
@@ -435,7 +497,7 @@ function validateSettledResponse(response: { text: string; stopReason?: string }
       details: { phase: 'response-assembly', reason: 'response-not-settled' },
     })
   }
-  if (!response.text.trim()) {
+  if (!submit && !response.text.trim()) {
     throw new AppError('PLANNING_FAILED', {
       message: '规划模型没有返回正文，无法生成规划。',
       details: { phase: 'response-assembly', reason: 'empty-response' },

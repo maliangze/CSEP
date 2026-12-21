@@ -88,6 +88,9 @@ export interface TaskServiceDependencies {
       owner: TaskOwnerScope, assertCurrent: () => void, files?: AttachmentInputPort): Promise<ArrangementDiscussionIntent>
   }
   releaseTaskResources?: (taskId: string, scope: TaskOwnerScope) => Promise<void>
+  scriptJobs?: () => Promise<import('../../src/shared/script-jobs').ScriptJobView[]>
+  controlScriptJob?: (taskId: string, jobId: string, action: 'promote' | 'stop') => Promise<boolean>
+  beforeDeleteScriptJobs?: (taskId: string, scope: TaskOwnerScope) => Promise<void>
 }
 
 export interface CreateTaskInput {
@@ -192,7 +195,7 @@ export class TaskService {
 
   private async executeOnce(taskId: string): Promise<void> {
     const task = await this.requireTask(taskId)
-    if (task.wechatOrigin) throw new AppError('INVALID_STATE', { message: '微信会话只接收已绑定的微信消息。' })
+    if (task.wechatOrigin) throw new AppError('INVALID_STATE', { feedback: { reason: 'wechat-send-unsupported' } })
     if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时任务由调度器执行，请在定时任务记录中处理。' })
     const conversation = await this.isConversation(taskId)
     const scope = this.scope()
@@ -220,8 +223,8 @@ export class TaskService {
 
   private async retryOnce(taskId: string, nodeId?: string, inputReply?: ArrangementInputReply): Promise<void> {
     const task = await this.requireTask(taskId)
-    if (task.wechatOrigin) throw new AppError('INVALID_STATE', { message: '微信会话不能从桌面重试，请在微信中发送新消息。' })
-    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时任务不能直接重跑，请先核查本次已有成果和操作。' })
+    if (task.wechatOrigin) throw new AppError('INVALID_STATE', { feedback: { reason: 'wechat-retry-unsupported' } })
+    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { feedback: { reason: 'scheduled-retry-unsupported' } })
     const conversation = await this.isConversation(taskId)
     if (conversation && (nodeId || inputReply)) throw new AppError('INVALID_ARGUMENT')
     if (inputReply && (!nodeId || conversation || !arrangementInputReplySchema.safeParse(inputReply).success)) throw new AppError('INVALID_ARGUMENT')
@@ -549,6 +552,11 @@ export class TaskService {
 
   private async deleteOnce(taskId: string): Promise<void> {
     const scope = this.scope()
+    if (this.deps.beforeDeleteScriptJobs && !(await this.deps.taskManager.getTask(taskId))?.activeRunId) {
+      this.assertScope(scope)
+      await this.deps.beforeDeleteScriptJobs(taskId, scope)
+      this.assertScope(scope)
+    }
     if (await this.deps.media?.archiveIfMedia(taskId)) {
       this.assertScope(scope)
       this.deps.taskManager.hideTaskRecord(taskId, scope)
@@ -584,6 +592,8 @@ export class TaskService {
       const archived: string[] = []
       this.cancelDiscussions(group)
       for (const { task } of members) {
+        await this.deps.beforeDeleteScriptJobs?.(task.id, scope)
+        this.assertScope(scope)
         if (await this.deps.media?.archiveIfMedia(task.id)) archived.push(task.id)
         this.assertScope(scope)
       }
@@ -592,6 +602,20 @@ export class TaskService {
       }
       await Promise.all(members.map(({ task }) => this.deps.releaseTaskResources?.(task.id, scope)))
     })
+  }
+
+  async scriptJobs() {
+    const scope = this.scope()
+    const jobs = await this.deps.scriptJobs?.() ?? []
+    this.assertScope(scope)
+    return jobs
+  }
+
+  async controlScriptJob(input: { taskId: string; jobId: string; action: 'promote' | 'stop' }): Promise<boolean> {
+    const scope = this.scope()
+    await this.requireTask(input.taskId)
+    this.assertScope(scope)
+    return await this.deps.controlScriptJob?.(input.taskId, input.jobId, input.action) ?? false
   }
 
   async updateDetails(taskId: string, input: { title?: string; pinned?: boolean }): Promise<TaskReadView> {

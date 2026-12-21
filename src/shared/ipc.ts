@@ -9,6 +9,7 @@ import type { KnowledgeRequestInput, KnowledgeResult } from './knowledge-contrac
 import type { DocumentPreview, DocumentPreviewRequest, ReadableDocumentPreviewRequest } from './document-preview'
 import type { CadPreviewToolRequest, CadPreviewToolResult, ResultArchiveSettings, ResultArchiveStatus, ResultFileAction, ResultFileRequest, ResultFilePreview, ResultMediaPreviewRequest } from './result-files'
 import type { LocalMediaSettings, LocalMediaSettingsAction } from './local-media-settings'
+import type { FileStorageCommand, FileStorageState } from './file-storage'
 import type { WindowCloseBehavior, WindowCloseCommand } from './window-close'
 import type { SpeechAudio, SpeechPermission, SpeechResult, SpeechStart } from './speech-contracts'
 import type { MediaAssetView, MediaGenerationInput, MediaJobView, MediaPreview, MediaTaskView } from './media'
@@ -19,6 +20,7 @@ import type { WechatConnectorState, WechatMediaInfo, WechatMediaKind, WechatPerm
 import type { MultimediaSettings } from './multimedia-settings'
 import type { MediaQuotePreferenceAction } from './media-quote-confirmation'
 import type { AttachmentFolderPreview, AttachmentImportSession, AttachmentImportTarget, AttachmentPreview, AttachmentPreviewRequest, AttachmentView } from './attachment-contracts'
+import type { AttachmentStorageAction, AttachmentStorageState } from './attachment-contracts'
 import type { WechatShareOwner, WechatShareState, WechatTranscriptPreview } from './attachment-contracts'
 import type { WindowsWechatShareStatus } from './windows-wechat-share-contracts'
 import type {
@@ -279,6 +281,7 @@ export interface TaskMessagesResult {
 }
 
 export interface PlanArrangementDraftInput {
+  probeSubmission?: boolean
   draftId: string
   expectedRevision: number
   modelId: string
@@ -396,7 +399,7 @@ export interface ElectronAPI {
   cancelReferenceVideoUpload: (input: { taskId: string; localAssetId: string }) => Promise<IpcCommandResult>
   removeReferenceVideo: (input: { taskId: string; localAssetId: string }) => Promise<IpcCommandResult>
   getVideoReferences: (taskId: string) => Promise<IpcCommandResult & { data?: MediaAssetView[] }>
-  generateTaskVideo: (input: { taskId: string; input: VideoGenerationInput }) => Promise<IpcCommandResult & { data?: VideoJobView }>
+  generateTaskVideo: (input: { taskId: string; input: VideoGenerationInput }) => Promise<IpcCommandResult & { data?: VideoJobView; cancelled?: boolean }>
   previewVideoOutput: (input: { taskId: string; jobId: string; outputId: string }) => Promise<IpcCommandResult & { data?: { mime: 'video/mp4' | 'video/webm'; bytes: Uint8Array } | { mime: 'video/mp4' | 'video/webm'; opened: true } }>
   exportVideoOutput: (input: { taskId: string; jobId: string; outputId: string }) => Promise<IpcCommandResult & { cancelled?: boolean }>
   resumeVideoTracking: (input: { taskId: string; jobId: string }) => Promise<IpcCommandResult>
@@ -452,15 +455,16 @@ export interface ElectronAPI {
   disableWindowsWechatShare: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
   openWindowsWechatShareCertificate: () => Promise<IpcCommandResult & { data?: boolean }>
   cancelWindowsWechatShareSigning: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
-  selectAttachments: (input: { sessionId: string; operationId?: string; single?: boolean }) => Promise<IpcCommandResult & { cancelled?: boolean; data?: AttachmentImportSession | AttachmentView[] }>
+  selectAttachments: (input: { sessionId: string; operationId?: string; single?: boolean }) => Promise<IpcCommandResult & { cancelled?: boolean; skippedEmpty?: string[]; data?: AttachmentImportSession | AttachmentView[] }>
   previewAttachmentFolder: (input: { sessionId: string; composerId: string; pasteId: string }) => Promise<IpcCommandResult & { data?: AttachmentFolderPreview }>
   importAttachmentFolder: (input: { sessionId: string; previewId: string; candidateIds: string[] }) => Promise<IpcCommandResult & { data?: AttachmentImportSession }>
   listAttachments: (input: { sessionId: string }) => Promise<IpcCommandResult & { data?: AttachmentImportSession | AttachmentView[] }>
   removeAttachment: (input: { sessionId: string; attachmentId: string; expectedRevision?: number }) => Promise<IpcCommandResult>
   cancelAttachmentImport: (input: { sessionId: string }) => Promise<IpcCommandResult>
+  attachmentStorage: (input: AttachmentStorageAction) => Promise<IpcCommandResult & { data?: AttachmentStorageState }>
   previewAttachment: (input: AttachmentPreviewRequest) => Promise<IpcCommandResult & { data?: AttachmentPreview }>
   bindAttachmentPaste: (input: { composerId: string; sessionId: string; target: AttachmentImportTarget; isEnabled?: () => boolean; onFolderPaste?: (pasteId: string | null) => void; onPasteEdit?: (input: { operationId: string; composerId: string; text: string; selectionStart: number; selectionEnd: number; editorVersion: number }) => boolean }) => () => void
-  onAttachmentPaste: (callback: (event: { composerId: string; sessionId: string; operationId: string; source?: 'paste' | 'drop'; text?: string; status?: 'started' | 'completed' | 'failed'; error?: string }) => void) => () => void
+  onAttachmentPaste: (callback: (event: { composerId: string; sessionId: string; operationId: string; source?: 'paste' | 'drop'; text?: string; status?: 'started' | 'completed' | 'failed'; error?: string; skippedEmpty?: string[] }) => void) => () => void
   login: (credentials: LoginRequest) => Promise<LoginResult>
   listRememberedAccounts: () => Promise<RememberedAccountsResult>
   getRememberedPassword: (email: string) => Promise<PasswordAvailabilityResult>
@@ -507,6 +511,9 @@ export interface ElectronAPI {
   sendArrangementDiscussion: (input: ArrangementDiscussionSend) => Promise<IpcCommandResult & { discussion?: ArrangementDiscussionView }>
   getTask: (taskId: string) => Promise<TaskResult>
   getAllTasks: () => Promise<TaskListResult>
+  listScriptJobs?: () => Promise<{ success: boolean; jobs?: import('./script-jobs').ScriptJobView[] }>
+  controlScriptJob?: (input: { taskId: string; jobId: string; action: 'promote' | 'stop' }) => Promise<{ success: boolean; accepted?: boolean }>
+  onScriptJobsChanged?: (callback: () => void) => () => void
   listTaskRuns: (taskId: string) => Promise<TaskRunListResult>
   getTaskContextUsage: (taskId: string) => Promise<IpcCommandResult & { usage?: import('./context-usage').ContextUsage | null }>
   getTaskRun: (taskId: string, runId: string) => Promise<TaskRunResult>
@@ -522,9 +529,9 @@ export interface ElectronAPI {
   previewResultFile: (input: ResultMediaPreviewRequest) => Promise<IpcCommandResult & { data?: ResultFilePreview }>
   requestCadPreviewTool: (input: CadPreviewToolRequest) => Promise<IpcCommandResult & { data?: CadPreviewToolResult }>
   releaseResultFilePreview: (input: { url: string }) => Promise<IpcCommandResult>
-  revealResultFile: (input: ResultFileRequest) => Promise<IpcCommandResult & { archiveFailed?: boolean }>
+  revealResultFile: (input: ResultFileRequest) => Promise<IpcCommandResult & { archiveFailed?: boolean; attachmentCopy?: boolean }>
   getResultFileSaveStatus: (input: ResultFileRequest) => Promise<IpcCommandResult & { data?: ResultArchiveStatus }>
-  runResultFileAction: (input: ResultFileAction) => Promise<IpcCommandResult & { cancelled?: boolean; data?: AttachmentImportSession }>
+  runResultFileAction: (input: ResultFileAction) => Promise<IpcCommandResult & { cancelled?: boolean; data?: AttachmentImportSession; attachmentCopy?: boolean }>
   openWorkDeliverable: (input: DocumentPreviewRequest) => Promise<IpcCommandResult>
   confirmArrangementNodes: (input: { taskId: string; nodeIds: string[] }) => Promise<IpcCommandResult>
   listArrangementDrafts: () => Promise<ArrangementDraftListResult>
@@ -555,6 +562,7 @@ export interface ElectronAPI {
   prepareDefaultWorkspaceDirectory: () => Promise<DefaultWorkspaceDirectoryResult>
   resultArchiveSettings: (action: 'get' | 'choose' | 'use-default' | 'open') => Promise<IpcCommandResult & { data?: ResultArchiveSettings }>
   localMediaSettings: (action: LocalMediaSettingsAction) => Promise<IpcCommandResult & { data?: LocalMediaSettings }>
+  fileStorage: (input: FileStorageCommand) => Promise<IpcCommandResult & { data?: FileStorageState }>
   selectDefaultWorkspaceDirectory: () => Promise<DefaultWorkspaceDirectoryResult>
   clearDefaultWorkspaceDirectory: () => Promise<DefaultWorkspaceDirectoryResult>
   onPiEvent: (callback: (event: TaskExecutionEvent) => void) => () => void

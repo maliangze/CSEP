@@ -1,4 +1,4 @@
-import type { LocalVideoJob } from '../domain/video-media'
+import { videoQueryAllowed, type LocalVideoJob } from '../domain/video-media'
 import { AppError } from '../errors/app-error'
 import { videoBillingPending } from '../../src/shared/video-media'
 import { mediaRateLimit } from '../errors/media-rate-limit'
@@ -37,13 +37,13 @@ function positive(value: number, name: string, maximum = MAX_TIMER_MS): number {
 }
 
 function queryable(job: LocalVideoJob, initial: boolean): boolean {
-  if (job.submission === 'NOT_SENT') return false
+  if (job.submission === 'NOT_SENT' || !videoQueryAllowed(job)) return false
   if ((!initial && job.trackingStatus === 'STOPPED') || job.queryRateLimit?.automatic === false) return false
   if (!job.receipt) return true
   const shouldPoll = mediaReceiptNeedsPoll(job.receipt)
-  if (shouldPoll !== undefined) return shouldPoll && job.receipt.recovery.canQuery
+  if (shouldPoll !== undefined) return shouldPoll
   const billingPending = !job.receipt.mock && videoBillingPending(job.receipt.billingStatus)
-  return (!terminal.has(job.receipt.status) || billingPending) && job.receipt.recovery.canQuery && (initial || job.receipt.pollAfterMs !== null || billingPending)
+  return (!terminal.has(job.receipt.status) || billingPending) && (initial || job.receipt.pollAfterMs !== null || billingPending)
 }
 
 interface ActivitySchedule { at: number; attempts: number; failures: number }

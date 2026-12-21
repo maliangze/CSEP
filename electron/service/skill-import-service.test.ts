@@ -1,9 +1,9 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { SkillImportApiError } from '../common/platform/skill-import-api'
+import { SkillImportApi, SkillImportApiError } from '../common/platform/skill-import-api'
 import { acceptedScopeHash } from '../domain/skill-import'
 import type { ImportApiPort, ImportDevicesPort, ImportFilesPort, ImportInstance } from '../domain/skill-import-ports'
-import type { SkillImportStateView } from '../../src/shared/skill-import-contracts'
+import { SkillImportPairingResponseSchema, type SkillImportStateView } from '../../src/shared/skill-import-contracts'
 import { SkillImportService } from './skill-import-service'
 
 type HttpOptions = { body?: Record<string, unknown>; signal?: AbortSignal; token?: string }
@@ -263,6 +263,29 @@ test('non-retryable initial pairing errors ask for local action', async () => {
     assert.equal(h.service['state'].visible, true)
     assert.equal(h.service['state'].error?.code, code)
     await h.service.dispose()
+  }
+})
+
+test('refused pairing fails visibly without waiting or resending the request', async () => {
+  for (const [status, body, headers, expected] of [
+    [429, { retryable: true }, { 'X-Should-Retry': 'false' }, /操作过于频繁/],
+    [429, { error: { body: { code: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED' } } }, {}, /认证失败次数过多/],
+    [503, { code: 'NETWORK_UNAVAILABLE' }, { 'X-Should-Retry': 'false' }, /已停止自动重试/],
+    [503, { code: 'GRANT_EXPIRED', retryable: false }, {}, /导入授权已过期/],
+  ] as const) {
+    const api = new SkillImportApi('https://sep.example/api', async () => Response.json(body, { status, headers }))
+    let waits = 0
+    const h = harness({ request: (method, route, _, options) => api.request(method, route, SkillImportPairingResponseSchema, { signal: options.signal!, body: options.body }),
+      wait: async () => { waits++; throw new Error('unexpected retry') } })
+    try {
+      await h.service.open({ instanceId: 'sep-default', sessionId: 'session_1' })
+      await until(() => h.service['state'].phase === 'failed')
+      assert.deepEqual(h.calls.map(call => call.route), ['pairings'])
+      assert.equal(waits, 0)
+      assert.equal(h.service['state'].visible, true)
+      assert.equal(h.service['state'].error?.retryable, false)
+      assert.match(h.service['state'].error!.message, expected)
+    } finally { await h.service.dispose() }
   }
 })
 

@@ -1,5 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto'
-import { uploadedVideoReferenceSchema, videoReferenceProblem, videoReferenceViewSchema, type UploadedVideoReference, type VideoReferenceView } from '../../src/shared/video-references'
+import { uploadedVideoReferenceSchema, videoReferenceIssue, videoReferenceViewSchema, type UploadedVideoReference, type VideoReferenceView } from '../../src/shared/video-references'
 import type { VideoReferencePort } from '../domain/video-references'
 import type { z } from 'zod'
 import { mediaExecutionSnapshot, mediaGenerationState } from '../../src/shared/media-execution'
@@ -7,10 +7,10 @@ import { mediaFailureBillingStatus } from '../../src/shared/media-failure'
 import { videoGenerationInputSchema, videoToolGenerationInputSchema, type VideoGenerationInput, type VideoJobView, type VideoTaskView } from '../../src/shared/video-host'
 import { videoAllowedAudioModes, videoBillingPending, videoRuntimeSchema, videoReferenceSchema, videoParametersSchema, type VideoGatewayPort, type VideoRuntime } from '../../src/shared/video-media'
 import { mediaSpecMetadataSchema, mediaSpecsEqual, videoRequestedSpecSchema } from '../../src/shared/media-spec-contract'
-import { mediaReferenceProblem } from '../../src/shared/media-references'
+import { MAX_REFERENCE_IMAGE_IMPORT_COUNT, mediaReferenceIssue } from '../../src/shared/media-references'
 import { inspectMediaImage } from '../data/media-image'
 import type { MediaAssetView } from '../../src/shared/media'
-import { videoDefaultRecoveryExclusions, videoSubmissionRejected, videoSpecAcceptance, videoLocalIdSchema, videoScopeSchema, type LocalVideoJob, type VideoScope, type VideoStorePort } from '../domain/video-media'
+import { videoDefaultRecoveryExclusions, videoQueryAllowed, videoSubmissionRejected, videoSpecAcceptance, videoLocalIdSchema, videoScopeSchema, type LocalVideoJob, type VideoScope, type VideoStorePort } from '../domain/video-media'
 import { AppError } from '../errors/app-error'
 import { retryRateLimited } from '../common/rate-limit-retry'
 import { logger } from '../common/logger'
@@ -127,7 +127,8 @@ function jobView(job: LocalVideoJob): VideoJobView {
     parameters: { ...job.request.parameters }, generationStatus: job.receipt ? mediaGenerationState(job.receipt.status, job.receipt) : (job.submission === 'NOT_SENT' ? 'NOT_SUBMITTED' : rejected ? 'FAILED' : 'SUBMISSION_UNKNOWN'),
     ...(job.request.protocolVersion === 3 ? { protocolVersion: 3, requestedSpec: job.request.requestedSpec, specRevision: job.request.specRevision, parameterSources: job.request.parameterSources,
       effectiveSpec: job.quote.effectiveSpec, actualSpec: measured.actualSpec } : {}),
-    ...(job.receipt ? { acceptance, canDownload: job.receipt.recovery.canDownload } : {}),
+    ...(job.receipt ? { acceptance, canDownload: job.receipt.recovery.canDownload,
+      canResumeTracking: videoQueryAllowed(job) } : {}),
     trackingStatus: job.trackingStatus, saveStatus: job.saveStatus,
     rateLimitRetryAt: job.rateLimitRetryAt ?? (job.queryRateLimit?.automatic ? job.queryRateLimit.retryAt : undefined)
       ?? (job.downloadRateLimit?.automatic ? job.downloadRateLimit.retryAt : undefined), billingStatus: job.receipt?.billingStatus ?? ((job.executionMode ?? 'mock') === 'real'
@@ -321,14 +322,18 @@ export class MockVideoHostService {
     }
     const referenceRule = input.operation === 'image-to-video' ? profile.referenceRules?.find(rule => rule.operation === input.operation) : undefined
     if (referenceRule && (input.localAssetIds.length < referenceRule.minCount || input.localAssetIds.length > referenceRule.maxCount)) {
-      throw new AppError('INVALID_ARGUMENT', { details: { field: 'localAssetIds', source: 'platform' } })
+      throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'video-image-reference-count', min: referenceRule.minCount, max: referenceRule.maxCount },
+        details: { field: 'localAssetIds', source: 'platform' } })
     }
     if (input.localAssetIds.length > profile.capabilities.maxReferenceCount) throw new AppError('ADAPTER_FIELD_UNMAPPED', { details: { field: 'localAssetIds', source: 'adapter' } })
     if (input.operation === 'video-to-video') {
-      this.videoProfile(runtime, profile.profileId)
+      const { videoReferenceSupport, videoReferenceRules } = this.videoProfile(runtime, profile.profileId)
       const count = input.localVideoAssetIds?.length ?? 0
-      const rule = profile.videoReferenceRules?.find(rule => rule.operation === 'video-to-video')
-      if (!rule || count < rule.minCount || count > profile.videoReferenceSupport!.maxCount) throw new AppError('INVALID_ARGUMENT', { message: '参考视频数量不符合当前模型要求。' })
+      const rule = videoReferenceRules!.find(rule => rule.operation === 'video-to-video')!
+      const max = videoReferenceSupport!.maxCount
+      if (count < rule.minCount || count > max) throw new AppError('INVALID_ARGUMENT', {
+        feedback: { reason: 'video-reference-count', min: rule.minCount, max },
+      })
     }
     if (runtime.protocolVersion === 3 && input.protocolVersion !== 3) throw new AppError('MISSING_SPEC', { details: { field: 'specRevision', source: 'client' } })
     if (input.protocolVersion === 3) {
@@ -337,10 +342,14 @@ export class MockVideoHostService {
       videoRequestedSpecSchema.parse(input.parameters)
     } else {
       const parameters = videoParametersSchema.parse(input.parameters)
-      if (!profile.capabilities.durationsSeconds.includes(parameters.durationSeconds) ||
-        !profile.capabilities.aspectRatios.includes(parameters.aspectRatio) || !profile.capabilities.resolutions.includes(parameters.resolution) ||
-        !profile.capabilities.frameRates.includes(parameters.frameRate) || !profile.capabilities.outputFormats.includes(parameters.outputFormat) ||
-        !videoAllowedAudioModes(runtime, profile).includes(parameters.audio)) throw new AppError('INVALID_ARGUMENT', { details: { field: 'parameters', source: 'platform' } })
+      const field = !profile.capabilities.durationsSeconds.includes(parameters.durationSeconds) ? 'durationSeconds'
+        : !profile.capabilities.aspectRatios.includes(parameters.aspectRatio) ? 'aspectRatio'
+          : !profile.capabilities.resolutions.includes(parameters.resolution) ? 'resolution'
+            : !profile.capabilities.frameRates.includes(parameters.frameRate) ? 'frameRate'
+              : !profile.capabilities.outputFormats.includes(parameters.outputFormat) ? 'outputFormat'
+                : !videoAllowedAudioModes(runtime, profile).includes(parameters.audio) ? 'audio' : null
+      if (field) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'video-parameter-unsupported', field },
+        details: { field, source: 'platform' } })
     }
     return profile
   }
@@ -455,7 +464,7 @@ export class MockVideoHostService {
     const key = this.referenceKey(scope, taskId, id)
     const previous = pendingVideoUploads.get(key)
     if (previous) {
-      if (previous.profileId !== profile.profileId || previous.configVersion !== profile.configVersion) throw new AppError('CONFLICT', { message: '参考视频正在上传到另一模型配置，请等待完成。' })
+      if (previous.profileId !== profile.profileId || previous.configVersion !== profile.configVersion) throw new AppError('CONFLICT', { feedback: { reason: 'video-reference-upload-other-profile' } })
       const revision = this.options.authorizationRevision()
       const result = await abortableVideo(previous.promise, parent)
       this.assert(scope, epoch, parent)
@@ -472,7 +481,7 @@ export class MockVideoHostService {
     if (!this.options.videoReferences || !profile.videoReferenceSupport) throw new AppError('SERVICE_UNAVAILABLE')
     const key = this.referenceKey(scope, taskId, id)
     const lockKey = this.referenceLockKey(scope, taskId, id)
-    if (activeVideoUploads.has(lockKey)) throw new AppError('CONFLICT', { message: '参考视频正在上传，请等待完成。' })
+    if (activeVideoUploads.has(lockKey)) throw new AppError('CONFLICT', { feedback: { reason: 'video-reference-upload-busy' } })
     const controller = new AbortController()
     const signal = AbortSignal.any([parent, controller.signal])
     const revision = this.options.authorizationRevision()
@@ -483,8 +492,8 @@ export class MockVideoHostService {
     try {
       const { asset, file } = await this.options.videoReferences.open(scope, taskId, id)
       validate()
-      const problem = videoReferenceProblem([asset], profile.videoReferenceSupport)
-      if (problem) throw new AppError('INVALID_ARGUMENT', { message: problem })
+      const issue = videoReferenceIssue([asset], profile.videoReferenceSupport)
+      if (issue) throw new AppError('INVALID_ARGUMENT', { feedback: issue })
       const previous = asset.uploaded
       if (previous?.profileId === profile.profileId && previous.configVersion === profile.configVersion && Date.parse(previous.expiresAt) > this.now() + 30_000) {
         state.status = 'UPLOADED'; state.progress = 100
@@ -534,7 +543,8 @@ export class MockVideoHostService {
       const { scope, epoch } = await this.localBinding(taskId, signal)
       const key = this.referenceKey(scope, taskId, id)
       const lockKey = this.referenceLockKey(scope, taskId, id)
-      if (activeVideoUploads.has(lockKey) || videoReferenceLocks.has(lockKey)) throw new AppError('CONFLICT', { message: '参考视频正在使用，请等待当前操作完成。' })
+      if (activeVideoUploads.has(lockKey)) throw new AppError('CONFLICT', { feedback: { reason: 'video-reference-upload-busy' } })
+      if (videoReferenceLocks.has(lockKey)) throw new AppError('CONFLICT', { feedback: { reason: 'video-reference-in-use' } })
       this.assert(scope, epoch, signal)
       if (!this.options.videoReferences) throw new AppError('SERVICE_UNAVAILABLE')
       videoReferenceLocks.add(lockKey)
@@ -587,7 +597,8 @@ export class MockVideoHostService {
         await validateTask()
         await this.runtime(scope, epoch, signal)
         validate()
-        if (!this.options.references || paths.length > 10) throw new AppError('INVALID_ARGUMENT', { message: '每次最多导入 10 张参考图。' })
+        if (!this.options.references) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'reference-import-unavailable' } })
+        if (paths.length > MAX_REFERENCE_IMAGE_IMPORT_COUNT) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'reference-import-limit' } })
         const result = await this.options.references.import(scope, taskId, paths, signal, validate)
         validate()
         return result
@@ -609,16 +620,17 @@ export class MockVideoHostService {
   async preview(taskId: string, jobId: string, outputId: string) {
     const signal = this.signal(taskId)
     const { scope, asset, validate, validateTask } = await this.savedOutput(taskId, jobId, outputId, signal)
-    if (asset.output.mimeType !== 'video/mp4' && asset.output.mimeType !== 'video/webm') throw new AppError('INVALID_STATE', { message: '此视频格式暂不支持本地预览，可以导出原件后使用兼容的播放器打开。' })
+    if (asset.output.mimeType !== 'video/mp4' && asset.output.mimeType !== 'video/webm') throw new AppError('INVALID_STATE', { feedback: { reason: 'video-preview-format' } })
     // Real outputs open through the native adapter; never transfer their bytes over IPC.
     if (!this.options.mock) {
-      if (!this.options.openOutput || asset.output.byteLength > 256 * 1024 * 1024) throw new AppError('INVALID_ARGUMENT')
+      if (!this.options.openOutput) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'video-preview-unavailable' } })
+      if (asset.output.byteLength > 256 * 1024 * 1024) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'video-preview-size' } })
       validate()
       await this.operation(taskId, () => this.options.openOutput!(scope, taskId, jobId, outputId, signal, validate))
       await validateTask()
       return { mime: asset.output.mimeType, opened: true as const }
     }
-    if (asset.output.byteLength > 16 * 1024 * 1024) throw new AppError('INVALID_ARGUMENT')
+    if (asset.output.byteLength > 16 * 1024 * 1024) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'video-preview-size' } })
     const bytes = await abortableVideo(this.options.store.readAsset(scope, taskId, jobId, outputId), signal)
     await validateTask()
     return { mime: asset.output.mimeType, bytes }
@@ -661,7 +673,7 @@ export class MockVideoHostService {
     return this.operation(taskId, async () => {
       const owner = requireScope(this.options.scope)
       const key = JSON.stringify([owner.enterpriseId, owner.memberId, taskId])
-      if (submissions.has(key)) throw new AppError('CONFLICT')
+      if (submissions.has(key)) throw new AppError('CONFLICT', { feedback: { reason: 'media-submit-in-progress' } })
       submissions.add(key)
       const referenceKeys: string[] = []
       try {
@@ -671,7 +683,7 @@ export class MockVideoHostService {
         const localReferences = input.operation === 'video-to-video' ? input.localVideoAssetIds! : input.localAssetIds
         for (const id of input.localVideoAssetIds ?? []) {
           const key = this.referenceLockKey(scope, taskId, id)
-          if (videoReferenceLocks.has(key)) throw new AppError('CONFLICT')
+          if (videoReferenceLocks.has(key)) throw new AppError('CONFLICT', { feedback: { reason: 'video-reference-in-use' } })
           videoReferenceLocks.add(key); referenceKeys.push(key)
         }
         const briefForRequest = (brief: string) => this.options.mock ? brief : videoBriefWithMode(input.operation, brief)
@@ -700,15 +712,15 @@ export class MockVideoHostService {
         if (duplicate) return jobView(duplicate)
         if (run?.assertConversationSubmission && jobs.some(job => job.runId === runId && !videoSubmissionRejected(job) &&
           (job.submission === 'MAYBE_SENT' || job.receipt && ['SUBMITTING', 'SUBMISSION_UNKNOWN'].includes(mediaGenerationState(job.receipt.status, job.receipt))))) {
-          throw new AppError('CONFLICT', { message: '本轮已有视频提交待核对，请查询原任务，不要重新提交。' })
+          throw new AppError('CONFLICT', { feedback: { reason: 'video-submission-unconfirmed' } })
         }
         const unconfirmed = jobs.filter(job => job.taskId === taskId && !videoSubmissionRejected(job) && sameRequest(job)
           && (job.submission === 'MAYBE_SENT' || job.receipt && ['SUBMITTING', 'SUBMISSION_UNKNOWN'].includes(mediaGenerationState(job.receipt.status, job.receipt))))
         const recoverOriginal = unconfirmed.find(job => job.receipt?.clientActions?.canStartNewRequest !== true)
         if (recoverOriginal) return jobView(recoverOriginal)
-        if (unconfirmed.some(job => job.runId === runId)) throw new AppError('CONFLICT', { message: '本轮视频提交结果尚未确认，请查询原任务；如需重新生成，请在后续消息中明确提出。' })
+        if (unconfirmed.some(job => job.runId === runId)) throw new AppError('CONFLICT', { feedback: { reason: 'video-submission-unconfirmed' } })
         if (!videoGenerationInputSchema.shape.creativeBrief.safeParse(creativeBrief).success) {
-          throw new AppError('INVALID_ARGUMENT', { message: '视频创作提示过长，请缩短正文，为自动添加的模式说明留出空间。',
+          throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'video-prompt-too-long' },
             details: { resource: 'video', field: 'creativeBrief', stage: 'input-validation', source: 'client',
               submissionState: 'not_submitted', billingState: 'not_reserved' } })
         }
@@ -736,12 +748,12 @@ export class MockVideoHostService {
             references.push({ ...reference, localAssetId: id, mime: inspected.mime, size: reference.bytes.byteLength, status: 'SAVED' })
           }
           const rule = profile.referenceRules?.find(entry => entry.operation === input.operation)
-          const problem = mediaReferenceProblem(references, profile.referenceSupport ?? {
+          const issue = mediaReferenceIssue(references, profile.referenceSupport ?? {
             maxCount: Math.min(profile.capabilities.maxReferenceCount, rule?.maxCount ?? profile.capabilities.maxReferenceCount),
             maxInputBytes: Math.min(profile.capabilities.maxInputBytes, rule?.maxInputBytes ?? profile.capabilities.maxInputBytes),
             mimeTypes: rule ? rule.mimeTypes.filter(mime => ['image/jpeg', 'image/png', 'image/webp'].includes(mime)) : ['image/png'],
           })
-          if (problem) throw new AppError('INVALID_ARGUMENT', { message: problem })
+          if (issue) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'media-reference-invalid', issue } })
           await validatePolicy()
           for (const reference of references) {
             if (revision !== this.options.authorizationRevision()) throw new AppError('AUTH_REQUIRED')
@@ -754,9 +766,9 @@ export class MockVideoHostService {
         if (input.operation === 'video-to-video') {
           const assets = await this.options.videoReferences?.list(scope, taskId) ?? []
           const selected = localReferences.map(id => assets.find(asset => asset.localAssetId === id))
-          if (selected.some(asset => !asset)) throw new AppError('INVALID_ARGUMENT', { message: '所选参考视频不存在，请重新导入。' })
-          const problem = videoReferenceProblem(selected.filter((asset): asset is NonNullable<typeof asset> => !!asset), profile.videoReferenceSupport!)
-          if (problem) throw new AppError('INVALID_ARGUMENT', { message: problem })
+          if (selected.some(asset => !asset)) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'video-reference-missing' } })
+          const issue = videoReferenceIssue(selected.filter((asset): asset is NonNullable<typeof asset> => !!asset), profile.videoReferenceSupport!)
+          if (issue) throw new AppError('INVALID_ARGUMENT', { feedback: issue })
           await validatePolicy()
           for (const id of localReferences) {
             if (revision !== this.options.authorizationRevision()) throw new AppError('AUTH_REQUIRED')

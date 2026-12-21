@@ -15,7 +15,7 @@ export interface RunSettings {
 export const RUN_PERMISSIONS: { id: ArrangementPermissionPreset; label: string; hint: string }[] = [
   { id: 'read-only', label: '仅可查看', hint: '可以读取和搜索，不允许修改文件。' },
   { id: 'workspace-edit', label: '工作区内修改', hint: '可直接新建、修改工作区内的文件。' },
-  { id: 'full-local', label: '完全访问（本机文件）', hint: '仅本次运行，可访问工作区外的本机文件。' },
+  { id: 'full-local', label: '完全访问', hint: '仅本次运行，可访问工作区外的本机文件。' },
 ];
 
 export const DEFAULT_CONVERSATION_PERMISSION: ArrangementPermissionPreset = 'workspace-edit';

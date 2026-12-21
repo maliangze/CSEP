@@ -189,7 +189,7 @@ enterprise 或 platform 阶段的 nodes 必须返回 []，已有节点由程序�
 
 只返回一个合法 JSON 对象，不输出 Markdown、注释、解释、思维链、reasoning 或其他文字。
 
-所有顶层字段都必须返回，没有内容的数组统一返回 []。
+下方示例中的五个顶层字段必须返回，其中没有内容的数组统一返回 []。其他顶层字段仅在本系统提示的补充协议明确允许时，按该协议填写或省略。
 
 完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、员工、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
 
@@ -397,7 +397,7 @@ candidateMatches 中每项结构：
 
 - title 概括最终目标，不使用“新任务”等泛化名称。steps 覆盖已匹配与未匹配的全部必要工作；node.stepId 引用已有步骤，candidateMatches.stepId 引用 unresolvedSteps。objective、instruction、expectedOutput 和 deliverables 相互一致，不得增加未定义字段。
 - 新建步骤、节点、交付物和媒体需求 ID 为 1 至 128 位英文字母、数字、下划线或连字符；步骤和节点 ID 各自唯一，交付物和媒体需求 ID 在所属节点唯一。
-- 顶层只能返回上述五个字段。title 为非空字符串；intentAnalysis 是对象，summary 为字符串，steps 为非空数组。每个步骤的 id、title 是非空字符串；requiredCapabilities、requiredCapabilityIds、dependsOn 都是字符串数组，没有值时用 []。
+- title 为非空字符串；intentAnalysis 是对象，summary 为字符串，steps 为非空数组。每个步骤的 id、title 是非空字符串；requiredCapabilities、requiredCapabilityIds、dependsOn 都是字符串数组，没有值时用 []。
 - nodes 是最多 32 项的数组。每个节点的 id、stepId、subscriptionId、modelId、title、objective、instruction、expectedOutput 是字符串；新建执行节点须完整填写。dependsOn 是节点 ID 字符串数组。没有可执行工作时 nodes=[]，必要工作保留在 unresolvedSteps，不能返回空计划。
 - knowledgeQuery 仅需要内部知识时添加，去除首尾空白后为 1 至 1000 字符；不用时省略，不填空字符串或 null。knowledgeSelection、knowledgeCatalog 是只读输入，不在节点输出中填写 knowledge 或扩大知识库范围。
 - 节点 objective、交付物 name、contentOutline 和 acceptanceCriteria 中的每个字符串，去除首尾空白后为 1 至 4000 字符。

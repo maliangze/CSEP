@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { ConversationProcessView } from '../../components/enterprise/ConversationProcess'
 import { CreationProgress } from '../../components/enterprise/scheduled/CreationProgress'
 import { DiagnosticExport } from '../../components/enterprise/DiagnosticExport'
+import { MessageContent } from '../../components/enterprise/MessageContent'
 import * as transcript from './conversation-transcript'
 import { buildConversationTranscript } from './conversation-transcript'
 import type { WorkItem, WorkMessage } from './types'
@@ -29,6 +30,8 @@ import * as attachmentMediaFormats from '../../shared/attachment-media-formats'
 import * as documentPreview from '../../shared/document-preview'
 import * as resultFiles from '../../shared/result-files'
 import { selectTranscriptEvent } from './arrangement-transcript'
+import * as scriptJobs from '../../shared/script-jobs'
+import { ScriptJobUpdate } from '../../components/enterprise/WorkScriptJobs'
 
 const filename = fileURLToPath(new URL('../../components/enterprise/ConversationMessages.tsx', import.meta.url))
 const dependencies: Record<string, unknown> = {
@@ -39,7 +42,7 @@ const dependencies: Record<string, unknown> = {
   './scheduled/CreationProgress': { CreationProgress },
   './DiagnosticExport': { DiagnosticExport },
   './EmployeeFace': { EmployeeFace: () => null },
-  './MessageContent': { MessageContent: ({ content }: { content: string }) => React.createElement('div', null, content) },
+  './MessageContent': { MessageContent },
   './attachments/AttachmentMediaPreview': attachmentPreview,
   '../../shared/attachment-media-formats': attachmentMediaFormats,
   '../../shared/document-preview': documentPreview,
@@ -55,6 +58,8 @@ const dependencies: Record<string, unknown> = {
   '../../shared/scheduled-creation': scheduledCreation,
   '../../shared/runtime-feedback': runtimeFeedback,
   '../../shared/wechat-connector': wechatConnector,
+  '../../shared/script-jobs': scriptJobs,
+  './WorkScriptJobs': { ScriptJobUpdate },
 }
 const componentModule = { exports: {} }
 compileFunction(ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: {
@@ -64,6 +69,21 @@ compileFunction(ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOpt
   return dependencies[id]
 }, componentModule.exports, componentModule)
 const { ConversationMessagesView } = componentModule.exports as typeof import('../../components/enterprise/ConversationMessages')
+
+test('places a background handoff before the next question and its result after it', () => {
+  const work = { id: 'task', currentEmployeeName: '员工', messages: [
+    { id: 'first', role: 'user', content: '生成原工作报告', createdAt: 1 },
+    { id: 'next', role: 'user', content: '继续提问', createdAt: 4 },
+  ], scriptJobs: [{ jobId: 'job', taskId: 'task', runId: 'first', purpose: '整理报表', state: 'finished', engine: 'python',
+    background: true, createdAt: 2, handedOffAt: 3, endedAt: 5, version: 4, delivery: 'saved' }] } as Partial<WorkItem> as WorkItem
+  const html = renderWithFeedback(React.createElement(ConversationMessagesView, {
+    work, employees: [], preparing: false, loading: false, error: null, onReload() {}, openScriptPanel() {}, runs: [],
+  }))
+  const handoff = html.indexOf('已转到后台'), next = html.indexOf('继续提问'), result = html.indexOf('文件已登记')
+  assert.ok(handoff >= 0 && handoff < next && next < result)
+  assert.equal(html.match(/后台任务更新/g)?.length, 2)
+  assert.match(html, /查看结果/)
+})
 
 test('renders a persisted schedule receipt in the correct reply without requiring assistant text', () => {
   const work = { id: 'task', currentEmployeeName: '员工', messages: [
@@ -119,20 +139,50 @@ test('shows scheduling correction progress and does not treat a failed business 
   assert.equal(buildConversationTranscript([uncertain])[0]?.entries[0]?.state, 'unconfirmed')
 })
 
-test('conversation process and every thinking block start folded, with tool names and states visible after expansion', () => {
+test('displays the stored retry reason without treating every retry as a network interruption', () => {
+  const reasons = ['模型请求过于频繁，请稍后重试', '网络连接失败，请检查网络后重试', 'PRIVATE_PROVIDER_ERROR', undefined]
+  const events = reasons.map((error, sequence): TaskExecutionEvent => ({ taskId: 'task', runId: 'run', subscriptionId: 'employee',
+    sequence, occurredAt: sequence, type: 'auto_retry_start', data: { error } }))
+  const entries = buildConversationTranscript(events)[0]!.entries
+  assert.deepEqual(entries.map(entry => entry.text), [
+    '模型请求受到频率限制，当时安排了自动重试', '网络连接暂时中断，当时安排了自动重试', '模型请求已计划重试', '模型请求已计划重试',
+  ])
+  const html = renderToStaticMarkup(React.createElement(ConversationProcessView, { entries, active: true, loading: false, error: null, onReload() {} }))
+  assert.match(html, /模型请求受到频率限制，当时安排了自动重试/)
+  assert.doesNotMatch(html, /PRIVATE_PROVIDER_ERROR/)
+})
+
+test('shows live admission cooldown and turns it into history when the retry ends', () => {
+  const start: TaskExecutionEvent = { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 1, occurredAt: 1,
+    type: 'auto_retry_start', data: { reasonCode: 'MODEL_CONCURRENCY_LIMIT', delayMs: 710000,
+      retryInfo: { rule: 'member-concurrency', count: 4, limit: 4, diagnostic: 'PRIVATE' } } }
+  assert.equal(buildConversationTranscript([start], 'run')[0]?.entries[0]?.text, '当前成员的模型请求并发已满（4/4），预计 11 分 50 秒后自动重试')
+  const end = { ...start, sequence: 2, occurredAt: 2, type: 'auto_retry_end', data: { success: true } }
+  assert.equal(buildConversationTranscript([start, end], 'run')[0]?.entries[0]?.text, '当前成员的模型请求并发已满（4/4），当时计划等待 11 分 50 秒后自动重试')
+})
+
+test('conversation process and argument previews start folded, with public progress and tool states on one timeline', () => {
   const events: TaskExecutionEvent[] = [
-    { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 1, type: 'thinking_delta', occurredAt: 1, data: { text: '先检查资料' } },
-    { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 2, type: 'tool_execution_start', occurredAt: 2, data: { toolId: 'read', toolName: 'read' } },
+    { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 1, type: 'model_commentary', occurredAt: 1, data: { text: '先检查资料' } },
+    { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 2, type: 'tool_execution_start', occurredAt: 2, data: { toolId: 'read', toolName: 'read', input: { path: 'sample.txt' } } },
     { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 3, type: 'tool_execution_end', occurredAt: 3, data: { toolId: 'read', toolName: 'read', success: true } },
   ]
   const html = renderToStaticMarkup(React.createElement(ConversationProcessView, { entries: buildConversationTranscript(events)[0]!.entries, active: false, loading: false, error: null, onReload() {} }))
   assert.match(html, /<details[^>]+aria-label="工作过程"/)
   assert.doesNotMatch(html, /<details[^>]+open/)
   assert.match(html, /先检查资料/)
-  assert.match(html, /思考过程/)
+  assert.match(html, /1 次工具操作 · 1 条模型进度/)
+  assert.match(html, /调用参数/)
+  assert.match(html, /sample\.txt/)
+  assert.ok(html.indexOf('先检查资料') < html.indexOf('读取文件'))
   assert.match(html, /读取文件/)
   assert.match(html, /已完成/)
   assert.match(html, />read</)
+  const activeHtml = renderToStaticMarkup(React.createElement(ConversationProcessView, {
+    entries: buildConversationTranscript(events)[0]!.entries, active: true, loading: false, error: null, onReload() {},
+  }))
+  assert.match(activeHtml.split('</summary>', 1)[0]!, /ent-spin/)
+  assert.match(activeHtml, /进行中 · 1 次工具操作 · 1 条模型进度/)
 })
 
 test('an unfinished historical tool is marked interrupted instead of running forever', () => {
@@ -148,8 +198,8 @@ function renderMessages(messages: WorkMessage[], preparing: boolean, activeRunId
       messages, activeRunId, isActive: !!activeRunId } as WorkItem,
     employees: [], preparing, loading: false, error: null, onReload() {},
     runs: buildConversationTranscript([
-      { taskId: 'task', runId: 'run-a', subscriptionId: 'employee', sequence: 1, type: 'thinking_delta', occurredAt: 1, data: { text: '第一轮思考' } },
-      { taskId: 'task', runId: 'run-b', subscriptionId: 'employee', sequence: 1, type: 'thinking_delta', occurredAt: 2, data: { text: '第二轮思考' } },
+      { taskId: 'task', runId: 'run-a', subscriptionId: 'employee', sequence: 1, type: 'model_commentary', occurredAt: 1, data: { text: '第一轮思考' } },
+      { taskId: 'task', runId: 'run-b', subscriptionId: 'employee', sequence: 1, type: 'model_commentary', occurredAt: 2, data: { text: '第二轮思考' } },
     ]),
   }))
 }
@@ -337,6 +387,47 @@ test('places generated document and media cards after their reply text and befor
   assert.match(html, /预览文档：销售总结.md/)
   assert.match(html, /result-file-card-media/)
   assert.equal((html.match(/aria-label="产物 /g) ?? []).length, 2)
+})
+
+test('deduplicates local video links only in the completed reply that owns the video preview', () => {
+  const name = 'compose-example.mp4'
+  const path = `成果/task/${name}`
+  const work = { id: 'task', workDir: 'C:\\工作目录', currentEmployeeName: '通用助手', createdAt: 1, updatedAt: 5,
+    messages: [
+      { id: 'earlier', role: 'employee', content: `[此前的链接](${path})`, createdAt: 1, runId: 'earlier-run' },
+      { id: 'request', role: 'user', content: '导出成品', createdAt: 2, runId: 'export-run' },
+      { id: 'reply', role: 'employee', createdAt: 3, runId: 'export-run', content: [
+        '已导出成片，总时长 5.5 秒。',
+        `[查看并下载成片](${path})`,
+        `[成片绝对路径](C:/工作目录/${path})`,
+        `[同名其他成片](成果/other-task/${name})`,
+        `[网页成片](https://example.com/${name})`,
+      ].join('\n\n') },
+    ],
+    deliverables: [{ id: 'task-file-0', name, path, format: 'mp4', note: '' }],
+    conversationFileDeliveries: [{ runId: 'export-run', fileIndexes: [0] }],
+  } as WorkItem
+  const render = (snapshot: WorkItem) => renderWithFeedback(React.createElement(ConversationMessagesView, {
+    work: snapshot, employees: [], preparing: false, runs: [], loading: false, error: null, onReload() {},
+  }))
+  const streaming = render({ ...work, isActive: true, activeRunId: 'export-run' })
+  assert.match(streaming, /查看并下载成片/)
+  assert.doesNotMatch(streaming, /result-file-preview/)
+
+  const html = render(work)
+  assert.doesNotMatch(html, /查看并下载成片|成片绝对路径/)
+  assert.match(html, /此前的链接/)
+  assert.match(html, /同名其他成片/)
+  assert.match(html, /href="https:\/\/example\.com\/compose-example\.mp4"/)
+  assert.match(html, /aria-label="产物 compose-example\.mp4"/)
+  assert.match(html, /class="result-file-preview"/)
+  assert.match(html, /aria-label="打开 compose-example\.mp4 所在文件夹"/)
+  assert.match(html, /已导出成片，总时长 5\.5 秒。/)
+  assert.ok(html.indexOf('已导出成片，总时长 5.5 秒。') < html.indexOf('class="result-file-preview"'))
+
+  const absoluteRegistration = render({ ...work, deliverables: [{ ...work.deliverables[0]!, path: `C:\\工作目录\\${path.replaceAll('/', '\\')}` }] })
+  assert.doesNotMatch(absoluteRegistration, /查看并下载成片|成片绝对路径/)
+  assert.match(absoluteRegistration, /class="result-file-preview"/)
 })
 
 test('keeps registered CAD, drawing and image results hidden until their reply finishes', () => {

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { z } from 'zod'
 import { videoBillingPending, videoReceiptSchema, videoSpecFailureSchema, videoRequestSchema, type VideoGatewayPort, type VideoReceipt } from '../../src/shared/video-media'
-import { receiptMatchesRequest, videoSubmissionRejected, videoLocalIdSchema, videoScopeSchema, videoStoredQuoteSchema,
+import { videoCanResumeQuery } from '../../src/shared/video-host'
+import { receiptMatchesRequest, videoQueryAllowed, videoSubmissionRejected, videoLocalIdSchema, videoScopeSchema, videoStoredQuoteSchema,
   type LocalVideoJob, type VideoAssetState, type VideoScope, type VideoStorePort } from '../domain/video-media'
 import { abortableVideo } from '../data/video-files'
 import { WriteChain } from '../data/write-chain'
@@ -40,8 +41,9 @@ const activities = new WriteChain()
 const generating = new Set(['SUBMITTING', 'QUEUED', 'RUNNING', 'SUBMISSION_UNKNOWN'])
 const terminal = new Set(['SUCCEEDED', 'PARTIAL_SUCCEEDED', 'FAILED', 'CANCELLED', 'RESULT_EXPIRED'])
 function tracking(receipt: VideoReceipt): boolean {
-  if (receipt.receiptVersion === 2 && receipt.clientActions) return receipt.clientActions.shouldPoll && receipt.recovery.canQuery
-  return generating.has(receipt.status) || !receipt.mock && videoBillingPending(receipt.billingStatus) && receipt.recovery.canQuery
+  if (!videoQueryAllowed({ receipt, error: receipt.errorCode })) return false
+  if (receipt.receiptVersion === 2 && receipt.clientActions) return receipt.clientActions.shouldPoll
+  return generating.has(receipt.status) || !receipt.mock && videoBillingPending(receipt.billingStatus)
 }
 function interrupted(error: unknown, fallback: string): Pick<LocalVideoJob, 'trackingStatus' | 'error'> {
   const authorization = error instanceof AppError && (error.code === 'AUTH_REQUIRED' || error.code === 'PERMISSION_DENIED')
@@ -151,7 +153,7 @@ export class VideoService {
       let job = await this.store.updateJob(this.scope, taskId, jobId, previous => {
         signal.throwIfAborted()
         if (previous.submission !== 'NOT_SENT') throw new Error('Video may already be submitted; query the original request.')
-        if (previous.quote.expiresAt <= this.now()) throw new AppError('QUOTE_EXPIRED', { message: '本次生成报价已过期，请重新发起。' })
+        if (previous.quote.expiresAt <= this.now()) throw new AppError('QUOTE_EXPIRED', { feedback: { reason: 'media-quote-expired-before-submit' } })
         return { ...previous, submission: 'MAYBE_SENT', updatedAt: Math.max(this.now(), previous.updatedAt) }
       })
       let receipt: VideoReceipt
@@ -304,7 +306,14 @@ export class VideoService {
       if (automatic && job.trackingStatus === 'AUTH_REQUIRED') return job
       if (job.submission === 'NOT_SENT') return this.update(job, { trackingStatus: 'STOPPED', error: 'NOT_SUBMITTED' })
       const actions = select?.(job) ?? { query: true, download: true }
-      if (actions.query && (!job.receipt || (tracking(job.receipt) && job.receipt.recovery.canQuery))) {
+      // Manual lookup can reconcile pending charges even when automatic polling has ended.
+      const receipt = job.receipt
+      const query = videoQueryAllowed(job) && (!receipt || (automatic ? tracking(receipt) : videoCanResumeQuery({
+        error: job.error, canResumeTracking: receipt.recovery.canQuery, clientActions: receipt.clientActions,
+        generationStatus: mediaGenerationState(receipt.status, receipt), billingStatus: receipt.billingStatus,
+        failure: job.failure, submissionFailure: job.submissionFailure,
+      })))
+      if (actions.query && query) {
         if (mediaRetryDeferred(job.queryRateLimit, this.now(), automatic)) {
           if (!automatic && job.queryRateLimit) throw mediaCooldownError(job.queryRateLimit.retryAt, this.now())
           return actions.download ? this.save(job, signal) : job

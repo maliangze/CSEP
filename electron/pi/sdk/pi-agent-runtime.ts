@@ -3,6 +3,9 @@ import type { ModelRequestKind, ModelRequestProgress } from '../../domain/model-
 /** Maximum consecutive automatic retries; a successful SDK round resets the budget. */
 export const MAX_RUN_AUTO_RETRIES = 5
 
+export type PlanSubmission = { kind: 'submitted'; raw: string }
+  | { kind: 'missing' | 'multiple' | 'unexpected' | 'incomplete' | 'unsupported' }
+
 export interface PiAgentEvent {
   type: string
   data: unknown
@@ -19,7 +22,7 @@ export interface PiAgentSession {
   getSettledResponse?(): { text: string; stopReason?: string }
   getContextCheckpoint?(): string | null
   restoreContextCheckpoint?(checkpoint: string | null): Promise<void>
-  prompt(text: string, options?: { images?: readonly { type: 'image'; data: string; mimeType: string }[] }): Promise<void>
+  prompt(text: string, options?: { images?: readonly { type: 'image'; data: string; mimeType: string }[]; scriptSummary?: { jobId: string } }): Promise<void>
   abort(): Promise<void>
   subscribe(listener: (event: PiAgentEvent) => void): () => void
   dispose(): Promise<void>
@@ -38,7 +41,7 @@ export interface McpServerConfig {
   timeoutMs?: number
 }
 
-export type PiSessionDiagnostics = Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace' | 'timing'>
+export type PiSessionDiagnostics = Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace' | 'timing' | 'conversationProgress'>
 
 export interface PiAgentSessionConfig {
   timing?: { taskId: string; modelRequests: number; modelMs: number; validationMs: number; validations: number;
@@ -51,12 +54,17 @@ export interface PiAgentSessionConfig {
   modelTrace?: import('../../domain/model-trace').ModelTraceRecorder
   taskTitle?: string
   tracePhase?: string
+  /** Enable the public progress timeline for interactive desktop conversations. */
+  conversationProgress?: boolean
   nodeTitle?: string
   runId: string
   modelId: string
   vision?: boolean | null
   /** This tool-free prompt expects a JSON object; the adapter still requires verified gateway/model support. */
   jsonObjectResponse?: boolean
+  /** Terminal wire-only submission. Never grant the agent an executable tool. */
+  onPlanSubmission?: (submission: PlanSubmission) => void
+  scheduledPlanSubmission?: boolean
   gatewayUrl: string
   workspaceDir: string
   agentDir: string
@@ -111,9 +119,13 @@ export interface PiAgentSessionConfig {
   /** Test harness only; not populated by production bootstrap. */
   nativeExecutionFixture?: import('../../domain/native-execution-fixture').NativeExecutionFixture
   /** A host-bound backend for this chat turn; never deserialized from tool input. */
-  executePython?: typeof import('../../runtime/python-runtime').runPython
+  executePython?: import('../../runtime/conversation-script-runtime').ConversationScriptExecution
   executePowerShell?: PiAgentSessionConfig['executePython']
   scriptLifetime?: { signal: AbortSignal; assertCurrent: () => void }
+  scriptTimeout?: { remainingScheduledTime?: () => number }
+  scriptJobs?: import('../../runtime/scoped-script-jobs').ScriptJobWork
+  scriptPublication?: import('../../runtime/scoped-script-jobs').ScriptJobPublication
+  summarizeScriptJob?: NonNullable<import('../../runtime/script-job-manager').ScriptJobRequest['summarize']>
   pythonExportStateDir?: string
   /** Host-only: no local resource discovery, tools, attachments or disk session recovery. */
   isolatedTextOnly?: boolean

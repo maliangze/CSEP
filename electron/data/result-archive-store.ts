@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { diagnoseJsonWithBackup, readJsonWithBackup, writeJsonAtomic } from './atomic-file'
 import { ScopePath, type TaskOwnerScope } from './scope-path'
 import { WriteChain } from './write-chain'
+import { StorageLayout } from './storage-layout'
 import { resolveUnlinkedChild, resolveUnlinkedDirectory } from './workspace-result-path'
 import { ResultFilePathError } from '../errors/result-file-path-error'
 import { resultFileRequestSchema, type ResultFileRequest } from '../../src/shared/result-files'
@@ -18,6 +19,7 @@ export interface GeneratedMediaOutput {
 }
 
 const mediaKey = (file: GeneratedMediaRequest) => 'assetId' in file ? `image:${file.assetId}` : JSON.stringify(['video', file.jobId, file.outputId])
+const legacyWorkspaceName = '任务工作区'
 
 const absolute = z.string().refine(isAbsolute)
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -181,10 +183,15 @@ export class ResultArchiveStore {
   private ledgerPath(scope: TaskOwnerScope, taskId: string) { return join(this.paths.taskDir(scope, taskId), 'result-archive.json') }
 
   async settings(scope: TaskOwnerScope) {
+    const layout = await new StorageLayout(this.paths).read(scope)
+    if (layout) return layout.archives.map(item => ({ ...item, system: !layout.overrides.archive }))
     return await readJsonWithBackup(this.settingsPath(scope), value => parse(settingsSchema, value)) ?? []
   }
 
   async settingAt(scope: TaskOwnerScope, startedAt: number) {
+    const layout = await new StorageLayout(this.paths).read(scope)
+    const current = layout?.archives.slice().reverse().find(item => item.since <= startedAt)
+    if (current) return { ...current, system: !layout?.overrides.archive }
     const result = await diagnoseJsonWithBackup(this.settingsPath(scope), value => parse(settingsSchema, value))
     if (result.state === 'unavailable') throw new Error('Result save settings unavailable')
     if (result.state !== 'found') return undefined
@@ -196,6 +203,7 @@ export class ResultArchiveStore {
   }
 
   async configure(scope: TaskOwnerScope, path: string, system: boolean, assert: () => void): Promise<void> {
+    if (await new StorageLayout(this.paths).read(scope)) throw new Error('STORAGE_LAYOUT_ACTIVE')
     if (!isAbsolute(path)) throw new Error('Invalid archive root')
     assert()
     if (system) await mkdir(path, { recursive: true })
@@ -213,12 +221,23 @@ export class ResultArchiveStore {
     try { await this.checkDirectory(path, false); return true } catch { return false }
   }
 
+  legacyWorkspace(root: string) { return join(root, legacyWorkspaceName) }
+
+  async ensureLegacyWorkspace(root: string, assert: () => void) {
+    return this.ensureDirectory(await this.checkDirectory(root), legacyWorkspaceName, assert)
+  }
+
   async prepareDefaultWorkspace(scope: TaskOwnerScope, taskId: string | undefined, assert: () => void): Promise<string | undefined> {
+    const layout = await new StorageLayout(this.paths).read(scope)
+    if (layout) {
+      const root = await this.checkDirectory(layout.paths.workspace)
+      assert()
+      return taskId ? this.ensureDirectory(root, taskId, assert) : root
+    }
     const setting = await this.settingAt(scope, Date.now())
     assert()
     if (!setting) return
-    const root = await this.checkDirectory(setting.root)
-    const workspaces = await this.ensureDirectory(root, '任务工作区', assert)
+    const workspaces = await this.ensureLegacyWorkspace(setting.root, assert)
     return taskId ? this.ensureDirectory(workspaces, taskId, assert) : workspaces
   }
 
@@ -270,6 +289,18 @@ export class ResultArchiveStore {
   }
 
   private async readLedger(file: string) { return await readJsonWithBackup(file, value => parse(ledgerSchema, value)) ?? {} }
+
+  async savedFiles(scope: TaskOwnerScope, taskId: string) {
+    const result = await diagnoseJsonWithBackup(this.ledgerPath(scope, taskId), value => parse(ledgerSchema, value))
+    if (result.state === 'unavailable') throw new Error('STORAGE_LAYOUT_UNAVAILABLE')
+    const files: string[] = []
+    if (result.state === 'found') for (const entry of Object.values(result.value)) {
+      if (!entry.target) continue
+      const path = await this.destination(entry)
+      if (path) files.push(path)
+    }
+    return files
+  }
 
   async entry(scope: TaskOwnerScope, taskId: string, identity: string): Promise<ResultArchiveEntry | undefined> {
     return (await this.readLedger(this.ledgerPath(scope, taskId)))[digest(identity)]

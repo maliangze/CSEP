@@ -119,6 +119,8 @@ export class RendererBridge implements RendererPort {
     this.send(EVENT_CHANNELS.TASK_LIST_UPDATED, tasks)
   }
 
+  scriptJobsChanged(): void { this.send(EVENT_CHANNELS.SCRIPT_JOBS_CHANGED, null) }
+
   taskEvent(event: TaskExecutionEvent): void {
     this.send(EVENT_CHANNELS.PI_EVENT, event)
   }

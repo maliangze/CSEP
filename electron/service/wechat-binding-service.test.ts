@@ -204,6 +204,11 @@ test('full file access requires consent and survives interrupted provisioning un
   assert.equal(bound.conversation?.taskId, pending?.pendingConversationId)
   assert.deepEqual(h.provisionedPermissions, ['full-local', 'full-local'])
   const { taskId, workspace } = bound.conversation!
+  const desktopAccess = () => h.service.hasConversationFullFileAccess(owner, taskId, workspace.path)
+  assert.equal(desktopAccess(), true)
+  assert.equal(h.service.hasConversationFullFileAccess(owner, randomUUID(), workspace.path), false)
+  assert.equal(h.service.hasConversationFullFileAccess(owner, taskId, data), false)
+  assert.equal(h.service.hasConversationFullFileAccess({ ...owner, memberId: 'other' }, taskId, workspace.path), false)
   const runId = `wechat-${'a'.repeat(64)}`, signal = new AbortController().signal
   const source = { bindingId: bound.bindingId, revision: workspace.revision }
   const turn = () => h.service.conversationTurn(taskId, runId, runId, source, signal)
@@ -212,10 +217,14 @@ test('full file access requires consent and survives interrupted provisioning un
   await h.service.resume()
   const restored = await turn()
   assert.equal(restored.fullFileAccess, true)
+  assert.equal(desktopAccess(), true)
   await h.service.disconnect()
+  assert.equal(desktopAccess(), false)
   assert.throws(() => restored.assertCurrent())
   await assert.rejects(turn())
-  assert.equal((await bind(h)).conversation?.fullFileAccess, undefined)
+  const restricted = (await bind(h)).conversation!
+  assert.equal(restricted.fullFileAccess, undefined)
+  assert.equal(h.service.hasConversationFullFileAccess(owner, restricted.taskId, restricted.workspace.path), false)
   await h.service.stop()
 })
 

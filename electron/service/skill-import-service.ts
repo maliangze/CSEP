@@ -10,7 +10,7 @@ import {
   type SkillImportStateView, type SkillImportCommandSchema,
 } from '../../src/shared/skill-import-contracts'
 import { SkillImportApiError } from '../common/platform/skill-import-api'
-import { safeApiDiagnostic } from '../common/platform/api-diagnostic'
+import { isAuthenticationRateLimit, safeApiDiagnostic } from '../common/platform/api-diagnostic'
 import { logger } from '../common/logger'
 import { acceptedScopeHash, normalizedRootIds } from '../domain/skill-import'
 import { platformDiagnosticMessage } from '../errors/platform-diagnostic-feedback'
@@ -258,7 +258,7 @@ export class SkillImportService {
       let grant: z.infer<typeof SkillImportGrantResponseSchema>
       try { grant = await this.request(current, 'POST', 'grants', SkillImportGrantResponseSchema, proof, false) }
       catch (error) {
-        if (!(error instanceof SkillImportApiError) || error.code !== 'CHALLENGE_USED' || replacedChallenge) throw error
+        if (!(error instanceof SkillImportApiError) || error.diagnostic?.retryable === false || error.code !== 'CHALLENGE_USED' || replacedChallenge) throw error
         replacedChallenge = true
         current.challenge = await this.request(current, 'POST', 'challenges', SkillImportChallengeViewSchema, {
           purpose: 'session-grant', sessionId: current.sessionId, ...(current.deviceId ? { deviceId: current.deviceId } : { pairingId: current.pairingId }),
@@ -426,7 +426,8 @@ export class SkillImportService {
         return
       } catch (error) {
         this.assertCurrent(current)
-        if (error instanceof SkillImportApiError && (isTerminal(error) || !error.retryable && !['GRANT_EXPIRED', 'UPLOAD_PROCESSING', 'INVALID_RESPONSE'].includes(error.code))) throw error
+        if (error instanceof SkillImportApiError && (isTerminal(error) || error.diagnostic?.retryable === false
+          || !error.retryable && !['GRANT_EXPIRED', 'UPLOAD_PROCESSING', 'INVALID_RESPONSE'].includes(error.code))) throw error
         this.recordFailure(error)
         if (error instanceof SkillImportApiError && error.status === 429) {
           attempts--
@@ -469,7 +470,7 @@ export class SkillImportService {
         this.assertCurrent(current)
         if (!(error instanceof SkillImportApiError)) throw error
         this.recordFailure(error)
-        if (isTerminal(error)) throw error
+        if (isTerminal(error) || error.diagnostic?.retryable === false) throw error
         if (authenticated && error.code === 'GRANT_EXPIRED' && !recovered) {
           recovered = true
           await this.renewGrant(current)
@@ -563,12 +564,18 @@ export class SkillImportService {
       else if (!known && transport?.status === 409) message = '当前导入与网页状态不一致，请刷新网页后重新确认导入。'
     }
     if (rateLimited) {
-      const seconds = Math.ceil(transport.retryAfterMs / 1000)
-      if (transport.retryAfterMs >= SKILL_IMPORT_LIMITS.sessionMs) message = '服务端要求等待的时间超过本次导入的有效期，请稍后从网页重新发起。'
-      else message = Number.isFinite(seconds) && seconds > 0 ? `导入请求过于频繁，请等待 ${seconds} 秒后再试。` : MESSAGES.RATE_LIMITED
+      if (isAuthenticationRateLimit(diagnostic)) message = '认证失败次数过多，请稍后重试。若问题持续，请在网页重新登录后发起导入。'
+      else {
+        const seconds = Math.ceil(transport.retryAfterMs / 1000)
+        if (transport.retryAfterMs >= SKILL_IMPORT_LIMITS.sessionMs) message = '服务端要求等待的时间超过本次导入的有效期，请稍后从网页重新发起。'
+        else message = Number.isFinite(seconds) && seconds > 0 ? `导入请求过于频繁，请等待 ${seconds} 秒后再试。` : MESSAGES.RATE_LIMITED
+      }
     }
     const localRetryable = ['NETWORK_UNAVAILABLE', 'CANDIDATE_CHANGED', 'SNAPSHOT_EXPIRED', 'REVOCATION_PENDING'].includes(code)
-    const retryable = transport ? !isTerminal(transport) && (transport.retryable || localRetryable) : localRetryable
+    if (diagnostic?.retryable === false && !message && (code === 'NETWORK_UNAVAILABLE' || code === 'NETWORK_TIMEOUT')) {
+      message = '本次导入连接失败，已停止自动重试。请检查网络后从网页重新发起。'
+    }
+    const retryable = transport ? !isTerminal(transport) && diagnostic?.retryable !== false && (transport.retryable || localRetryable) : localRetryable
     return { code, message: message ?? known ?? '本机导入暂不可用，请返回网页重试。', retryable }
   }
 }

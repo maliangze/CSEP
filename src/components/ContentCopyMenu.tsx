@@ -14,6 +14,7 @@ export interface ContentMenuItem {
 
 export interface ContentMenuCommand extends ContentMenuItem {
   run: (signal: AbortSignal) => Promise<void>
+  prepare?: () => Promise<ContentMenuCommand>
 }
 export class ContentMenuError extends Error {}
 
@@ -86,7 +87,13 @@ export function useContentCopy() {
     if (keyboard && event.repeat) return
     const trigger = event.currentTarget
     const { left, bottom } = trigger.getBoundingClientRect()
-    setRequest({ commands: 'label' in commands ? [commands] : commands, trigger, x: keyboard ? left : event.clientX, y: keyboard ? bottom : event.clientY })
+    const items = 'label' in commands ? [commands] : commands
+    setRequest({ commands: items, trigger, x: keyboard ? left : event.clientX, y: keyboard ? bottom : event.clientY })
+    if (items.some(item => item.prepare)) {
+      void Promise.all(items.map(async item => item.prepare ? item.prepare().catch(() => item) : item)).then(prepared => {
+        setRequest(current => current?.commands === items ? { ...current, commands: prepared } : current)
+      })
+    }
   }
   const copy = async (command: ContentMenuCommand) => {
     const notice = capture()

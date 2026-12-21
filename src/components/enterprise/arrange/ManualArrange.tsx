@@ -393,6 +393,7 @@ export function ManualArrange({ employees, busy, seed, onSave, onStart, settings
             <RunSettingsBar
               settings={settings}
               models={models}
+              allowEmptyModel
               onChange={onSettingsChange}
             />
             <KnowledgeSelector value={settings.knowledge} onChange={knowledge => onSettingsChange({ knowledge })} disabled={busy} scopeKey={attachmentBindingKey} />

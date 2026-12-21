@@ -1,4 +1,4 @@
-import type { AssistantMessageEvent } from '@earendil-works/pi-ai'
+import type { PiAssistantMessageEvent as AssistantMessageEvent } from './pi-coding-agent-adapter'
 import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
 import { validateResponsesInput } from './responses-call-id'
 

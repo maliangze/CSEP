@@ -15,6 +15,7 @@ import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { logger } from '../common/logger'
 import { appError } from '../errors/app-error'
+import type { BusinessFeedback } from '../errors/business-feedback'
 import { authFailure, failure } from '../errors/error-mapper'
 import { reportAuthFailure, reportFailure } from '../errors/error-reporter'
 import { FEEDBACK_OPERATION_BY_CHANNEL, INVOKE_CHANNELS, type InvokeChannel, type SendChannel } from './channels'
@@ -44,12 +45,14 @@ export interface Route {
   readonly handle: (ctx: RequestContext, input: never) => unknown
   /** 校验失败时给用户看的中文文案。不填就用错误码表的默认文案。 */
   readonly invalidMessage?: string
+  readonly invalidFeedback?: (issues: z.ZodError['issues']) => BusinessFeedback | undefined
   readonly errorShape: ErrorShape
 }
 
 export interface RouteOptions {
   trustedMainFrame?: boolean
   invalidMessage?: string
+  invalidFeedback?: Route['invalidFeedback']
   errorShape?: ErrorShape
 }
 
@@ -71,6 +74,7 @@ export function route<TSchema extends z.ZodType>(
     schema,
     handle: handle as Route['handle'],
     ...(options.invalidMessage === undefined ? {} : { invalidMessage: options.invalidMessage }),
+    ...(options.invalidFeedback ? { invalidFeedback: options.invalidFeedback } : {}),
     errorShape: options.errorShape ?? 'authenticated',
   }
 }
@@ -152,7 +156,9 @@ export function registerRoutes(
           })
           // 校验失败不走 catch：它不是"操作失败"，没有技术 cause 可记。
           // 信封形态仍按 route 的声明来，否则 auth 通道会拿到一个契约外的码。
-          if (FEEDBACK_OPERATION_BY_CHANNEL[entry.channel]) return toFailure(entry, appError('INVALID_ARGUMENT'))
+          if (FEEDBACK_OPERATION_BY_CHANNEL[entry.channel]) return toFailure(entry, appError('INVALID_ARGUMENT', {
+            feedback: entry.invalidFeedback?.(parsed.error.issues),
+          }))
           if (entry.errorShape === 'reject') {
             throw appError('INVALID_ARGUMENT', { message: entry.invalidMessage })
           }

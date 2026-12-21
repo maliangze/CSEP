@@ -76,8 +76,16 @@ const storedScheduleInterpretation = z.union([scheduleInterpretationSchema, sche
   task: interpretationTask.extend({ execution: z.object({ mode: z.literal('empty-text'), subscriptionId: z.null(), emptyText: emptyTextActionSchema }).strict() }),
 })])
 
+const scheduledCreationExecutionSchema = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('general') }).strict(),
+  z.object({ mode: z.literal('employee'), subscriptionId: subscriptionIdSchema }).strict(),
+  z.object({ mode: z.literal('auto') }).strict(),
+])
+export type ScheduledCreationExecution = z.infer<typeof scheduledCreationExecutionSchema>
+
 const creationRequestFields = {
   parserSubscriptionId: subscriptionIdSchema.optional(),
+  execution: scheduledCreationExecutionSchema.optional(),
   message: textSchema, modelId: employeeScheduleInputSchema.shape.modelId, workDir: employeeScheduleInputSchema.shape.workDir,
   timezone: timezoneSchema, permissions: employeeScheduleInputSchema.shape.permissions,
   referenceFiles: referenceAttachmentSelectionSchema.optional(),
@@ -200,6 +208,7 @@ export function scheduledCreationProgressAction(creation: ScheduledCreation): Sc
 
 export interface ScheduledCreationInterpreterInput {
   fromConversation?: true
+  execution?: ScheduledCreationExecution
   subscriptionId: string
   modelId: string
   referenceNow: number

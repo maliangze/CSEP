@@ -1,6 +1,8 @@
 import * as assert from 'node:assert/strict'
 import { it } from 'node:test'
-import { AuthApiError } from '../common/platform/platform-api'
+import { AuthApiError, getSubscriptions, getEmploymentToken } from '../common/platform/platform-api'
+import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
+import { runtimeFeedback } from './runtime-feedback'
 import { appError } from './app-error'
 import { toEnvelope } from './error-mapper'
 import { operationFeedback } from './operation-feedback'
@@ -9,12 +11,48 @@ import { planningFailure, planningContractFailure } from './planning-diagnostics
 import { VideoRequestError } from './video-request-error'
 import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
 import { DOCUMENT_PREVIEW_FAILURES } from './document-preview-error'
+import { operationFailure } from '../../src/shared/arrangement-feedback'
+import { MEDIA_REPLAY_BLOCKED, MEDIA_RETRY_READ_FAILED } from '../../src/shared/media-retry'
+
+it('keeps attachment capacity, permissions and storage failures actionable through IPC', () => {
+  const feedback = (error: Error) => toEnvelope(error, { feedbackOperation: 'attachment' }).message
+  assert.match(feedback(appError('INVALID_ARGUMENT', { feedback: { reason: 'attachment-capacity', existing: 127 } })), /还可添加 1 个/)
+  assert.match(feedback(new Error('ATTACHMENT_ORIGINAL_MISSING')), /重新添加/)
+  assert.match(feedback(new Error('ATTACHMENT_DISK_FULL')), /释放空间/)
+  assert.match(feedback(new Error('ATTACHMENT_STORAGE_FULL')), /清理副本/)
+  const unreadable = new Error('ATTACHMENT_SOURCE_UNREADABLE')
+  assert.match(feedback(unreadable), /访问权限.*占用/)
+  assert.equal(runtimeFeedback(unreadable).message, feedback(unreadable))
+})
 
 it('preserves fixed oversized and missing attachment messages through the document-preview IPC envelope', () => {
   for (const [code, message] of [['INVALID_ARGUMENT', DOCUMENT_PREVIEW_FAILURES.ATTACHMENT_TOO_LARGE], ['NOT_FOUND', DOCUMENT_PREVIEW_FAILURES.ATTACHMENT_UNAVAILABLE]] as const) {
     assert.equal(toEnvelope(appError(code, { message }), { feedbackOperation: 'documentPreview' }).message, message)
   }
   assert.doesNotMatch(toEnvelope(appError('INVALID_ARGUMENT', { message: 'internal input' }), { feedbackOperation: 'documentPreview' }).message, /internal input/)
+})
+
+it('keeps authentication throttling distinct from session expiry through platform, runtime and IPC', async t => {
+  const auth = { code: 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED', retryable: true }
+  const message = RUNTIME_FAILURE_MESSAGES.MODEL_AUTH_RATE_LIMITED
+  const fetch = t.mock.method(globalThis, 'fetch')
+  for (const body of [{ error: auth }, { body: { error: auth } }, { error: { body: JSON.stringify({ errors: [auth] }) } }]) {
+    fetch.mock.mockImplementation(async () => Response.json(body, { status: 429, headers: { 'Retry-After': '0.001' } }))
+    for (const call of [() => getSubscriptions('access'), () => getEmploymentToken({ refreshToken: 'refresh', subscriptionId: 'sub-1' })]) {
+      fetch.mock.resetCalls()
+      await assert.rejects(call(), error => {
+        const result = toEnvelope(error, { feedbackOperation: 'workRetry' })
+        assert.equal(result.code, 'AUTH_REQUIRED')
+        assert.equal(result.retryable, false)
+        assert.equal(result.message, message)
+        assert.deepEqual(runtimeFeedback(error), { code: 'MODEL_AUTH_RATE_LIMITED', message })
+        return true
+      })
+      assert.equal(fetch.mock.callCount(), 1)
+    }
+  }
+  assert.match(operationFeedback(appError('AUTH_REQUIRED'), 'workRetry').message, /重新登录/)
+  assert.equal(runtimeFeedback(new Error('雇佣令牌认证失败次数过多，请恢复有效授权后再试。')).message, message)
 })
 
 it('result file feedback distinguishes invalid paths, missing files and operating-system permissions', () => {
@@ -106,9 +144,9 @@ it('explains attachment, reference and cancellation restrictions without changin
     ['attachments', 'attachment-session-unavailable', /导入会话不可用/],
     ['attachments', 'attachment-node-missing', /工作步骤已不存在/],
     ['settings', 'settings-node-invalid', /工作步骤已不存在或被重复设置/],
-    ['imageSelection', 'reference-selection-limit', /最多选择 16 张/],
+    ['imageSelection', 'reference-selection-limit', /最多选择 32 张/],
     ['imageSelection', 'reference-selection-missing', /不存在或尚未保存/],
-    ['imageImport', 'reference-import-limit', /最多导入 16 张/],
+    ['imageImport', 'reference-import-limit', /最多导入 10 张/],
     ['imageCancel', 'media-cancel-unavailable', /不支持取消.*任务已结束/],
     ['imageCancel', 'media-cancel-denied', /未批准取消/],
   ] as const
@@ -134,7 +172,8 @@ it('translates fixed local image errors and never copies raw file or provider di
     assert.doesNotMatch(result.message, /没有取得具体原因/)
   }
   assert.match(operationFeedback(appError('PERMISSION_DENIED'), 'imageGenerate').message, /工作权限.*审批结果/)
-  assert.match(operationFeedback(appError('INVALID_ARGUMENT'), 'imageSelection').message, /参数无效.*16 张/)
+  assert.match(operationFeedback(appError('INVALID_ARGUMENT'), 'imageSelection').message, /参数无效/)
+  assert.doesNotMatch(operationFeedback(appError('INVALID_ARGUMENT'), 'imageSelection').message, /最多|重复/)
 })
 
 it('does not classify an arrangement 403 as expired authentication or echo a platform response', () => {
@@ -145,12 +184,21 @@ it('does not classify an arrangement 403 as expired authentication or echo a pla
 })
 
 it('distinguishes actual transport errors from server failures and unknown exceptions', () => {
-  for (const [code, message] of [['ENOTFOUND', '网络连接失败，请检查网络'], ['ETIMEDOUT', '网络连接超时，请稍后重试']]) {
+  for (const [code, message] of [['ENOTFOUND', '无法解析服务地址，请检查网络或服务地址配置。'], ['ETIMEDOUT', '网络连接超时，请稍后重试']]) {
     const error = new Error('request failed', { cause: Object.assign(new Error('private diagnostics'), { code }) })
     assert.equal(operationFeedback(error, 'planning').message, message)
   }
   assert.equal(operationFeedback(new AuthApiError({ statusCode: 503, message: 'upstream unavailable' }), 'planning').message, '自动编排服务暂时不可用，请稍后重试；持续失败请联系平台管理员。')
-  assert.equal(operationFeedback(new Error('ETIMEDOUT in an unrelated string'), 'start').message, '工作启动失败，客户端没有取得具体原因，请重试；持续失败请联系平台管理员。')
+  assert.equal(operationFeedback(new Error('ETIMEDOUT in an unrelated string'), 'start').message, operationFailure('start'))
+})
+
+it('only translates operating-system codes in their supported context', () => {
+  const system = (code: string) => Object.assign(new Error('private content /private'), { code })
+  assert.match(operationFeedback(system('CERT_HAS_EXPIRED'), 'planning').message, /证书已过期/)
+  assert.match(operationFeedback(system('EROFS'), 'videoExport').message, /只读/)
+  assert.match(operationFeedback(system('EBUSY'), 'documentPreview').message, /正在使用/)
+  assert.equal(operationFeedback(system('ENOENT'), 'workRetry').message, operationFailure('workRetry'))
+  assert.doesNotMatch(operationFeedback(system('ECONNREFUSED'), 'planning').message, /private|ECONNREFUSED/)
 })
 
 it('preserves safe attachment and model reasons, but never trusts arbitrary AppError messages', () => {
@@ -172,10 +220,10 @@ it('uses operation-specific work messages and preserves only verified business r
   const staleSkip = '当前对话状态已变化，请查看队列后重新操作。'
   assert.equal(toEnvelope(appError('INVALID_STATE', { message: staleSkip }), { feedbackOperation: 'workSkip' }).message, staleSkip)
   assert.equal(toEnvelope(new Error('private path'), { feedbackOperation: 'workOpenDirectory' }).message, '无法打开文件所在目录，请确认文件和目录仍存在，并检查系统访问权限。')
-  assert.equal(toEnvelope(new Error('private path and token'), { feedbackOperation: 'workDelete' }).message, '工作记录删除失败，客户端没有取得具体原因，请重试；持续失败请联系平台管理员。')
+  assert.equal(toEnvelope(new Error('private path and token'), { feedbackOperation: 'workDelete' }).message, operationFailure('workDelete'))
   assert.equal(toEnvelope(appError('INVALID_STATE', { message: '任务正在执行，无法删除。' }), { feedbackOperation: 'workDelete' }).message, '工作正在执行，请先终止工作，再删除记录')
   assert.equal(toEnvelope(appError('INVALID_STATE', { message: '只能重试当前失败的节点。' }), { feedbackOperation: 'workRetry' }).message, '只能重试当前失败的节点')
-  assert.equal(toEnvelope(appError('CONFLICT'), { feedbackOperation: 'imageGenerate' }).message, '图片请求正在处理，请勿重复提交')
+  assert.match(toEnvelope(appError('CONFLICT'), { feedbackOperation: 'imageGenerate' }).message, /状态冲突.*勿重复提交/)
   assert.equal(toEnvelope(appError('INSUFFICIENT_FUNDS'), { feedbackOperation: 'videoRead' }).message, '当前账号可用资金不足，请联系企业管理员补充资金后重试。')
   assert.equal(toEnvelope(appError('NOT_FOUND', { message: '验收版本不可读取或已被修改，可复制路径检查原文件。' }), { feedbackOperation: 'documentPreview' }).message, '已验收文件的原交付版本缺失、被修改或无法读取，请检查原文件。')
   assert.doesNotMatch(toEnvelope(appError('INVALID_ARGUMENT', { message: 'private input' }), { feedbackOperation: 'imageGenerate' }).message, /private/)
@@ -191,8 +239,8 @@ it('uses self-service messages for arrangement retry failures', () => {
     [new Error('Employee runtime skills were not fully prepared.'), '员工所需的能力包暂不可用，暂时无法启动重试。'],
     [new Error('Invalid approved skill package directory.'), '员工所需的能力包暂不可用，暂时无法启动重试。'],
     [appError('SKILL_CONTENT_MISMATCH'), '员工所需的能力包暂不可用，暂时无法启动重试。'],
-    [appError('PERMISSION_DENIED'), '当前无法处理本次重试，请稍后再试。'],
-    [new Error('unknown retry failure'), '本次重试未能完成，请稍后再试。'],
+    [appError('PERMISSION_DENIED'), '当前工作权限不允许重试，请检查工作权限和审批结果。'],
+    [new Error('unknown retry failure'), operationFailure('workRetry')],
   ] as const
   for (const [error, expected] of cases) {
     const result = toEnvelope(error, { authenticated: true, feedbackOperation: 'workRetry' })
@@ -207,14 +255,48 @@ it('uses status-specific self-service messages for retry submission responses', 
     [404, '平台未找到重试所需的员工或运行配置，暂时无法继续。'],
     [409, '工作状态刚刚发生变化，请等待页面自动更新后再重试。'],
     [422, '平台暂时无法处理本次重试，请稍后再试。'],
-    [403, '当前无法处理本次重试，请稍后再试。'],
-    [503, '重试服务暂时不可用，请稍后再试。'],
+    [403, '平台拒绝了本次重试，请检查账号和工作权限。'],
+    [503, `平台暂时无法完成请求。${operationFailure('workRetry')}`],
   ] as const
   for (const [statusCode, expected] of cases) {
     const result = toEnvelope(new AuthApiError({ statusCode, message: 'private platform response' }), { authenticated: true, feedbackOperation: 'workRetry' })
     assert.equal(result.message, expected)
     assert.doesNotMatch(result.message, /客户端|管理员|private/)
   }
+})
+
+it('keeps locally verified outcomes above lower-level causes and never substitutes directory occupation for a conflict', () => {
+  const cause = Object.assign(new Error('private path and token'), { code: 'ETIMEDOUT' })
+  for (const [error, operation, expected] of [
+    [appError('MEDIA_REPLAY_BLOCKED'), 'workRetry', MEDIA_REPLAY_BLOCKED],
+    [appError('MEDIA_REPLAY_BLOCKED', { feedback: { reason: 'media-retry-state-unavailable' }, cause }), 'workRetry', MEDIA_RETRY_READ_FAILED],
+    [appError('CONFLICT', { feedback: { reason: 'queue-stop-changed' }, cause }), 'workStop', /消息已变化.*确认最新范围/],
+    [appError('INVALID_STATE', { feedback: { reason: 'scripts-stop-unconfirmed' }, cause }), 'workDelete', /尚未确认脚本.*工作记录已保留/],
+    [appError('INVALID_STATE', { feedback: { reason: 'preview-output-changed' } }), 'documentPreview', /产出文件已更新/],
+    [appError('MEDIA_QUOTE_APPROVAL_TIMEOUT', { cause }), 'imageGenerate', /报价确认已超时，未提交/],
+    [appError('MEDIA_QUOTE_APPROVAL_UNAVAILABLE'), 'videoGenerate', /无法完成报价确认，未提交/],
+    [appError('INVALID_STATE', { feedback: { reason: 'image-redo-unconfirmed' } }), 'imageGenerate', /尚未确认原图片任务.*勿重复提交/],
+    [appError('INVALID_STATE', { feedback: { reason: 'image-redo-running' } }), 'imageGenerate', /原图片任务尚未结束.*等待处理完成/],
+    [appError('CONFLICT'), 'workStop', /操作与现有状态冲突/],
+    [cause, 'videoGenerate', /请求超时.*未能确认.*勿重复提交/],
+  ] as const) {
+    const result = toEnvelope(error, { feedbackOperation: operation })
+    if (typeof expected === 'string') assert.equal(result.message, expected)
+    else assert.match(result.message, expected)
+    assert.doesNotMatch(JSON.stringify(result), /private|目录被其他/)
+  }
+})
+
+it('uses trusted numeric limits and never promotes arbitrary error details into public feedback', () => {
+  const context = { feedbackOperation: 'imageGenerate' as const }
+  assert.match(toEnvelope(appError('INVALID_ARGUMENT', { feedback: { reason: 'image-count-limit', limit: 4 } }), context).message, /最多生成 4 张/)
+  assert.match(toEnvelope(appError('INVALID_ARGUMENT', { feedback: { reason: 'image-prompt-too-long', limit: 594 } }), context).message, /594 字符/)
+  const arbitrary = appError('INVALID_ARGUMENT', { message: 'private payload', details: { reason: 'image-count-limit', limit: 547 } })
+  assert.doesNotMatch(toEnvelope(arbitrary, context).message, /private|547/)
+  const invalid = appError('INVALID_ARGUMENT', { feedback: { reason: 'image-count-limit', limit: Infinity } })
+  assert.doesNotMatch(toEnvelope(invalid, context).message, /Infinity|最多生成/)
+  const arbitraryAttachment = appError('INVALID_ARGUMENT', { message: 'ATTACHMENT_private_token' })
+  assert.doesNotMatch(toEnvelope(arbitraryAttachment, { feedbackOperation: 'attachment' }).message, /private_token/)
 })
 
 it('preserves known planning reasons without exposing contract paths or model output', () => {
@@ -230,4 +312,10 @@ it('preserves known planning reasons without exposing contract paths or model ou
   assert.equal(operationFeedback(contract, 'planning').message, '自动编排的媒体或交付安排不完整，请检查计划并重新编排；持续失败请联系平台管理员检查模型配置。')
   assert.equal(operationFeedback(appError('PLANNING_FAILED', { message: '规划模型输出达到上限，回复未完整生成。' }), 'planning').message, '编排内容超过模型输出长度限制，请减少任务范围后重试。')
   assert.equal(toEnvelope(new Error('ATTACHMENT_INTEGRITY_MISMATCH'), { feedbackOperation: 'attachment' }).message, '附件快照已损坏，请重新添加附件。')
+})
+
+it('attachment index failures do not suggest changing directory permissions', () => {
+  const message = (code: string) => toEnvelope(new Error(code), { feedbackOperation: 'settings' }).message
+  assert.match(message('ATTACHMENT_INDEX_INVALID'), /附件副本索引格式异常或版本不兼容/)
+  assert.match(message('ATTACHMENT_STORAGE_UNAVAILABLE'), /读写权限/)
 })

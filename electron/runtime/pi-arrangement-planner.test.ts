@@ -3,13 +3,14 @@ import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import type { ArrangementDraft } from '../domain/arrangement-plan'
 import type { ArrangementPlannerEmployee, ArrangementPlanningProgress } from '../domain/arrangement-planner'
 import { ARRANGEMENT_PLANNER_RULES, buildArrangementPlannerInput, buildArrangementPlannerRepairPrompt } from '../domain/arrangement-planner-prompts'
 import { AppError } from '../errors/app-error'
-import { setLogSink, type LogRecord } from '../common/logger'
+import { addLogSink, setLogSink, type LogRecord } from '../common/logger'
+import { formatRuntimeLog } from '../common/runtime-log-format'
 import { PiTaskWorker, type PiTaskWorkerOptions } from '../pi/sdk/pi-task-worker'
 import { PiCodingAgentAdapter } from '../pi/sdk/pi-coding-agent-adapter'
 import type { TaskWorkerPort } from './run-types'
@@ -126,7 +127,19 @@ class FakeWorker implements TaskWorkerPort {
   }
 }
 
-describe('PiArrangementPlanner', () => {
+function useLegacyJson() {
+  const previous = process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS
+  process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS = '[]'
+  return () => {
+    if (previous === undefined) delete process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS
+    else process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS = previous
+  }
+}
+
+describe('PiArrangementPlanner JSON compatibility', () => {
+  let restore: () => void
+  before(() => { restore = useLegacyJson() })
+  after(() => restore())
   for (const text of ['{"subscriptionId":"invented","rationale":"Match"}', '{"subscriptionId":"sub-writer","rationale":"Match","nodes":[]}', '{}']) {
     it(`rejects an unaccepted replacement response: ${text}`, async () => {
       let correction: unknown
@@ -271,7 +284,7 @@ describe('PiArrangementPlanner', () => {
     { text: undefined, phase: 'response-assembly', reason: 'empty-response' },
     { text: '', phase: 'response-assembly', reason: 'empty-response' },
     { text: 'private-model-response', phase: 'json-extraction', reason: 'json-not-found' },
-    { text: '{"title":"private-model-response",}', phase: 'json-parse', reason: 'invalid-json' },
+    { text: '{"title":"private-model-response",,}', phase: 'json-parse', reason: 'invalid-json' },
     { text: '{"title":"private-model-response","nodes":[', phase: 'json-parse', reason: 'invalid-json' },
     { text: '{"nodes":[]}', phase: 'output-validation', reason: 'invalid-output-shape' },
     { text: '{"title":"Plan","nodes":[]}', phase: 'output-validation', reason: 'empty-plan' },
@@ -302,6 +315,10 @@ describe('PiArrangementPlanner', () => {
         const failed = logs.find(record => record.message === 'planning phase failed')
         assert.equal(failed?.fields.phase, scenario.phase)
         assert.equal(failed?.fields.reason, scenario.reason)
+        if (scenario.phase === 'json-parse') {
+          assert.ok(failed?.fields.syntaxCode)
+          assert.equal(typeof failed?.fields.parseOffset, 'number')
+        }
         assert.equal(failed?.fields.planningId, 'planning-log')
         assert.equal(failed?.fields.runId, 'planning-log')
         assert.equal(failed?.fields.draftId, draft.id)
@@ -562,8 +579,236 @@ describe('PiArrangementPlanner', () => {
 
 const sendChunk = writeResponseDelta
 
+describe('submit_plan with the installed SDK and a local simulated gateway', () => {
+  const task = { id: 'research', stepId: 'step', title: 'Research', subscriptionId: 'sub-research', modelId: 'model-research',
+    instruction: 'Research and report', objective: 'Verify facts', expectedOutput: 'Facts', dependsOn: [], deliverables: [] }
+  const plan = { title: 'Research draft', nodes: [task], candidateMatches: [], unresolvedSteps: [],
+    intentAnalysis: { summary: 'Research', steps: [{ id: 'step', title: 'Research', requiredCapabilities: [], dependsOn: [] }] } }
+  const valid = JSON.stringify(plan)
+  type Reply = { body?: string; args?: string; tool?: string; duplicate?: boolean; finish?: string; reject?: string }
+  type Request = { messages: Array<{ role: string; content: string }>; tools?: Array<{ function: { name: string; parameters: { properties: Record<string, unknown> } } }>; response_format?: unknown }
+
+  function assertScheduledProtocol(request: Request): void {
+    const system = request.messages[0]!.content
+    assert.match(system, /五个顶层字段必须返回.*其他顶层字段仅在本系统提示的补充协议明确允许时/)
+    assert.match(system, /【定时编排补充协议】\n在五个必填顶层字段之外，按下方执行条件规则填写或省略 completionRequirements/)
+    assert.match(system, /纯本地任务.*省略此字段/)
+    assert.doesNotMatch(system, /顶层只能返回上述五个字段|所有顶层字段都必须返回/)
+  }
+
+  async function run(replies: Reply[], mode: 'default' | 'restricted' | 'scheduled' | 'probe' | 'packaged' | 'probe-scheduled' | 'disabled' = 'default') {
+    const root = await mkdtemp(join(tmpdir(), 'submit-plan-'))
+    const requests: Request[] = []
+    const corrections: number[] = []
+    const server = createServer(async (request, response) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(Buffer.from(chunk))
+      const reply = replies[requests.length]
+      requests.push(fixtureTranscript(JSON.parse(Buffer.concat(chunks).toString())) as Request)
+      if (!reply || reply.reject) {
+        response.writeHead(400, { 'Content-Type': 'application/json' })
+        response.end(JSON.stringify({ error: { code: 'unsupported_parameter', param: reply?.reject, message: 'Unsupported parameter' } }))
+        return
+      }
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      sendChunk(response, { role: 'assistant', content: reply.body ?? '' })
+      if (reply.args !== undefined) {
+        const name = reply.tool ?? 'submit_plan'
+        sendChunk(response, { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name, arguments: reply.args.slice(0, 13) } }] })
+        for (let i = 13; i < reply.args.length; i += 503) {
+          sendChunk(response, { tool_calls: [{ index: 0, function: { arguments: reply.args.slice(i, i + 503) } }] })
+        }
+        if (reply.duplicate) sendChunk(response, { tool_calls: [{ index: 1, id: 'call_2', type: 'function', function: { name, arguments: valid } }] })
+      }
+      sendChunk(response, {}, reply.finish ?? (reply.args !== undefined ? 'tool_calls' : 'stop'))
+      endResponse(response)
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    const gatewayUrl = `http://127.0.0.1:${address.port}/v1`
+    const prior = process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS
+    const progress: ArrangementPlanningProgress[] = []
+    const diagnostics: string[] = []
+    const removeSink = addLogSink(record => {
+      if (record.message === 'planning submission probe') diagnostics.push(formatRuntimeLog(record) ?? '')
+    })
+    if (mode === 'restricted') process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS = JSON.stringify([
+      { gatewayUrl: gatewayUrl + '/other', modelId: 'model-research' }, { gatewayUrl, modelId: 'other' },
+    ])
+    else if (mode === 'disabled') process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS = '[]'
+    else delete process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS
+    const planner = new PiArrangementPlanner({ gatewayUrl, workspaceRoot: root,
+      development: mode !== 'packaged',
+      getRefreshToken: () => 'mock', onAuthenticationRequired() {},
+      createWorker: options => new PiTaskWorker({ ...options,
+        createTokenManager: () => ({ initialize: async () => {}, getValidToken: async () => 'mock', stop() {} }),
+      }),
+    })
+    try {
+      const probeSubmission = ['probe', 'packaged', 'probe-scheduled'].includes(mode)
+      const result = await planner.plan({ planningId: 'test-submission', draft: { ...draft, probeSubmission }, employees, modelId: 'model-research',
+        scheduledDelivery: mode === 'scheduled' || mode === 'probe-scheduled', onProgress: event => progress.push(event), onCorrection: attempt => corrections.push(attempt) })
+      return { requests, corrections, diagnostics, progress, result, error: undefined }
+    } catch (error) { return { requests, corrections, diagnostics, progress, result: undefined, error } }
+    finally {
+      removeSink()
+      if (prior === undefined) delete process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS
+      else process.env.SEP_VERIFIED_SUBMIT_PLAN_MODELS = prior
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+
+  it('accepts only the complete streamed arguments, with no execution or extra turn', async () => {
+    const instruction = 'Research "北区". '.repeat(630).trim()
+    const { requests, result, error } = await run([{ body: '这是方案说明，不是 JSON。', args: JSON.stringify({ ...plan, nodes: [{ ...task, instruction }] }) }])
+    assert.ifError(error)
+    assert.equal(requests.length, 1)
+    assert.equal(result?.nodes[0]?.instruction, instruction)
+    assert.deepEqual(requests[0]?.tools?.map(tool => tool.function.name), ['submit_plan'])
+    assert.equal(requests[0]?.tools?.[0]?.function.parameters.properties.completionRequirements, undefined)
+    assert.equal(requests[0]?.response_format, undefined)
+    const system = requests[0]!.messages[0]!.content
+    assert.match(system, /submit_plan/)
+    assert.doesNotMatch(system, /不调用工具|只返回一个合法 JSON|只输出符合协议的严格 JSON/)
+    assert.doesNotMatch(system, /定时编排补充协议|completionRequirements/)
+  })
+
+  for (const [name, first, diagnostic] of [
+    ['missing call despite valid body', { body: valid }, /没有收到 submit_plan/],
+    ['incomplete JSON', { args: valid.slice(0, -1) }, /JSON/],
+    ['truncated response', { args: valid, finish: 'length' }, /截断/],
+    ['duplicate calls', { args: valid, duplicate: true }, /一次只能提交/],
+    ['foreign tool', { args: valid, tool: 'bash' }, /只允许 submit_plan/],
+    ['missing field', { args: '{}' }, /title/],
+    ['invalid dependency type', { args: valid.replace('"dependsOn":[]', '"dependsOn":"bad"') }, /nodes\[0\].dependsOn/],
+    ['employee', { args: valid.replace('sub-research', 'sub-paused') }, /nodes\[0\].subscriptionId/],
+    ['model', { args: valid.replace('model-research', 'model-writer') }, /nodes\[0\].modelId/],
+    ['dependency', { args: valid.replace('"dependsOn":[]', '"dependsOn":["missing"]') }, /依赖|dependsOn/],
+  ] as const) it(`requests a focused resubmission for ${name}`, async () => {
+    const { requests, corrections, result, error } = await run([first, { args: valid }])
+    assert.ifError(error)
+    assert.equal(result?.title, plan.title)
+    assert.deepEqual(corrections, [1])
+    assert.equal(requests.length, 2)
+    const repair = requests[1]!.messages.at(-1)!.content
+    assert.match(repair, diagnostic)
+    assert.doesNotMatch(repair, /本轮规划数据：/)
+    if (name === 'model') assert.match(repair, /Research draft/)
+  })
+
+  it('stops repeated missing submissions without accepting a JSON body', async () => {
+    const { requests, error, result } = await run([{ body: valid }, { body: valid }])
+    assert.equal(result, undefined)
+    assert.ok(error instanceof AppError && error.details?.correctionStop === 'repeated-error')
+    assert.equal(requests.length, 2)
+  })
+
+  it('distinguishes corrected submissions from fallback in development diagnostics', async () => {
+    const submitted = await run([{ body: valid }, { args: valid }], 'probe')
+    assert.ifError(submitted.error)
+    assert.equal(submitted.requests[0]?.tools?.[0]?.function.name, 'submit_plan')
+    assert.match(submitted.diagnostics[1]!, /草稿校验失败[\s\S]*missing/)
+    const success = submitted.diagnostics.at(-1)!
+    for (const text of ['规划模式：submit_plan', '草稿校验通过', '工具调用结果：submitted', `参数字符数：${valid.length}`, '已修正次数：1']) {
+      assert.ok(success.includes(text), success)
+    }
+    assert.doesNotMatch(success, /Research draft|sub-research|Prepare a market report/)
+    const messages = submitted.progress.filter(event => event.type === 'arrangement_submission_probe').map(event => event.data.message)
+    assert.match(messages.at(-1)!, /submit_plan · 草稿校验通过 · 参数 \d+ 字符 · 已修正 1 次/)
+    const fallback = await run([{ reject: 'tools' }, { body: valid }], 'probe')
+    assert.ifError(fallback.error)
+    assert.match(fallback.diagnostics.at(-1)!, /规划模式：json-fallback[\s\S]*草稿校验通过/)
+    assert.equal(fallback.requests[1]?.tools?.length ?? 0, 0)
+  })
+
+  for (const mode of ['restricted', 'disabled'] as const) it(`keeps the JSON path for ${mode} planning`, async () => {
+    const { requests, result, diagnostics, error } = await run([{ body: valid }], mode)
+    assert.deepEqual(diagnostics, [])
+    assert.ifError(error)
+    assert.equal(result?.title, plan.title)
+    assert.equal(requests[0]?.tools?.length ?? 0, 0)
+    assert.doesNotMatch(requests[0]!.messages[0]!.content, /submit_plan/)
+  })
+
+  it('uses submit_plan by default in packaged clients without exposing development diagnostics', async () => {
+    const { requests, result, error, diagnostics } = await run([{ args: valid }], 'packaged')
+    assert.ifError(error)
+    assert.equal(result?.title, plan.title)
+    assert.deepEqual(requests[0]?.tools?.map(tool => tool.function.name), ['submit_plan'])
+    assert.deepEqual(diagnostics, [])
+  })
+
+  const scheduled = { ...plan, assessmentItems: [{ kind: 'external', title: 'Research', source: 'market report' }],
+    completionRequirements: [{ kind: 'query', id: 'lookup', tool: 'inventory' },
+      { kind: 'action', id: 'send', tool: 'notify', action: 'send', target: 'team',
+        when: { queryId: 'lookup', path: ['stock'], operator: 'lt', value: 100 } }] }
+  const scheduledArgs = JSON.stringify(scheduled)
+  for (const mode of ['scheduled', 'probe-scheduled'] as const) it(`preserves ${mode} rules, results and conditions by default`, async () => {
+    const { requests, result, error, diagnostics } = await run([{ args: scheduledArgs }], mode)
+    assert.ifError(error)
+    assert.equal(requests.length, 1)
+    assert.deepEqual(diagnostics, [])
+    assert.deepEqual(requests[0]?.tools?.map(tool => tool.function.name), ['submit_plan'])
+    const properties = requests[0]?.tools?.[0]?.function.parameters.properties
+    assert.ok(properties?.assessmentItems && properties.completionRequirements)
+    assertScheduledProtocol(requests[0]!)
+    assert.deepEqual(result?.completionRequirements, scheduled.completionRequirements)
+    assert.deepEqual(result?.assessmentItems, scheduled.assessmentItems)
+  })
+
+  it('repairs invalid scheduled query references before accepting a submission', async () => {
+    const invalid = scheduledArgs.replace('"queryId":"lookup"', '"queryId":"absent"')
+    const { requests, result, error, corrections } = await run([{ args: invalid }, { args: scheduledArgs }], 'scheduled')
+    assert.ifError(error)
+    assert.deepEqual(corrections, [1])
+    assert.match(requests[1]!.messages.at(-1)!.content, /completionRequirements/)
+    assert.deepEqual(result?.completionRequirements, scheduled.completionRequirements)
+  })
+
+  it('accepts a local scheduled plan without completionRequirements', async () => {
+    const { requests, result, error, corrections } = await run([{ args: valid }], 'scheduled')
+    assert.ifError(error)
+    assert.equal(requests.length, 1)
+    assertScheduledProtocol(requests[0]!)
+    assert.equal(result?.title, plan.title)
+    assert.equal(result?.completionRequirements, undefined)
+    assert.deepEqual(corrections, [])
+  })
+
+  it('keeps scheduled rules on a clean JSON fallback after a tools rejection', async () => {
+    const invalid = scheduledArgs.replace('"queryId":"lookup"', '"queryId":"absent"')
+    const { requests, result, error, corrections } = await run([{ reject: 'tools' }, { body: invalid }, { body: scheduledArgs }], 'scheduled')
+    assert.ifError(error)
+    assert.equal(requests.length, 3)
+    for (const request of requests.slice(1)) {
+      assert.equal(request.tools?.length ?? 0, 0)
+      assertScheduledProtocol(request)
+      assert.doesNotMatch(JSON.stringify(request.messages), /submit_plan/)
+    }
+    assert.deepEqual(corrections, [1])
+    assert.match(requests[2]!.messages.at(-1)!.content, /completionRequirements[\s\S]*系统补充协议中适用的顶层字段/)
+    assert.deepEqual(result?.completionRequirements, scheduled.completionRequirements)
+  })
+
+  it('falls back once on an explicit tools rejection, but not on unrelated bad requests', async () => {
+    const { requests, result, error } = await run([{ reject: 'tools' }, { body: valid }])
+    assert.ifError(error)
+    assert.equal(result?.title, plan.title)
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1]?.tools?.length ?? 0, 0)
+    assert.doesNotMatch(JSON.stringify(requests[1]?.messages), /submit_plan/)
+    const unrelated = await run([{ reject: 'temperature' }])
+    assert.ok(unrelated.error)
+    assert.equal(unrelated.requests.length, 1)
+  })
+})
+
 for (const scenario of ['thinking-stop', 'thinking-length', 'long-final', 'network-retry'] as const) {
-  it(`real SDK planner reads only the final assistant body: ${scenario}`, { timeout: 15000 }, async () => {
+  it(`real SDK planner reads only the final assistant body: ${scenario}`, { timeout: 15000 }, async t => {
+    t.after(useLegacyJson())
     const root = await mkdtemp(join(tmpdir(), 'sep-planner-final-'))
     const instruction = 'Research the market. '.repeat(600).trim()
     const output = JSON.stringify({ title: 'Complete report', nodes: [{
@@ -631,7 +876,8 @@ for (const scenario of ['thinking-stop', 'thinking-length', 'long-final', 'netwo
 }
 
 for (const invalidTools of [false, true]) {
-  it(`real SDK planner: ${invalidTools ? 'stops malformed tool loops after the first response' : 'generates a draft without advertising tools'}`, { timeout: 15000 }, async () => {
+  it(`real SDK planner: ${invalidTools ? 'stops malformed tool loops after the first response' : 'generates a draft without advertising tools'}`, { timeout: 15000 }, async t => {
+    t.after(useLegacyJson())
     const root = await mkdtemp(join(tmpdir(), 'sep-planner-no-tools-'))
     const requests: Array<{ tools?: unknown[] }> = []
     const server = createServer((request, response) => {

@@ -103,7 +103,7 @@ const executionSettingsInput = z.object({
   }).strict(),
 }).strict()
 const confirmInput = z.object({ draftId, expectedRevision: revision, idempotencyKey: z.string().min(1).max(256) })
-const planInput = z.object({ draftId, expectedRevision: revision, modelId: z.string().min(1) })
+const planInput = z.object({ draftId, expectedRevision: revision, modelId: z.string().min(1), probeSubmission: z.boolean().optional() })
 const cancelPlanInput = z.object({ draftId, planningId: z.string().min(1) })
 const requestEmployeeAccessInput = z.object({ draftId, expectedRevision: revision, stepId: z.string().min(1), employeeId: z.string().min(1) })
 const getEmployeeAccessRequestInput = z.object({ draftId, requestId: z.string().min(1) })
@@ -132,11 +132,12 @@ export const arrangementRoutes = [
     success: true, snapshot: await ctx.arrangements.getPlanningRecord(id),
   })),
   route(INVOKE_CHANNELS.ARRANGE_CREATE_AND_PLAN, z.object({
+    probeSubmission: z.boolean().optional(),
     requestId: z.string().uuid(), modelId: z.string().trim().min(1), document: createInput.extend({ mode: z.literal('auto'), nodes: z.array(node).max(0) }),
   }).strict(), async (ctx, input) => ({
     success: true, snapshot: await ctx.arrangements.createAndPlan({ ...input.document,
       schemaVersion: input.document.attachmentCandidates?.length ? 2 : input.document.schemaVersion ?? 1, status: 'editing',
-    }, input.requestId, input.modelId),
+    }, input.requestId, input.modelId, input.probeSubmission),
   })),
   route(INVOKE_CHANNELS.ARRANGE_CONFIRM_NODES, confirmNodesInput, async (ctx, input) => {
     await ctx.tasks.confirmArrangementNodes(input.taskId, input.nodeIds)
@@ -146,10 +147,12 @@ export const arrangementRoutes = [
     success: true,
     context: await ctx.arrangements.context(),
   })),
-  route(INVOKE_CHANNELS.ARRANGE_GET_PLAN, taskId, async (ctx, id) => ({
-    success: true,
-    plan: await ctx.arrangements.getPlan(id),
-  })),
+  route(INVOKE_CHANNELS.ARRANGE_GET_PLAN, taskId, async (ctx, id) => {
+    const plan = await ctx.arrangements.getPlan(id)
+    const wechatFullFileAccess = plan?.mode === 'conversation' && plan.permissions.preset === 'full-local' &&
+      !plan.scheduledOrigin && !!plan.workspace.path && ctx.wechat.hasConversationFullFileAccess(plan.owner, id, plan.workspace.path)
+    return { success: true, plan, ...(wechatFullFileAccess ? { wechatFullFileAccess: true as const } : {}) }
+  }),
   route(INVOKE_CHANNELS.ARRANGE_GET_EXECUTION, taskId, async (ctx, id) => ({
     success: true,
     execution: await ctx.arrangements.getExecution(id),
@@ -216,7 +219,7 @@ export const arrangementRoutes = [
   }, { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.ARRANGE_PLAN_DRAFT, planInput, async (ctx, input) => ({
     success: true,
-    ...(await ctx.arrangements.startPlanning(input.draftId, input.expectedRevision, input.modelId)),
+    ...(await ctx.arrangements.startPlanning(input.draftId, input.expectedRevision, input.modelId, input.probeSubmission)),
   })),
   route(INVOKE_CHANNELS.ARRANGE_CANCEL_PLAN, cancelPlanInput, async (ctx, input) => ({
     success: true,

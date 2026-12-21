@@ -1,18 +1,21 @@
-import { gatewayInvalidRequestMessage } from './gateway-response-error'
-import { RUNTIME_FAILURE_EVENT, RUNTIME_FAILURE_MESSAGES, type RuntimeFailure, type RuntimeFailureCode } from '../../src/shared/runtime-feedback'
+import { RUNTIME_FAILURE_EVENT, RUNTIME_FAILURE_MESSAGES, selectRuntimeRetryData, type RuntimeFailure, type RuntimeFailureCode } from '../../src/shared/runtime-feedback'
 import type { TaskExecutionEvent } from '../../src/shared/types'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { AuthenticationRequiredError } from '../common/platform/authentication-required-error'
 import { AuthApiError } from '../common/platform/platform-api'
 import { AppError } from './app-error'
-import { transportKind } from './operation-feedback'
+import { transportKind } from '../common/transport-error'
+import { httpFailureStatus } from '../common/error-envelope'
+import { ConversationRecoveryError } from '../runtime/conversation-recovery-error'
 import { ArrangementMediaRecoveryError, ImageDownloadDeferredError } from '../domain/arrangement-media-runtime'
+import { LEGACY_MODEL_VALIDATION_PREFIX, SDK_CONTEXT_OVERFLOW, modelRequestFailure } from './gateway-response-error'
 
 function failure(code: RuntimeFailureCode): RuntimeFailure { return { code, message: RUNTIME_FAILURE_MESSAGES[code] } }
 
 // Older work records contain the former public copy. Recognize only these fixed
 // messages so opening history does not turn a known failure into an unknown one.
 const legacyFailures: Readonly<Record<string, RuntimeFailureCode>> = {
+  '雇佣令牌认证失败次数过多，请恢复有效授权后再试。': 'MODEL_AUTH_RATE_LIMITED',
   '模型请求被拒绝，请联系平台管理员': 'REQUEST_DENIED',
   '模型服务暂时不可用，请联系平台管理员': 'SERVICE_UNAVAILABLE',
   '所选模型不可用，请联系平台管理员': 'MODEL_NOT_ALLOWED',
@@ -37,6 +40,9 @@ const unrecoverableSessionMessages = new Set([
 
 export function runtimeFeedback(error: unknown): RuntimeFailure {
   if (error instanceof Error) {
+    if (error.message === 'ATTACHMENT_SOURCE_UNREADABLE') return failure('ATTACHMENT_SOURCE_UNREADABLE')
+    if (error.message === 'ATTACHMENT_ORIGINAL_MISSING' || error.message === 'ATTACHMENT_SOURCE_CHANGED') return failure('ATTACHMENT_SOURCE_UNAVAILABLE')
+    if ((error instanceof ConversationRecoveryError || error instanceof AppError) && error.code === 'SESSION_UNRECOVERABLE') return failure(error.code)
     if (error instanceof ImageDownloadDeferredError) return failure('IMAGE_DOWNLOAD_DEFERRED')
     if (error instanceof ArrangementMediaRecoveryError) {
       const codes: Record<ArrangementMediaRecoveryError['phase'], RuntimeFailureCode> = {
@@ -49,14 +55,34 @@ export function runtimeFeedback(error: unknown): RuntimeFailure {
     // Responses wraps the OpenAI error, which may already include its HTTP status.
     const providerPrefix = /^OpenAI API error \(([45]\d{2})\):\s*/.exec(error.message)
     const providerMessage = error.message.slice(providerPrefix?.[0].length ?? 0)
-    let publicMessage = providerMessage.replace(/^(?:HTTP\s+)?[45]\d{2}(?:\s+|:\s*)/, '')
+    const statusPrefix = /^(?:HTTP\s+)?([45]\d{2})(?:\s+|:\s*|$)/i.exec(providerMessage)
+    let publicMessage = providerMessage.slice(statusPrefix?.[0].length ?? 0)
+    let sdkBody: unknown
     try {
-      const body: unknown = JSON.parse(publicMessage)
-      if (body && typeof body === 'object' && !Array.isArray(body) && 'message' in body && typeof body.message === 'string') publicMessage = body.message
+      sdkBody = JSON.parse(publicMessage)
+      if (sdkBody && typeof sdkBody === 'object' && !Array.isArray(sdkBody)) {
+        const payload = 'error' in sdkBody && sdkBody.error && typeof sdkBody.error === 'object' ? sdkBody.error : sdkBody
+        if ('message' in payload && typeof payload.message === 'string') publicMessage = payload.message
+      }
     } catch { /* SDK errors may contain either plain text or a serialized error object. */ }
-    if (publicMessage.startsWith('模型请求参数无效：')) return { code: 'MODEL_INVALID_REQUEST', message: gatewayInvalidRequestMessage({ message: publicMessage }) }
     const known = (Object.keys(RUNTIME_FAILURE_MESSAGES) as RuntimeFailureCode[]).find(code => RUNTIME_FAILURE_MESSAGES[code] === publicMessage)
     if (known) return failure(known)
+    const prefix = providerPrefix ?? statusPrefix
+    const status = error instanceof AuthApiError ? error.statusCode : httpFailureStatus(error) ?? (prefix ? Number(prefix[1]) : undefined)
+    if ((status === 401 || status === 403) && error instanceof AuthApiError && error.error.diagnostic?.source === 'upstream') return failure('MODEL_PROVIDER_AUTH_FAILED')
+    if (status === 401) return failure('AUTH_REQUIRED')
+    if (status === 403) return failure('REQUEST_DENIED')
+    const validation = publicMessage.startsWith(LEGACY_MODEL_VALIDATION_PREFIX)
+    // Live SDK errors carry their evidence on the error object; history may only retain the serialized body.
+    if (validation || error.name === 'BadRequestError' || status !== undefined && status >= 400 && status < 600) {
+      // Don't match the raw HTTP-prefixed JSON again as plain text once its envelope has been decoded.
+      const evidence = prefix ? { ...error, message: undefined, cause: error.cause } : error
+      const request = modelRequestFailure({ httpStatus: status, body: sdkBody ?? publicMessage, error: evidence })
+      if (request) return failure(request)
+      if (validation || error.name === 'BadRequestError') return failure('MODEL_INVALID_REQUEST')
+    }
+    // The client gateway uses this fixed SDK-compatible overflow message even when a proxy wraps the status.
+    if (publicMessage === SDK_CONTEXT_OVERFLOW) return failure('MODEL_CONTEXT_EXCEEDED')
     if (Object.hasOwn(legacyFailures, error.message)) return failure(legacyFailures[error.message])
     const transport = transportKind(error)
     if (transport === 'timeout') return failure('MODEL_TIMEOUT')
@@ -66,15 +92,7 @@ export function runtimeFeedback(error: unknown): RuntimeFailure {
       return failure('MODEL_RESPONSE_INTERRUPTED')
     }
     if (error instanceof AuthenticationRequiredError || error instanceof AppError && error.code === 'AUTH_REQUIRED') return failure('AUTH_REQUIRED')
-    // Pi keeps the OpenAI APIError status prefix when flattening an error to text.
-    const status = error instanceof AuthApiError ? error.statusCode : 'status' in error ? error.status
-      : Number(providerPrefix?.[1] ?? /^(?:HTTP\s+)?([45]\d{2})(?:\s|:|$)/i.exec(providerMessage)?.[1]) || undefined
-    if (status === 408 || status === 504) return failure('MODEL_TIMEOUT')
-    if (status === 401) return failure('AUTH_REQUIRED')
-    if (status === 403) return failure('REQUEST_DENIED')
     if (status === 404 && providerPrefix) return failure('SERVICE_UNAVAILABLE')
-    if (status === 413) return failure('MODEL_REQUEST_TOO_LARGE')
-    if (status === 429) return failure('RATE_LIMITED')
     if (typeof status === 'number' && status >= 500 && status <= 599) return failure('SERVICE_UNAVAILABLE')
     if (error instanceof AuthApiError && status === 0) return failure('NETWORK_ERROR')
     if (error instanceof AppError) {
@@ -106,12 +124,14 @@ export function sanitizeRuntimeErrorEvent(event: TaskExecutionEvent): TaskExecut
   const data = event.data as Record<string, unknown>
   if (['session_error', 'auto_retry_start', 'auto_retry_end', 'retry_budget_exhausted'].includes(event.type)) {
     const message = runtimeFeedback(new Error(typeof data.error === 'string' ? data.error : typeof data.message === 'string' ? data.message : '')).message
+    const retry = event.type === 'auto_retry_start' ? selectRuntimeRetryData({ ...data, error: message }) : undefined
     return { ...event, data: {
       ...(typeof data.attempt === 'number' ? { attempt: data.attempt } : {}),
       ...(typeof data.maxAttempts === 'number' ? { maxAttempts: data.maxAttempts } : {}),
-      ...(typeof data.delayMs === 'number' ? { delayMs: data.delayMs } : {}),
+      ...(typeof data.delayMs === 'number' && Number.isSafeInteger(data.delayMs) && data.delayMs >= 0 ? { delayMs: data.delayMs } : {}),
       ...(typeof data.success === 'boolean' ? { success: data.success } : {}),
       ...(event.type === 'session_error' ? { message } : { error: message }),
+      ...retry,
     } }
   }
   if (['turn_end', 'message_end'].includes(event.type) && data.message && typeof data.message === 'object') {

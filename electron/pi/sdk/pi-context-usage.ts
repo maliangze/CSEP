@@ -1,4 +1,4 @@
-import { buildContextEntries, buildSessionContext, calculateContextTokens, estimateTokens, migrateSessionEntries, parseSessionEntries } from '@earendil-works/pi-coding-agent'
+import type { PiContextSdk } from './pi-coding-agent-adapter'
 import type { ContextUsage } from '../../../src/shared/context-usage'
 
 export const GATEWAY_CONTEXT_WINDOW = 128_000
@@ -12,7 +12,8 @@ export function estimateRequestOverhead(payload: unknown): Pick<NonNullable<Cont
 }
 
 /** Match the SDK estimate without opening a writable session or starting tools. */
-export function sessionContextUsage(content: string, sessionId: string): ContextUsage | null {
+export function sessionContextUsage(sdk: PiContextSdk, content: string, sessionId: string): ContextUsage | null {
+  const { buildContextEntries, buildSessionContext, calculateContextTokens, estimateTokens, migrateSessionEntries, parseSessionEntries } = sdk
   const fileEntries = parseSessionEntries(content)
   if (fileEntries[0]?.type !== 'session' || fileEntries[0].id !== sessionId) return null
   migrateSessionEntries(fileEntries)

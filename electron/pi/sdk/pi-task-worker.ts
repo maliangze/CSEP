@@ -24,6 +24,7 @@ export interface PiTaskWorkerContext {
   modelTrace?: PiAgentSessionConfig['modelTrace']
   taskTitle?: string
   tracePhase?: string
+  conversationProgress?: boolean
   nodeTitle?: string
   taskId: string
   runId: string
@@ -66,9 +67,16 @@ export interface PiTaskWorkerContext {
   executePython?: PiAgentSessionConfig['executePython']
   executePowerShell?: PiAgentSessionConfig['executePowerShell']
   scriptLifetime?: PiAgentSessionConfig['scriptLifetime']
+  scriptTimeout?: PiAgentSessionConfig['scriptTimeout']
+  scriptJobs?: PiAgentSessionConfig['scriptJobs']
+  scriptPublication?: PiAgentSessionConfig['scriptPublication']
+  summarizeScriptJob?: PiAgentSessionConfig['summarizeScriptJob']
+  scriptSummary?: { jobId: string }
   pythonExportStateDir?: PiAgentSessionConfig['pythonExportStateDir']
   disableTools?: boolean
   jsonObjectResponse?: PiAgentSessionConfig['jsonObjectResponse']
+  onPlanSubmission?: PiAgentSessionConfig['onPlanSubmission']
+  scheduledPlanSubmission?: boolean
   disablePython?: boolean
   isolatedTextOnly?: PiAgentSessionConfig['isolatedTextOnly']
   isolatedImageInput?: PiAgentSessionConfig['isolatedImageInput']
@@ -185,6 +193,7 @@ export class PiTaskWorker {
         modelTrace: this.context.modelTrace,
         taskTitle: this.context.taskTitle,
         tracePhase: this.context.tracePhase,
+        conversationProgress: this.context.conversationProgress,
         nodeTitle: this.context.nodeTitle,
         runId: this.context.runId,
         modelId: this.context.modelId,
@@ -236,9 +245,15 @@ export class PiTaskWorker {
         executePython: this.context.executePython,
         executePowerShell: this.context.executePowerShell,
         scriptLifetime: this.context.scriptLifetime,
+        scriptTimeout: this.context.scriptTimeout,
+        scriptJobs: this.context.scriptJobs,
+        scriptPublication: this.context.scriptPublication,
+        summarizeScriptJob: this.context.summarizeScriptJob,
         pythonExportStateDir: this.context.pythonExportStateDir,
         disableTools: this.context.disableTools,
         jsonObjectResponse: this.context.jsonObjectResponse,
+        onPlanSubmission: this.context.onPlanSubmission,
+        scheduledPlanSubmission: this.context.scheduledPlanSubmission,
         isolatedTextOnly: this.context.isolatedTextOnly,
         disablePython: this.context.disablePython,
         isolatedImageInput: this.context.isolatedImageInput,
@@ -296,7 +311,7 @@ export class PiTaskWorker {
     const timing = { taskId: this.context.taskId, modelRequests: 0, modelMs: 0, validationMs: 0, validations: 0,
       browserCalls: 0, connectMs: 0, connections: 0, reuses: 0, actionMs: 0, downloadMs: 0, publishMs: 0, steps: 0 }
     session.setDiagnostics?.({ timing, runId: this.context.runId, taskTitle: this.context.taskTitle, tracePhase: this.context.tracePhase,
-      nodeTitle: this.context.nodeTitle, modelTrace: this.context.modelTrace })
+      nodeTitle: this.context.nodeTitle, modelTrace: this.context.modelTrace, conversationProgress: this.context.conversationProgress })
     void this.context.modelTrace?.({ phase: '', kind: 'status', text: `Pi 会话：${session.sessionId}\n会话文件：${session.sessionFile ?? '未提供'}\n运行标识：${this.context.runId}` }).catch(() => undefined)
     const subscribe = this.sessionAdapter
       ? (listener: (event: import('./pi-agent-runtime').PiAgentEvent) => void) => this.sessionAdapter!.subscribe(listener)
@@ -369,7 +384,7 @@ export class PiTaskWorker {
           const images = this.context.inputImages
             ? this.context.inputImages.map(image => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }))
             : undefined
-          await session.prompt(nextPrompt, images?.length ? { images } : undefined)
+          await session.prompt(nextPrompt, this.context.scriptSummary ? { scriptSummary: this.context.scriptSummary } : images?.length ? { images } : undefined)
         } catch (error) {
           const intentionalAbort = yielded && error instanceof Error && isHandoffAbort(error.message) &&
             (session.getSettledResponse?.().stopReason === 'aborted' || error.name === 'AbortError' && error.message === 'Gateway retry cancelled.')

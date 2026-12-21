@@ -2,6 +2,7 @@ import { CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleX, Clock3, Lo
 import type { WorkItem } from '../../features/enterprise/types'
 import { workStatusIndicator } from '../../features/enterprise/work-hub-state'
 import { IconHint } from './IconHint'
+import { scriptJobSummaryText } from '../../shared/script-jobs'
 
 const STATUS = {
   running: { icon: LoaderCircle, label: '工作中' },
@@ -16,7 +17,7 @@ const STATUS = {
 export function workStatusLabel(work: WorkItem): string {
   if (work.planningDraft) return work.planningDraft.status === 'planning' ? '正在规划'
     : work.status === 'failed' ? '规划失败' : work.status === 'paused' ? '已取消规划' : work.nextUserAction ?? '正在准备规划';
-  return STATUS[workStatusIndicator(work)].label
+  return scriptJobSummaryText(work.backgroundSummary) || STATUS[workStatusIndicator(work)].label
 }
 
 export function workTypeLabel(workType: WorkItem['workType']): string {

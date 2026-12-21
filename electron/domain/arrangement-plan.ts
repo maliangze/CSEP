@@ -316,7 +316,7 @@ export interface WorkPlan {
     browserSources?: string[]
     manualWebsiteLogin?: true
     connectorCatalog?: import('../../src/shared/scheduled-tasks').ScheduledConnectorCatalog; localOnly?: true
-    fullFileAccess?: true; publicationDirectory?: string
+    fullFileAccess?: true; publicationDirectory?: string; goalPublicationIdentity?: string
     outputRequirements?: import('../../src/shared/scheduled-output-requirements').ScheduledOutputRequirement[]
   }
   knowledge?: KnowledgeSelection

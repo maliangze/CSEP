@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ScheduledCompletionRequirement, ScheduledDefinition, ScheduledIssue, ScheduledOccurrence, ScheduledOperation, ScheduledOrigin } from '../../src/shared/scheduled-tasks'
 import { scheduledDeliveryReceiptSchema } from '../../src/shared/scheduled-tasks'
-import { scheduledFilePublicationTool, scheduledCompletionIssue } from '../../src/shared/scheduled-assessment'
-import { scheduledWechatSubmittedCode } from '../../src/shared/scheduled-wechat-delivery'
+import { scheduledFilePublicationTool } from '../../src/shared/scheduled-assessment'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { ConnectorCommandResult, ScheduledToolExecution } from '../domain/connectors'
@@ -25,11 +24,11 @@ function operationIdentity(_key: string, value: unknown): unknown {
 }
 
 export async function trackScheduledFilePublication(options: {
-  repository: ScheduledRepository; scope: TaskOwnerScope; run: ScheduledOccurrence; name: string;
+  repository: ScheduledRepository; scope: TaskOwnerScope; run: ScheduledOccurrence; name: string; destinationIdentity?: string;
   guard(): void; publish(reconcileOnly?: boolean): Promise<void>; isUncertain(error: unknown): boolean;
 }): Promise<void> {
   const { repository, scope, run, name, guard, publish, isUncertain } = options
-  const key = createHash('sha256').update(JSON.stringify([scheduledFilePublicationTool, run.input.outputDirectory?.identity, name.normalize('NFC').toLowerCase()])).digest('hex')
+  const key = createHash('sha256').update(JSON.stringify([scheduledFilePublicationTool, options.destinationIdentity ?? run.input.outputDirectory?.identity, name.normalize('NFC').toLowerCase()])).digest('hex')
   const find = (data: Awaited<ReturnType<ScheduledRepository['read']>>) => data.occurrences.find(item => item.id === run.id && item.revision === run.revision)
   const started = await repository.update(scope, data => {
     guard()
@@ -94,42 +93,29 @@ function conditionAllowsSubmission(run: ScheduledOccurrence, tool: string, actio
 }
 
 export function scheduledOperationIssue(run: ScheduledOccurrence, workCompleted = false): ScheduledIssue | undefined {
+  if (workCompleted) return undefined
   if (run.operations?.some(item => item.status === 'unknown' || item.status === 'submitting')) {
     return { code: 'SCHEDULED_OPERATION_UNKNOWN', action: 'fail', outcomeUncertain: true, message: '外部操作结果无法确认，本次未自动重发。' }
   }
   if (run.operations?.some(item => item.reason === 'website-authentication-required')) {
     return { code: 'SCHEDULED_WEBSITE_AUTH_REQUIRED', action: 'fail', message: '网站需要登录或人工验证。请在客户端浏览器完成后重试本次执行。' }
   }
-  const intent = run.wechatIntent
   const sent = new Set(run.operations?.filter(item => item.tool === WECHAT_SEND_TOOL && item.status === 'succeeded').map(item => item.wechatItem).filter(Boolean))
-  if (workCompleted && !run.stopReason && intent) {
-    const files = intent.file ? scheduledWechatFileTargets(run.plan, intent.file) : []
-    const required = [...files.map(scheduledWechatItemKey), ...(intent.text ? [scheduledWechatItemKey({ kind: 'text', body: '' })] : [])]
-    if ((intent.file && !files.length) || required.some(key => !sent.has(key))) {
-      const reason = run.operations?.find(item => item.tool === WECHAT_SEND_TOOL && item.status === 'not-executed' && item.reason?.startsWith('wechat-'))?.reason
-      const hint = reason === 'wechat-unbound' ? '请先绑定微信。' : reason === 'wechat-rebind' ? '微信授权已失效，请重新扫码。'
-        : reason === 'wechat-no-context' ? '请先在手机微信的 ClawBot 会话发一条消息。' : ''
-      return { code: 'SCHEDULED_WECHAT_NOT_DELIVERED', action: 'fail', message: `工作已完成，但未成功投递到绑定微信。${hint}已生成的文件仍保留在产出结果中。` }
-    }
-  }
-  const completion = workCompleted && !run.stopReason && run.plan ? scheduledCompletionIssue(run) : undefined
-  if (completion?.action === 'fail') return completion
   const unresolved = run.operations?.filter(item => item.tool !== WECHAT_SEND_TOOL || !sent.has(item.wechatItem)) ?? []
   if (unresolved.some(item => item.status === 'failed')) {
     return { code: 'SCHEDULED_OPERATION_FAILED', action: 'fail', message: '至少一项外部操作未成功，请查看执行记录。' }
   }
   const unexecuted = unresolved.filter(item => item.status === 'not-executed')
-  // A blocked redirect stays in the operation log; delivery and required work are checked separately.
+  // A blocked redirect stays in the operation log.
   const blockedRedirect = (item: ScheduledOperation) => item.tool === 'mcp__playwright__browser_navigate' && item.reason === 'browser-redirect-unverified'
+  const browserStatus = unexecuted.find(item => item.tool === 'mcp__playwright__browser_navigate' && item.browserHttpStatus)?.browserHttpStatus
+  if (browserStatus) return {
+    code: 'SCHEDULED_OPERATION_NOT_EXECUTED', action: 'fail',
+    message: browserStatus === 404 ? '网页访问失败（HTTP 404），未找到目标页面，请核对任务网址。'
+      : `网页访问失败（HTTP ${browserStatus}），请检查目标网站和访问权限。`,
+  }
   if (unexecuted.some(item => item.reason !== 'read-diagnostic-rejected' && !blockedRedirect(item))) return {
     code: 'SCHEDULED_OPERATION_NOT_EXECUTED', action: 'fail', message: '至少一项外部操作未执行，请查看执行记录。',
-  }
-  if (workCompleted && !run.stopReason && intent) return {
-    code: scheduledWechatSubmittedCode, action: 'warn', message: '微信接口已受理发送请求，但无法确认微信会话是否收到。请在微信中核对，不要连续重试。',
-  }
-  if (completion) return completion
-  if (unexecuted.some(item => item.reason === 'read-diagnostic-rejected')) return {
-    code: 'SCHEDULED_READ_DIAGNOSTIC_REJECTED', action: 'warn', message: '工作成果已交付，但一项表格 SQL 排查未执行，请查看报告中的统计限制。',
   }
 }
 

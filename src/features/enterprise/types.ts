@@ -183,6 +183,8 @@ export interface WorkTimelineEntry {
 }
 
 export interface WorkItem {
+  scriptJobs?: readonly import('../../shared/script-jobs').ScriptJobView[]
+  backgroundSummary?: ReturnType<typeof import('../../shared/script-jobs').summarizeScriptJobs>
   hasInitialAttachments?: boolean
   conversationFileDeliveries?: import('../../shared/types').ConversationFileDelivery[];
   cloudDocuments?: import('../../shared/cloud-document-result').CloudDocumentResult[];

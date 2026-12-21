@@ -16,6 +16,7 @@ import { ResultFilePathError, resultFileSystemError } from '../errors/result-fil
 import type { MediaStorePort } from '../domain/media'
 import type { VideoStorePort } from '../domain/video-media'
 import { archiveSourceStamp } from './result-archive-store'
+import { attachmentVersion } from '../common/attachment-version'
 import { resolveWorkspaceResult } from './workspace-result-path'
 import { resolveConversationResult } from './conversation-result-file'
 import { arrangementOutputVersion, resolveArrangementOutput } from './arrangement-output-files'
@@ -26,6 +27,7 @@ type VerifiedVideoStore = VideoStorePort & {
 
 const types: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm',
   step: stepPreviewMime, stp: stepPreviewMime }
+const mediaPreviewMaxBytes = 256 * 1024 * 1024
 export interface OpenResultFile {
   name?: string
   mime: string
@@ -45,7 +47,7 @@ export interface ResultFileStorePort {
 
 export interface CommittedResultSave { file: ResultFileRequest; intent: ResultSaveIntent; subscriptionId?: string }
 
-export interface ResultActionFile { path: string; name: string; version: string; temporaryOpen?: boolean; modifiedAt?: number; sourceStamp?: string; archiveVersion?: string; verifiedBytes?: Uint8Array; expected?: { size: number; sha256: string } }
+export interface ResultActionFile { path: string; name: string; version: string; temporaryOpen?: boolean; executable?: boolean; modifiedAt?: number; sourceStamp?: string; archiveVersion?: string; verifiedBytes?: Uint8Array; expected?: { size: number; sha256: string } }
 
 const actionVersion = (version: string, info: Stats) =>
   JSON.stringify([version, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs])
@@ -62,7 +64,7 @@ export async function describeConversationResult(workDir: string, file: string, 
     : { name: basename(source.path), version: actionVersion(file, source.stat) }
 }
 
-export async function saveResultCopy(file: ResultActionFile, destination: string): Promise<void> {
+export async function saveResultCopy(file: ResultActionFile, destination: string): Promise<string> {
   if (!isAbsolute(destination)) throw new AppError('INVALID_ARGUMENT')
   const extension = extname(file.name), selectedExtension = extname(destination)
   if (extension && selectedExtension && extension.toLowerCase() !== selectedExtension.toLowerCase()) {
@@ -72,6 +74,7 @@ export async function saveResultCopy(file: ResultActionFile, destination: string
   try {
     if (file.verifiedBytes) await writeFile(path, file.verifiedBytes, { flag: 'wx', mode: 0o600 })
     else await copyFile(file.path, path, constants.COPYFILE_EXCL)
+    return path
   }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new AppError('INVALID_ARGUMENT', { message: '目标文件已存在，请选择其他名称。' })
@@ -98,7 +101,7 @@ export class ResultFileStore implements ResultFileStorePort {
     private readonly media?: MediaStorePort & Partial<Pick<import('./media-store').MediaStore, 'saveIntents' | 'verifiedAssetPath'>>,
     private readonly videos?: VideoStorePort & Partial<Pick<import('./video-store').VideoStore, 'saveIntents'>>,
     private readonly attachment?: (scope: TaskOwnerScope, taskId: string, attachmentId: string, sha256: string) => Promise<{ path: string; name: string; size: number }>,
-    private readonly attachmentPreview?: (scope: TaskOwnerScope, input: AttachmentPreviewRequest) => Promise<{ path: string; mime: string; size: number }>) {
+    private readonly attachmentPreview?: (scope: TaskOwnerScope, input: AttachmentPreviewRequest) => Promise<{ path: string; mime: string; size: number; sourceVersion?: string }>) {
     this.paths = new ScopePath(root)
   }
 
@@ -216,6 +219,7 @@ export class ResultFileStore implements ResultFileStorePort {
       if (!info.isFile()) throw new ResultFilePathError('notFile')
       const version = actionVersion(file.version, info)
       return { path: file.path, name: file.name ?? basename(file.path), version, temporaryOpen: file.temporaryOpen, verifiedBytes: file.verifiedBytes, expected: file.expected,
+        executable: process.platform !== 'win32' && (info.mode & 0o111) !== 0,
         modifiedAt: Math.max(info.mtimeMs, info.ctimeMs), sourceStamp: archiveSourceStamp(info), archiveVersion: file.expected ? file.version : version }
     } catch (error) {
       if (error instanceof AppError) throw error
@@ -228,7 +232,7 @@ export class ResultFileStore implements ResultFileStorePort {
       if ('taskId' in input) await this.task(scope, input.taskId)
       const attachment = await this.attachmentPreview(scope, input)
       return { path: await managedResultPath(attachment.path), mime: attachment.mime, version: input.sha256,
-        expected: { size: attachment.size, sha256: input.sha256 } }
+        sourceVersion: attachment.sourceVersion, expected: { size: attachment.size, sha256: attachment.sourceVersion ? undefined : input.sha256 } }
     }
     if ('sessionId' in input) throw new AppError('NOT_FOUND')
     const file = await this.resolve(scope, input, false)
@@ -244,8 +248,18 @@ export class ResultFileStore implements ResultFileStorePort {
       handle = await open(file.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
       const opened = handle
       const before = await opened.stat()
+      const sourceVersion = 'sourceVersion' in file ? file.sourceVersion : undefined
       const cad = mime === stepPreviewMime
-      if (!before.isFile() || before.size <= 0 || before.size > (cad ? stepPreviewMaxBytes : 256 * 1024 * 1024)) throw new Error('INVALID_FILE')
+      const localVideo = ('fileId' in input || 'nodeId' in input) && (mime === 'video/mp4' || mime === 'video/webm')
+      const maxBytes = cad ? stepPreviewMaxBytes : mediaPreviewMaxBytes
+      if (!before.isFile()) throw new ResultFilePathError('notFile')
+      if (file.expected && before.size !== file.expected.size) throw new ResultFilePathError('changed')
+      if (before.size <= 0) throw new AppError('INVALID_ARGUMENT', { message: '文件为空，无法预览。' })
+      // Workspace videos are streamed by byte range; other preview size limits still apply.
+      if (!Number.isSafeInteger(before.size) || (!localVideo && before.size > maxBytes)) {
+        throw new AppError('INVALID_ARGUMENT', { message: localVideo ? '文件过大，无法预览，请使用本地播放器打开。'
+          : `文件大小超过 ${maxBytes / (1024 * 1024)} MiB 的预览上限，请使用本地应用打开。` })
+      }
       if (cad) {
         const header = Buffer.alloc(32)
         const { bytesRead } = await opened.read(header, 0, header.length, 0)
@@ -253,20 +267,26 @@ export class ResultFileStore implements ResultFileStorePort {
           throw new AppError('INVALID_ARGUMENT', { message: '此文件缺少有效的 STEP 文件头。' })
         }
       }
-      if (file.expected && before.size !== file.expected.size) throw new Error('FILE_CHANGED')
-      const hash = createHash('sha256')
-      for (let offset = 0; offset < before.size;) {
-        const chunk = Buffer.allocUnsafe(Math.min(1024 * 1024, before.size - offset))
-        const read = await opened.read(chunk, 0, chunk.length, offset)
-        if (!read.bytesRead) throw new Error('FILE_CHANGED')
-        hash.update(chunk.subarray(0, read.bytesRead)); offset += read.bytesRead
+      if (file.expected?.sha256) {
+        const hash = createHash('sha256')
+        for (let offset = 0; offset < before.size;) {
+          const chunk = Buffer.allocUnsafe(Math.min(1024 * 1024, before.size - offset))
+          const read = await opened.read(chunk, 0, chunk.length, offset)
+          if (!read.bytesRead) throw new ResultFilePathError('changed')
+          hash.update(chunk.subarray(0, read.bytesRead)); offset += read.bytesRead
+        }
+        if (hash.digest('hex') !== file.expected.sha256) throw new ResultFilePathError('changed')
       }
-      if (file.expected && hash.digest('hex') !== file.expected.sha256) throw new Error('FILE_CHANGED')
       let closed = false
       const validate = async () => {
         if (closed) throw new Error('PREVIEW_CLOSED')
+        if (sourceVersion) {
+          const stat = await opened.stat({ bigint: true })
+          if (stat.nlink !== 1n || attachmentVersion(stat) !== sourceVersion) throw new ResultFilePathError('changed')
+          return
+        }
         const after = await opened.stat()
-        if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) throw new Error('FILE_CHANGED')
+        if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) throw new ResultFilePathError('changed')
       }
       await validate()
       return {
@@ -286,7 +306,7 @@ export class ResultFileStore implements ResultFileStorePort {
                 const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, end - offset + 1))
                 const { bytesRead } = await opened.read(buffer, 0, buffer.length, offset)
                 signal.throwIfAborted(); check(); await validate()
-                if (!bytesRead) throw new Error('FILE_CHANGED')
+                if (!bytesRead) throw new ResultFilePathError('changed')
                 offset += bytesRead; controller.enqueue(new Uint8Array(buffer.subarray(0, bytesRead)))
                 if (offset > end) controller.close()
               } catch (error) { controller.error(error) }
@@ -297,7 +317,7 @@ export class ResultFileStore implements ResultFileStorePort {
     } catch (error) {
       await handle?.close().catch(() => undefined)
       if (error instanceof AppError) throw error
-      throw resultFileSystemError(error) ?? new AppError('NOT_FOUND', { message: '媒体文件无法读取，可能已被删除或修改，请检查原文件。', cause: error })
+      throw resultFileSystemError(error) ?? new AppError('INTERNAL_ERROR', { message: '暂时无法读取媒体，请重试或使用本地应用打开。', cause: error })
     }
   }
 }

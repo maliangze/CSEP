@@ -1,9 +1,25 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { AppError } from './app-error'
+import { parseModelOutputJson } from '../common/model-output-json'
 import { planningContractFailure, planningErrorFields, planningCorrectionIssues, planningFailure, planningFieldFailure } from './planning-diagnostics'
 
 describe('planning diagnostic error metadata', () => {
+  it('keeps controlled syntax codes and zero-based offsets through wrapped errors without copying input', () => {
+    const json = '{"title":"private-model-response"}'
+    for (const [text, code, offset] of [[json + ' extra', 'trailing-content', json.length + 1],
+      [json.slice(0, -1) + ',}', 'invalid-syntax', json.length], ['{"title":', 'unexpected-end', 9]] as const) {
+      assert.throws(() => parseModelOutputJson(text), error => {
+        const fields = planningErrorFields(planningFailure('json-parse', 'invalid-json', error))
+        assert.equal(fields.syntaxCode, code)
+        assert.equal(fields.parseOffset, offset)
+        assert.doesNotMatch(JSON.stringify(fields), /private-model-response|extra/)
+        return true
+      })
+    }
+    assert.equal(planningErrorFields(new AppError('PLANNING_FAILED', { details: { syntaxCode: 'private' } })).syntaxCode, undefined)
+  })
+
   it('reports contract paths without exposing unknown field names or values', () => {
     const error = planningContractFailure(1, [{ path: ['mediaRequirements', 0, 'preferred', 'private-prompt'], code: 'invalid_type' }])
     assert.match(error.message, /第 2 个节点/)

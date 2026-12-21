@@ -11,6 +11,7 @@ import * as windowLayout from '../common/window-layout'
 import { INVOKE_CHANNELS, SEND_CHANNELS } from './channels'
 import type { SelectDirectoryResult } from '../../src/shared/ipc'
 import { windowCloseCommand } from '../../src/shared/window-close'
+import { fileStorageCommand } from '../../src/shared/file-storage'
 import { windowsWechatShareStatusSchema } from '../../src/shared/windows-wechat-share-contracts'
 import { FORGOT_PASSWORD_OPEN_ERROR } from '../../src/shared/login-feedback'
 import type { Listener } from './router'
@@ -43,6 +44,7 @@ function harness(result = { canceled: false, filePaths: [join(process.cwd(), 'se
     '../../errors/app-error': { appError },
     '../../../src/shared/login-feedback': { FORGOT_PASSWORD_OPEN_ERROR },
     '../../../src/shared/window-close': { windowCloseCommand },
+    '../../../src/shared/file-storage': { fileStorageCommand },
     '../../../src/shared/windows-wechat-share-contracts': { windowsWechatShareStatusSchema },
     '../../common/window-layout': windowLayout,
     '../channels': { INVOKE_CHANNELS, SEND_CHANNELS },

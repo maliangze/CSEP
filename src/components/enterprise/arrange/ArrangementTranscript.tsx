@@ -8,6 +8,7 @@ import { DiagnosticExport } from '../DiagnosticExport'
 import { MessageContent } from '../MessageContent'
 import { StepStateChip } from '../atoms'
 import type { ElectronAPI } from '../../../shared/ipc'
+import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../shared/python-tool'
 
 interface Props {
   work: WorkItem
@@ -25,7 +26,8 @@ interface Props {
 
 export function ArrangementTranscript(props: Props) {
   const transcript = useArrangementTranscript(props.work.id, props.scopeKey)
-  const nodes = useMemo(() => buildArrangementTranscript(props.work.steps, transcript.events), [props.work.steps, transcript.events])
+  const activeRunId = props.work.isActive ? props.work.activeRunId : null
+  const nodes = useMemo(() => buildArrangementTranscript(props.work.steps, transcript.events, activeRunId), [props.work.steps, transcript.events, activeRunId])
   return <ArrangementTranscriptView key={JSON.stringify([props.scopeKey, props.work.id])} {...props} nodes={nodes}
     onExportDiagnostic={window.electronAPI?.exportWorkDiagnostic} loading={transcript.loading} error={transcript.error} onReload={transcript.reload} />
 }
@@ -128,10 +130,25 @@ function Entry({ entry, active }: { entry: TranscriptEntry; active: boolean }) {
     : <div className="ent-transcript-thinking short"><span><Brain size={14} aria-hidden />思考过程</span><p>{entry.text}</p></div>
   if (entry.kind === 'text') return <div className="ent-transcript-reply"><MessageContent content={entry.text} /></div>
   const state = entry.kind === 'tool' ? entry.state === 'running' && !active ? 'interrupted' : entry.state : undefined
+  const script = entry.toolName === RUN_PYTHON_TOOL ? 'Python' : entry.toolName === RUN_POWERSHELL_TOOL ? 'PowerShell' : undefined
   return <div className={`ent-transcript-operation ${state ?? ''}`}>
     {state === 'failed' ? <XCircle size={14} aria-hidden /> : state === 'completed' ? <CheckCircle2 size={14} aria-hidden /> : <Wrench size={14} aria-hidden />}
-    <span>{entry.text}{entry.toolName ? <code>{entry.toolName}</code> : null}</span>
+    <span>{script ? `${script} 脚本` : entry.text}{entry.toolName && !script ? <code>{entry.toolName}</code> : null}</span>
     <small>{state === 'running' ? '进行中' : state === 'completed' ? '已完成' : state === 'failed' ? '失败' : state === 'interrupted' ? '已中断'
-      : state === 'unconfirmed' ? '待核实' : ''}</small>
+      : state === 'unconfirmed' ? '待核实' : ''}{script && <ScriptCallElapsed start={entry.at} end={entry.endedAt} running={state === 'running'} />}</small>
   </div>
+}
+
+function ScriptCallElapsed({ start, end, running }: { start: number; end?: number; running: boolean }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!running) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [running])
+  const seconds = Math.floor(((end ?? (running ? now : start)) - start) / 1000)
+  if (seconds < 120) return null
+  const duration = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(part => String(part).padStart(2, '0')).join(':')
+  return <time className="ent-script-call-elapsed" dateTime={`PT${seconds}S`}>调用用时 {duration}</time>
 }

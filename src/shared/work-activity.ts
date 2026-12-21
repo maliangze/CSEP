@@ -1,5 +1,6 @@
 import type { TaskExecutionEvent } from './types'
-export type WorkActivityState = 'running' | 'completed' | 'failed' | 'waiting-user'
+import { formatRuntimeRetryMessage, selectRuntimeRetryData, type RuntimeRetryInfo, type RuntimeFailureCode } from './runtime-feedback'
+export type WorkActivityState = 'running' | 'completed' | 'failed' | 'waiting-user' | 'waiting-retry'
 
 export interface WorkActivity {
   id: string
@@ -9,6 +10,7 @@ export interface WorkActivity {
   state: WorkActivityState
   startedAt: number
   endedAt?: number
+  retry?: { reasonCode?: RuntimeFailureCode; retryInfo?: RuntimeRetryInfo; delayMs?: number }
 }
 
 const MAX_ACTIVITY_COUNT = 80
@@ -132,13 +134,15 @@ export function applyRuntimeEvent(current: WorkActivity[], event: TaskExecutionE
   }
 
   if (event.type === 'auto_retry_start') {
-    return append(current, { id: `retry:${event.runId}`, runId: event.runId, text: '正在自动重试', state: 'running', startedAt: at })
+    const { error: _error, ...retry } = selectRuntimeRetryData(data)
+    return append(current, { id: `retry:${event.runId}`, runId: event.runId, text: formatRuntimeRetryMessage(retry), retry,
+      state: retry.delayMs && retry.delayMs > 0 ? 'waiting-retry' : 'running', startedAt: at })
   }
 
   if (event.type === 'auto_retry_end' || event.type === 'retry_budget_exhausted') {
     return updateById(current, `retry:${event.runId}`, activity => ({
       ...activity,
-      text: data.success === true ? '自动重试完成' : '自动重试未成功',
+      text: `${activity.retry ? formatRuntimeRetryMessage({ ...activity.retry, historical: true }) + '；' : ''}${data.success === true ? '自动重试完成' : '自动重试未成功'}`,
       state: data.success === true ? 'completed' : 'failed',
       endedAt: at,
     }))

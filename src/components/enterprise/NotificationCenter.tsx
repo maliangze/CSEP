@@ -14,6 +14,8 @@ const categories: Record<NotificationCategory, string> = {
 const categoryIcons = { SYSTEM: Settings2, USAGE_ALERT: BarChart2, SECURITY: ShieldAlert, APPROVAL: CheckSquare }
 const categoryTabs = [undefined, 'SYSTEM', 'USAGE_ALERT', 'SECURITY', 'APPROVAL'] as const
 
+export type LocalWorkNotice = { id: string; title: string; description: string; open: () => void; dismiss: () => void }
+
 interface PanelProps {
   id: string
   state: NotificationState
@@ -27,6 +29,7 @@ interface PanelProps {
   onViewAll: () => void
   onAction: (notification: PlatformNotification) => void
   hasInternalActions?: boolean
+  localWorkNotices?: readonly LocalWorkNotice[]
 }
 
 /** Presentational panel kept separate so markup can be regression-tested with SSR. */
@@ -65,6 +68,13 @@ export function NotificationPanel(props: PanelProps) {
           </button>
         </div>
       </header>
+      {props.localWorkNotices?.length ? <section className="ent-notification-local-work" aria-label="本机工作">
+        <strong>本机工作</strong>
+        <ul>{props.localWorkNotices.map(notice => <li key={notice.id}>
+          <button type="button" className="ent-btn sm ghost" onClick={notice.open}><span>{notice.description}：{notice.title}</span></button>
+          <button type="button" className="ent-notification-icon-action" onClick={notice.dismiss} aria-label={`忽略通知：${notice.title}`}><X size={14} aria-hidden /></button>
+        </li>)}</ul>
+      </section> : null}
       <div className="ent-notification-tabs" role="group" aria-label="通知分类">
         {categoryTabs.map(value => {
           const Icon = value ? categoryIcons[value] : Bell
@@ -154,8 +164,9 @@ export function NotificationPanel(props: PanelProps) {
   )
 }
 
-export function NotificationCenter({ onOpenAction }: {
+export function NotificationCenter({ onOpenAction, localWorkNotices }: {
   onOpenAction?: (notification: PlatformNotification) => void | Promise<void>
+  localWorkNotices?: readonly LocalWorkNotice[]
 }) {
   const notifications = useNotifications()
   const [open, setOpen] = useState(false)
@@ -205,7 +216,8 @@ export function NotificationCenter({ onOpenAction }: {
     }
   }, [open])
 
-  const count = notifications.state.unreadCount
+  const localCount = localWorkNotices?.length ?? 0
+  const count = notifications.state.unreadCount === null && !localCount ? null : (notifications.state.unreadCount ?? 0) + localCount
   return (
     <div className="ent-notification-center" ref={root}>
       <button type="button" className="ent-top-icon ent-notification-bell" ref={bell}
@@ -216,6 +228,7 @@ export function NotificationCenter({ onOpenAction }: {
         {count !== null && count > 0 && <span className="ent-notification-badge" aria-hidden="true">{count}</span>}
       </button>
       {open && <NotificationPanel id={id} state={notifications.state} onClose={() => setOpen(false)}
+        localWorkNotices={localWorkNotices?.map(notice => ({ ...notice, open: () => { notice.open(); setOpen(false) } }))}
         onCategory={notifications.setCategory}
         onPage={notifications.setOffset} onRetry={notifications.retry} onRead={notifications.markRead}
         onReadAll={notifications.markAllRead} onDelete={notifications.deleteNotification}

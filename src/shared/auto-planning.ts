@@ -19,6 +19,7 @@ export interface PlanningRecordSnapshot {
 }
 
 export interface AutoPlanningInput {
+  probeSubmission?: boolean
   requestId: string
   modelId: string
   document: ArrangementDraftDocument

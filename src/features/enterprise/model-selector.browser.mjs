@@ -1,6 +1,6 @@
-/* global window */
+/* global document, window */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { after, before, test } from 'node:test'
 import { chromium } from 'playwright-core'
@@ -10,7 +10,8 @@ let server, browser, base, entry
 before(async () => {
   const executablePath = [process.env.SEP_PREVIEW_BROWSER, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(path => path && existsSync(path))
   assert.ok(executablePath, 'Set SEP_PREVIEW_BROWSER to an installed Chromium executable')
-  server = await createServer({ configFile: resolve('vite.preview.config.ts'), server: { port: 0, strictPort: false } })
+  server = await createServer({ configFile: process.env.SEP_PREVIEW_CONFIG_FILE ?? resolve('vite.preview.config.ts'), cacheDir: process.env.SEP_PREVIEW_CACHE_DIR,
+    server: { port: 0, strictPort: false } })
   await server.listen()
   base = server.resolvedUrls.local[0]
   const original = await (await fetch(new URL('main.tsx', base))).text()
@@ -19,7 +20,92 @@ before(async () => {
 })
 after(async () => { await browser?.close(); await server?.close() })
 
-async function openPage(t, { models = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra'], modelId = 'gpt-5.6-luna', conversation = true, dark = false, width = 1100, catalog = [] } = {}) {
+for (const outcome of ['success', 'pin', 'failed', 'cancelled', 'expired'] ) {
+  test(`WeChat starts at the QR and only shows first-message guidance after binding (${outcome})`, async t => {
+    const page = await browser.newPage({ viewport: { width: outcome === 'pin' ? 400 : 1200, height: 800 } })
+    t.after(() => page.close())
+    await page.route(/\/main\.tsx(?:\?.*)?$/, route => route.fulfill({ contentType: 'text/javascript', body: `${entry}
+      import '/index.css';
+      import '/styles/enterprise.css';
+      import { WechatConnectorCard } from '/components/enterprise/WechatConnectorCard.tsx';
+      import { ModelPreferenceProvider, useModelPreference } from '/components/workspace/model-preference-scope.tsx';
+      const outcome = ${JSON.stringify(outcome)};
+      const calls = window.wechatFixture = { begin: [], confirm: [], cancel: [] };
+      let connected = false;
+      window.electronAPI = {
+        getWechatState: async () => ({ success: true, data: connected ? { status: 'online', sharedConversation: true, taskId: 'chat' } : { status: 'unbound' } }),
+        beginWechatScan: async scanId => { calls.begin.push(scanId); return { success: true, data: { scanId, expiresAt: Date.now() + 60_000, qrPayload: 'wechat-fixture-only', hasBackupLink: true } }; },
+        cancelWechatScan: async scanId => { calls.cancel.push(scanId); return { success: true }; },
+        pollWechatScan: async (id, pin) => ({ success: true, data: { state: outcome === 'cancelled' ? 'waiting' : outcome === 'expired' && calls.begin.length === 1 ? 'expired' : outcome === 'pin' && !pin ? 'need_pin' : 'awaiting_consent' } }),
+        getEnabledModels: async () => ({ success: true, data: [{ modelId: 'first' }, { modelId: 'preferred' }] }),
+        confirmWechatBinding: async (...args) => { calls.confirm.push(args); await new Promise(resolve => { window.finishWechatBinding = resolve; });
+          if (outcome === 'failed') return { success: false, error: { message: '模拟绑定失败' } };
+          connected = true; return { success: true, data: { status: 'online', sharedConversation: true, taskId: 'chat' } }; },
+      };
+      const h = React.createElement;
+      function Fixture() {
+        const { save } = useModelPreference();
+        React.useEffect(() => { save('preferred'); }, []);
+        return h('main', { className: outcome === 'pin' ? 'ent-shell dark' : 'ent-shell' }, h(WechatConnectorCard));
+      }
+      ReactDOM.createRoot(document.getElementById('root')).render(h(React.StrictMode, null,
+        h(ModelPreferenceProvider, { scope: { enterpriseId: 'wechat', memberId: 'fixture' } }, h(Fixture))));` }))
+    await page.goto(base)
+    const bind = page.getByRole('button', { name: '绑定微信', exact: true })
+    await bind.click()
+    const scan = page.getByRole('dialog', { name: '连接个人微信 ClawBot' })
+    const guidance = page.getByRole('dialog', { name: '微信绑定成功' })
+    await scan.getByRole('img', { name: '微信绑定二维码' }).waitFor()
+    assert.equal(await scan.getByText(/文件权限|完全访问|工作区内修改/).count(), 0)
+    assert.equal(await scan.getByRole('button', { name: '打开备用链接' }).isVisible(), true)
+    assert.equal(await scan.getByRole('button', { name: '生成绑定二维码', exact: true }).count(), 0)
+    assert.equal(await page.evaluate(() => window.wechatFixture.begin.length), 1)
+    if (outcome === 'cancelled') {
+      await page.keyboard.press('Escape')
+      await scan.waitFor({ state: 'hidden' })
+      await page.waitForFunction(() => window.wechatFixture.cancel[0] === window.wechatFixture.begin[0])
+      assert.equal(await page.evaluate(() => window.wechatFixture.confirm.length), 0)
+      assert.equal(await guidance.count(), 0)
+      return
+    }
+    if (outcome === 'expired') {
+      await scan.getByText('绑定已过期，请重新生成二维码。').waitFor()
+      assert.equal(await page.evaluate(() => window.wechatFixture.confirm.length), 0)
+      await scan.getByRole('button', { name: '重新生成二维码' }).click()
+      await scan.getByRole('img', { name: '微信绑定二维码' }).waitFor()
+    }
+    if (outcome === 'pin') {
+      const pin = scan.getByLabel('微信验证码')
+      await pin.waitFor()
+      await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'pin')
+      await pin.fill('012345')
+      await pin.press('Enter')
+    }
+    await page.waitForFunction(() => window.wechatFixture.confirm.length === 1)
+    assert.equal(await guidance.count(), 0)
+    assert.equal(await scan.getByRole('button', { name: '取消' }).isDisabled(), true)
+    await page.keyboard.press('Escape')
+    assert.equal(await scan.isVisible(), true)
+    assert.equal(await scan.getByRole('checkbox').count(), 0)
+    assert.equal(await scan.getByRole('combobox').count(), 0)
+    assert.deepEqual(await page.evaluate(() => window.wechatFixture.confirm), [[await page.evaluate(() => window.wechatFixture.begin.at(-1)), 'preferred', true, 'full-local', true]])
+    await page.evaluate(() => window.finishWechatBinding())
+    if (outcome === 'failed') {
+      await scan.getByRole('alert').filter({ hasText: '模拟绑定失败' }).waitFor()
+      assert.equal(await guidance.count(), 0)
+      assert.equal(await page.evaluate(() => window.wechatFixture.confirm.length), 1)
+      return
+    }
+    await guidance.getByText(/首次连接后/).waitFor()
+    assert.equal(await scan.count(), 0)
+    const confirm = guidance.getByRole('button', { name: '确认', exact: true })
+    assert.equal(await guidance.getByRole('button').count(), 1)
+    await confirm.click()
+    await guidance.waitFor({ state: 'hidden' })
+  })
+}
+
+async function openPage(t, { models = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra'], modelId = 'gpt-5.6-luna', conversation = true, allowEmptyModel = false, dark = false, width = 1100, catalog = [] } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 850 } })
   t.after(() => page.close())
   await page.route(/\/main\.tsx(?:\?.*)?$/, route => route.fulfill({ contentType: 'text/javascript', body: `${entry}
@@ -31,7 +117,7 @@ async function openPage(t, { models = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-t
     function Fixture() {
       const [settings, setSettings] = React.useState({ modelId: ${JSON.stringify(modelId)} });
       return React.createElement(ModelCatalogProvider, { models: ${JSON.stringify(catalog)} }, React.createElement('main', { className: ${JSON.stringify(dark ? 'ent-shell dark' : '')}, style: { position: 'absolute', left: 32, right: 32, bottom: 32, height: 80, display: 'flex', alignItems: 'flex-end', transform: 'translateZ(0)', overflow: 'hidden' } },
-        React.createElement(RunSettingsBar, { settings, models: ${JSON.stringify(models)}, conversation: ${conversation}, onChange: patch => setSettings(current => ({ ...current, ...patch })) }),
+        React.createElement(RunSettingsBar, { settings, models: ${JSON.stringify(models)}, conversation: ${conversation}, allowEmptyModel: ${allowEmptyModel}, onChange: patch => setSettings(current => ({ ...current, ...patch })) }),
         React.createElement('output', { id: 'selected-model' }, settings.modelId)));
     }
     ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(Fixture));` }))
@@ -83,13 +169,16 @@ test('skill adjustments and scheduled creation submit the saved default until ex
     import { DefaultModelSettings } from '/components/enterprise/DefaultModelSettings.tsx';
     import { ModelCatalogProvider } from '/components/enterprise/ModelCatalogContext.tsx';
     import { ModelPreferenceProvider } from '/components/workspace/model-preference-scope.tsx';
+    import { ScheduledTaskEditor } from '/components/enterprise/scheduled/ScheduledTaskEditor.tsx';
     import { ScheduledTaskHome } from '/components/enterprise/scheduled/ScheduledTaskHome.tsx';
     import { FeedbackProvider } from '/components/feedback/FeedbackProvider.tsx';
     import { SkillRewriteComposer } from '/components/enterprise/skills/SkillRewriteComposer.tsx';
     import { SkillRewriteSession } from '/features/enterprise/skill-rewrite-session.ts';
-    const models = ['first', 'preferred', 'next-default', 'manual'];
-    const catalog = models.map(modelId => ({ modelId, displayName: modelId, billingMultiplier: '1', discountLabel: '', isFree: false }));
-    const employees = [{ id: 'employee', assignedToMe: true, availability: 'ready', allowedModels: models }];
+    import { employeeModelOptions } from '/shared/model-preferences.ts';
+    const employee = { id: 'employee', name: 'Researcher', roleName: 'Research', intro: '', assignedToMe: true, availability: 'ready', allowedModels: ['first', 'preferred'] };
+    const employees = [employee, { ...employee, id: 'writer', name: 'Writer', allowedModels: ['preferred', 'next-default', 'manual'] }];
+    const models = employeeModelOptions(employees);
+    const catalog = ['first', 'preferred', 'next-default', 'catalog-only'].map(modelId => ({ modelId, displayName: modelId, billingMultiplier: '1', discountLabel: '', isFree: false }));
     const session = new SkillRewriteSession();
     const noop = () => {};
     window.electronAPI = { getDefaultWorkspaceDirectory: async () => ({ success: false }) };
@@ -98,14 +187,16 @@ test('skill adjustments and scheduled creation submit the saved default until ex
       const [route, setRoute] = React.useState({ name: 'scheduled' });
       const [creations, setCreations] = React.useState([]);
       const workspace = { myEmployees: employees, route, replaceRoute: setRoute, chooseFolder: async () => 'D:/reports' };
-      const model = { data: { definitions: [], occurrences: [], creations }, submitCreation: async input => {
+      const model = { taskCommands: new Map(), data: { definitions: [], occurrences: [], creations }, submitCreation: async input => {
         window.testModels.scheduled.push(input.modelId);
         const { requestId, ...request } = input;
         setCreations(current => [...current, { id: requestId, revision: 1, request, stage: 'completed', messages: [{ content: request.message }] }]);
       } };
-      return h(FeedbackProvider, null, h(ScheduledTaskHome, { workspace, model, onCreate: noop }));
+      return h(FeedbackProvider, null,
+        h(ScheduledTaskHome, { workspace, model, onCreate: () => setRoute({ name: 'scheduled', view: 'new' }) }),
+        route.view === 'new' ? h(ScheduledTaskEditor, { workspace, model }) : null);
     }
-    const skill = { content: '# Skill', revision: 1, disabled: false, session, manualEdits: [], onCancel: noop, onApply: noop, onUndo: noop,
+    const skill = { content: '# Skill', revision: 1, disabled: false, models, session, manualEdits: [], onCancel: noop, onApply: noop, onUndo: noop,
       onRewrite: async input => { window.testModels.skill.push(input.modelId); return { requestId: input.requestId, content: '# Updated', summary: 'Updated', changes: [] }; } };
     const h = React.createElement;
     ReactDOM.createRoot(document.getElementById('root')).render(h(ModelPreferenceProvider, { scope: { enterpriseId: 'test', memberId: 'member' } },
@@ -118,7 +209,23 @@ test('skill adjustments and scheduled creation submit the saved default until ex
   const schedule = page.locator('#schedule'), skill = page.locator('#skill')
   const scheduleModel = schedule.getByRole('combobox', { name: '模型', exact: true })
   const skillModel = skill.getByRole('combobox', { name: '模型', exact: true })
+  const settingsModels = await settings.locator('option:not([value=""])').evaluateAll(items => items.map(item => item.value))
   await settings.selectOption('preferred')
+  const assertModelChoices = async (trigger) => {
+    await trigger.click()
+    const options = page.getByRole('dialog', { name: '选择模型' }).getByRole('option')
+    assert.deepEqual(await options.evaluateAll(items => items.map(item => item.getAttribute('aria-label'))), settingsModels)
+    await page.keyboard.press('Escape')
+  }
+  await assertModelChoices(skillModel)
+  await assertModelChoices(scheduleModel)
+  await schedule.getByRole('button', { name: '手动设置', exact: true }).click()
+  const editor = page.getByRole('dialog', { name: '新建定时任务' })
+  const editorModel = editor.getByRole('combobox', { name: '模型', exact: true })
+  assert.match(await editorModel.textContent(), /preferred/)
+  await assertModelChoices(editorModel)
+  await editor.getByRole('button', { name: '取消' }).click()
+  await editor.waitFor({ state: 'hidden' })
   assert.match(await scheduleModel.textContent(), /preferred/)
   assert.match(await skillModel.textContent(), /preferred/)
   for (const width of [1200, 420]) {
@@ -197,8 +304,7 @@ test('model selection opens a searchable popover above the trigger with the know
   assert.equal(await trigger.textContent(), 'gpt-5.6-sol')
   await trigger.click()
   assert.equal(await page.getByRole('textbox', { name: '搜索模型', exact: true }).inputValue(), '')
-  mkdirSync('output/playwright', { recursive: true })
-  await page.screenshot({ path: 'output/playwright/model-selector.png' })
+  if (process.env.SEP_MODEL_SELECTOR_PREVIEW_DIR) await page.screenshot({ path: resolve(process.env.SEP_MODEL_SELECTOR_PREVIEW_DIR, 'model-selector.png') })
 })
 
 test('scheduled creation keeps sidebar details collapsed by default while showing live progress', async t => {
@@ -453,6 +559,14 @@ test('empty and unavailable model catalogs preserve the existing selection rules
   await trigger.click()
   await arrangement.getByRole('option', { name: 'available', exact: true }).click()
   await trigger.click()
-  await arrangement.getByRole('option', { name: '暂不选择', exact: true }).click()
-  assert.equal(await arrangement.locator('#selected-model').textContent(), '')
+  assert.equal(await arrangement.getByRole('option', { name: '暂不选择', exact: true }).count(), 0)
+  assert.equal(await arrangement.getByRole('option').count(), 1)
+  await arrangement.keyboard.press('Escape')
+  const manual = await openPage(t, { models: ['available'], modelId: '', conversation: false, allowEmptyModel: true })
+  const manualTrigger = manual.getByRole('combobox', { name: '模型', exact: true })
+  await manualTrigger.click()
+  await manual.getByRole('option', { name: 'available', exact: true }).click()
+  await manualTrigger.click()
+  await manual.getByRole('option', { name: '暂不选择', exact: true }).click()
+  assert.equal(await manual.locator('#selected-model').textContent(), '')
 })

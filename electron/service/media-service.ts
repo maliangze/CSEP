@@ -15,7 +15,7 @@ import { mediaExecutionSnapshot, mediaGenerationState, mediaReceiptNeedsPoll } f
 import { safeMediaExecutionFields } from '../common/media-execution'
 import { realMediaParameters, realMediaSemanticHash } from '../common/platform/real-media-semantics'
 import { imageAspectRatio } from '../../src/shared/media-spec'
-import { imageReferenceSupport, mediaReferenceProblem, type MediaReferenceInfo } from '../../src/shared/media-references'
+import { imageReferenceSupport, MAX_MEDIA_REFERENCES, mediaReferenceIssue, type MediaReferenceInfo } from '../../src/shared/media-references'
 import { imageEffectiveSpecMatches, isMediaSpecError, mediaSpecsEqual } from '../../src/shared/media-spec-contract'
 import { logger } from '../common/logger'
 import { safeMediaUpstreamError } from '../common/media-upstream-error'
@@ -278,7 +278,8 @@ export class MediaService {
   async setReferenceSelection(taskId: string, assetIds: readonly string[]): Promise<void> {
     const { scope, subscriptionId } = await this.task(taskId), epoch = this.epoch
     if (!subscriptionId) throw new AppError('PERMISSION_DENIED')
-    if (new Set(assetIds).size !== assetIds.length || assetIds.length > 32) throw new AppError('INVALID_ARGUMENT', { details: { reason: 'reference-selection-limit' } })
+    if (assetIds.length > MAX_MEDIA_REFERENCES) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'reference-selection-limit' } })
+    if (new Set(assetIds).size !== assetIds.length) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'reference-selection-duplicate' } })
     if (await this.options.store.isArchived(scope, taskId)) throw new AppError('INVALID_STATE', { details: { reason: 'reference-task-archived' } })
     const assets = await this.options.store.listAssets(scope, taskId)
     this.assert(scope, epoch)
@@ -508,19 +509,26 @@ export class MediaService {
     const profile = binding.capabilities.profiles.find(profile => profile.profileId === input.profileId)
     const negotiated = input.protocolVersion === 3 && binding.capabilities.protocolVersion === 3
     if ((input.protocolVersion === 3) !== (binding.capabilities.protocolVersion === 3)) throw new AppError('UPGRADE_REQUIRED')
-    if (!binding.capabilities.tools.includes('media_generate_image') || !profile || !profile.operations.includes(input.operation)
-      || (!negotiated && (!input.parameters.aspectRatio || !profile.allowedAspectRatios.includes(input.parameters.aspectRatio)
+    if (!binding.capabilities.tools.includes('media_generate_image') || !profile || !profile.operations.includes(input.operation)) {
+      throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'image-operation-unavailable' } })
+    }
+    if (!negotiated && profile.maxCount !== undefined && input.parameters.count !== undefined && input.parameters.count > profile.maxCount) {
+      throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'image-count-limit', limit: profile.maxCount } })
+    }
+    if (input.localAssetIds.length > 0 && !profile.capabilities.referenceImage) {
+      throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'media-reference-invalid', issue: { reason: 'count', max: 0 } } })
+    }
+    if (input.operation === 'edit' && input.localAssetIds.length === 0) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'image-edit-reference-required' } })
+    if (new Set(input.localAssetIds).size !== input.localAssetIds.length) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'reference-selection-duplicate' } })
+    if (!negotiated && (!input.parameters.aspectRatio || !profile.allowedAspectRatios.includes(input.parameters.aspectRatio)
         || input.parameters.count === undefined || profile.maxCount === undefined || input.parameters.count > profile.maxCount
         || (input.parameters.size !== undefined && !profile.allowedSizes?.includes(input.parameters.size))
-        || (input.parameters.quality !== undefined && profile.allowedQualities !== undefined && !profile.allowedQualities.includes(input.parameters.quality))))
-      || (input.localAssetIds.length > 0 && !profile.capabilities.referenceImage)
-      || (input.operation === 'edit' && input.localAssetIds.length === 0)
-      || new Set(input.localAssetIds).size !== input.localAssetIds.length) throw new AppError('INVALID_ARGUMENT', {
+        || (input.parameters.quality !== undefined && profile.allowedQualities !== undefined && !profile.allowedQualities.includes(input.parameters.quality)))) throw new AppError('INVALID_ARGUMENT', {
         message: '图片参数不受当前配置支持，请查询 media_get_capabilities，按返回的操作、比例、尺寸、数量和质量选项重试；未提供质量选项时不要传 quality。这不是权限拒绝。',
       })
     if (realGateway && input.creativeBrief.length > SEP_IMAGE_BRIEF_MAX_LENGTH) {
       const maxBodyLength = SEP_IMAGE_BRIEF_MAX_LENGTH - IMAGE_BRIEF_PREFIX[input.operation].length - 2
-      throw new AppError('INVALID_ARGUMENT', { message: `图片创作提示过长，请将正文缩短至 ${maxBodyLength} 字符以内，为自动添加的模式说明留出空间。`,
+      throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'image-prompt-too-long', limit: maxBodyLength },
         details: { resource: 'image', field: 'creativeBrief', stage: 'input-validation', source: 'client',
           submissionState: 'not_submitted', billingState: 'not_reserved' } })
     }
@@ -530,12 +538,12 @@ export class MediaService {
       const count = profile.parameters?.count
       const maxCount = count?.support === 'supported' && count.operations.includes(input.operation) ? count.maximum : undefined
       if (input.requestedSpec.count !== undefined && maxCount !== undefined && input.requestedSpec.count > maxCount) {
-        throw new AppError('INVALID_ARGUMENT', { message: `当前图片配置最多生成 ${maxCount} 张。`, details: { resource: 'image',
+        throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'image-count-limit', limit: maxCount }, details: { resource: 'image',
           field: 'requestedSpec.count', stage: 'input-validation', source: 'client', requestedValue: input.requestedSpec.count,
           recovery: 'revise_request', submissionState: 'not_submitted', billingState: 'not_reserved' } })
       }
       if (realGateway && input.operation === 'generate' && input.localAssetIds.length > 0) {
-        throw new AppError('INVALID_ARGUMENT', { message: '文生图不能携带参考图；使用参考图时请选择图片编辑。' })
+        throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'image-reference-requires-edit' } })
       }
     }
     if (!negotiated) {
@@ -548,8 +556,8 @@ export class MediaService {
     if (realGateway) realMediaParameters(input.parameters)
     }
     const gate = this.key(scope, taskId)
-    if (this.submitting.has(gate)) throw new AppError('CONFLICT')
-    if (this.activities.size >= 4) throw new AppError('RATE_LIMITED')
+    if (this.submitting.has(gate)) throw new AppError('CONFLICT', { feedback: { reason: 'media-submit-in-progress' } })
+    if (this.activities.size >= 4) throw new AppError('RATE_LIMITED', { feedback: { reason: 'image-local-concurrency-limit' } })
     this.submitting.add(gate)
     const controller = new AbortController(), parent = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
     const jobId = randomUUID(), activityKey = this.key(scope, jobId)
@@ -562,7 +570,7 @@ export class MediaService {
       const assertOriginalUnconfirmed = async (id: string) => {
         const original = await this.options.store.getJob(scope, taskId, id)
         this.assert(scope, epoch); parent.throwIfAborted()
-        if (!original || original.subscriptionId !== subscriptionId || !imageSubmissionUnconfirmed(original) || original.clientActions?.canStartNewRequest === false) throw new AppError('CONFLICT')
+        if (!original || original.subscriptionId !== subscriptionId || !imageSubmissionUnconfirmed(original) || original.clientActions?.canStartNewRequest === false) throw new AppError('CONFLICT', { feedback: { reason: 'image-redo-unavailable' } })
       }
       if (replacesJobId) await assertOriginalUnconfirmed(replacesJobId)
       else {
@@ -574,7 +582,7 @@ export class MediaService {
           previous.input.localAssetIds.length === input.localAssetIds.length &&
           previous.input.localAssetIds.every((id, index) => id === input.localAssetIds[index]))
         this.assert(scope, epoch); parent.throwIfAborted()
-        if (duplicates) throw new AppError('CONFLICT', { message: '这张图片的原任务是否提交尚未确认，请查看原任务，不要重复提交。' })
+        if (duplicates) throw new AppError('CONFLICT', { feedback: { reason: 'image-redo-unconfirmed' } })
       }
       const referenceHashes: string[] = [], referenceIds: string[] = []
       const references: MediaReferenceInfo[] = []
@@ -584,8 +592,8 @@ export class MediaService {
         references.push(asset)
         referenceHashes.push(asset.sha256)
       }
-      const referenceProblem = mediaReferenceProblem(references, imageReferenceSupport(profile, negotiated, input.operation))
-      if (referenceProblem) throw new AppError('INVALID_ARGUMENT', { message: referenceProblem })
+      const referenceIssue = mediaReferenceIssue(references, imageReferenceSupport(profile, negotiated, input.operation))
+      if (referenceIssue) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'media-reference-invalid', issue: referenceIssue } })
       const semantic = { ...(negotiated ? { protocolVersion: 3 as const, requestedSpec: input.requestedSpec,
         parameterSources: input.parameterSources, specRevision: input.specRevision } : {}), profileId: profile.profileId, configVersion: profile.configVersion, operation: input.operation,
         referenceHashes, creativeBrief: input.creativeBrief, parameters: negotiated ? { ...input.requestedSpec } : { aspectRatio: input.parameters.aspectRatio, count: input.parameters.count,
@@ -641,7 +649,7 @@ export class MediaService {
       await this.options.store.saveJob(scope, job)
       await binding.onJobCreated?.({ kind: 'image', jobId, operation: input.operation, localAssetIds: input.localAssetIds })
       this.assert(scope, epoch); parent.throwIfAborted()
-      if (quote.expiresAt <= Date.now()) throw new AppError('QUOTE_EXPIRED', { message: '本次生成报价已过期，请重新发起。' })
+      if (quote.expiresAt <= Date.now()) throw new AppError('QUOTE_EXPIRED', { feedback: { reason: 'media-quote-expired-before-submit' } })
       job = { ...job, submission: 'MAYBE_SENT' }
       await this.options.store.saveJob(scope, job)
       try {
@@ -1138,8 +1146,10 @@ export class MediaService {
   async redo(taskId: string, jobId: string): Promise<MediaJobView> {
     const { job } = await this.job(taskId, jobId)
     if (missingImageTargetFailure(job)) throw new AppError('INVALID_ARGUMENT', { message: IMAGE_MISSING_TARGET_MESSAGE })
-    if (!terminal.has(job.generationStatus)) throw new AppError('INVALID_STATE', { message: '原请求尚未结束或提交状态不明，不能重做。' })
-    if (job.clientActions?.canStartNewRequest === false) throw new AppError('INVALID_STATE')
+    if (!terminal.has(job.generationStatus)) throw new AppError('INVALID_STATE', {
+      feedback: { reason: imageSubmissionUnconfirmed(job) ? 'image-redo-unconfirmed' : 'image-redo-running' },
+    })
+    if (job.clientActions?.canStartNewRequest === false) throw new AppError('INVALID_STATE', { feedback: { reason: 'image-redo-unavailable' } })
     return this.generateTaskMedia(taskId, job.input)
   }
   async cancel(taskId: string, jobId: string, cancelUpstream: boolean, binding?: { toolPolicy?: TaskToolPolicy; requestApproval: Approval }, signal?: AbortSignal): Promise<void> {

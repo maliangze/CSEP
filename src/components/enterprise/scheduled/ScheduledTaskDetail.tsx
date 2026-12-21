@@ -11,12 +11,11 @@ import { isManualRetryStatus, manualRetryRestriction, scheduledRunRecordedAt, sc
 import { ownsScheduledDefinition } from '../../../shared/scheduled-creation'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
-import { canResumeSchedule, definitionLabel, recurrenceLabel, runActions, scheduledRunPresentation, scheduledTaskRestrictions, scheduleTime } from '../../../features/enterprise/scheduled-task-model'
+import { canResumeSchedule, definitionLabel, recurrenceLabel, runActions, scheduledNotice, scheduledRunPresentation, scheduledTaskRestrictions, scheduleTime } from '../../../features/enterprise/scheduled-task-model'
 import { scheduledCreationLabels } from '../../../features/enterprise/scheduled-task-home'
 import { hasScheduledFullFileAccess } from '../../../shared/scheduled-tasks'
 import { EmployeeFace } from '../EmployeeFace'
 import { ScheduledOperationResults } from './ScheduledOperationResults'
-import { ScheduledAssessment } from './ScheduledAssessment'
 import { useOperationFeedback } from '../../feedback/use-operation-feedback'
 
 function Plan({ plan }: { plan: ScheduledWorkPlan }) {
@@ -66,6 +65,7 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   const operation = command?.pending ? command.action : undefined
   const { active, busyReason, editReason } = scheduledTaskRestrictions(runs, operation)
   const selected = runs.find(run => run.id === route.runId) ?? runs[0]
+  const notice = selected && scheduledNotice(selected)
   const needsLogin = tab === 'history' && selected?.operations?.some(item => item.reason === 'website-authentication-required')
   const sourceInput = needsLogin ? selected.input : definition.input
   const loginPages = new Map<string, URL>()
@@ -147,8 +147,7 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
         {definition.input.dataRange && <section className="ent-sch-card" aria-label="数据日期"><div className="ent-sch-range-review"><div><h3>数据日期</h3><p>{describeScheduledDataRange(definition.input.dataRange)} · {definition.input.timezone}</p></div>{showActions && !(definition.plan?.kind === 'arrangement' && definition.plan.source) && <button type="button" className="ent-btn sm" disabled={Boolean(editReason)} title={editReason} onClick={() => workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view: 'edit', editSection: 'data-range' })}><Pencil size={14} aria-hidden />修改数据日期</button>}</div></section>}
         {wechatIntent && <p className="ent-sch-help">{describeScheduledWechatIntent(wechatIntent)}{!definition.wechatIntent && (definition.enabled || definition.pausedAt != null ? '（尚未生效，需重新保存配置并确认启用）' : '（待确认启用）')}</p>}
         {wechatPreview.ambiguous && <p className="ent-sch-help" role="status">微信投递内容待明确，请在任务目标中补充要发送的正文或文件。</p>}
-        <section className="ent-sch-card"><h3>任务配置</h3><dl className="ent-sch-facts"><div><dt>工作目标</dt><dd>{definition.input.goal}</dd></div><div><dt>执行时间</dt><dd>{scheduleTime(definition.input.scheduledAt, definition.input.timezone)} · {definition.input.timezone}</dd></div>{local ? <div><dt>文件名</dt><dd>{filename}</dd></div> : <div><dt>模型</dt><dd>{definition.input.modelId}</dd></div>}<div><dt>工作目录</dt><dd className="ent-sch-path" title={definition.input.workDir}>{definition.input.workDir}</dd></div>{definition.input.outputDirectory && <div><dt>产出目录（仅交付）</dt><dd className="ent-sch-path" title={definition.input.outputDirectory.path}>{definition.input.outputDirectory.path}</dd></div>}<div><dt>权限</dt><dd>{hasScheduledFullFileAccess(definition.input.permissions) ? '完全访问（本机文件）' : definition.input.permissions.preset === 'full-local' ? '旧版权限已停用，请重新保存任务' : local ? '仅创建新文件，不覆盖' : '在工作目录内创建文件，不修改已有文件'}</dd></div>{!local && <div><dt>技能</dt><dd>{general ? '不加载员工技能' : '执行时使用员工当前选择且有权使用的版本'}</dd></div>}<div><dt>配置版本</dt><dd>第 {definition.revision} 版 · 历史执行保留当时的快照</dd></div></dl></section>
-        {definition.input.outputDirectory && !local && <p className="ent-sch-help">产出目录：同名文件先备份再覆盖，原件副本保存在同一目录。</p>}
+        <section className="ent-sch-card"><h3>任务配置</h3><dl className="ent-sch-facts"><div><dt>工作目标</dt><dd>{definition.input.goal}</dd></div><div><dt>执行时间</dt><dd>{scheduleTime(definition.input.scheduledAt, definition.input.timezone)} · {definition.input.timezone}</dd></div>{local ? <div><dt>文件名</dt><dd>{filename}</dd></div> : <div><dt>模型</dt><dd>{definition.input.modelId}</dd></div>}<div><dt>工作目录</dt><dd className="ent-sch-path" title={definition.input.workDir}>{definition.input.workDir}</dd></div>{definition.input.outputDirectory && <div><dt>旧版交付位置</dt><dd className="ent-sch-path" title={definition.input.outputDirectory.path}>{definition.input.outputDirectory.path}</dd></div>}<div><dt>权限</dt><dd>{hasScheduledFullFileAccess(definition.input.permissions) ? '完全访问' : definition.input.permissions.preset === 'full-local' ? '旧版权限已停用，请重新保存任务' : definition.input.permissions.preset === 'read-only' ? '只读（不生成或修改文件）' : local ? '仅创建新文件，不覆盖' : '在所选工作区内创建文件，不修改已有文件'}</dd></div>{!local && <div><dt>技能</dt><dd>{general ? '不加载员工技能' : '执行时使用员工当前选择且有权使用的版本'}</dd></div>}<div><dt>配置版本</dt><dd>第 {definition.revision} 版 · 历史执行保留当时的快照</dd></div></dl></section>
         {local && !definition.deleted && <p className="ent-sch-help">{retiredScheduledExecutionMessage}</p>}
         {definition.input.actions?.length ? <section className="ent-sch-card"><h3>已停用的旧版发送配置</h3><ol className="ent-sch-attempts">{definition.input.actions.map((action, index) => <li key={index}>
           <strong>{action.targetType === 'person' ? '成员' : '群会话'} · <code className="ent-sch-path">{action.targetId}</code></strong><p className="ent-sch-instruction">{action.body}</p>
@@ -176,9 +175,8 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
             {selected.manualRetry?.referenceAt !== undefined && <div><dt>相对日期基准</dt><dd>{scheduleTime(selected.manualRetry.referenceAt, selected.input.timezone)}</dd></div>}
             {selected.resolvedDataRange && <div><dt>本次数据范围</dt><dd>{scheduleTime(selected.resolvedDataRange.from, selected.input.timezone)} 至 {scheduleTime(selected.resolvedDataRange.until, selected.input.timezone)}（不含结束） · {selected.input.timezone}</dd></div>}
             <div><dt>开始时间</dt><dd>{scheduleTime(selected.startedAt, selected.input.timezone)}</dd></div><div><dt>结束时间</dt><dd>{scheduleTime(selected.finishedAt, selected.input.timezone)}</dd></div><div><dt>下次重试</dt><dd>{scheduleTime(selected.nextRetryAt, selected.input.timezone)}</dd></div><div><dt>原配置版本</dt><dd>第 {selected.revision} 版</dd></div></dl>
-            {selected.error ? <div className={`ent-sch-notice ${scheduledRunPresentation(selected).tone === 'failed' ? 'error' : ''}`}><strong>{selected.error.message}</strong></div> : null}
+            {notice ? <div className={`ent-sch-notice ${scheduledRunPresentation(selected).tone === 'failed' ? 'error' : ''}`}><strong>{notice}</strong></div> : null}
             {selected.status === 'waiting_auth' ? <p className="ent-sch-help">请恢复登录与授权后重新检查。尚未启动的任务仍受启动期限限制。</p> : selected.status === 'waiting_approval' ? <p className="ent-sch-help">旧版执行进入了等待审批状态，调度器会停止本次等待，不会自动放行。</p> : null}
-            <ScheduledAssessment run={selected} execution={workspace.works.find(work => work.id === selected.taskId)?.arrangementExecution} scopeKey={workspace.attachmentScopeKey} />
             <div className="ent-sch-actions">
               {workspace.works.some(work => work.id === selected.taskId) ? <button type="button" className="ent-btn primary" onClick={() => openWork(selected)}>查看工作详情与成果</button> : <span className="ent-sch-help">尚无可查看的工作详情</span>}
               {retryableRun && (retried
@@ -188,7 +186,10 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
               {actions.includes('cancel') ? <button type="button" className="ent-btn danger ghost" disabled={Boolean(busyReason)} onClick={() => setConfirmedRun(selected.id)}>停止本次执行</button> : null}
             </div>
             <ScheduledOperationResults key={selected.id} run={selected} />
-            <h4>启动尝试</h4>{!selected.attempts.length ? <p className="ent-sch-help">尚未开始启动检查。</p> : <ol className="ent-sch-attempts">{selected.attempts.map(attempt => <li key={attempt.id}><strong>第 {attempt.number} 次 · {({ preparing: '准备中', admitted: '已进入运行时', failed: selected.startedAt !== null && attempt.id === selected.attempts.at(-1)?.id ? '执行失败' : '启动失败', completed: scheduledRunPresentation({ status: 'completed', error: attempt.error }).label, interrupted: '已中断' })[attempt.status]}</strong><small>{scheduleTime(attempt.startedAt, selected.input.timezone)} → {scheduleTime(attempt.finishedAt, selected.input.timezone)}</small>{attempt.error ? <p>{attempt.error.message}</p> : null}</li>)}</ol>}
+            <h4>启动尝试</h4>{!selected.attempts.length ? <p className="ent-sch-help">尚未开始启动检查。</p> : <ol className="ent-sch-attempts">{selected.attempts.map(attempt => {
+              const message = attempt.status === 'completed' ? scheduledNotice({ status: 'completed', error: attempt.error }) : attempt.error?.message
+              return <li key={attempt.id}><strong>第 {attempt.number} 次 · {({ preparing: '准备中', admitted: '已进入运行时', failed: selected.startedAt !== null && attempt.id === selected.attempts.at(-1)?.id ? '执行失败' : '启动失败', completed: scheduledRunPresentation({ status: 'completed', error: attempt.error }).label, interrupted: '已中断' })[attempt.status]}</strong><small>{scheduleTime(attempt.startedAt, selected.input.timezone)} → {scheduleTime(attempt.finishedAt, selected.input.timezone)}</small>{message ? <p>{message}</p> : null}</li>
+            })}</ol>}
             <details><summary>本次执行的配置快照</summary><p className="ent-sch-instruction">{selected.input.goal}</p><p className="ent-sch-path">{selected.input.workDir}</p><p className="ent-sch-help">{selected.input.mode === 'empty-text' ? '本地动作' : selected.input.mode === 'general' ? `通用助手 · ${selected.input.modelId}` : selected.input.modelId} · {selected.input.timezone}</p><Plan plan={selected.plan} /></details>
           </section> : null}
         </div>}

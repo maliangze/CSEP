@@ -65,7 +65,7 @@ test('new editor defaults to the general assistant, hides the picker for orchest
     assert.ok(modes)
     assert.deepEqual([...modes.matchAll(/<option value="([^"]+)"[^>]*>/g)].map(match => match[1]), ['employee', 'auto'])
     assert.match(fresh, /title="通用助手" aria-label="执行员工"/)
-    assert.match(fresh, /<option value="full-local" selected="">完全访问（本机文件）<\/option>/)
+    assert.match(fresh, /<option value="full-local" selected="">完全访问<\/option>/)
     assert.doesNotMatch(fresh, /scheduled-filename-mode/)
     const auto = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, initialDraft: { ...emptyScheduledTaskDraft(), mode: 'auto' } }))
     assert.doesNotMatch(auto, /aria-label="执行员工"/)
@@ -103,7 +103,7 @@ test('new editor defaults to the general assistant, hides the picker for orchest
           ...generalDefinition, input: { ...generalInput, [binding]: '1:2:3', permissions },
         } }))
       assert.match(renderWechat(generalInput.permissions), /<option value="workspace-edit" selected="">工作区内修改<\/option>/)
-      assert.match(renderWechat(defaultScheduledPermissions), /<option value="full-local" selected="">完全访问（本机文件）<\/option>/)
+      assert.match(renderWechat(defaultScheduledPermissions), /<option value="full-local" selected="">完全访问<\/option>/)
     }
     const renderSchedule = (expression: string) => renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
       ...generalDefinition, input: { ...generalInput, recurrence: { frequency: 'cron', interval: 1, preset: 'custom', expression, description: expression } },

@@ -8,6 +8,17 @@ import { videoErrorMessage } from '../../src/shared/video-errors'
 import { mediaJobFailure } from './media-job-error'
 import { VideoRequestError } from './video-request-error'
 
+test('preserves controlled image feedback and validation metadata, not arbitrary error text', () => {
+  for (const feedback of [{ reason: 'image-edit-reference-required' }, { reason: 'image-prompt-too-long', limit: 3840 },
+    { reason: 'image-count-limit', limit: 3 }] as const) {
+    const error = new AppError('INVALID_ARGUMENT', { feedback, details: { stage: 'input-validation',
+      submissionState: 'not_submitted', billingState: 'not_reserved', retryable: false, secret: 'private' } })
+    assert.deepEqual(mediaToolFailureFrom(error).error, { code: 'INVALID_ARGUMENT', message: error.publicFeedback,
+      stage: 'input-validation', submissionState: 'not_submitted', billingState: 'not_reserved', retryable: false })
+  }
+  assert.doesNotMatch(mediaToolFailureFrom(new AppError('INVALID_ARGUMENT', { message: 'private' })).error.message, /private/)
+})
+
 test('video distinguishes quote refusal, quote timeout and tool policy denial', () => {
   for (const code of ['MEDIA_QUOTE_DECLINED', 'MEDIA_QUOTE_APPROVAL_TIMEOUT', 'MEDIA_QUOTE_APPROVAL_UNAVAILABLE'] as const) {
     const error = new AppError(code, { details: { stage: 'media-quote-approval', submissionState: 'not_submitted', billingState: 'not_reserved' } })
@@ -20,6 +31,19 @@ test('video distinguishes quote refusal, quote timeout and tool policy denial', 
   assert.equal(videoToolFailureDiagnostic(policy).stage, 'video-tool-policy')
 })
 describe('media tool error projection', () => {
+  it('preserves controlled reference reasons without inventing a new submission or disclosing arbitrary text', () => {
+    const count = new AppError('INVALID_ARGUMENT', { feedback: { reason: 'video-reference-count', min: 2, max: 4 } })
+    assert.match(videoToolFailureFrom(count).error.message, /2 至 4 个参考视频/)
+    const busy = new AppError('CONFLICT', { feedback: { reason: 'video-reference-upload-busy' } })
+    assert.deepEqual(videoToolFailureFrom(busy).error, { code: 'CONFLICT', message: '参考视频正在上传，请等待上传完成。' })
+    const unknown = new AppError('CONFLICT', { feedback: { reason: 'video-submission-unconfirmed' },
+      details: { submissionState: 'unknown', retryable: false } })
+    const result = videoToolFailureFrom(unknown).error
+    assert.match(result.message, /尚未确认.*勿重复提交/)
+    assert.equal(result.submissionState, 'unknown')
+    assert.equal(result.retryable, false)
+    assert.doesNotMatch(JSON.stringify(videoToolFailureFrom(new AppError('CONFLICT', { message: 'private-token' }))), /private-token/)
+  })
   it('tells users to start a new generation when the personal wallet share increases', () => {
     const code = 'PAYMENT_FUNDING_CHANGED'
     const message = '个人钱包需承担的金额已增加，未提交生成。请重新发起生成。'

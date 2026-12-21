@@ -22,6 +22,7 @@ import type { ConversationQueueService } from './conversation-queue-service'
 import { createHash } from 'node:crypto'
 import type { ConversationQueueInput, ConversationQueueView } from '../../src/shared/conversation-queue'
 import type { WorkPlan } from '../domain/arrangement-plan'
+import type { WechatBindingService } from './wechat-binding-service'
 
 export interface ConversationServiceDependencies {
   scope: ScopeSource
@@ -33,6 +34,7 @@ export interface ConversationServiceDependencies {
   attachments?: AttachmentService
   workPlans?: WorkPlanStorePort
   queue?: ConversationQueueService
+  wechat?: Pick<WechatBindingService, 'whenLegacyConversationIdle'>
 }
 
 export interface ContinueConversationInput {
@@ -71,11 +73,11 @@ export class ConversationService {
       throw new AppError('NOT_FOUND', { message: '未找到任务或其硅基员工绑定。' })
     }
     if (task.wechatOrigin) throw new AppError('INVALID_STATE')
-    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时执行记录不能追加对话，请在定时任务中处理。' })
+    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { feedback: { reason: 'scheduled-send-unsupported' } })
     const plan = await this.deps.workPlans?.get(scope, input.taskId)
     if (plan && plan.mode !== 'conversation') throw new AppError('INVALID_ARGUMENT')
     if (input.approveConversationFullFileAccess && (!plan || plan.permissions.preset !== 'full-local' || plan.scheduledOrigin || input.scheduleDraftAction)) {
-      throw new AppError('INVALID_STATE', { message: '此会话未配置完全访问权限。' })
+      throw new AppError('INVALID_STATE', { feedback: { reason: 'full-access-required' } })
     }
     const persistConsent = async () => {
       if (input.approveConversationFullFileAccess !== true) return
@@ -158,7 +160,7 @@ export class ConversationService {
     const task = await this.deps.taskManager.getTask(taskId)
     if (!task) throw new AppError('NOT_FOUND')
     if (task.wechatOrigin) throw new AppError('INVALID_STATE')
-    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时执行不能中途更换员工，请修改任务配置。' })
+    if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { feedback: { reason: 'scheduled-switch-unsupported' } })
     if (task.activeRunId || task.status === 'running' || task.status === 'waiting_approval') throw new AppError('INVALID_STATE')
     const plan = await this.deps.workPlans?.get(scope, taskId)
     if (plan && plan.mode !== 'conversation') throw new AppError('INVALID_ARGUMENT')
@@ -208,14 +210,28 @@ export class ConversationService {
     return updated
   }
 
-  async switchModel(taskId: string, modelId: string): Promise<WorkPlan> {
+  async switchModel(taskId: string, modelId: string): Promise<WorkPlan | undefined> {
     const scope = requireScope(this.deps.scope)
+    const assertScope = (): void => {
+      const current = requireScope(this.deps.scope)
+      if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
+    }
+    const currentTask = await this.deps.taskManager.getTask(taskId)
+    assertScope()
+    if (currentTask?.wechatOrigin) {
+      if (currentTask.ownerId !== scope.memberId || currentTask.ownerEnterpriseId !== scope.enterpriseId || !this.deps.wechat) throw new AppError('NOT_FOUND')
+      const { bindingId } = currentTask.wechatOrigin
+      await this.deps.wechat.whenLegacyConversationIdle(taskId, bindingId, async assertBinding => {
+        const assertCurrent = () => { assertScope(); assertBinding() }
+        const authorized = await this.deps.employees.authorizeModel(modelId, currentTask.subscriptionId ?? undefined)
+        assertCurrent()
+        if (!authorized || authorized.modelId !== modelId) throw new AppError('MODEL_NOT_ALLOWED')
+        await this.deps.taskManager.setWechatModel(taskId, bindingId, authorized, assertCurrent)
+      })
+      return
+    }
     let updated: WorkPlan | undefined
     const change = async (): Promise<void> => {
-      const assertScope = (): void => {
-        const current = requireScope(this.deps.scope)
-        if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
-      }
       assertScope()
       const task = await this.deps.taskManager.getTask(taskId)
       if (task?.wechatOrigin) throw new AppError('INVALID_STATE')

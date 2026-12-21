@@ -1,10 +1,8 @@
-import type { createAgentSession } from '@earendil-works/pi-coding-agent'
+import type { PiAgentTool as Tool } from './pi-coding-agent-adapter'
 import { READ_ONLY_TOOLS } from '../../../pi-extension/guard'
 import { CURRENT_TIME_TOOL_NAME } from './pi-current-time'
 import type { McpRuntime } from './pi-mcp-client'
 import { callIdTrace } from './responses-call-id'
-
-type Tool = Awaited<ReturnType<typeof createAgentSession>>['session']['agent']['state']['tools'][number]
 
 // Give the next waiter the released slot directly, including when other sessions are active.
 class ReadSlots {

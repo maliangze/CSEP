@@ -163,6 +163,10 @@ export class ScopePath {
     return join(this.scriptStorageRoot, createHash('sha256').update(this.scopeKey(scope)).digest('hex'))
   }
 
+  scriptJobIndexFile(scope: TaskOwnerScope): string {
+    return join(this.scriptStagingScopeDir(scope), 'jobs-v1.json')
+  }
+
   /** 任务快照文件。 */
   taskSnapshotFile(scope: TaskOwnerScope): string {
     return join(this.ownerRoot(scope), 'tasks.json')
@@ -266,10 +270,12 @@ export class ScopePath {
     return join(this.attachmentImportDir(scope, sessionId), 'items', attachmentId, 'extraction.json')
   }
 
+  attachmentTasksRoot(scope: TaskOwnerScope): string { return join(this.ownerRoot(scope), 'attachment-tasks') }
+
   attachmentTaskDir(scope: TaskOwnerScope, taskId: string): string {
     assertSafeId(taskId, 'taskId')
     const root = this.ownerRoot(scope)
-    const path = join(root, 'attachment-tasks', taskId)
+    const path = join(this.attachmentTasksRoot(scope), taskId)
     assertContained(root, path)
     return path
   }
@@ -290,9 +296,11 @@ export class ScopePath {
   }
   attachmentDraftsRoot(scope: TaskOwnerScope): string { return join(this.ownerRoot(scope), 'attachment-drafts') }
 
+  attachmentJournalsRoot(scope: TaskOwnerScope): string { return join(this.ownerRoot(scope), 'attachment-claims') }
+
   attachmentJournalFile(scope: TaskOwnerScope, journalKey: string): string {
     assertSafeId(journalKey, 'journalKey')
-    return join(this.ownerRoot(scope), 'attachment-claims', `${journalKey}.json`)
+    return join(this.attachmentJournalsRoot(scope), `${journalKey}.json`)
   }
 
   /** 一个 run 的四个路径。 */

@@ -98,22 +98,36 @@ test('saved conversation video output uses inline playback and folder reveal', (
   assert.doesNotMatch(html, /预览视频成果|导出视频成果/)
 })
 
-test('saved videos show the measured metadata, billing and specification mismatch without blocking delivery', () => {
-  const actual = { ...output, width: 1344, height: 768, durationSeconds: 4.458333 }
-  const html = panel({ view: { mock: false, runtime: { ...runtime, executionMode: 'real' }, jobs: [job({
-    protocolVersion: 3, parameters: { durationSeconds: 4 }, requestedSpec: { durationSeconds: 4 },
-    actualSpec: { durationSeconds: actual.durationSeconds, width: actual.width, height: actual.height, frameRate: actual.frameRate, audio: true, outputFormat: actual.mimeType },
-    acceptance: 'mismatched', error: 'OUTPUT_SPEC_MISMATCH',
+test('saved videos remain accessible without any output specification notices', () => {
+  const actual = { ...output, width: 1344, height: 768, durationSeconds: 4.041667 }
+  const saved = job({
+    protocolVersion: 3, parameters: { durationSeconds: 4, audio: true }, requestedSpec: { durationSeconds: 4, audio: true },
+    actualSpec: { durationSeconds: actual.durationSeconds, width: actual.width, height: actual.height, frameRate: actual.frameRate, audio: false, outputFormat: actual.mimeType },
     generationStatus: 'SUCCEEDED', trackingStatus: 'STOPPED', saveStatus: 'SAVED', outputs: [actual],
     billingStatus: 'SETTLED', actualCostCny: '28.800000',
-  })] } })
-  assert.match(html, /实际生成：4\.458333 秒/)
-  assert.match(html, /预览视频成果 1/)
-  assert.match(html, /导出视频成果 1/)
-  assert.match(html, /实付 ¥28\.800000/)
-  assert.doesNotMatch(html, /尚无视频任务/)
-  assert.match(html, /实际产物与约定规格不一致/)
-  assert.doesNotMatch(html, /生成失败|OUTPUT_SPEC_MISMATCH/)
+  })
+  const states: Partial<VideoJobView>[] = [
+    { acceptance: 'matched', actualSpec: { ...saved.actualSpec, audio: true } },
+    { acceptance: 'unknown', actualSpec: { durationSeconds: actual.durationSeconds } },
+    { acceptance: 'mismatched' },
+    { error: 'OUTPUT_SPEC_MISMATCH' },
+    { specFailure: { code: 'OUTPUT_SPEC_MISMATCH' } },
+  ]
+  for (const patch of states) {
+    const view: VideoTaskView = { mock: false, runtime: { ...runtime, executionMode: 'real' }, jobs: [{ ...saved, ...patch }] }
+    const full = panel({ view })
+    assert.match(full, /实际生成：4\.041667 秒/)
+    assert.match(full, /预览视频成果 1/)
+    assert.match(full, /导出视频成果 1/)
+    assert.match(full, /实付 ¥28\.800000/)
+    const compact = panel({ view, presentation: 'results' })
+    assert.match(compact, /视频成果1\.mp4/)
+    assert.match(compact, /打开所在文件夹/)
+    assert.doesNotMatch(compact, /media-result-status/)
+    for (const html of [full, compact]) {
+      assert.doesNotMatch(html, /规格匹配|规格验收尚未确认|实际产物与约定规格不一致|没有音轨|生成失败|OUTPUT_SPEC_MISMATCH/)
+    }
+  }
 })
 
 test('real terminal billing stays visible and resumable while preserving measured output metadata', () => {
@@ -255,8 +269,60 @@ test('reference selection uses checkboxes scoped to this task and local referenc
 
 test('generation, tracking and local save status are independently visible', () => {
   const html = jobs(job({ generationStatus: 'SUCCEEDED', trackingStatus: 'AUTH_REQUIRED', saveStatus: 'SAVE_FAILED', outputs: [output] }))
-  for (const text of ['生成完成', '需要恢复认证', '本地保存失败', '恢复跟踪', '重新保存', '重新保存原结果，不重新生成']) assert.ok(html.includes(text), text)
+  for (const text of ['生成完成', '需要恢复认证', '本地保存失败', '重新保存', '重新保存原结果，不重新生成']) assert.ok(html.includes(text), text)
+  assert.doesNotMatch(html, /恢复跟踪/)
   assert.doesNotMatch(html, /预览视频成果|导出视频成果|重做|重新生成视频/)
+})
+
+test('legacy video recovery advice follows actual query permissions in both panels', () => {
+  for (const presentation of ['full', 'results'] as const) {
+    for (const trackingStatus of ['AUTH_REQUIRED', 'INTERRUPTED'] as const) {
+      const show = (canResumeTracking: boolean, error: string | null = null) => panel({ presentation, view: { mock: false, runtime: { ...runtime, executionMode: 'real' },
+        jobs: [job({ trackingStatus, error, canResumeTracking, billingStatus: 'RESERVED' })] } })
+      assert.match(show(false, 'VIDEO_AUTH_REQUIRED'), /授权不可用.*无法继续查询原任务/)
+      assert.doesNotMatch(show(false, 'VIDEO_AUTH_REQUIRED'), /恢复原任务|恢复跟踪|>继续</)
+      assert.match(show(false), /无法继续查询原任务.*联系平台管理员/)
+      assert.doesNotMatch(show(false), /恢复原任务|恢复跟踪|>继续</)
+      assert.match(show(true), /恢复原任务/)
+      assert.match(show(true), presentation === 'full' ? /恢复跟踪/ : />继续</)
+    }
+  }
+})
+
+test('full and compact video panels keep manual lookup separate from automatic polling', () => {
+  for (const presentation of ['full', 'results'] as const) {
+    const renderJob = (patch: Partial<VideoJobView>) => panel({ presentation, view: { mock: false,
+      runtime: { ...runtime, executionMode: 'real' }, jobs: [job({ generationStatus: 'SUBMISSION_UNKNOWN', trackingStatus: 'STOPPED',
+        billingStatus: 'RECONCILING', receiptVersion: 2, fileStatus: 'pending',
+        execution: { requestId: 'original', taskId: null, submissionStatus: 'unknown', generationStatus: null,
+          isFinal: null, observedAt: null, statusSource: null, billing: { status: 'unknown' } },
+        clientActions: { submissionFinished: false, generationFinished: false, shouldPoll: false, pollPurpose: 'none',
+          canStartNewRequest: false, canRetryDownload: false }, ...patch })] } })
+    for (const patch of [{ canResumeTracking: false }, { error: 'QUERY_UNAVAILABLE' }]) {
+      const blocked = renderJob(patch)
+      assert.match(blocked, /当前无法查询原任务.*联系平台管理员.*勿重复提交/)
+      assert.doesNotMatch(blocked, /请查询原任务|恢复跟踪|>继续<|重新生成视频/)
+    }
+    const allowed = renderJob({ canResumeTracking: true })
+    const completed = { generationStatus: 'SUCCEEDED', trackingStatus: 'STOPPED', billingStatus: 'RECONCILING',
+      fileStatus: 'available', execution: { requestId: 'original', taskId: 'task', submissionStatus: 'accepted', generationStatus: 'completed',
+        isFinal: true, observedAt: null, statusSource: null, billing: { status: 'pending' } },
+      clientActions: { submissionFinished: true, generationFinished: true, shouldPoll: false, pollPurpose: 'none',
+        canStartNewRequest: false, canRetryDownload: true } } as const
+    assert.match(renderJob({ ...completed, canResumeTracking: true }), presentation === 'full' ? /恢复跟踪/ : /继续/)
+    for (const saveStatus of ['PENDING', 'SAVE_FAILED', 'MISSING'] as const) {
+      const downloadOnly = renderJob({ ...completed, canResumeTracking: false, outputs: [output], canDownload: true, saveStatus })
+      assert.doesNotMatch(downloadOnly, /恢复跟踪|>继续</)
+      assert.match(downloadOnly, /重新保存/)
+    }
+    assert.match(allowed, /请查询原任务/)
+    assert.match(allowed, presentation === 'full' ? /恢复跟踪/ : /继续/)
+    for (const trackingStatus of ['AUTH_REQUIRED', 'INTERRUPTED'] as const) {
+      const running = renderJob({ generationStatus: 'RUNNING', trackingStatus, canResumeTracking: false })
+      assert.match(running, /当前无法继续查询原任务.*联系平台管理员/)
+      assert.doesNotMatch(running, /恢复授权后查询|恢复跟踪|>继续</)
+    }
+  }
 })
 
 test('uncertain submission offers original tracking recovery and never a replacement action', () => {
@@ -289,15 +355,15 @@ test('output specification mismatches remain visible in task data without automa
   assert.match(videoTaskIssue([{ ...mismatch, saveStatus: 'SAVE_FAILED', failure: { code: 'VIDEO_INTEGRITY_MISMATCH', stage: 'video-save' } }])!, /视频保存.*内容与平台记录不一致/)
 })
 
-test('shows a successful video, the failed item and the independent acceptance in compact results', () => {
+test('shows the saved video and actual failed item without specification notices in compact results', () => {
   const partial = job({ generationStatus: 'PARTIAL_SUCCEEDED', trackingStatus: 'STOPPED', saveStatus: 'SAVED',
-    outputs: [output], savedOutputIds: [output.outputId], acceptance: 'unknown',
+    outputs: [output], savedOutputIds: [output.outputId], acceptance: 'mismatched',
+    parameters: { audio: true }, actualSpec: { audio: false },
     outputErrors: [{ index: 1, code: 'CONTENT_REJECTED' }] })
   const html = panel({ view: { mock: true, runtime, jobs: [partial] }, presentation: 'results' })
   assert.match(html, /第 2 项：生成内容被审核拒绝/)
-  assert.match(html, /规格验收尚未确认/)
   assert.match(html, /视频成果1\.mp4/)
-  assert.doesNotMatch(html, /规格匹配|重新保存|CONTENT_REJECTED/)
+  assert.doesNotMatch(html, /规格匹配|规格验收尚未确认|实际产物与约定规格不一致|没有音轨|重新保存|CONTENT_REJECTED/)
 })
 
 test('definitive business rejection shows its cause without recovery or regeneration actions', () => {
@@ -309,30 +375,6 @@ test('definitive business rejection shows its cause without recovery or regenera
   assert.match(html, /提交被拒绝/)
   assert.match(html, /尚未预占/)
   assert.doesNotMatch(html, /生成失败|恢复跟踪|重新保存|重新生成|提交结果不明|Video job reported/)
-})
-
-test('only confirmed missing audio on a requested result gets a specific acceptance label', () => {
-  const missing = /要求生成音频，但成片没有音轨/
-  const base = job({ generationStatus: 'SUCCEEDED', trackingStatus: 'STOPPED', saveStatus: 'SAVED',
-    outputs: [output], savedOutputIds: [output.outputId], protocolVersion: 3, specRevision: 1,
-    parameters: { audio: true }, requestedSpec: { audio: true }, acceptance: 'mismatched', actualSpec: { audio: false } })
-  for (const presentation of ['full', 'results'] as const) {
-    const renderJob = (patch: Partial<VideoJobView> = {}) => panel({ presentation, view: { mock: true, runtime, jobs: [{ ...base, ...patch }] } })
-    assert.match(renderJob(), missing)
-    const partial = renderJob({ generationStatus: 'PARTIAL_SUCCEEDED' })
-    assert.match(partial, missing)
-    assert.match(partial, /预览|导出/)
-    for (const patch of [
-      { actualSpec: { audio: true } },
-      { actualSpec: {}, acceptance: 'unknown' as const },
-      { requestedSpec: { audio: false }, parameters: { audio: false } },
-      { requestedSpec: {}, parameters: {} },
-      { outputs: [] },
-      { generationStatus: 'RUNNING' as const },
-    ]) assert.doesNotMatch(renderJob(patch), missing)
-    assert.match(renderJob({ actualSpec: {}, acceptance: 'unknown' }), /规格验收尚未确认/)
-    assert.match(renderJob({ actualSpec: { audio: true } }), /实际产物与约定规格不一致/)
-  }
 })
 
 function realJobs(patch: Partial<VideoJobView>): string {

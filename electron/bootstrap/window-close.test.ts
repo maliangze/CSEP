@@ -27,7 +27,7 @@ class TestWindow extends EventEmitter {
   }
 }
 
-function setup(behavior: WindowCloseBehavior = 'ask', write?: (behavior: WindowCloseBehavior) => Promise<void>, platform: NodeJS.Platform = 'win32') {
+function setup(behavior: WindowCloseBehavior = 'ask', write?: (behavior: WindowCloseBehavior) => Promise<void>, platform: NodeJS.Platform = 'win32', confirmQuit?: () => boolean) {
   const window = new TestWindow()
   const requests: number[] = []
   const saved: WindowCloseBehavior[] = []
@@ -36,11 +36,27 @@ function setup(behavior: WindowCloseBehavior = 'ask', write?: (behavior: WindowC
   const controller = new WindowCloseController({ initialBehavior: behavior,
     settings: { write: write ?? (async value => { saved.push(value) }) },
     publish: id => requests.push(id), quit: () => { state.quits++ }, isUpdateInstallPrepared: () => state.installing,
+    confirmQuit,
   })
   controller.attach(browserWindow, platform)
   window.webContents.emit('did-finish-load')
   return { controller, window, state, requests, saved, command: controller.command.bind(controller, browserWindow) }
 }
+
+test('cancelling an exit warning keeps the client open and permits a subsequent confirmed exit', async () => {
+  let accepted = false, prompts = 0
+  const { window, state } = setup('quit', undefined, 'win32', () => { prompts++; return accepted })
+  window.requestClose()
+  window.systemMessage(0x0010)
+  await Promise.resolve()
+  assert.equal(prompts, 1)
+  assert.equal(state.quits, 0)
+  accepted = true
+  window.requestClose()
+  await Promise.resolve()
+  assert.equal(prompts, 2)
+  assert.equal(state.quits, 1)
+})
 
 test('Windows system close exits a minimized window without changing its title bar preference', async () => {
   const { window, state, requests, saved, command } = setup('minimize')

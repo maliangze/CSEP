@@ -131,17 +131,17 @@ describe('main process activation wiring', () => {
   }
 
   it('Dock activation restores an existing hidden window and recreates a closed one', () => {
-    let windows: object[] = [{}]
+    let mainWindow: object | null = {}
     let focused = 0
     let created = 0
     const activate = compileFunction(`return (${handler('app', 'on', 'activate')});`,
-      ['BrowserWindow', 'openMainWindow', 'focusMainWindow', 'backend', 'skillImport'])(
-      { getAllWindows: () => windows }, () => { created++ }, () => { focused++ }, { speech: {} }, {},
+      ['bridge', 'openMainWindow', 'focusMainWindow', 'backend', 'skillImport'])(
+      { currentWindow: () => mainWindow }, () => { created++ }, () => { focused++ }, { speech: {} }, {},
     ) as () => void
     activate()
     assert.equal(focused, 1)
     assert.equal(created, 0)
-    windows = []
+    mainWindow = null
     activate()
     assert.equal(created, 1)
   })

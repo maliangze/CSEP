@@ -1,11 +1,12 @@
 import { z } from 'zod'
 import { MAX_VIDEO_REFERENCES, type VideoReferenceView } from './video-references'
-import { videoParametersSchema, videoOperationSchema, type VideoOutput, type VideoRuntime, type VideoReceipt, type VideoSpecFailure } from './video-media'
+import { videoBillingPending, videoBillingStatusSchema, videoParametersSchema, videoOperationSchema, type VideoOutput, type VideoRuntime, type VideoSpecFailure } from './video-media'
 import { mediaSpecMetadataSchema, mediaSpecsEqual, videoRequestedSpecSchema, type VideoActualSpec, type VideoRequestedSpec, type MediaParameterSources } from './media-spec-contract'
 import { mediaReferenceSourceSchema } from './media-host'
 import { MAX_MEDIA_REFERENCES } from './media-references'
 import type { MediaUpstreamError } from './media-upstream-error'
-import type { MediaFailure } from './media-failure'
+import { mediaFailureNeedsBillingQuery, type MediaFailure } from './media-failure'
+import { mediaCanQueryOriginal } from './media-feedback'
 import type { MediaExecutionFields } from './media-execution'
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
@@ -60,6 +61,15 @@ export const videoToolJobInputSchema = z.object({ jobId: id.optional() }).strict
 export const videoReferenceSourceSchema = mediaReferenceSourceSchema
 export type VideoReferenceSource = z.infer<typeof videoReferenceSourceSchema>
 
+// A submitted request without a receipt has no confirmed platform billing state yet.
+export const videoJobBillingStatusSchema = z.union([videoBillingStatusSchema, z.literal('UNKNOWN')])
+
+export function videoCanResumeQuery(job: Pick<VideoJobView, 'error' | 'canResumeTracking' | 'generationStatus' | 'billingStatus' | 'clientActions' | 'submissionFailure' | 'failure'>): boolean {
+  return mediaCanQueryOriginal(job) && (job.clientActions?.shouldPoll === true || videoBillingPending(job.billingStatus)
+    || mediaFailureNeedsBillingQuery(job.submissionFailure ?? job.failure)
+    || ['SUBMITTING', 'QUEUED', 'RUNNING', 'SUBMISSION_UNKNOWN'].includes(job.generationStatus))
+}
+
 /** No disk paths, remote reference IDs, prompts, quotes or upstream metadata. */
 export interface VideoJobView extends MediaExecutionFields {
   runId?: string
@@ -79,7 +89,7 @@ export interface VideoJobView extends MediaExecutionFields {
   generationStatus: string
   trackingStatus: 'ACTIVE' | 'INTERRUPTED' | 'AUTH_REQUIRED' | 'STOPPED'
   saveStatus: 'PENDING' | 'SAVING' | 'SAVED' | 'SAVE_FAILED' | 'MISSING'
-  billingStatus: VideoReceipt['billingStatus'] | 'UNKNOWN'
+  billingStatus: z.infer<typeof videoJobBillingStatusSchema>
   amountCny?: string
   actualCostCny?: string
   amountUsd?: string
@@ -97,6 +107,7 @@ export interface VideoJobView extends MediaExecutionFields {
   failure?: MediaFailure
   submissionFailure?: MediaFailure
   outputErrors?: { index: number; code: string }[]
+  canResumeTracking?: boolean
   canDownload?: boolean
   outputs: VideoOutput[]
   /** Verified local outputs; supports partial save without hiding existing files. */

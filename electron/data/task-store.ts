@@ -7,7 +7,7 @@
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { TaskStatus, type ClientTask, type ClientTaskLog } from '../../src/shared/types'
-import { externalResultReceiptSchema, resultSaveIntentSchema } from '../../src/shared/result-files'
+import { externalResultReceiptSchema, localMediaReceiptSchema, resultSaveIntentSchema } from '../../src/shared/result-files'
 import { cloudDocumentResultSchema } from '../../src/shared/cloud-document-result'
 import { scheduledFollowupSchema } from '../../src/shared/scheduled-output-requirements'
 import { describeError } from '../common/redact'
@@ -110,6 +110,12 @@ function parseTask(value: unknown): ClientTask | null {
     ...(item.externalFileReceipts && typeof item.externalFileReceipts === 'object' ? {
       externalFileReceipts: Object.fromEntries(Object.entries(item.externalFileReceipts).flatMap(([path, value]) => {
         const receipt = externalResultReceiptSchema.safeParse(value)
+        return receipt.success && item.files!.includes(path) ? [[path, receipt.data] as const] : []
+      })),
+    } : {}),
+    ...(item.localMediaReceipts && typeof item.localMediaReceipts === 'object' ? {
+      localMediaReceipts: Object.fromEntries(Object.entries(item.localMediaReceipts).flatMap(([path, value]) => {
+        const receipt = localMediaReceiptSchema.safeParse(value)
         return receipt.success && item.files!.includes(path) ? [[path, receipt.data] as const] : []
       })),
     } : {}),

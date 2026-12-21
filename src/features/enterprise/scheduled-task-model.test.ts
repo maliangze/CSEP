@@ -34,14 +34,13 @@ test('linked chat updates the scheduled work row while keeping its original iden
   assert.deepEqual(scheduledWorkRecords([followup]).records, [followup])
 })
 
-test('completed runs with warnings are shown as partially completed', () => {
-  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code: 'READ', message: 'read diagnostic rejected' } }), { label: '部分完成', tone: 'partial' })
-  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code: 'SCHEDULED_OUTCOMES_VERIFIED_WITH_WARNINGS', message: 'verified' } }), { label: '已完成（有警告）', tone: 'partial' })
+test('operation receipts and old warnings do not change the completion label', () => {
+  for (const code of ['READ', 'SCHEDULED_OUTCOMES_VERIFIED_WITH_WARNINGS', 'SCHEDULED_OPERATION_SUBMITTED', 'SCHEDULED_WECHAT_SUBMITTED']) {
+    assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code, message: 'legacy' } }), { label: '已完成', tone: 'completed' })
+  }
   assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: null }), { label: '已完成', tone: 'completed' })
-  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code: 'SCHEDULED_OPERATION_SUBMITTED', message: 'submitted' } }), { label: '已提交，待核验', tone: 'partial' })
   const submitted = { tool: 'wechat_send', key: 'a'.repeat(64), target: 'bound-wechat', status: 'succeeded' } as const
-  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: null, operations: [submitted] }), { label: '微信已提交，待核验', tone: 'partial' })
-  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code: 'SCHEDULED_WECHAT_SUBMITTED', message: 'submitted' } }), { label: '微信已提交，待核验', tone: 'partial' })
+  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: null, operations: [submitted] }), { label: '已完成', tone: 'completed' })
   assert.deepEqual(scheduledRunPresentation({ status: 'failed', error: { action: 'fail', code: 'SEND', message: 'send failed' } }), { label: '执行失败', tone: 'failed' })
 })
 import type { ScheduledDefinition, ScheduledOccurrence } from '../../shared/scheduled-tasks'

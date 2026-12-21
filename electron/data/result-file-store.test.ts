@@ -1,12 +1,13 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { mkdtemp, writeFile, mkdir, symlink, realpath, rm, readFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, writeFile, mkdir, symlink, realpath, rm, readFile, truncate } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { describeConversationResult, ResultFileStore } from './result-file-store'
 import type { DocumentPreviewStore } from './document-preview-store'
 import type { TaskReadView } from '../../src/shared/types'
+import { stepPreviewMaxBytes } from '../../src/shared/result-files'
 import type { FinalDeliveryFile } from '../domain/arrangement-delivery'
 import { materializeArrangementMedia } from './arrangement-media-files'
 import { ScopePath } from './scope-path'
@@ -44,6 +45,60 @@ test('streams verified delivery files and reveals the workspace final file', asy
   await assert.rejects(file.validate())
 })
 
+test('streams a conversation video beyond the old size limit and revokes preview on edit', async t => {
+  const f = await fixture()
+  const service = new ResultFileService({ scope: { currentScope: () => scope }, store: f.store, reveal() {} })
+  t.after(async () => { service.clear(); await rm(f.root, { recursive: true, force: true }) })
+  const tailOffset = 256 * 1024 * 1024 + 1
+  const tail = 'final video bytes'
+  await truncate(f.path, tailOffset)
+  await appendFile(f.path, tail)
+  const preview = await service.preview({ taskId: 'task', fileId: 'task-file-0' })
+  assert.equal(preview.kind, 'video')
+  const range = new Request(preview.url, { headers: { Range: `bytes=${tailOffset}-` } })
+  const response = await service.handle(range)
+  assert.equal(response.status, 206)
+  assert.equal(response.headers.get('content-range'), `bytes ${tailOffset}-${tailOffset + tail.length - 1}/${tailOffset + tail.length}`)
+  assert.equal(await response.text(), tail)
+
+  await appendFile(f.path, '!')
+  assert.equal((await service.handle(range)).status, 403)
+})
+
+test('preserves image and STEP size limits and distinguishes empty and missing files', async t => {
+  const f = await fixture()
+  t.after(() => rm(f.root, { recursive: true, force: true }))
+  const request = { taskId: 'task', fileId: 'task-file-0' }
+  for (const [name, limit, limitMiB] of [['image.png', 256 * 1024 * 1024, 256], ['model.stp', stepPreviewMaxBytes, 24]] as const) {
+    const path = join(f.workspace, name)
+    f.task.files[0] = path
+    await writeFile(path, '')
+    await truncate(path, limit + 1)
+    await assert.rejects(f.store.open(scope, request), { code: 'INVALID_ARGUMENT', message: new RegExp(`超过 ${limitMiB} MiB`) })
+    await rm(path)
+  }
+  f.task.files[0] = f.path
+  await truncate(f.path, 0)
+  await assert.rejects(f.store.open(scope, request), { code: 'INVALID_ARGUMENT', message: /文件为空/ })
+  await rm(f.path)
+  await assert.rejects(f.store.open(scope, request), { code: 'NOT_FOUND', reason: 'missing' })
+})
+
+test('a draft preview rejects a different file opened after source authorization', async t => {
+  const f = await fixture()
+  t.after(() => rm(f.root, { recursive: true, force: true }))
+  const attachments = new AttachmentService(new AttachmentStore(f.root), () => scope)
+  const { sessionId } = await attachments.beginSession({ kind: 'compose', composerId: 'composer' })
+  const [{ item: { attachmentId, sha256 } }] = await attachments.importFiles(sessionId, 'video', [f.path])
+  const store = new ResultFileStore(f.root, {} as DocumentPreviewStore, async () => f.task, undefined, undefined,
+    undefined, async (owner, request) => {
+      const resolved = await attachments.resolveMediaPreview(owner, request)
+      await writeFile(f.path, 'next video bytes')
+      return resolved
+    })
+  await assert.rejects(store.open(scope, { sessionId, attachmentId, sha256 }), { code: 'INVALID_STATE', reason: 'changed' })
+})
+
 test('streams only the owned attachment bytes and revokes access when its import session or owner changes', async t => {
   const f = await fixture()
   let owner = scope
@@ -64,14 +119,15 @@ test('streams only the owned attachment bytes and revokes access when its import
   assert.equal(response.headers.get('content-type'), 'video/mp4')
   assert.equal(await response.text(), 'video')
 
-  await attachments.claimTask(sessionId, 'task', [{ attachmentId, sha256 }])
+  const snapshot = await attachments.claimTask(sessionId, 'task', [{ attachmentId, sha256 }])
+  const sentRequest = { taskId: 'task', ...snapshot.attachments[0]! }
   await attachments.cancelSession(sessionId)
   assert.equal((await service.handle(new Request(preview.url))).status, 403)
-  const sent = await service.preview({ taskId: 'task', attachmentId, sha256 })
+  const sent = await service.preview(sentRequest)
   assert.equal(await (await service.handle(new Request(sent.url))).text(), 'test video bytes')
   owner = { ...scope, enterpriseId: 'other' }
   assert.equal((await service.handle(new Request(sent.url))).status, 403)
-  await assert.rejects(service.preview({ taskId: 'task', attachmentId, sha256 }))
+  await assert.rejects(service.preview(sentRequest))
 
   owner = scope
   const draft = await attachments.beginSession({ kind: 'conversation', taskId: 'task' })
@@ -81,8 +137,13 @@ test('streams only the owned attachment bytes and revokes access when its import
   await attachments.removeFromSession(draft.sessionId, item.attachmentId)
   assert.equal((await service.handle(new Request(draftPreview.url))).status, 403)
   await assert.rejects(service.preview(draftRequest))
-  await writeFile(new ScopePath(f.root).attachmentTaskBlob(scope, 'task', attachmentId), 'xxxx video bytes')
-  await assert.rejects(service.preview({ taskId: 'task', attachmentId, sha256 }))
+  await writeFile(f.path, 'xxxx video bytes')
+  const fallback = await service.preview(sentRequest)
+  assert.equal(await (await service.handle(new Request(fallback.url))).text(), 'test video bytes')
+  const snapshotPath = await new AttachmentStore(f.root).taskReadPath(scope, 'task', attachmentId)
+  assert.notEqual(snapshotPath, f.path)
+  await writeFile(snapshotPath, 'xxxx video bytes')
+  await assert.rejects(service.preview(sentRequest))
   const doc = join(f.root, 'brief.txt')
   await writeFile(doc, 'plain text')
   const { item: text } = (await attachments.importFiles(draft.sessionId, 'document', [doc]))[0]!

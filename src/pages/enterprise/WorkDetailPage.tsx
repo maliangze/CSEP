@@ -9,6 +9,7 @@ import { Empty, StepStateChip } from '../../components/enterprise/atoms';
 import { EmployeeFace } from '../../components/enterprise/EmployeeFace';
 import { ArrangementTranscript } from '../../components/enterprise/arrange/ArrangementTranscript';
 import { WorkConversation } from '../../components/enterprise/WorkTalkDrawer';
+import { WorkScriptJobs } from '../../components/enterprise/WorkScriptJobs';
 import { ArrangementDiscussion } from '../../components/enterprise/arrange/ArrangementDiscussion'
 import { WechatConversationAttachments } from '../../components/enterprise/WechatConversationAttachments';
 import { InlineFileApproval } from '../../components/enterprise/InlineFileApproval';
@@ -27,10 +28,9 @@ import { FileMentionEditor } from '../../components/enterprise/attachments/FileM
 import { useTextReferenceComposer } from '../../components/enterprise/attachments/use-text-reference-composer';
 import { useOperationFeedback } from '../../components/feedback/use-operation-feedback';
 import { useScheduledTasks } from '../../features/enterprise/use-scheduled-tasks';
-import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
 import { ScheduledFollowupComposer } from '../../components/enterprise/scheduled/ScheduledFollowupComposer';
 import { ScheduledFollowupSource } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
-import { scheduledFollowupConversation, scheduledFollowupFilePermission, scheduledHistoryRoute, scheduledResultFiles, scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
+import { scheduledFollowupConversation, scheduledFollowupFilePermission, scheduledHistoryRoute, scheduledNotice, scheduledResultFiles, scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
 import type { EnterpriseWorkspace } from '../../features/enterprise/useEnterpriseWorkspace';
 import type { SiliconEmployee, WorkActivity, WorkItem } from '../../features/enterprise/types';
 import { currentWorkOperation, processActivityLabel } from '../../features/enterprise/work-process';
@@ -86,7 +86,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const source = conversationWork?.scheduledFollowup ?? (origin && { ...origin, taskId: work.id });
   const followupPermission = source && schedule.data ? scheduledFollowupFilePermission(source, schedule.data.occurrences, schedule.data.definitions) : undefined;
   const scheduledStatus = !origin ? undefined : scheduledRun?.status === 'running' && !work.isActive && work.status === 'completed'
-    ? '正在核对执行结果' : scheduledPresentation ? scheduledPresentation.label
+    ? '正在结束任务' : scheduledPresentation ? scheduledPresentation.label
     : schedule.error || !schedule.loading ? '暂时无法读取本次定时执行记录' : '正在读取本次定时执行记录';
   const finished = origin ? scheduledRun?.status === 'completed' : work.status === 'completed';
   const headingStatus = scheduledPresentation?.tone === 'failed' || scheduledRun?.status === 'timed_out' ? 'failed'
@@ -95,8 +95,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
     : origin && finished ? 'completed'
     : origin && work.status === 'completed' ? scheduledRun?.status === 'running' ? 'running' : 'waiting-user'
     : work.status;
-  const scheduledIssue = scheduledRun?.error?.message || (origin && work.status === 'failed' ? work.stopReason || work.nextUserAction || '执行失败' : undefined);
-  const scheduledWarning = finished && scheduledRun?.error?.action === 'warn';
+  const scheduledIssue = (scheduledRun && scheduledNotice(scheduledRun)) || (!finished && origin && work.status === 'failed' ? work.stopReason || work.nextUserAction || '执行失败' : undefined);
+  const scheduledWarning = finished && !!scheduledIssue;
   const openScheduledHistory = origin ? () => {
     workspace.navigate(scheduledHistoryRoute(origin));
   } : undefined;
@@ -185,13 +185,12 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
       </span>
     ),
   };
-  const assessment = scheduledRun && <ScheduledAssessment run={scheduledRun} execution={work.arrangementExecution} scopeKey={workspace.attachmentScopeKey} inline />;
   const transcript = !isConversation && <ArrangementTranscript work={displayWork} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey}
     scheduledStatus={scheduledStatus} onScheduledHistory={scheduledIssue || canDiscussResult ? undefined : openScheduledHistory}
     scheduledActions={canDiscussResult && origin && <ScheduledFollowupSource source={{ ...origin, taskId: work.id }}
       workspace={workspace} schedule={schedule} showIdentity={false} />}
     embedded={(!origin && !work.isActive) || canDiscussResult} busy={workspace.busy} onStop={workspace.stopWork} onResults={() => openInspector('results')} />;
-  const runRecord = <div className="ent-scheduled-run-record">{assessment}{transcript}</div>;
+  const runRecord = <div className="ent-scheduled-run-record">{transcript}</div>;
 
   return (
     <div className="ent-page ent-wk">
@@ -271,13 +270,12 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
             </div>
           </section>}
 
-          {!canDiscussResult && assessment}
           {isConversation && work.scheduledFollowup && <div className="ent-scheduled-followup">
             <ScheduledFollowupSource source={work.scheduledFollowup} workspace={workspace} schedule={schedule}
               fallbackTitle={workspace.works.find(item => item.id === work.scheduledFollowup?.taskId)?.title} />
           </div>}
           {isConversation ? <section className="ent-chat-panel" aria-label="工作对话">
-            <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} rerunDisabled={rerunDisabled} followupPermission={followupPermission} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation} />
+            <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} openScriptPanel={setPanel} rerunDisabled={rerunDisabled} followupPermission={followupPermission} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation} />
           </section> : !origin ? (work.isActive ? transcript : <ArrangementDiscussion work={work} workspace={workspace} execution={transcript} />)
             : canDiscussResult ? <section className="ent-chat-panel ent-execution-chat ent-scheduled-chat" aria-label="本次定时执行的对话">
             {followup ? <WorkConversation key={followup.id} rerunDisabled={rerunDisabled} followupPermission={followupPermission} work={followup} workspace={workspace} addFileRef={addToConversation}
@@ -375,6 +373,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
 
           {/* 普通会话的结构化活动仍可单独查看。 */}
           {isConversation ? <section className="ent-panel ent-wk-inspector-content" aria-label="工作过程" hidden={panel !== 'process'}>
+            <WorkScriptJobs key={work.id} jobs={work.scriptJobs ?? []} viewResults={() => setPanel('results')} />
             <Process work={work} workspace={workspace} />
           </section> : null}
 
@@ -653,7 +652,8 @@ function FailureRetryRow({ reason, hint = '重试任务', label = '重试任务'
 }
 
 function WorkActivityRow({ activity }: { activity: WorkActivity }) {
-  const stateLabel = activity.state === 'running'
+  const waitingRetry = activity.state === 'waiting-retry';
+  const stateLabel = waitingRetry ? '等待重试' : activity.state === 'running'
     ? '进行中'
     : activity.state === 'waiting-user'
       ? '等待确认'
@@ -663,7 +663,7 @@ function WorkActivityRow({ activity }: { activity: WorkActivity }) {
   return (
     <li className={`ent-wk-activity ${activity.state}`}>
       <span className="ent-wk-activity-icon" aria-hidden>
-        {activity.state === 'running' ? <LoaderCircle size={14} className="ent-spin" /> : activity.state === 'failed' ? <XCircle size={14} /> : activity.state === 'waiting-user' ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
+        {activity.state === 'running' || waitingRetry ? <LoaderCircle size={14} className={waitingRetry ? undefined : 'ent-spin'} /> : activity.state === 'failed' ? <XCircle size={14} /> : activity.state === 'waiting-user' ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
       </span>
       <span className="ent-wk-activity-copy"><strong>{processActivityLabel(activity)}</strong><small>{stateLabel}</small></span>
       <time>{hhmm(activity.endedAt ?? activity.startedAt)}</time>

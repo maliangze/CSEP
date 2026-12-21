@@ -104,6 +104,7 @@
   .ent-wk-results-content .result-file-card-list .result-file-actions { grid-column: 2; justify-content: flex-start; margin-inline-start: 0; }
 }
 .ent-work-hub .ent-wk-inspector .ent-panel { box-shadow: none; }
+.ent-work-hub .ent-wk-inspector-content > .ent-work-process { flex: none; }
 .ent-work-hub .ent-wk-inspector .ent-work-process :is(.ent-wk-activity-list, .ent-timeline) { max-height: none; overflow: visible; }
 .ent-work-hub .ent-wk-info-facts { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; color: var(--ent-ink-2); font-size: 12px; overflow-wrap: anywhere; }
 .ent-wk-skills-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--ent-ink-2); font-size: 12px; }
@@ -199,6 +200,7 @@
 .ent-transcript-operation > span { flex: 1; min-width: 0; }
 .ent-transcript-operation code { display: block; color: var(--ent-ink-3); font-size: 11px; overflow-wrap: anywhere; }
 .ent-transcript-operation > small { flex-shrink: 0; color: var(--ent-ink-3); font-size: 11px; }
+.ent-script-call-elapsed { display: block; font-variant-numeric: tabular-nums; }
 .ent-transcript-operation.failed, .ent-transcript-failed { color: var(--ent-danger); }
 .ent-transcript-diagnostic { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 4px 0 8px; }
 .ent-transcript-diagnostic small { color: var(--ent-muted); overflow-wrap: anywhere; }

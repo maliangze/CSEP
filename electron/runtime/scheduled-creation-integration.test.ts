@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { CONVERSATION_SCHEDULE_EVENT, REVISE_CONVERSATION_SCHEDULE_TIME, conversationScheduleReceiptSchema,
+import { CONVERSATION_SCHEDULE_EVENT, REVISE_CONVERSATION_SCHEDULE_TIME, conversationScheduleReceiptSchema, scheduledCreationRequestSchema, scheduledCreationSchema,
   type ScheduleInterpretation, type ScheduledCreationRequest } from '../../src/shared/scheduled-creation'
 import type { ArrangementWorkPlan, EmployeeWorkPlan } from '../../src/shared/scheduled-tasks'
 import { localDateTime } from '../../src/shared/zoned-time'
@@ -79,7 +79,7 @@ for (const scenario of ['general', 'workspace-file'] as const) {
             assert.ok(prompt.includes(workspaceGoal))
             assert.match(prompt, /默认指本次运行的独立工作目录，也是交付清单相对路径的基准/)
             assert.match(prompt, /不要为默认目录追问或阻塞/)
-            assert.match(prompt, /未配置时说明需要配置，不能静默改存/)
+            assert.match(prompt, /指定位置不可用时不能静默改存/)
           }
           const base = employeePlan.deliverables[0]!
           const file = workspaceFile ? { ...base, path: filename, format: 'md', contentOutline: [content], acceptanceCriteria: ['正文与要求一致'] }
@@ -707,24 +707,30 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
   })
 }
 
-for (const mode of ['employee', 'auto'] as const) {
-  test(`scheduled creation closes the local loop through actual delivery and restart-safe replay: ${mode}`, { timeout: 30000 }, async t => {
+for (const mode of ['general', 'employee', 'auto'] as const) {
+  test(`explicit scheduled composer execution reaches delivery and restart-safe replay: ${mode}`, { timeout: 30000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), `sep-creation-${mode}-`))
     let now = Math.floor(Date.now() / 60000) * 60000
     const referenceNow = now
     const scheduledAt = referenceNow + 3600000
     const timezone = 'Asia/Shanghai'
     const local = localDateTime(scheduledAt, timezone)
-    const request: ScheduledCreationRequest = { requestId: randomUUID(),
-      message: mode === 'employee' ? `Have Analyst produce report.txt once at ${local} in ${timezone}.`
-        : `Use automatic arrangement to research evidence and produce report.txt once at ${local} in ${timezone}.`,
+    const execution = mode === 'employee' ? { mode, subscriptionId: 'writer' } as const : { mode }
+    const request: ScheduledCreationRequest = { requestId: randomUUID(), execution,
+      message: `Research and produce report.txt once at ${local} in ${timezone}.`,
       modelId, workDir: root, timezone, permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
     const interpretation: ScheduleInterpretation = { status: 'ready', task: { title: 'Scheduled report', goal: 'Research and report verified findings',
-      deliverables: ['report.txt with verified findings'], execution: mode === 'employee' ? { mode, subscriptionId: 'analyst' } : { mode, subscriptionId: null, collaborationRequest: 'Use automatic arrangement' },
+      deliverables: ['report.txt with verified findings'], execution: { mode: 'employee', subscriptionId: 'analyst' },
       schedule: { kind: 'once', timezone, localDateTime: local, expression: null, description: 'Run once at the requested local time' } }, questions: [], reasons: [] }
     let interpretations = 0, employeePlans = 0, automaticPlans = 0, workerDisposals = 0
-    const executions: string[] = []
+    const executions: string[] = [], executionIdentities: string[] = []
     const authorized: string[] = []
+    const grant = async (selectedModel: string, subscriptionId?: string): Promise<EmployeeRuntimeConfig> => {
+      assert.equal(mode, 'general')
+      assert.equal(selectedModel, modelId)
+      if (subscriptionId !== undefined) assert.equal(subscriptionId, 'model-grant')
+      return { subscriptionId: 'model-grant', modelId, gatewayUrl: 'http://gateway.invalid' }
+    }
     const backends: Array<{ creations: ScheduledCreationService; schedules: ScheduledTaskService; runtime: TaskRuntime }> = []
     t.after(async () => {
       for (const backend of backends) {
@@ -760,9 +766,12 @@ for (const mode of ['employee', 'auto'] as const) {
               interpretations++
               assert.ok(options.context.fixedSystemPrompt?.includes(String(referenceNow)))
               assert.ok(options.context.fixedSystemPrompt?.includes(request.message))
+              assert.ok(options.context.fixedSystemPrompt?.includes(`"execution":${JSON.stringify(execution)}`))
+              assert.equal(options.context.subscriptionId, mode === 'employee' ? 'writer' : 'analyst')
             } else {
               employeePlans++
-              assert.equal(mode, 'employee')
+              assert.notEqual(mode, 'auto')
+              assert.equal(options.context.subscriptionId, mode === 'general' ? 'model-grant' : 'writer')
               assert.match(options.context.fixedSystemPrompt ?? '', /report.txt/)
             }
             assert.equal(await options.onResponseSettled?.({ text: JSON.stringify(interpreting ? interpretation : employeePlan), stopReason: 'stop' }), undefined)
@@ -772,15 +781,17 @@ for (const mode of ['employee', 'auto'] as const) {
       const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs, workPlanStore: workPlans, arrangementCheckpointStore: checkpoints,
         getRefreshToken: () => 'test-only', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() { assert.fail('No tool approval is requested by the fake worker') },
         resolveEmployee: subscriptionId => employee(subscriptionId), authorizeEmployee: authorize,
+        authorizeScheduledEmployee: authorize, authorizeScheduledModel: grant,
         createWorker: options => ({
           async run() {
             assert.equal(options.context.modelId, modelId)
-            assert.deepEqual(options.context.additionalSkillPaths, ['current-authorized-skills'])
+            assert.deepEqual(options.context.additionalSkillPaths, mode === 'general' ? undefined : ['current-authorized-skills'])
             assert.ok(options.context.fixedSystemPrompt?.includes(new Date(scheduledAt).toISOString()))
             const node = mode === 'auto' ? automaticPlan.nodes.find(item => item.subscriptionId === options.context.subscriptionId)!
               : { id: 'employee-work', deliverables: employeePlan.deliverables }
             assert.ok(node)
             executions.push(node.id)
+            executionIdentities.push(options.context.subscriptionId)
             let content = 'Verified research findings'
             if (mode === 'auto' && node.id === 'report') {
               assert.deepEqual(executions, ['research', 'report'])
@@ -793,10 +804,10 @@ for (const mode of ['employee', 'auto'] as const) {
           }, async abort() {}, async dispose() { workerDisposals++ },
         }),
       })
-      const runner = new ScheduledTaskRunner({ scope: owner, tasks, workPlans, metadata, checkpoints, runs, storage, authorize,
+      const runner = new ScheduledTaskRunner({ scope: owner, tasks, workPlans, metadata, checkpoints, runs, storage, authorize, authorizeModel: grant, now: () => now,
         execution: async () => ({ executeTask: (id, options) => runtime.executeTask(id, options), cancelTask: (id, reason) => runtime.cancelTask(id, reason) }) })
-      const schedules = new ScheduledTaskService({ repository: storage, scope: owner, employee: authorize, runner, now: () => now,
-        planner: (input, profile, signal) => planner.plan(input, profile, signal),
+      const schedules = new ScheduledTaskService({ repository: storage, scope: owner, employee: authorize, authorizeModel: grant, runner, now: () => now,
+        planner: (input, profile, signal, modelGrantId, report) => planner.plan(input, profile, signal, modelGrantId, report),
         arrangementPlanner: async (input, signal) => {
           signal.throwIfAborted(); automaticPlans++
           assert.equal(mode, 'auto')
@@ -814,12 +825,14 @@ for (const mode of ['employee', 'auto'] as const) {
     }
 
     const backend = await makeBackend()
-    const created = await backend.creations.submit(request)
+    const created = scheduledCreationSchema.parse(await backend.creations.submit(scheduledCreationRequestSchema.parse(request)))
     assert.equal(created.stage, 'completed', created.error ?? 'Creation must enable automatically without a second confirmation')
     assert.equal(created.parsedSubmissionKey, created.submissionKey)
     assert.equal(created.definitionSubmissionKey, created.submissionKey)
     assert.equal(created.referenceNow, referenceNow)
-    assert.deepEqual(created.interpretation, interpretation)
+    assert.deepEqual(created.request.execution, execution)
+    assert.deepEqual(created.interpretation, { ...interpretation, task: { ...interpretation.task,
+      execution: mode === 'employee' ? execution : { mode, subscriptionId: null } } })
     const configured = await backend.schedules.list()
     assert.equal(configured.definitions.length, 1)
     assert.equal(configured.creations?.length, 1)
@@ -828,8 +841,10 @@ for (const mode of ['employee', 'auto'] as const) {
     assert.equal(configured.definitions[0]!.enabled, true)
     assert.equal(configured.definitions[0]!.nextRunAt, scheduledAt)
     assert.deepEqual(configured.definitions[0]!.input, created.definitionInput)
+    assert.equal(configured.definitions[0]!.input.mode, mode)
+    assert.equal(configured.definitions[0]!.input.subscriptionId, mode === 'general' ? undefined : mode === 'employee' ? 'writer' : 'analyst')
     assert.equal(interpretations, 1)
-    assert.equal(employeePlans, mode === 'employee' ? 1 : 0)
+    assert.equal(employeePlans, mode === 'auto' ? 0 : 1)
     assert.equal(automaticPlans, mode === 'auto' ? 1 : 0)
     assert.deepEqual(executions, [])
     assert.deepEqual(await backend.creations.submit(request), created)
@@ -855,6 +870,8 @@ for (const mode of ['employee', 'auto'] as const) {
     assert.equal(finished.attempts.length, 1)
     assert.equal(finished.attempts[0]!.status, 'completed')
     assert.deepEqual(executions, mode === 'auto' ? ['research', 'report'] : ['employee-work'])
+    const participants = mode === 'auto' ? ['analyst', 'writer'] : mode === 'employee' ? ['writer'] : []
+    assert.deepEqual(executionIdentities, mode === 'general' ? ['model-grant'] : participants)
     assert.equal(workerDisposals, executions.length)
     assert.ok(deliveredTask?.scheduledAdmission)
     assert.equal(deliveredTask?.scheduledOrigin?.occurrenceId, finished.id)
@@ -883,9 +900,8 @@ for (const mode of ['employee', 'auto'] as const) {
     assert.equal(timeline.filter(event => event.type === 'arrangement_node_completed').length, executions.length)
     assert.equal(timeline.filter(event => event.type === 'arrangement_delivery_checked').length, executions.length)
     assert.ok(timeline.every((event, index) => event.sequence > (timeline[index - 1]?.sequence ?? 0)))
-    assert.deepEqual((await backend.metadata.load(scope, finished.taskId))?.participantSubscriptionIds, mode === 'auto' ? ['analyst', 'writer'] : ['analyst'])
-    assert.ok(authorized.includes('analyst'))
-    if (mode === 'auto') assert.ok(authorized.includes('writer'))
+    assert.deepEqual((await backend.metadata.load(scope, finished.taskId))?.participantSubscriptionIds, participants)
+    assert.deepEqual([...new Set(authorized)], mode === 'general' ? ['analyst'] : participants)
 
     backend.creations.stop(); backend.schedules.stop(); await backend.runtime.stopAll()
     const restarted = await makeBackend()
@@ -902,7 +918,7 @@ for (const mode of ['employee', 'auto'] as const) {
     assert.equal(recovered.occurrences[0]!.status, 'completed')
     assert.equal(recovered.definitions[0]!.enabled, false)
     assert.equal(interpretations, 1)
-    assert.equal(employeePlans, mode === 'employee' ? 1 : 0)
+    assert.equal(employeePlans, mode === 'auto' ? 0 : 1)
     assert.equal(automaticPlans, mode === 'auto' ? 1 : 0)
     assert.equal(executions.length, mode === 'auto' ? 2 : 1)
     assert.deepEqual(await restarted.runs.list(scope, finished.taskId), runHistory)

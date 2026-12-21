@@ -97,6 +97,59 @@ function value(result: Awaited<ReturnType<Awaited<ReturnType<typeof sdk>>['execu
 }
 
 describe('video tools through the mocked Pi SDK extension API', () => {
+  it('uses per-output failures and saved IDs when deciding which videos can still be saved', async () => {
+    const partial = await sdk({}, { ...job, generationStatus: 'PARTIAL_SUCCEEDED', trackingStatus: 'STOPPED',
+      saveStatus: 'SAVED', outputs: [output], outputErrors: [{ index: 1, code: 'RATE_LIMITED', message: 'private' }] })
+    const result = value(await partial.execute('video_get_job', { jobId: job.jobId }))
+    assert.match(result, /第 2 项：请求过于频繁/)
+    assert.doesNotMatch(result, /private|尚无可展示/)
+    for (const saved of [true, false]) {
+      const tools = await sdk({}, { ...job, generationStatus: 'SUCCEEDED', trackingStatus: 'STOPPED', saveStatus: 'SAVE_FAILED',
+        outputs: [output, { ...output, outputId: 'b', expiresAt: '2020-01-01T00:00:00Z' }], savedOutputIds: saved ? [output.outputId] : [], canDownload: true })
+      const issue = JSON.parse(value(await tools.execute('video_get_job', { jobId: job.jobId }))).issue
+      assert.match(issue, /原结果已过期/)
+      assert.equal(issue.includes('其余未过期成果可重新保存'), !saved)
+    }
+  })
+
+  it('keeps unknown billing readable alone and alongside settled jobs', async () => {
+    const unknown = { ...job, jobId: 'job-b', generationStatus: 'SUBMISSION_UNKNOWN', trackingStatus: 'INTERRUPTED',
+      billingStatus: 'UNKNOWN', error: 'NETWORK_TIMEOUT', amountCny: '0.900000' }
+    const single = await sdk({}, unknown)
+    const result = JSON.parse(value(await single.execute('video_get_job', { jobId: 'job-b' })))
+    assert.equal(result.billingStatus, 'UNKNOWN')
+    assert.match(result.issue, /提交结果尚未确认.*超时.*勿重复提交/)
+    const list = await sdk({}, { mock: false, runtime: { ...videoFixture.runtime, executionMode: 'real' },
+      jobs: [{ ...job, billingStatus: 'SETTLED' }, unknown] })
+    const all = JSON.parse(value(await list.execute('video_get_job', {})))
+    assert.equal(all.jobs.length, 2)
+    assert.equal(all.jobs[1].issue, result.issue)
+  })
+
+  it('uses receipt permissions for model advice without disclosing private execution data', async () => {
+    for (const trackingStatus of ['AUTH_REQUIRED', 'INTERRUPTED', 'STOPPED']) {
+      const completed = trackingStatus === 'STOPPED'
+      const tools = await sdk({}, { ...job, trackingStatus, canResumeTracking: false, canDownload: false,
+        receiptVersion: 2, fileStatus: completed ? 'unavailable' : 'pending', saveStatus: completed ? 'SAVE_FAILED' : 'PENDING',
+        generationStatus: completed ? 'SUCCEEDED' : 'QUEUED', execution: { requestId: 'private-request', taskId: 'private-task',
+          submissionStatus: 'accepted', generationStatus: completed ? 'completed' : 'queued', isFinal: completed,
+          observedAt: null, statusSource: null, billing: { status: 'unknown' } } })
+      const text = value(await tools.execute('video_get_job', { jobId: job.jobId }))
+      assert.match(JSON.parse(text).issue, completed ? /原结果当前不可下载/ : /当前无法继续查询原任务/)
+      assert.doesNotMatch(text, /private-|请重新保存|恢复原任务|恢复授权后查询/)
+    }
+  })
+
+  it('reports excessive video prompts before dispatch and keeps unavailable queries out of recovery advice', async () => {
+    const runtime = await sdk({}, { ...job, generationStatus: 'SUBMISSION_UNKNOWN', trackingStatus: 'STOPPED', canResumeTracking: false })
+    const rejected = JSON.parse(value(await runtime.execute('video_generate', { ...generation, creativeBrief: 'x'.repeat(4001) })))
+    assert.match(rejected.error.message, /视频创作提示过长.*缩短正文/)
+    assert.equal(rejected.error.submissionState, 'not_submitted')
+    assert.equal(runtime.calls.length, 0)
+    const result = JSON.parse(value(await runtime.execute('video_get_job', { jobId: job.jobId })))
+    assert.equal(result.canResumeTracking, false)
+    assert.match(result.issue, /无法查询原任务.*勿重复提交/)
+  })
   it('rejects resolution URLs locally for legacy parameters and requestedSpec', async () => {
     for (const field of ['parameters', 'requestedSpec']) {
       const runtime = await sdk()
@@ -437,6 +490,8 @@ describe('video tools through the mocked Pi SDK extension API', () => {
     const realRuntime = videoRuntimeSchema.parse({ ...videoFixture.runtime, executionMode: 'real' })
     for (const payload of [
       { ...realJob, billingStatus: 'UNKNOWN' }, { ...realJob, amountCny: '-0.900000' },
+      { ...realJob, generationStatus: 'SUBMISSION_UNKNOWN', billingStatus: 'UNKNOWN', actualCostCny: '0.900000' },
+      { ...realJob, generationStatus: 'SUBMISSION_UNKNOWN', billingStatus: 'INVENTED' },
       { ...realJob, actualCostCny: sensitiveText }, { ...realJob, amountUsd: 'NaN' }, { ...job, amountCny: '0.000000' },
       { mock: false, runtime: realRuntime, jobs: [job] }, { mock: true, runtime: realRuntime, jobs: [realJob] },
       { mock: false, runtime: videoFixture.runtime, jobs: [realJob] },

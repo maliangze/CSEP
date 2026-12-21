@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { WechatConnectorState } from '../../shared/wechat-connector'
 
 export function useWechatState() {
-  const available = typeof window.electronAPI?.getWechatState === 'function'
+  const available = typeof window !== 'undefined' && typeof window.electronAPI?.getWechatState === 'function'
   const [state, setState] = useState<WechatConnectorState>({ status: 'loading' })
   const [revision, setRevision] = useState(0)
 

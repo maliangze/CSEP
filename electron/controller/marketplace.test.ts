@@ -7,6 +7,7 @@ import * as ts from 'typescript'
 import { z } from 'zod'
 import { FORGOT_PASSWORD_OPEN_ERROR } from '../../src/shared/login-feedback'
 import { windowCloseCommand } from '../../src/shared/window-close'
+import { fileStorageCommand } from '../../src/shared/file-storage'
 import { windowsWechatShareStatusSchema } from '../../src/shared/windows-wechat-share-contracts'
 import { externalWebLink } from '../common/external-web-link'
 import { AppError, appError } from '../errors/app-error'
@@ -24,6 +25,7 @@ function setup(open: (url: string) => Promise<void>, channel: string = INVOKE_CH
     '../../errors/app-error': { appError },
     '../../../src/shared/login-feedback': { FORGOT_PASSWORD_OPEN_ERROR },
     '../../../src/shared/window-close': { windowCloseCommand },
+    '../../../src/shared/file-storage': { fileStorageCommand },
     '../../../src/shared/windows-wechat-share-contracts': { windowsWechatShareStatusSchema },
     '../../common/window-layout': {},
     '../channels': { INVOKE_CHANNELS, SEND_CHANNELS },

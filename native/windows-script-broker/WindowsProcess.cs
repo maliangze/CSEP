@@ -40,6 +40,7 @@ internal static partial class ScriptBroker {
     [DllImport("kernel32.dll", SetLastError = true)] private static extern SafeFileHandle CreateJobObject(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetInformationJobObject(SafeFileHandle job, int kind, ref ExtendedLimits info, int size);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool QueryInformationJobObject(SafeFileHandle job, int kind, out Accounting info, int size, IntPtr returned);
+    [DllImport("kernel32.dll", EntryPoint = "QueryInformationJobObject", SetLastError = true)] private static extern bool QueryLimits(SafeFileHandle job, int kind, out BasicLimits info, int size, IntPtr returned);
     [DllImport("kernel32.dll", EntryPoint = "SetInformationJobObject", SetLastError = true)] private static extern bool SetUiLimits(SafeFileHandle job, int kind, ref uint info, int size);
     [DllImport("kernel32.dll", EntryPoint = "QueryInformationJobObject", SetLastError = true)] private static extern bool QueryUiLimits(SafeFileHandle job, int kind, out uint info, int size, IntPtr returned);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool TerminateJobObject(SafeFileHandle job, uint code);
@@ -69,6 +70,12 @@ internal static partial class ScriptBroker {
             limits.Basic.Flags = 0x2000u | (restrictInterpreter ? 0x8u : 0u); // Kill on close; at most one interpreter process.
             limits.Basic.MaxProcesses = restrictInterpreter ? 1u : 0u;
             Check(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(limits)), "set job limits");
+            BasicLimits applied;
+            Check(QueryLimits(job, 2, out applied, Marshal.SizeOf(typeof(BasicLimits)), IntPtr.Zero), "query job limits");
+            const uint breakaway = 0x800u | 0x1000u;
+            if ((applied.Flags & (limits.Basic.Flags | breakaway)) != limits.Basic.Flags ||
+                (restrictInterpreter && applied.MaxProcesses != 1u))
+                throw new InvalidOperationException("Script process limits did not apply.");
             if (restrictInterpreter) {
                 uint expected = UiLimits, actual;
                 Check(SetUiLimits(job, 4, ref expected, sizeof(uint)), "set UI limits");

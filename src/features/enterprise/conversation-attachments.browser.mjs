@@ -15,7 +15,7 @@ let entry
 before(async () => {
   const executablePath = [process.env.SEP_PREVIEW_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(path => path && existsSync(path))
   assert.ok(executablePath, 'Set SEP_PREVIEW_BROWSER to an installed Chromium executable')
-  server = await createServer({ configFile: resolve('vite.preview.config.ts'), cacheDir: process.env.SEP_PREVIEW_CACHE_DIR,
+  server = await createServer({ configFile: process.env.SEP_PREVIEW_CONFIG_FILE ?? resolve('vite.preview.config.ts'), cacheDir: process.env.SEP_PREVIEW_CACHE_DIR,
     server: { port: 0, strictPort: false } })
   await server.listen()
   base = server.resolvedUrls.local[0]
@@ -24,6 +24,107 @@ before(async () => {
   browser = await chromium.launch({ executablePath, headless: true })
 })
 after(async () => { await browser?.close(); await server?.close() })
+
+test('attachment storage settings show usage and update limits, retention and cleanup', async t => {
+  const page = await browser.newPage({ viewport: { width: 440, height: 640 } })
+  t.after(() => page.close())
+  page.setDefaultTimeout(10000)
+  await page.addInitScript(() => {
+    const state = { usedBytes: 16 * 1024 ** 3, limitGB: 20, days: 30, automatic: true, path: 'D:/' + 'storage/'.repeat(32) }
+    window.electronAPI = { attachmentStorage: async input => {
+      if (input.action === 'configure') Object.assign(state, input.options)
+      if (input.action === 'clean') { state.freedBytes = state.usedBytes; state.usedBytes = 0 }
+      return { success: true, data: { ...state } }
+    } }
+  })
+  await page.route(/\/main\.tsx(?:\?.*)?$/, route => route.fulfill({ contentType: 'text/javascript', body: `${entry}
+    import '/index.css'; import '/styles/enterprise.css'; import '/styles/settings.css';
+    import { AttachmentStorageSettings } from '/components/enterprise/AttachmentStorageSettings.tsx';
+    ReactDOM.createRoot(document.getElementById('root')).render(React.createElement('main',
+      { className: 'ent-shell ent-settings-layout', style: { display: 'block', padding: '16px' } }, React.createElement(AttachmentStorageSettings)));
+  ` }))
+  await page.goto(base)
+  await page.getByText(/附件空间已使用 80%/).waitFor()
+  assert.equal(await page.getByLabel('容量上限').inputValue(), '20')
+  await page.getByLabel('容量上限').selectOption('50')
+  await page.getByText(/附件空间已使用 80%/).waitFor({ state: 'hidden' })
+  await page.getByLabel('自动清理').uncheck()
+  assert.equal(await page.getByLabel('附件未访问天数').isDisabled(), true)
+  await page.getByLabel('自动清理').check()
+  await page.getByLabel('附件未访问天数').selectOption('60')
+  await page.getByRole('button', { name: '清理可恢复副本' }).click()
+  await page.getByText('已释放 16.00 GB').waitFor()
+  assert.equal(await page.locator('section').evaluate(node => node.scrollWidth <= node.clientWidth), true)
+})
+
+test('unified storage previews changes, keeps old overrides and exposes advanced controls without overflow', async t => {
+  const page = await browser.newPage({ viewport: { width: 440, height: 780 } })
+  t.after(() => page.close())
+  page.setDefaultTimeout(8000)
+  await page.addInitScript(() => {
+    const root = 'D:/' + '统一存储/'.repeat(18)
+    let state = { custom: [] }
+    window.electronAPI = {
+      getDefaultWorkspaceDirectory: async () => ({ success: true, path: null }),
+      localMediaSettings: async () => ({ success: true, data: { supported: true, path: root } }),
+      resultArchiveSettings: async () => ({ success: true, data: { mode: 'off', path: root } }),
+      attachmentStorage: async () => ({ success: true, data: { path: root, automatic: true, days: 30, limitGB: 20, usedBytes: 0 } }),
+      fileStorage: async input => {
+        if (input.action === 'choose') return { success: true, data: { ...state, custom: ['workspace'], preview: { root: state.root ? 'E:/新目录' : root, free: 2 ** 35, token: 'preview', unavailable: state.root ? ['workspace'] : [] } } }
+        if (input.action === 'prepare-downgrade') return { success: true, data: { ...state, message: '已为旧版准备 2 个附件。' } }
+        if (input.action === 'apply' && input.keepCustom && input.token === 'preview') state = { root, custom: ['workspace'], paths: { workspace: 'D:/旧目录', archive: root, temp: root, attachments: root } }
+        if (input.action === 'usage') state.usage = { workspace: 0, archive: 2 ** 30, temp: 0, attachments: 0 }
+        if (input.action === 'follow') state.custom = []
+        return { success: true, data: state }
+      },
+    }
+  })
+  await page.route(/\/main\.tsx(?:\?.*)?$/, route => route.fulfill({ contentType: 'text/javascript', body: `${entry}
+    import '/index.css'; import '/styles/enterprise.css'; import '/styles/settings.css';
+    import { FileStorageSettings } from '/components/enterprise/FileStorageSettings.tsx';
+    import { FeedbackProvider } from '/components/feedback/FeedbackProvider.tsx';
+    ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(FeedbackProvider, {}, React.createElement('main',
+      { className: 'ent-shell' },
+      React.createElement('div', { className: 'ent-settings-layout', style: { gridTemplateColumns: 'minmax(0, 1fr)' } },
+        React.createElement('div', { className: 'ent-settings-content', style: { padding: '16px' } }, React.createElement(FileStorageSettings))))));
+  ` }))
+  await page.goto(base)
+  const button = name => page.getByRole('button', { name, exact: true })
+  const notice = page.getByText('更改存储位置仅影响新保存的文件，历史文件仍可从原位置访问。系统不会自动移动或删除历史文件，请勿直接删除原目录。', { exact: true })
+  await button('设置统一位置').click()
+  await notice.waitFor()
+  assert.ok((await notice.boundingBox()).y < (await button('确认更改').boundingBox()).y)
+  assert.equal(await page.getByLabel(/保留自定义位置/).isChecked(), true)
+  await button('取消').click()
+  await page.getByText('沿用原有目录设置').waitFor()
+  assert.equal(await notice.count(), 0)
+  await button('设置统一位置').click()
+  await button('确认更改').click()
+  await button('更改位置').click()
+  await notice.waitFor()
+  await page.getByText(/工作空间的原位置不可用/).waitFor()
+  await page.getByLabel(/保留自定义位置/).uncheck()
+  assert.equal(await page.getByText(/工作空间的原位置不可用/).count(), 0)
+  await button('取消').click()
+  await button('统计占用').click()
+  await page.getByText('存储空间 · 1.00 GB').waitFor()
+  await page.getByText('高级设置').click()
+  await page.getByText('D:/旧目录').waitFor()
+  await button('跟随统一位置').click()
+  await page.getByText('所有分类均使用统一位置').waitFor()
+  await button('准备旧版附件').click()
+  await page.getByText(/仅在回退旧版前使用/).waitFor()
+  await button('准备旧版附件').last().click()
+  await page.getByText('已为旧版准备 2 个附件。').waitFor()
+  for (const [width, theme] of [[440, 'light'], [1000, 'dark']]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.locator('.ent-shell').evaluate((node, theme) => node.classList.toggle('dark', theme === 'dark'), theme)
+    await page.locator('.ent-settings-content').evaluate(node => node.scrollTop = 0)
+    await page.locator('.ent-storage').evaluate(node => Promise.all(node.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {}))))
+    assert.equal(await page.locator('.ent-storage').evaluate(node => node.scrollWidth <= node.clientWidth), true)
+    if (process.env.SEP_STORAGE_PREVIEW_DIR) await page.screenshot({ path: resolve(process.env.SEP_STORAGE_PREVIEW_DIR, `storage-${theme}.png`) })
+  }
+})
 
 test('the home composer keeps normal file selection but no longer offers manual WeChat ZIP import', async () => {
   const page = await browser.newPage({ viewport: { width: 760, height: 660 } })
@@ -220,7 +321,7 @@ test('all attachment composers show a file-only drop hint across the editor and 
       const demo = params.has('demo');
       const shared = { employees, busy, settings: defaultRunSettings(), models: [], onSettingsChange() {}, onChooseFolder() {} };
       const skillSession = new SkillRewriteSession();
-      const skill = { content: '# Skill', revision: 1, disabled: busy, session: skillSession, manualEdits: [], onCancel() {}, onApply() {}, onUndo() {},
+      const skill = { content: '# Skill', revision: 1, disabled: busy, models: ['test-model'], session: skillSession, manualEdits: [], onCancel() {}, onApply() {}, onUndo() {},
         onRewrite: async input => { window.fixtureRewrites.push(input); throw new Error('生成失败'); } };
       function Composer() {
         const [value, onChange] = React.useState('');
@@ -717,6 +818,10 @@ async function openFixture(page, { fail = false, deferred = false, assets = fals
     const outputBytes = Uint8Array.from(window.atob(canvas.toDataURL('image/png').split(',')[1]), c => c.charCodeAt(0))
     window.electronAPI = {
       revealResultFile: async file => { fixture.actions.push({ action: 'reveal', file }); return { success: true } },
+      attachmentStorage: async ({ action, file }) => {
+        if (action !== 'pin-status') { fixture.actions.push({ action, file }); fixture.pinned = action === 'pin' }
+        return { success: true, data: { pinned: !!fixture.pinned } }
+      },
       runResultFileAction: async action => { fixture.actions.push(action); return { success: true } },
       previewAttachment: async input => {
       fixture.calls.push(input)
@@ -941,21 +1046,25 @@ test('files and images expose the same actions, including from the enlarged prev
   const actions = [['打开文件夹', 'reveal'], ['在默认应用打开', 'open'], ['添加到对话框', 'attach'], ['复制路径', 'copy-path'], ['另存为', 'save-as']]
   for (const [label] of actions) {
     await file.click({ button: 'right' })
-    assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), actions.map(([name]) => name))
+    assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), [...actions.map(([name]) => name), '永久保留副本'])
     await menu.getByRole('menuitem', { name: label }).click()
   }
+  await file.click({ button: 'right' })
+  await menu.getByRole('menuitem', { name: '永久保留副本' }).click()
+  await file.click({ button: 'right' })
+  await menu.getByRole('menuitem', { name: '取消永久保留' }).click()
   const thumbnail = page.locator('.ent-message-attachment-preview')
   await thumbnail.click()
   const dialog = page.getByRole('dialog', { name: /图片预览/ })
   await dialog.locator('img').evaluate(img => img.decode())
   await dialog.locator('img').press('Shift+F10')
-  assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), [...actions.map(([name]) => name), '复制图片'])
+  assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), [...actions.map(([name]) => name), '永久保留副本', '复制图片'])
   await page.keyboard.press('ArrowDown')
   assert.equal(await menu.getByRole('menuitem', { name: '在默认应用打开' }).evaluate(element => document.activeElement === element), true)
   await menu.getByRole('menuitem', { name: '添加到对话框' }).click()
   await dialog.waitFor({ state: 'hidden' })
   assert.deepEqual(await page.evaluate(() => window.attachmentPreviewFixture.actions.map(({ action, file }) => [action, file.attachmentId])),
-    [...actions.map(([, action]) => [action, 'pdf']), ['attach', 'image']])
+    [...actions.map(([, action]) => [action, 'pdf']), ['pin', 'pdf'], ['unpin', 'pdf'], ['attach', 'image']])
 })
 
 test('asset grids copy the selected reference or result without losing dimensions or transparency', async t => {

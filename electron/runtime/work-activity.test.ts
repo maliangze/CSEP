@@ -54,6 +54,17 @@ test('settles retry activities across distinct event sequence numbers', () => {
   assert.equal(exhausted[0]?.state, 'failed')
 })
 
+test('projects structured retry reasons and cooldowns without exposing raw errors', () => {
+  const retry = applyRuntimeEvent([], event('auto_retry_start', {
+    reasonCode: 'MODEL_CONCURRENCY_LIMIT', delayMs: 710000,
+    retryInfo: { rule: 'member-concurrency', count: 4, limit: 4, dimension: 'member' },
+    error: 'private gateway response',
+  }))
+  assert.equal(retry[0]?.text, '当前成员的模型请求并发已满（4/4），预计 11 分 50 秒后自动重试')
+  assert.equal(retry[0]?.retry?.reasonCode, 'MODEL_CONCURRENCY_LIMIT')
+  assert.doesNotMatch(retry[0]?.text ?? '', /private/)
+})
+
 test('does not duplicate raw runtime errors in activity rows', () => {
   const activities = applyRuntimeEvent([], event('session_error', { message: 'Request timed out. /private/path' }))
   assert.equal(activities[0]?.text, '当前轮次执行遇到问题')

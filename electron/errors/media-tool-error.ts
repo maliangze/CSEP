@@ -84,7 +84,7 @@ export function mediaToolFailureFrom(error: unknown, cancelled = false): MediaTo
     const message = details.source === 'upstream' || reason
       ? `${reason}；${mediaRecoveryAdvice(details.source === 'upstream' ? undefined : typeof details.businessCode === 'string' ? details.businessCode : error.code)}，勿重复生成。`
       : error.userMessage
-    return mediaToolFailure(error.code, isMediaSpecError(error.code) ? ERROR_CODES[error.code].message : message, {
+    return mediaToolFailure(error.code, isMediaSpecError(error.code) ? ERROR_CODES[error.code].message : error.publicFeedback ?? message, {
       diagnostic: error.diagnostic,
       businessCode: typeof details.businessCode === 'string' ? details.businessCode : undefined,
       field: typeof details.field === 'string' ? details.field : undefined,

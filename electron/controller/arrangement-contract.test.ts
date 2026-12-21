@@ -51,6 +51,23 @@ const document = {
 }
 
 describe('arrangement work contract IPC', () => {
+  it('reports inherited WeChat access separately from persisted desktop consent', async () => {
+    const route = loadRoutes().find(entry => entry.channel === INVOKE_CHANNELS.ARRANGE_GET_PLAN)!
+    const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+    const plan = { mode: 'conversation', owner, permissions: { preset: 'full-local' }, workspace: { path: 'workspace' } }
+    let bound = true
+    const context = { arrangements: { async getPlan() { return plan } }, wechat: {
+      hasConversationFullFileAccess(...args: unknown[]) { assert.deepEqual(args, [owner, 'chat', 'workspace']); return bound },
+    } }
+    const get = () => route.handle(context as never, 'chat' as never)
+    assert.deepEqual(await get(), { success: true, plan, wechatFullFileAccess: true })
+    bound = false
+    assert.deepEqual(await get(), { success: true, plan })
+    bound = true
+    plan.permissions.preset = 'workspace-edit'
+    assert.deepEqual(await get(), { success: true, plan })
+  })
+
   it('accepts 128 imported attachments and node bindings, rejecting 129', () => {
     const routes = loadRoutes()
     const create = routes.find(entry => entry.channel === INVOKE_CHANNELS.ARRANGE_CREATE_DRAFT)!
@@ -76,7 +93,10 @@ describe('arrangement work contract IPC', () => {
     const calls: unknown[] = []
     const context = { arrangements: { createAndPlan: async (...args: unknown[]) => { calls.push(args); return { draft: {}, progress: null } } } }
     await route.handle(context as never, route.schema.parse(input) as never)
-    assert.deepEqual(calls, [[{ ...input.document, schemaVersion: 1, status: 'editing' }, input.requestId, input.modelId]])
+    await route.handle(context as never, route.schema.parse({ ...input, probeSubmission: true }) as never)
+    assert.deepEqual(calls, [undefined, true].map(probe => [
+      { ...input.document, schemaVersion: 1, status: 'editing' }, input.requestId, input.modelId, probe,
+    ]))
   })
 
   it('returns validated public preflight reasons without exposing internal diagnostics', async () => {

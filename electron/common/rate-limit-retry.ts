@@ -1,8 +1,10 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ApiDiagnostic } from '../../src/shared/api-diagnostic'
 import { AppError } from '../errors/app-error'
-import { parseRetryAfter, readApiDiagnostic } from './platform/api-diagnostic'
+import { isAuthenticationRateLimit, parseRetryAfter, readApiDiagnostic, retryDenied } from './platform/api-diagnostic'
 import { logger } from './logger'
+import { errorEnvelope, errorHeader } from './error-envelope'
+import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -37,6 +39,36 @@ function retryHint(diagnostic: RetryHint, now: number, bounded: boolean): number
   return accepted(ms) ? Math.min(Number.MAX_VALUE, ms) : undefined
 }
 
+/** Model gateway can wrap headers in serialized provider errors. Preserve excessive hints for the caller to reject. */
+export function gatewayRetryDelay(diagnostic: RetryHint, now = Date.now()): number | undefined {
+  const numeric = (value: unknown, multiplier: number): number | undefined => {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/.test(value.trim()))) return undefined
+    const ms = Math.ceil(Number(value) * multiplier)
+    return ms >= 0 ? ms : undefined
+  }
+  const nodes = [...errorEnvelope(diagnostic)]
+  for (const item of nodes) {
+    for (const headers of [item.headers, item.diagnosticHeaders]) {
+      const hint = numeric(errorHeader(headers, 'retry-after-ms'), 1)
+        ?? modelRetryAfter(errorHeader(headers, 'retry-after'), now)
+      if (hint !== undefined) return hint
+      for (const name of ['retry-after-auth', 'retry-after-chat']) {
+        const named = modelRetryAfter(errorHeader(headers, name), now)
+        if (named !== undefined) return named
+      }
+    }
+  }
+  for (const item of nodes) {
+    const hint = numeric(item.retryAfterMs ?? item['retry-after-ms'], 1)
+      ?? numeric(item.retryAfterSeconds, 1000) ?? modelRetryAfter(errorHeader(item, 'retry-after'), now)
+    if (hint !== undefined) return hint
+  }
+}
+
+function modelRetryAfter(value: string | null, now: number): number | undefined {
+  return parseRetryAfter(value, now) ?? (value && /^\d+(?:\.\d+)?$/.test(value.trim()) ? Infinity : undefined)
+}
+
 export function rateLimitRetryDelay(diagnostic: RetryHint, now = Date.now()): number | undefined {
   return retryHint(diagnostic, now, false)
 }
@@ -61,9 +93,8 @@ export function rateLimitDiagnostic(error: unknown): ApiDiagnostic | undefined {
 
 export function checkRateLimitAuth(diagnostic: ApiDiagnostic, error: unknown): void {
   if (error instanceof AppError && error.code === 'AUTH_REQUIRED') throw error
-  const body = record(diagnostic.body), nested = record(body.error)
-  if ((nested.code ?? body.code ?? diagnostic.code) === 'GATEWAY_AUTH_RATE_LIMIT_EXCEEDED') {
-    throw new AppError('AUTH_REQUIRED', { message: '雇佣令牌认证失败次数过多，请恢复有效授权后再试。', diagnostic,
+  if (isAuthenticationRateLimit([diagnostic, error])) {
+    throw new AppError('AUTH_REQUIRED', { message: RUNTIME_FAILURE_MESSAGES.MODEL_AUTH_RATE_LIMITED, diagnostic: { ...diagnostic, retryable: false },
       details: error instanceof AppError ? error.details : undefined, cause: error })
   }
 }
@@ -138,6 +169,7 @@ export async function retryRateLimited<T>(call: (signal: AbortSignal) => Promise
         const diagnostic = rateLimitDiagnostic(error)
         if (!diagnostic) throw error
         checkRateLimitAuth(diagnostic, error)
+        if (retryDenied([diagnostic, error])) throw error
         if (options.shouldRetry?.(error) === false) throw error
         const hint = retryHint(diagnostic, Date.now(), !!reserve)
         const ms = hint || Math.min(30_000, 1000 * 2 ** Math.min(failures, 5))

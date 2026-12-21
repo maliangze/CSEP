@@ -459,6 +459,54 @@ test('schedule query paginates safe data and read-only sessions cannot write', a
   assert.equal((await manage({ tool: DELETE_SCHEDULED_TASK_TOOL, input: { target: { id: task.id } } })).status, 'failed')
 })
 
+test('schedule queries separate execution from recorded operations without exposing private data or changing history', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const task = await h.service.create('original', input)
+  const planned = await h.service.plan(task.id, task.revision)
+  await h.service.confirm(planned.id, planned.revision)
+  h.advance(input.scheduledAt)
+  await h.service.scan()
+  const run = h.data.occurrences[0]!
+  run.status = 'completed'
+  run.error = null
+  const manage = bindConversationScheduleManagement({ service: h.service, signal: new AbortController().signal, readOnly: true,
+    isCurrent: () => true, conversationIds: async () => new Set(), approve: async () => assert.fail('no approvals') })
+  const query = async () => {
+    const result = await manage({ tool: 'query_scheduled_tasks', input: { view: 'run', runId: run.id } })
+    assert.equal(result.status, 'ok')
+    return result.data as { status: string; issue: unknown; operationMeaning: string; operationCounts: object; sendProblems: string[]; operations: object[] }
+  }
+  assert.deepEqual((await query()).operationCounts, {})
+  const target = 'private@example.org'
+  run.operations = [
+    { key: 'a'.repeat(64), tool: 'qqmail_execute', status: 'failed', target, reason: 'platform-rejected', replayKey: 'b'.repeat(64) },
+    { key: 'c'.repeat(64), tool: 'wechat_send', status: 'succeeded', delivery: { action: 'sensitive', target, confirmation: 'submitted' } },
+    { key: 'd'.repeat(64), tool: 'dingtalk_execute', dingTalkAction: 'chat +dm', status: 'unknown', reason: 'submission-uncertain' },
+    { key: 'e'.repeat(64), tool: 'mail_assistant_execute', status: 'failed', reason: 'receipt-unverified' },
+    { key: 'f'.repeat(64), tool: 'sensitive', status: 'succeeded', receipt: 'private receipt', delivery: { action: 'write', target, confirmation: 'confirmed' } },
+    { key: '0'.repeat(64), tool: 'wechat_send', status: 'submitting' },
+    { key: '1'.repeat(64), tool: 'dingtalk_execute', status: 'failed', impact: 'auxiliary' },
+  ]
+  const before = structuredClone(run)
+  const detail = await query()
+  assert.equal(detail.status, 'completed')
+  assert.equal(detail.issue, null)
+  assert.match(detail.operationMeaning, /不代表收件人已收到/)
+  assert.deepEqual(detail.operationCounts, { failed: 1, submitted: 1, unknown: 3, confirmed: 1 })
+  assert.deepEqual(detail.sendProblems, ['QQ 邮件发送失败'])
+  assert.deepEqual(detail.operations[0], { position: 1, name: 'QQ 邮件', outcome: 'failed', reason: 'platform-rejected' })
+  assert.deepEqual(detail.operations[2], { position: 3, name: '钉钉 · 发送单聊消息', outcome: 'unknown', reason: 'submission-uncertain' })
+  assert.doesNotMatch(JSON.stringify(detail), /private|sensitive|example\.org|a{64}|b{64}|replayKey/)
+  const history = await manage({ tool: 'query_scheduled_tasks', input: { view: 'runs', target: { id: task.id } } })
+  assert.equal(history.status, 'ok')
+  const summary = (history.data as { items: typeof detail[] }).items[0]!
+  assert.deepEqual(summary.operationCounts, detail.operationCounts)
+  assert.deepEqual(summary.sendProblems, detail.sendProblems)
+  assert.equal(summary.operations, undefined)
+  assert.deepEqual(run, before)
+})
+
 test('schedule query uses sidebar groups across rescheduling, retry and deletion', async t => {
   const h = harness()
   t.after(() => h.service.stop())
@@ -639,22 +687,15 @@ test('conversation rerun resolves a historical execution and preserves its input
   assert.deepEqual(h.data.occurrences[0], original)
 })
 
-test('only the native selection can authorize a scheduled output directory', async t => {
-  const first = await realpath(await mkdtemp(join(tmpdir(), 'csep-output-auth-')))
-  const other = await realpath(await mkdtemp(join(tmpdir(), 'csep-output-other-')))
+test('new and edited schedules cannot supply legacy directory authorization', async t => {
   const h = harness()
-  t.after(async () => { h.service.stop(); await Promise.all([rm(first, { recursive: true, force: true }), rm(other, { recursive: true, force: true })]) })
-  const raw = { ...input, outputDirectory: { path: first, identity: 'caller-supplied' } }
+  t.after(() => h.service.stop())
+  const raw = { ...input, outputDirectory: { path: input.workDir, identity: 'caller-supplied' } }
   await assert.rejects(h.service.create('never', raw), { code: 'INVALID_ARGUMENT' })
-  await assert.rejects(h.service.create('mismatch', raw, undefined, async () => other), { code: 'INVALID_ARGUMENT' })
   assert.equal(h.data.definitions.length, 0)
-  const created = await h.service.create('chosen', raw, undefined, async path => {
-    assert.equal(path, first)
-    return path
-  })
-  assert.equal(created.input.outputDirectory?.path, first)
-  assert.notEqual(created.input.outputDirectory?.identity, raw.outputDirectory.identity)
-  assert.equal(created.input.outputDirectory?.replaceWithBackup, undefined)
+  const created = await h.service.create('without-auth', { ...input, goal: '在桌面新建报告。' })
+  assert.equal(created.input.outputDirectory, undefined)
+  await assert.rejects(h.service.edit(created.id, created.revision, raw), { code: 'INVALID_ARGUMENT' })
 })
 
 test('conversation rescheduling updates the original task atomically without changing what it runs', async t => {
@@ -1577,13 +1618,36 @@ test('scheduled execution stops instead of waiting for legacy runtime approval o
 
 test('runtime timeout requests cancellation and records timeout without task replay', async () => {
   let stopped = false
-  const h = harness({ async inspect() { return { state: stopped ? 'failed' : 'running' } }, async cancel() { stopped = true } })
+  let starts = 0
+  let remaining!: () => number
+  const h = harness({ async launch(_run, guard, budget) { guard(); starts++; remaining = budget },
+    async inspect() { return { state: stopped ? 'failed' : 'running' } }, async cancel() { stopped = true } })
   await enable(h); await h.service.scan()
-  h.advance(3602001); await h.service.scan()
+  assert.equal(remaining(), 4 * 3600000)
+  h.advance(2000 + 4 * 3600000 - 1); await h.service.scan()
+  assert.equal(remaining(), 1)
+  assert.equal(h.data.occurrences[0].status, 'running')
+  h.advance(2000 + 4 * 3600000); await h.service.scan()
   assert.equal(h.data.occurrences[0].status, 'cancelling')
   await h.service.scan()
   assert.equal(h.data.occurrences[0].status, 'timed_out')
-  assert.equal(h.starts, 1); h.service.stop()
+  assert.equal(h.data.occurrences[0].error?.code, 'SCHEDULED_RUN_TIMEOUT')
+  assert.equal(starts, 1); h.service.stop()
+})
+
+test('a new automatic trigger is skipped while the same definition is still running', async t => {
+  const h = harness()
+  t.after(() => h.service.stop())
+  const draft = await h.service.create('hourly', { ...input, scheduledAt: 3600000, recurrence: { frequency: 'cron', interval: 1, expression: '0 * * * *', preset: 'hourly' } })
+  const planned = await h.service.plan(draft.id, draft.revision)
+  await h.service.confirm(draft.id, planned.revision)
+  h.advance(3600000); await h.service.scan()
+  h.advance(2 * 3600000); await h.service.scan()
+  assert.equal(h.starts, 1)
+  assert.equal(h.data.occurrences[0].status, 'running')
+  assert.equal(h.data.occurrences[1].status, 'missed')
+  assert.equal(h.data.occurrences[1].error?.code, 'PREVIOUS_OCCURRENCE_ACTIVE')
+  assert.deepEqual(h.data.occurrences[1].attempts, [])
 })
 
 test('catch-up inside the 24 hour window creates one late occurrence', async () => {

@@ -20,7 +20,6 @@ import { ScheduledTaskService } from '../service/scheduled-task-service'
 import { ScheduledOperations } from '../service/scheduled-operations'
 import { effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
 import { AppError } from '../errors/app-error'
-import { assessScheduledRun } from '../../src/shared/scheduled-assessment'
 import { WECHAT_SEND_TOOL } from '../../src/shared/wechat-connector'
 import { bindScheduledScriptBackends } from './conversation-script-runtime'
 import { runScheduledNativeFixture } from './scheduled-native-fixture'
@@ -33,7 +32,7 @@ test('native scheduled scripts require a matching host grant and expire with the
   const scope = { memberId: 'm', enterpriseId: 'e' }
   const origin = { definitionId: 'a'.repeat(64), occurrenceId: 'b'.repeat(64) }
   const employee = { subscriptionId: 'sub', modelId: 'model', gatewayUrl: 'http://gateway.invalid' }
-  const cases = ['unmarked', 'other-task', 'other-revision', 'other-owner', 'paths', 'local-only', 'allowed', 'full-local', 'unconfirmed-full-local', 'reap-unknown'] as const
+  const cases = ['unmarked', 'other-task', 'other-revision', 'other-owner', 'paths', 'local-only', 'allowed', 'python', 'powershell', 'full-local', 'unconfirmed-full-local', 'reap-unknown'] as const
   const grants = await Promise.all(cases.map(async (name, index) => {
     const workspace = join(root, name)
     await mkdir(workspace)
@@ -65,11 +64,20 @@ test('native scheduled scripts require a matching host grant and expire with the
     const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs, workPlanStore: workPlans,
       getRefreshToken: () => 'test-only', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {}, resolveEmployee: () => employee,
       authorizeScheduledEmployee: async () => employee,
-      scheduledScriptBackends: backends,
+      scheduledScriptBackends: grant.name === 'python' ? { python: backends.python }
+        : grant.name === 'powershell' ? { powershell: backends.powershell } : backends,
       conversationPythonBackend: () => assert.fail('Scheduled work must not use the interactive script backend'),
+      conversationPowerShellBackend: () => assert.fail('Scheduled work must not use the interactive script backend'),
       createWorker: options => ({ async run() {
         context = options.context
-        if (grant.name === 'allowed' || grant.name === 'full-local' || grant.name === 'reap-unknown') {
+        if (grant.name === 'python' || grant.name === 'powershell') {
+          assert.ok(context.scriptLifetime)
+          assert.equal(Boolean(context.executePowerShell), grant.name === 'powershell')
+          assert.equal(Boolean(context.executePython), grant.name === 'python')
+          const execute = context.executePython ?? context.executePowerShell
+          assert.ok(execute)
+          await execute('', 'fixture', undefined, { visitOutputs: async out => assert.equal(await readFile(join(out, 'result.txt'), 'utf8'), grant.name) })
+        } else if (grant.name === 'allowed' || grant.name === 'full-local' || grant.name === 'reap-unknown') {
           assert.ok(context.executePython && context.executePowerShell && context.scriptLifetime)
           if (grant.name === 'reap-unknown') {
             const collect = async () => assert.fail('A process with unknown exit status collected outputs')
@@ -101,7 +109,8 @@ test('native scheduled scripts require a matching host grant and expire with the
       const settled = await tasks.getTask(task.id)
       assert.equal(settled?.activeRunId, null)
       assert.equal(settled?.status, grant.name === 'reap-unknown' ? 'paused' : 'completed', settled?.error ?? grant.name)
-      assert.deepEqual(engines, grant.name === 'allowed' || grant.name === 'full-local' ? ['python', 'powershell'] : grant.name === 'reap-unknown' ? ['python'] : [])
+      assert.deepEqual(engines, grant.name === 'allowed' || grant.name === 'full-local' ? ['python', 'powershell']
+        : grant.name === 'python' || grant.name === 'powershell' ? [grant.name] : grant.name === 'reap-unknown' ? ['python'] : [])
       if (grant.name === 'allowed' || grant.name === 'full-local') {
         assert.ok(context?.scriptLifetime?.signal.aborted)
         await assert.rejects(context!.executePython!('', 'fixture'))
@@ -112,21 +121,25 @@ test('native scheduled scripts require a matching host grant and expire with the
 
 test('a one-time scheduled occurrence supplies the exact host grant and is not dispatched twice', async t => {
   const fixture = process.env.CSEP_TEST_SCHEDULED_NATIVE_FIXTURE
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-native-occurrence-')))
+  const longScripts = fixture ? process.env.CSEP_TEST_LONG_SCRIPTS : undefined
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sched-')))
   if (!fixture) t.after(() => rm(root, { recursive: true, force: true }))
   if (fixture) {
     assert.ok(isAbsolute(fixture) && process.platform === 'win32' && process.arch === 'x64')
     t.diagnostic('Using the real Windows broker and interpreters from a pinned fixture.')
     t.diagnostic(`Fixture data and evidence: ${root}`)
+    if (longScripts) t.diagnostic(`Running ${longScripts === 'python' ? 'Python' : 'both interpreters'} through the Windows broker for 125 seconds each.`)
   }
   await runScheduledNativeFixture(root, fixture ? { packaged: true, resourcesPath: join(fixture, 'resources'),
-    imagePins: JSON.parse(await readFile(join(fixture, 'native-chat-sandbox.images.json'), 'utf8')) as unknown } : undefined)
+    imagePins: JSON.parse(await readFile(process.env.CSEP_TEST_WINDOWS_SCRIPT_PINS ?? join(fixture, 'native-chat-sandbox.images.json'), 'utf8')) as unknown } : undefined,
+    { scriptDelayMs: longScripts ? 125_000 : 0, pythonOnly: longScripts === 'python' })
 })
+
 
 for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat', 'text-only', 'unclassified'] as const) test(mode === 'text-only'
   ? 'an imported text-only plan completes successive occurrences from accepted summaries'
-  : mode === 'unclassified' ? 'an imported fileless plan without a text contract still requires operation evidence'
-    : `${mode} work verifies local files and requested WeChat delivery separately`, async t => {
+  : mode === 'unclassified' ? 'a finished fileless plan needs no external operation evidence'
+    : `${mode} work completes independently of WeChat receipts`, async t => {
   const fileless = mode === 'text-only' || mode === 'unclassified'
   const root = await mkdtemp(join(tmpdir(), 'sep-work-schedule-integration-'))
   const data = join(root, 'app-data'), workspace = join(root, 'workspace')
@@ -234,12 +247,12 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat', 'text
     }
     await service.scan(); await service.scan()
     const settled = (await service.list()).occurrences.at(-1)!
-    assert.equal(settled.status, mode === 'missing-wechat' || mode === 'unclassified' ? 'failed' : 'completed', settled.error?.message)
-    if (mode === 'unclassified') assert.equal(settled.error?.code, 'SCHEDULED_OUTCOME_MISSING')
+    assert.equal(settled.status, 'completed', settled.error?.message)
+    assert.equal(settled.error, null)
+    assert.equal((await tasks.getTask(occurrence.taskId))?.status, 'completed')
     if (mode === 'missing-wechat') {
-      assert.equal(settled.error?.code, 'SCHEDULED_WECHAT_NOT_DELIVERED')
       assert.equal((await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0]?.delivery?.finalFiles.length, 1)
-      assert.match((await tasks.getTask(occurrence.taskId))?.error ?? '', /未成功投递到绑定微信/)
+      assert.ok(!settled.operations?.some(operation => operation.tool === WECHAT_SEND_TOOL))
     }
     assert.deepEqual(deliveries, Array.from({ length: cycle + 1 }, () => mode === 'single' ? ['summary', 'report.md'] : mode === 'scheduled-file' ? ['测试.md'] : []).flat())
     if (mode === 'scheduled-file') {
@@ -248,10 +261,7 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat', 'text
         { action: 'send', target: 'bound-wechat', confirmation: 'submitted', attachmentSha256: expectedHash },
       ])
       const checkpoint = (await checkpoints.get(scope, occurrence.taskId))!
-      const rows = assessScheduledRun(settled, { nodes: checkpoint.state.nodes.map(node => ({ nodeId: node.nodeId, status: node.status, finalFiles: node.delivery?.finalFiles ?? [] })) })
-      assert.equal(settled.error?.code, 'SCHEDULED_WECHAT_SUBMITTED')
-      assert.ok(rows.some(row => row.title === '测试.md' && row.label === '文件已验收'))
-      assert.ok(rows.every(row => row.label !== '平台已确认发送'))
+      assert.equal(checkpoint.state.nodes[0]?.delivery?.finalFiles[0]?.sha256, expectedHash)
       directories.push((await workPlans.get(scope, occurrence.taskId))!.workspace.path!)
       continue
     }

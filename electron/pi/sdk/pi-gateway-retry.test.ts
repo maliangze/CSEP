@@ -8,6 +8,8 @@ import * as assert from 'node:assert/strict'
 import { PiCodingAgentAdapter } from './pi-coding-agent-adapter'
 import type { PiAgentEvent } from './pi-agent-runtime'
 import { setLogSink } from '../../common/logger'
+import { sanitizeRuntimeErrorEvent } from '../../errors/runtime-feedback'
+import { applyRuntimeEvent } from '../../../src/shared/work-activity'
 
 function success(response: ServerResponse, toolPath?: string): void {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -70,7 +72,9 @@ for (const scenario of [500, 502, 503, 504, 524, 'server-15-seconds', 'backoff-r
   })
 }
 
-for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limit-code', 'token-rotation', 'cancel', 'long-wait-cancel', 'non-retryable', 'beyond-five', 'next-turn'] as const) {
+const recoverScenarios = ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limit-code', 'token-rotation', 'nested-hint']
+const cancelScenarios = ['cancel', 'long-wait-cancel', 'member-admission']
+for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limit-code', 'token-rotation', 'cancel', 'long-wait-cancel', 'non-retryable', 'beyond-five', 'next-turn', 'nested-hint', 'member-admission'] as const) {
   it(`real gateway: ${scenario}`, { timeout: 10000 }, async () => {
     const recoversOnRetry = ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limit-code', 'token-rotation'].includes(scenario)
     const root = await mkdtemp(join(tmpdir(), 'sep-gateway-retry-'))
@@ -85,7 +89,7 @@ for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limi
       request.on('end', () => {
         requests.push({ time: Date.now(), payload: JSON.parse(body) as Record<string, unknown>, authorization: request.headers.authorization })
         const count = requests.length
-        if ((recoversOnRetry && count === 2) || (scenario === 'next-turn' && count >= 2)
+        if ((recoverScenarios.includes(scenario) && count === 2) || (scenario === 'next-turn' && count >= 2)
           || scenario === 'beyond-five' && count === 8) {
           success(response)
           return
@@ -93,6 +97,16 @@ for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limi
         if (scenario === 'sse-rate-limit') {
           response.writeHead(200, { 'Content-Type': 'text/event-stream' })
           response.end('event: error\ndata: {"httpStatus":429,"message":"Too many requests","retryAfterSeconds":0.05}\n\n')
+          return
+        }
+        if (scenario === 'nested-hint') {
+          response.writeHead(502, { 'Content-Type': 'application/json' })
+          response.end(JSON.stringify({ error: { message: 'Too many tokens', response: JSON.stringify({ cause: { status: 429, headers: { 'Retry-After-Ms': '80', 'Retry-After': '8' } } }) } }))
+          return
+        }
+        if (scenario === 'member-admission') {
+          response.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '710' })
+          response.end(JSON.stringify({ error: { code: 'PLATFORM_ADMISSION_REJECTED', rule: 'member-concurrency', count: 4, limit: 4, message: 'private reason', rateLimit: { retryAfterSeconds: 1 } } }))
           return
         }
         if (scenario === 'sse-rate-limit-code') {
@@ -120,7 +134,7 @@ for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limi
     let cancellation: ReturnType<typeof setTimeout> | undefined
     session.subscribe(event => {
       events.push(event)
-      if (['cancel', 'long-wait-cancel'].includes(scenario) && event.type === 'auto_retry_start') {
+      if (cancelScenarios.includes(scenario) && event.type === 'auto_retry_start') {
         cancellation = setTimeout(() => { void session.abort() }, 20)
       }
       if (scenario === 'token-rotation' && event.type === 'auto_retry_start') {
@@ -132,7 +146,7 @@ for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limi
       await session.prompt('Hello')
       if (scenario === 'next-turn') await session.prompt('Try again')
       assert.ok(Date.now() - started < 5000, 'must not add a second 2/4/8-second wait')
-      const expected = recoversOnRetry ? 2 : scenario === 'beyond-five' ? 8 : scenario === 'next-turn' ? 3 : 1
+      const expected = recoverScenarios.includes(scenario) ? 2 : scenario === 'beyond-five' ? 8 : scenario === 'next-turn' ? 3 : 1
       assert.equal(requests.length, expected)
       for (const { payload } of requests) {
         assert.equal('max_tokens' in payload, false)
@@ -140,8 +154,20 @@ for (const scenario of ['recover', 'body-hint', 'sse-rate-limit', 'sse-rate-limi
         assert.equal('stream_options' in payload || 'max_output_tokens' in payload, false)
       }
       const retries = events.filter(event => event.type === 'auto_retry_start')
-      const retriesOnce = recoversOnRetry || ['cancel', 'long-wait-cancel', 'next-turn'].includes(scenario)
-      assert.equal(retries.length, scenario === 'beyond-five' ? 7 : retriesOnce ? 1 : 0)
+      assert.equal(retries.length, scenario === 'beyond-five' ? 7 : [...recoverScenarios, ...cancelScenarios, 'next-turn'].includes(scenario) ? 1 : 0)
+      if (scenario === 'nested-hint') {
+        assert.partialDeepStrictEqual(retries[0]?.data, { delayMs: 80, rateLimited: true, reasonCode: 'RATE_LIMITED' })
+        assert.ok(requests[1]!.time - requests[0]!.time >= 80)
+      }
+      if (scenario === 'member-admission') {
+        const event = sanitizeRuntimeErrorEvent({ taskId: 'task', runId: 'run-a', subscriptionId: 'employee', sequence: 1, occurredAt: 1,
+          type: 'auto_retry_start', data: retries[0]?.data })
+        assert.partialDeepStrictEqual(event.data, { delayMs: 710000, reasonCode: 'MODEL_CONCURRENCY_LIMIT', retryInfo: { rule: 'member-concurrency', dimension: 'member', count: 4, limit: 4 } })
+        assert.doesNotMatch(JSON.stringify(event), /private/)
+        const activity = applyRuntimeEvent([], event)[0]
+        assert.equal(activity?.state, 'waiting-retry')
+        assert.equal(activity?.text, '当前成员的模型请求并发已满（4/4），预计 11 分 50 秒后自动重试')
+      }
       if (scenario === 'token-rotation') {
         assert.equal(requests[0]!.authorization, 'Bearer test-token')
         assert.equal(requests[1]!.authorization, 'Bearer rotated-token')

@@ -1,16 +1,20 @@
-import { FEEDBACK_OPERATIONS, operationFailure, type FeedbackOperation } from '../../src/shared/arrangement-feedback'
+import { FEEDBACK_OPERATIONS, operationFailure, operationOutcomeUnconfirmed, type FeedbackOperation } from '../../src/shared/arrangement-feedback'
 import { AuthApiError } from '../common/platform/platform-api'
+import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 import { AuthenticationRequiredError } from '../common/platform/authentication-required-error'
 import { AppError } from './app-error'
 import type { ErrorCode } from './error-codes'
 import { workFeedbackMessage } from './work-feedback'
 import { DOCUMENT_PREVIEW_FAILURES } from './document-preview-error'
 import { ResultFilePathError } from './result-file-path-error'
-import { transportKind } from '../common/transport-error'
+import { transportFailure } from '../common/transport-error'
 import { mediaJobFailure } from './media-job-error'
 import { mediaIssueMessage } from '../../src/shared/media-feedback'
 import { mediaSubmissionRejected } from '../../src/shared/media-failure'
 import { mediaErrorReason, mediaRecoveryAdvice } from '../../src/shared/media-error-messages'
+import { MAX_REFERENCE_IMAGE_IMPORT_COUNT, MAX_MEDIA_REFERENCES } from '../../src/shared/media-references'
+import { ERROR_CODES } from './error-codes'
+import { isMediaSpecError } from '../../src/shared/media-spec-contract'
 export { transportKind } from '../common/transport-error'
 
 interface PublicError { code: ErrorCode; message: string; statusCode: number }
@@ -64,6 +68,7 @@ function arrangementRetryFailureMessage(error: unknown, operation: FeedbackOpera
 }
 
 const actionableMessages = new Set([
+  RUNTIME_FAILURE_MESSAGES.MODEL_AUTH_RATE_LIMITED,
   '当前模型没有可用的员工授权，请更换模型或联系平台管理员配置员工授权。',
   '当前模型没有可用的员工授权，请联系平台管理员', '所选员工当前不可用，请重新选择员工',
   '自动编排选择了不可用的模型，请联系平台管理员', '所选员工不支持当前模型，请重新选择',
@@ -110,12 +115,12 @@ const operationReasons: Partial<Record<FeedbackOperation, Readonly<Record<string
   },
   imageImport: {
     'reference-task-archived': '当前工作已归档，不能再导入或选择参考图。',
-    'reference-import-limit': '每次最多导入 16 张参考图，请减少选择的图片数量后重试。',
+    'reference-import-limit': `每次最多导入 ${MAX_REFERENCE_IMAGE_IMPORT_COUNT} 张参考图，请减少选择的图片数量。`,
   },
   videoImport: { 'reference-task-archived': '当前工作已归档，不能再导入或选择参考图。' },
   imageSelection: {
     'reference-task-archived': '当前工作已归档，不能再导入或选择参考图。',
-    'reference-selection-limit': '参考图不能重复选择，最多选择 16 张，请调整选择后重试。',
+    'reference-selection-limit': `最多选择 ${MAX_MEDIA_REFERENCES} 张参考图，请减少选择数量。`,
     'reference-selection-missing': '选中的参考图已不存在或尚未保存，请刷新图片列表后重新选择。',
   },
   imageCancel: {
@@ -131,9 +136,41 @@ const correctedMessages: Readonly<Record<string, string>> = {
   '自动编排的交付安排不完整，请联系平台管理员': '自动编排缺少必要的工作目标或交付要求，请补充计划后重试。',
 }
 
+const transportCopy: Record<NonNullable<ReturnType<typeof transportFailure>>, readonly [string, string]> = {
+  timeout: ['请求超时', '网络连接超时，请稍后重试'],
+  network: ['网络连接异常', '网络连接失败，请检查网络'],
+  dns: ['无法解析服务地址', '无法解析服务地址，请检查网络或服务地址配置。'],
+  'dns-temporary': ['暂时无法解析服务地址', '暂时无法解析服务地址，请稍后重试。'],
+  refused: ['服务拒绝了连接', '服务拒绝了连接，请检查服务是否可用。'],
+  interrupted: ['网络连接中断', '网络连接中断，请检查网络连接。'],
+  unreachable: ['无法连接到服务地址', '无法连接到服务地址，请检查网络连接。'],
+  'certificate-expired': ['服务安全证书已过期', '服务安全证书已过期，请联系平台管理员。'],
+  'certificate-invalid': ['无法验证服务的安全证书', '无法验证服务的安全证书，请联系平台管理员。'],
+}
+
+const localFileOperations = new Set<FeedbackOperation>([
+  'attachment', 'documentPreview', 'workOpenDirectory', 'directory', 'imageImport', 'imagePreview', 'imageExport', 'imageSave',
+  'videoImport', 'videoPreview', 'videoExport', 'videoSave', 'videoReferenceImport', 'videoReferenceUpload', 'videoReferenceRemove',
+])
+
+function fileSystemMessage(error: unknown, operation: FeedbackOperation): string | undefined {
+  if (!localFileOperations.has(operation) || !(error instanceof Error) || !('code' in error)) return undefined
+  switch (error.code) {
+    case 'ENOENT': return '找不到所需的文件或目录，请确认它仍在原位置。'
+    case 'ENOSPC': return '磁盘空间不足，请释放空间后重试。'
+    case 'EPERM': case 'EACCES': return '无法访问所需的文件或目录，请检查访问权限。'
+    case 'EBUSY': return '文件或目录正在使用，请关闭占用它的程序后重试。'
+    case 'EROFS': return '当前保存位置为只读，请选择可写的位置。'
+    case 'ENAMETOOLONG': return '文件名或路径过长，请缩短后重试。'
+    default: return undefined
+  }
+}
+
 /** Translate fixed local file reasons only, never arbitrary parser/provider diagnostics. */
 function mediaFileMessage(error: unknown, operation: FeedbackOperation): string | null {
   if (!operation.startsWith('image') && !operation.startsWith('video') || !(error instanceof Error)) return null
+  // Reference video source failures are classified by the store; other file errors may refer to its cache.
+  if (operation.startsWith('videoReference')) return null
   const name = operation.startsWith('video') ? '视频' : '图片'
   const importing = operation === 'imageImport' || operation === 'videoImport'
   const reasons: Readonly<Record<string, string>> = {
@@ -159,10 +196,33 @@ function mediaFileMessage(error: unknown, operation: FeedbackOperation): string 
 /** Raw platform messages are deliberately never copied into the public result. */
 export function operationFeedback(error: unknown, operation: FeedbackOperation, mapped?: PublicError): PublicError {
   const fallback: PublicError = { code: 'INTERNAL_ERROR', statusCode: 500, message: operationFailure(operation) }
-  const fileMessage = mediaFileMessage(error, operation)
+  const generating = operation === 'imageGenerate' || operation === 'videoGenerate'
+  const unconfirmed = operationOutcomeUnconfirmed(operation)
+  if (error instanceof AppError) {
+    const base = mapped ?? { code: error.code, statusCode: ERROR_CODES[error.code].status, message: ERROR_CODES[error.code].message }
+    if (error.publicFeedback) return { ...base, message: error.publicFeedback }
+    if (error.code === 'MEDIA_REPLAY_BLOCKED' || error.code === 'SKILL_PATH_UNSUPPORTED' ||
+      error.code === 'MEDIA_QUOTE_APPROVAL_TIMEOUT' || error.code === 'MEDIA_QUOTE_APPROVAL_UNAVAILABLE' ||
+      error.code === 'PAYMENT_FUNDING_CHANGED' || error.code === 'MEDIA_QUOTE_DECLINED') {
+      return { ...base, message: ERROR_CODES[error.code].message }
+    }
+    // Confirmed submission facts must not be replaced by an underlying transport error.
+    if ((operation.startsWith('image') || operation.startsWith('video')) &&
+      (error.details?.businessCode || error.details?.gatewayCode || error.details?.source === 'upstream' || error.details?.submissionConfirmedNotSent === true)) {
+      const kind = operation.startsWith('video') ? 'video' : 'image'
+      const failure = mediaJobFailure(error, `${kind}-${generating ? 'submit' : operation.endsWith('Save') ? 'save' : 'query'}`)
+      const message = mediaIssueMessage({ failure, error: error.code,
+        generationStatus: failure.stage.endsWith('-submit') && !mediaSubmissionRejected(failure) ? 'SUBMISSION_UNKNOWN' : 'FAILED',
+        trackingStatus: 'STOPPED', saveStatus: failure.stage.endsWith('-save') ? 'SAVE_FAILED' : 'PENDING' }, kind)
+      if (message) return { ...base, message }
+    }
+    if (isMediaSpecError(error.code)) return { ...base, message: ERROR_CODES[error.code].message }
+  }
+  const transport = transportFailure(error)
+  if (transport) return { code: 'NETWORK_ERROR', statusCode: 0, message: unconfirmed
+    ? `${transportCopy[transport][0]}。${unconfirmed}` : transportCopy[transport][1] }
+  const fileMessage = mediaFileMessage(error, operation) ?? fileSystemMessage(error, operation)
   if (fileMessage) return { ...(mapped ?? fallback), message: fileMessage }
-  const transport = transportKind(error)
-  if (transport) return { code: 'NETWORK_ERROR', statusCode: 0, message: transport === 'timeout' ? '网络连接超时，请稍后重试' : '网络连接失败，请检查网络' }
   if (error instanceof AuthenticationRequiredError) return { code: 'AUTH_REQUIRED', statusCode: 401, message: '登录状态已失效，请重新登录' }
   if (error instanceof AuthApiError) {
     const statusCode = error.statusCode
@@ -172,22 +232,26 @@ export function operationFeedback(error: unknown, operation: FeedbackOperation, 
     if (error.resource === 'skills' && statusCode === 409 && error.error.diagnostic?.source !== 'upstream'
       && error.error.diagnostic?.code === 'SKILL_ARTIFACT_BLOCKED' && mapped) return mapped
     if (statusCode === 401) return { code: 'AUTH_REQUIRED', statusCode, message: '登录验证未通过，请重新登录' }
-    if (statusCode === 403) return { code: 'PERMISSION_DENIED', statusCode, message: operation === 'workRetry' ? '当前无法处理本次重试，请稍后再试。' : `${FEEDBACK_OPERATIONS[operation]}请求被平台拒绝，请检查账号权限；如需开通权限，请联系平台管理员。` }
+    if (statusCode === 403) return { code: 'PERMISSION_DENIED', statusCode, message: operation === 'workRetry' ? '平台拒绝了本次重试，请检查账号和工作权限。' : `${FEEDBACK_OPERATIONS[operation]}请求被平台拒绝，请检查账号权限；如需开通权限，请联系平台管理员。` }
     if (statusCode === 429) return { code: 'RATE_LIMITED', statusCode, message: '请求过于频繁，请稍后重试' }
-    if (statusCode === 0 || statusCode === 408) return { code: 'NETWORK_ERROR', statusCode, message: statusCode === 408 ? '网络连接超时，请稍后重试' : '网络连接失败，请检查网络' }
+    if (statusCode === 0 || statusCode === 408 || statusCode === 504) return { code: 'NETWORK_ERROR', statusCode,
+      message: unconfirmed ? `${statusCode === 504 ? '平台响应超时' : statusCode === 408 ? '请求超时' : '网络连接异常'}。${unconfirmed}`
+        : statusCode === 504 ? '平台响应超时，请稍后重试。' : statusCode === 408 ? '网络连接超时，请稍后重试' : '网络连接失败，请检查网络' }
     if (operation === 'workRetry' && statusCode === 404) return { code: 'INTERNAL_ERROR', statusCode, message: '平台未找到重试所需的员工或运行配置，暂时无法继续。' }
     if (operation === 'workRetry' && statusCode === 409) return { code: 'INTERNAL_ERROR', statusCode, message: '工作状态刚刚发生变化，请等待页面自动更新后再重试。' }
     if (operation === 'workRetry' && (statusCode === 400 || statusCode === 422)) return { code: 'INTERNAL_ERROR', statusCode, message: '平台暂时无法处理本次重试，请稍后再试。' }
+    if (statusCode === 413) return { code: 'INVALID_ARGUMENT', statusCode, message: '请求内容超过平台允许的大小，请减少内容或附件后再试。' }
+    if (statusCode === 400 || statusCode === 422) return { code: 'INVALID_ARGUMENT', statusCode, message: '平台未接受本次请求的参数，请检查输入和设置。' }
+    if (statusCode === 409) return { code: 'CONFLICT', statusCode, message: ERROR_CODES.CONFLICT.message }
     return { ...fallback, statusCode, code: statusCode >= 500 ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_ERROR',
       message: statusCode >= 500
-        ? operation === 'workRetry' ? '重试服务暂时不可用，请稍后再试。' : `${FEEDBACK_OPERATIONS[operation]}服务暂时不可用，请稍后重试；持续失败请联系平台管理员。`
+        ? unconfirmed ? `平台暂时无法完成请求。${unconfirmed}` : `${FEEDBACK_OPERATIONS[operation]}服务暂时不可用，请稍后重试；持续失败请联系平台管理员。`
         : fallback.message }
   }
-  if (error instanceof Error && error.message.startsWith('ATTACHMENT_') && mapped && mapped.message !== '操作未能完成。') return mapped
   const retryMessage = arrangementRetryFailureMessage(error, operation)
   if (retryMessage) return { ...(mapped ?? fallback), message: retryMessage }
   if (error instanceof AppError) {
-    const base = { code: error.code, statusCode: mapped?.statusCode ?? 500 }
+    const base = { code: error.code, statusCode: mapped?.statusCode ?? ERROR_CODES[error.code].status }
     if (error instanceof ResultFilePathError && (operation === 'documentPreview' || operation === 'workOpenDirectory')) {
       return { ...base, message: error.userMessage }
     }
@@ -199,19 +263,12 @@ export function operationFeedback(error: unknown, operation: FeedbackOperation, 
     const reasons = operationReasons[operation]
     if (typeof reason === 'string' && reasons && Object.hasOwn(reasons, reason)) return { ...base, message: reasons[reason] }
     if ((operation.startsWith('image') || operation.startsWith('video')) &&
-      (error.details?.businessCode || error.details?.gatewayCode || error.details?.source === 'upstream' || error.details?.submissionConfirmedNotSent === true)) {
-      const kind = operation.startsWith('video') ? 'video' : 'image'
-      const failure = mediaJobFailure(error, `${kind}-${operation.endsWith('Generate') ? 'submit' : operation.endsWith('Save') ? 'save' : 'query'}`)
-      const message = mediaIssueMessage({ failure, error: error.code,
-        generationStatus: failure.stage.endsWith('-submit') && !mediaSubmissionRejected(failure) ? 'SUBMISSION_UNKNOWN' : 'FAILED',
-        trackingStatus: 'STOPPED', saveStatus: failure.stage.endsWith('-save') ? 'SAVE_FAILED' : 'PENDING' }, kind, { diagnostics: false })
-      if (message) return { ...base, message }
-    }
-    if ((operation.startsWith('image') || operation.startsWith('video')) &&
       ['SERVICE_UNAVAILABLE', 'INTERNAL_ERROR'].includes(error.code)) {
       const name = operation.startsWith('video') ? '视频' : '图片'
       const reason = mediaErrorReason(error.code)
-      if (reason) return { ...base, message: `${name}${operation.endsWith('Generate') ? '提交' : '处理'}：${reason}；${mediaRecoveryAdvice(error.code)}。` }
+      if (reason) return { ...base, message: generating
+        ? `${name}提交：${reason}。请先查看任务状态，核实前勿重复提交。`
+        : `${name}处理：${reason}；${mediaRecoveryAdvice(error.code)}。` }
     }
     const workMessage = workFeedbackMessage(error, operation, error.code)
     if (workMessage) return { ...base, message: workMessage }
@@ -226,14 +283,16 @@ export function operationFeedback(error: unknown, operation: FeedbackOperation, 
       EMPLOYEE_UNAVAILABLE: '所选员工当前不可用，请重新选择员工',
       SUBSCRIPTION_EXPIRING: '员工授权剩余时间不足，无法开始工作',
       WORKSPACE_INVALID: '工作目录不可用，请重新选择目录',
-      PERMISSION_DENIED: operation === 'workRetry' ? '当前无法处理本次重试，请稍后再试。' : '当前工作权限不允许执行此操作，或本次操作未获批准，请检查工作权限和审批结果；如需授权，请联系平台管理员。',
-      CONFLICT: '工作目录被其他任务占用，请稍后重试',
-      NETWORK_ERROR: '网络连接失败，请检查网络', RATE_LIMITED: '请求过于频繁，请稍后重试',
+      PERMISSION_DENIED: operation === 'workRetry' ? '当前工作权限不允许重试，请检查工作权限和审批结果。' : '当前工作权限不允许执行此操作，或本次操作未获批准，请检查工作权限和审批结果；如需授权，请联系平台管理员。',
+      CONFLICT: generating ? `当前生成请求与现有任务状态冲突。${unconfirmed}` : ERROR_CODES.CONFLICT.message,
+      NETWORK_ERROR: unconfirmed ? `网络连接异常。${unconfirmed}` : '网络连接失败，请检查网络',
+      RATE_LIMITED: '请求过于频繁，请稍后重试',
     }
     if (error.code === 'INVALID_ARGUMENT' && operation === 'imageSelection') return { ...base,
-      message: '参考图选择参数无效，请刷新图片列表后重新选择，最多选择 16 张且不能重复。' }
+      message: '参考图选择参数无效，请刷新图片列表后重新选择。' }
     if (messages[error.code]) return { ...base, message: messages[error.code]! }
     if (error.code === 'INVALID_ARGUMENT' && error.details?.reason === 'employee-unavailable') return { ...base, message: '所选员工当前不可用，请重新选择员工' }
+    if (error.code === 'INVALID_ARGUMENT' && unconfirmed) return { ...base, message: '本次操作的参数无效，请检查输入和设置。' }
     return { ...base, message: fallback.message }
   }
   if (mapped?.code === 'AUTH_REQUIRED') return { ...mapped, message: '登录状态已失效，请重新登录' }

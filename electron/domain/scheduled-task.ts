@@ -1,15 +1,15 @@
 import { createHash } from 'node:crypto'
+import { posix, win32 } from 'node:path'
 import { z } from 'zod'
 import { scheduledNodeWorkContractSchema, isSafeDeliveryPath, scheduledFilenamePattern, validateArrangementNodes, type ArrangementNode } from './arrangement-plan'
 import { deliveryPathKey, usesActualDeliveryFilename } from './arrangement-delivery'
 import type { EmployeeWorkPlan, RecurrenceRule, ScheduleInput, ScheduledClientImages, ScheduledIssue, ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
 import { cronPreview, latestCronTime } from '../../src/shared/cron-schedule'
 import { hasScheduledFullFileAccess, scheduledAssessmentItemsSchema, scheduledGeneralUnavailable, scheduledWorkSourceSchema } from '../../src/shared/scheduled-tasks'
-import { scheduledAssessmentPlanningRule } from './scheduled-assessment'
 import { ScheduledConnectorError } from './connectors'
 import { scheduledCompletionRequirementsSchema } from '../../src/shared/scheduled-tasks'
 
-export const scheduledCompletionPlanningRule = `顶层 completionRequirements 列出用户要求的必要查询和外部操作，文件仍在 deliverables 中验收。纯文件任务省略此字段。无文件任务必须填写，不要制造文件。每项 id 唯一。查询项结构为 {kind:"query",id,tool,action?}，tool 填真实业务查询工具名，命令工具的 action 填准确子命令（例如 aitable record query）；技能说明、reference、schema、目录发现不能充当业务查询。操作项结构为 {kind:"action",id,tool,action,target,attachment?,when?}，每个接收目标单独一项，保留用户指定的对象。发送本次文件时 attachment={nodeId?,deliverableId} 必须引用已有交付物。必要动作不得遗漏，不能以生成报告代替。条件操作的 when={queryId,path,operator,value}，queryId 引用查询项，path 为实际查询 JSON 中字段的路径数组（数组下标用字符串），operator 只能为 eq/ne/lt/lte/gt/gte，value 为标量；例如库存低于 100 则发送，填写 path:["stock"],operator:"lt",value:100。宿主依据真实查询数据判断条件，缺失数据不能视为条件不满足。不能自行声称已查询或已发送。不要猜测未知工具和参数，执行时可先查询接口说明；不能精确描述条件或目标时保留失败说明，不将未知条件改成无条件操作。宿主在条件操作提交前核对工具、动作、目标及查询结果，并在执行后验收。此字段不授予工具或发送权限。`
+export const scheduledCompletionPlanningRule = `顶层 completionRequirements 用于声明业务查询和外部操作的执行条件。纯本地任务（含脚本运行、文字和文件处理）省略此字段，不要制造文件或虚构外部操作。每项 id 唯一。查询项结构为 {kind:"query",id,tool,action?}，tool 填真实业务查询工具名，命令工具的 action 填准确子命令（例如 aitable record query）。操作项结构为 {kind:"action",id,tool,action,target,attachment?,when?}，每个接收目标单独一项，保留用户指定的对象。发送本次文件时 attachment={nodeId?,deliverableId} 必须引用已有交付物。条件操作必须填写 when={queryId,path,operator,value}，queryId 引用查询项，path 为实际查询 JSON 中字段的路径数组（数组下标用字符串），operator 只能为 eq/ne/lt/lte/gt/gte，value 为标量；例如库存低于 100 则发送，填写 path:["stock"],operator:"lt",value:100。宿主在提交前依据真实查询数据核对条件、工具、动作和目标。不能精确描述条件或目标时保留失败说明，不将未知条件改成无条件操作。此字段不授予工具或发送权限。按实际执行情况汇报，不能虚构查询或发送结果。`
 
 export const employeePlanSchema = z.object({
   status: z.literal('ready'), kind: z.literal('employee').optional(), objective: z.string().trim().min(1).max(4000),
@@ -146,8 +146,93 @@ export function requestsRestrictedWindowsSchedulePath(permissions: ScheduleInput
   return texts.some(requestsWindowsSchedulePathAccess)
 }
 
-/** Translate only an exact, configured destination in an output clause, never a read or a subpath. */
+/** Only resolve explicit output clauses in the confirmed user goal, never node instructions. */
+export function scheduledGoalDestination(goal: string) {
+  const desktopName = String.raw`(?:(?:(?:当前\s*)?(?:Windows\s*)?用户(?:的)?|我的)\s*)?(?:Windows\s*)?桌面|(?:the\s+)?desktop`
+  const location = String.raw`(?:[“"「『\x60](?<quoted>[^”"」』\x60\r\n]+)[”"」』\x60]|(?<desktop>${desktopName})|(?<path>(?:[a-z]:[\\/]|/|\\\\)[^，。；！？;,!?\r\n“”"「」『』\x60]+?))`
+  const end = String.raw`(?=$|[，。；！？;,!?\r\n]|\.(?:$|\s)|\s+(?:and|then)\b|\s*(?:并|然后|后再))`
+  const desktopFile = new RegExp(String.raw`^(?<action>(?:新建|创建|生成|保存|写入|导出)\s*(?:一[个份]|新)?\s*文件)\s*${location}\s*${end}`, 'iu')
+  const patterns = [
+    new RegExp(String.raw`(?<verb>(?:写入|保存|存放|输出|导出|交付|发布|另存)(?:到|至|进|于)|(?:产出|保存|输出|交付)目录\s*[:：为]|\b(?:save|export|deliver|write)(?:\s+(?:the\s+)?(?:file|report|results?))?\s+(?:to|in))\s*${location}\s*${end}`, 'giu'),
+    new RegExp(String.raw`(?<verb>在)\s*${location}\s*(?:上|下)?\s*(?=(?:新建|创建|生成|保存|写入|导出)(?!前|时))`, 'giu'),
+  ]
+  const targets = new Map<string, string>()
+  const spans: Array<{ start: number; end: number; replacement: string }> = []
+  let desktopFilePath: string | undefined
+  let filename: string | undefined
+  for (const pattern of patterns) for (const match of goal.matchAll(pattern)) {
+    const before = goal.slice(0, match.index).split(/[，。；！？;,!?\n]/u).at(-1) ?? ''
+    if (/(?:不要|无需|不必|禁止|不允许|不得|示例|例如|假设|\bdo not\b|\bnever\b|\bdon't\b)/iu.test(before)) continue
+    const { verb, quoted, desktop, path } = match.groups!
+    const candidate = (quoted ?? desktop ?? path)?.trim()
+    if (!candidate) continue
+    const isDesktop = new RegExp(`^(?:${desktopName})$`, 'iu').test(candidate)
+    if (!isDesktop && !/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(candidate)) continue
+    const target = isDesktop ? 'desktop' : candidate
+    const key = /^[a-z]:[\\/]/i.test(target) ? target.replaceAll('\\', '/').replace(/\/$/u, '').toLowerCase() : target
+    targets.set(key, target)
+    const start = match.index + verb.length
+    const end = match.index + match[0].length
+    if (!spans.some(span => start < span.end && span.start < end)) spans.push({ start, end, replacement: ' 工作目录 ' })
+    if (isDesktop && verb === '在') {
+      const file = desktopFile.exec(goal.slice(end))
+      const path = (file?.groups?.quoted ?? file?.groups?.path)?.trim()
+      if (file && path && /^(?:[a-z]:[\\/]|\/|\\\\)/i.test(path)) {
+        const leaf = (/^(?:[a-z]:|\\\\)/i.test(path) ? win32 : posix).basename(path)
+        if (!isSafeDeliveryPath(leaf) || /[\\/:]$/u.test(path) || (desktopFilePath && desktopFilePath !== path)) return { conflict: true } as const
+        desktopFilePath = path
+        filename = leaf
+        spans.push({ start: end, end: end + file[0].length, replacement: `${file.groups!.action} ${leaf}` })
+      }
+    }
+  }
+  if (targets.size !== 1) return { conflict: targets.size > 1 } as const
+  let workspaceGoal = goal
+  for (const { start, end, replacement } of spans.sort((a, b) => b.start - a.start)) {
+    workspaceGoal = `${workspaceGoal.slice(0, start)}${replacement}${workspaceGoal.slice(end)}`
+  }
+  if (desktopFilePath && filename) {
+    const declaredOutputs = workspaceGoal.indexOf('\n\nDeliverables:\n')
+    if (declaredOutputs !== -1) workspaceGoal = workspaceGoal.slice(0, declaredOutputs) + workspaceGoal.slice(declaredOutputs).replaceAll(desktopFilePath, filename)
+  }
+  return { target: targets.values().next().value!, workspaceGoal, desktopFilePath, filename } as const
+}
+
+export const scheduledGoalDestinationIssue = { code: 'SCHEDULED_OUTPUT_DESTINATION_UNAVAILABLE',
+  message: '无法使用指定的交付位置，本次不会改存。请检查目录是否唯一、存在且在当前文件权限范围内。' } as const
+export const scheduledGoalFilenameIssue = { code: 'SCHEDULED_OUTPUT_FILENAME_MISMATCH',
+  message: '成果文件名与工作目标中指定的文件名不一致，本次未交付到桌面。' } as const
+export const scheduledReadOnlyOutputIssue = { code: 'SCHEDULED_READ_ONLY_OUTPUT',
+  message: '只读定时任务不能生成或交付文件。请改为仅返回结果，或由用户选择允许写入的权限。' } as const
+
+export function requiresScheduledFileWrite(plan: ScheduledWorkPlan): boolean {
+  const nodes = plan.kind === 'arrangement' ? plan.nodes : [plan]
+  return nodes.some(node => node.deliverables.length > 0 || !!node.mediaRequirements?.length)
+}
+
+export function scheduledReadOnlyOutputDenied(input: ScheduleInput, plan: ScheduledWorkPlan): boolean {
+  if (input.permissions.preset !== 'read-only') return false
+  const requested = scheduledGoalDestination(input.goal)
+  return !!(requested.conflict || requested.target || input.outputDirectory || input.requiredFiles?.length ||
+    input.clientImages || requiresScheduledFileWrite(plan))
+}
+
+/** Ignore explicit delivery clauses in the Windows I/O preflight only when the named directory is in the selected workspace. */
+export function scheduledWorkspacePathCheck(text: string, workDir: string): string {
+  const destination = scheduledGoalDestination(text)
+  // Desktop containment is checked after the host resolves the Windows known folder.
+  if (destination.target === 'desktop') return destination.workspaceGoal
+  if (!destination.workspaceGoal || !/^[a-z]:[\\/]/iu.test(destination.target) || !/^[a-z]:[\\/]/iu.test(workDir)) return text
+  const fromRoot = win32.relative(workDir, destination.target)
+  return win32.isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith('..\\') ? text : destination.workspaceGoal
+}
+
+/** Send the planner the staging location, without turning external input paths into outputs. */
 export function scheduledWorkspaceGoal(input: ScheduleInput): string {
+  const requested = scheduledGoalDestination(input.goal)
+  if (requested.workspaceGoal && !input.localWorkspaceIdentity) {
+    return `${requested.workspaceGoal}\n先在本次独立工作目录生成并提交规定成果。会话要求的最终位置由客户端验收后发布，工作节点不需要解析或检查发布目录，也不要直接写到最终位置。`
+  }
   const destination = input.outputDirectory?.identity && input.outputDirectory.path
   if (!destination) return input.goal
   const literal = destination.split(/[\\/]/).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\\\/]')
@@ -181,10 +266,10 @@ export const scheduledDeliveryPlanningRules = (fullFileAccess = false) => [
   '创建时只规划用户要求的工作，不判断未来的外部连接、账号授权、工具可用性或业务对象能否唯一匹配。把这些检查安排在实际执行时；届时条件不满足就报告未执行及原因，不猜选对象，不扩大权限，不把未执行当作完成。保留用户要求的读表、发送、更新等实际操作，不因尚未核验而省略或改成拟稿。',
   fullFileAccess ? scheduledFullFileAccessRule : scheduledCreateOnlyRule,
   'deliverables 只列用户实际要求产出的文件。向微信或其他渠道发送文件是执行动作；报告发送状态或核对回执写在 instruction 和验收要求中。除非用户明确要求另存为文件，否则不要新增发送结果、操作日志或回执文件。需要发送一份文件时，按用户指定的文件或格式规划，不让额外交付物造成匹配歧义。',
-  '客户端发布时默认先备份再替换同名文件；计划只需在独立工作目录内生成完整新成果。',
+  '按工作目标指定的位置交付时不覆盖同名文件；计划只需在独立工作目录内生成完整新成果。',
   '定时任务的「工作目录」「当前目录」默认指本次运行的独立工作目录，也是交付清单相对路径的基准。客户端在每次启动时分配目录，规划时不需要知道实际路径。',
   '例如「在工作目录生成 验收.md」的交付路径是「验收.md」。不要把「工作目录」解释为多次运行共用的父目录，不要推断用户禁止独立工作目录，也不要为默认目录追问或阻塞。保留用户明确要求的相对子目录。',
-  '计划交付物必须在独立工作目录验收。用户要求外部交付时，使用已授权的产出目录；未配置时说明需要配置，不能静默改存。不要把明确要求的外部原件读写误认为交付。',
+  '计划交付物必须在独立工作目录验收，最终位置由客户端处理；工作节点不解析、预检或直接写入最终交付位置。指定位置不可用时不能静默改存。不要把明确要求的外部原件读写误认为交付。',
   '定时交付物默认使用固定相对路径。「文件名你自己定」表示规划时选一个合适的固定名称；每次运行使用独立目录，重复运行不是擅自改名或添加时间戳的理由。',
   '用户指定文件名或日期格式时，在执行指令中原样保留要求。path 的文件名供普通文件执行参考，不是验收条件；实际文件须保持计划目录和格式。需要用时间命名时，默认使用原计划时间，用户明确要求时使用实际启动时间，均按任务时区计算。',
   '普通交付物 path 的目录和文件名主体都可组合日期标记，例如 成果/YYYY-MM/报告-YYYY-MM-DD.md、成果/YYYY/MM/DD/报告.md、归档/yyyy年M月d日/报告-HH-mm-ss.md。可用花括号明确界定标记，例如 report{YYYY-MM}、{M}。规划时保留标记；用户明确要求按执行当天或实际启动时间时，只在对应的普通文件 deliverables[] 条目设置 scheduledFilenameTime 为 started，默认 scheduled。禁止把该字段写到计划顶层或图片规格。执行时直接使用宿主展开的路径，不自行重新计算。',
@@ -293,6 +378,7 @@ export function occurrenceId(id: string, scheduledAt: number): string {
 }
 export function planInputKey(input: ScheduleInput): string {
   const values = [input.mode ?? 'employee', input.goal, input.subscriptionId, input.modelId, input.timezone]
+  if (input.permissions.preset === 'read-only') values.push('read-only')
   if (hasScheduledFullFileAccess(input.permissions)) values.push('unattendedFileAccess')
   if (input.outputDirectory) values.push(input.outputDirectory.path, input.outputDirectory.identity)
   // Keep the key for already confirmed plans from the previous opt-in implementation.
@@ -415,6 +501,11 @@ export function scheduledWorkspaceErrorMessage(code: unknown): string | undefine
   }
 }
 
+/** Delivery diagnostics can contain node-only fields that the scheduled issue contract rejects. */
+export function scheduledExecutionBlocker({ code, message }: Pick<ScheduledIssue, 'code' | 'message'>, state: 'failed' | 'interrupted'): ScheduledIssue {
+  return { code, message, action: 'fail', ...(state === 'interrupted' && { outcomeUncertain: true }) }
+}
+
 export function classifyScheduledError(error: unknown): ScheduledIssue {
   if (error instanceof ScheduledConnectorError) return { code: error.reason === 'authorization-changed'
     ? 'SCHEDULED_CONNECTOR_AUTHORIZATION_CHANGED' : error.reason === 'cancelled' ? 'SCHEDULED_CONNECTOR_CANCELLED' : 'SCHEDULED_CONNECTOR_UNAVAILABLE',
@@ -479,7 +570,6 @@ ${general ? '不指定员工，不加载员工技能，不拆多员工节点。'
 混合交付的完整 JSON 示例（文稿、参考图封面和三张内文图。只参考结构，不照搬数量、内容、尺寸或风格）：
 ${JSON.stringify(employeeMediaPlanExample())}
 每张图的需求 ID 与交付物 ID 一致，只生产一张。图片 requiredSpec 只填写允许的结构化规格：count=1、outputFormat="image/png"，以及用户明确要求的 width、height、aspectRatio、size 或 quality；示例不是默认值。风格、构图和参考图使用限制写入 instruction，不要在 requiredSpec 中添加 style、referencePolicy 或其他字段。用户要求获准参考图时，交付物和需求的 operation 都填 edit，仅使用运行时已绑定且获准的参考图；缺失或歧义时报告未执行，不能改成文生图或猜测资产。path 仅供客户端保存，模型不可用写文件工具代替。执行指令要求使用对应 requirementId 提交，提交状态未知不得重试。
-${scheduledAssessmentPlanningRule}
 ${scheduledCompletionPlanningRule}
 需要文件时必须实际生成可用文件，不得仅提供聊天正文。交付路径必须相对于本次运行的独立工作目录，不得包含绝对路径或 ..。交付物 ID、路径不得重复。
 ${scheduledDeliveryPlanningRules(hasScheduledFullFileAccess(input.permissions))}

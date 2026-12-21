@@ -5,12 +5,6 @@ import { IMAGE_MISSING_TARGET_MESSAGE, isImageMissingTargetRejection, mediaFailu
 import { mediaErrorReason, mediaRecoveryAdvice, mediaUpstreamReason } from './media-error-messages'
 import type { MediaExecutionFields } from './media-execution'
 import { mediaGenerationFinished } from './media-execution'
-import { mediaUpstreamMessage } from './media-upstream-error'
-
-function diagnosticText(value: unknown): string | null {
-  if (value === undefined || value === null) return null
-  return mediaUpstreamMessage(value) ?? JSON.stringify(value)?.slice(0, 1000) ?? null
-}
 
 export interface MediaIssueState extends MediaExecutionFields {
   rateLimitRetryAt?: number
@@ -52,8 +46,12 @@ function billingNeedsQuery(job: MediaIssueState): boolean {
     || mediaFailureNeedsBillingQuery(job.submissionFailure ?? job.failure)
 }
 
+export function mediaCanQueryOriginal(job: Pick<MediaIssueState, 'error' | 'canResumeTracking'>): boolean {
+  return job.error !== 'QUERY_UNAVAILABLE' && job.canResumeTracking !== false
+}
+
 function originalRecoveryAdvice(job: MediaIssueState): string {
-  if (job.canResumeTracking === false) return '当前无法继续查询原任务，请联系平台管理员核实'
+  if (!mediaCanQueryOriginal(job)) return '当前无法继续查询原任务，请联系平台管理员核实'
   if (billingNeedsQuery(job)) return '费用待核对，可恢复原任务的费用查询'
   if (!mediaGenerationFinished(job)) return '可恢复原任务跟踪，勿重复生成'
   if (job.clientActions?.shouldPoll) return '可恢复原任务的文件获取或状态查询，无需重新生成'
@@ -114,9 +112,22 @@ function failureReason(job: MediaIssueState): string | null {
   return `${FAILURE_STAGES[failure.stage]}：${reason}`
 }
 
-function outputFailureReasons(job: MediaIssueState): string {
-  return job.outputErrors?.filter(item => Number.isInteger(item.index) && item.index >= 0 && mediaFailureCodeSchema.safeParse(item.code).success)
-    .slice(0, 4).map(item => `第 ${item.index + 1} 项：${mediaErrorReason(item.code) ?? '生成失败，尚未取得具体原因'}`).join('；') ?? ''
+function receiptFailureReason(job: MediaIssueState, name: string): string | null {
+  const code = job.error
+  if (!code || ['SUBMISSION_UNKNOWN', 'TRACKING_STOPPED', 'MEDIA_FAILED', 'INTERNAL_ERROR'].includes(code)) return null
+  if (job.failure?.source === 'upstream' || job.submissionFailure?.source === 'upstream') return null
+  if (job.failure && [job.failure.code, job.failure.businessCode, job.failure.reasonCode].includes(code)) return null
+  if (code === 'MEDIA_FORBIDDEN') return `当前账号没有${name}生成权限，请联系企业管理员开通权限。`
+  return Object.hasOwn(MEDIA_BUSINESS_MESSAGES, code) ? MEDIA_BUSINESS_MESSAGES[code] : mediaErrorReason(code)
+}
+
+function outputFailureReasons(job: MediaIssueState, primaryReason?: string | null): string {
+  const reasons = job.outputErrors?.filter(item => Number.isInteger(item.index) && item.index >= 0 && mediaFailureCodeSchema.safeParse(item.code).success)
+    .map(item => {
+      const reason = mediaErrorReason(item.code)
+      return `第 ${item.index + 1} 项：${reason && reason === primaryReason ? '同上述原因' : reason ?? '生成失败，尚未取得具体原因'}`
+    }) ?? []
+  return [...new Set(reasons)].slice(0, 4).join('；')
 }
 
 const SPEC_LABELS: Readonly<Record<string, string>> = {
@@ -148,23 +159,49 @@ export function mediaSpecFailureMessage(error: { code: string; message?: string 
   return parts.join('；')
 }
 
+function receiptBillingNotices(job: MediaIssueState, execution: NonNullable<MediaIssueState['execution']>): string[] {
+  const notices: string[] = []
+  const billingError = mediaUpstreamReason(job.billingError?.body) ?? mediaUpstreamReason(execution.billing.error)
+  if (execution.billing.status === 'not_charged' && job.billingError) notices.push('上游确认不扣费，平台预留金额尚待核对')
+  else if (job.clientActions?.pollPurpose === 'billing') notices.push('生成流程已结束，费用待核对')
+  if (billingError) notices.push('费用查询或处理异常：' + billingError)
+  else if (job.billingError && execution.billing.status !== 'not_charged' && job.clientActions?.pollPurpose !== 'billing') notices.push('费用状态待核对')
+  return notices
+}
+
 export function mediaUnconfirmedNotice(job: MediaIssueState, kind: 'image' | 'video') {
   if (job.generationStatus !== 'SUBMISSION_UNKNOWN' || job.rateLimitRetryAt !== undefined) return null
   const name = kind === 'image' ? '图片' : '视频'
   const receiptReason = job.upstreamError ? mediaUpstreamReason(job.upstreamError.body) : null
   const initialReason = job.submissionFailure ? failureReason({ ...job, failure: job.submissionFailure, error: null }) : null
+  const execution = job.receiptVersion === 2 ? job.execution : undefined
+  const recordReason = mediaUpstreamReason(execution?.submissionRecordError)
+  const operationReason = mediaUpstreamReason(execution?.operationError?.body)
+  const details = [receiptReason, mediaUpstreamReason(execution?.submissionError), mediaUpstreamReason(execution?.taskError), initialReason,
+    failureReason({ ...job, error: job.error === 'TRACKING_LIMIT' || job.error === 'QUERY_UNAVAILABLE' ? null : job.error }),
+    execution?.submissionRecordError != null ? '无法保存提交回执' + (recordReason ? '：' + recordReason : '') : null,
+    execution?.operationError ? '查询或处理原任务时遇到异常' + (operationReason ? '：' + operationReason : '') : null,
+    job.error === 'TRACKING_LIMIT' ? '本轮恢复已达查询或时长上限' : null,
+    ...(execution ? receiptBillingNotices(job, execution) : [])]
   return {
     title: `${name}提交结果尚未确认`,
-    advice: job.error === 'QUERY_UNAVAILABLE' || job.canResumeTracking === false
-      ? '当前无法查询原任务，请联系平台管理员核实' : '请查询原任务',
-    detail: [...new Set([receiptReason, initialReason, failureReason(job)].filter(Boolean))].join('；'),
+    advice: !mediaCanQueryOriginal(job)
+      ? '当前无法查询原任务，请联系平台管理员核实'
+      : job.trackingStatus === 'AUTH_REQUIRED' ? '请恢复授权后查询原任务' : '请查询原任务',
+    detail: [...new Set(details.filter(Boolean))].join('；'),
   }
 }
 
-export function mediaIssueMessage(job: MediaIssueState, kind: 'image' | 'video', options: { diagnostics?: boolean } = {}): string | null {
+/** Public copy for operation feedback and task surfaces; diagnostic text stays in the original record. */
+export function mediaIssueMessage(job: MediaIssueState, kind: 'image' | 'video'): string | null {
   if (job.rateLimitRetryAt !== undefined) {
     const name = kind === 'image' ? '图片' : '视频'
     const outcome = generationOutcome(job, name)
+    if (['FAILED', 'PARTIAL_SUCCEEDED', 'CANCELLED'].includes(job.generationStatus)) {
+      const primary = mediaIssueMessage({ ...job, rateLimitRetryAt: undefined }, kind) ?? outcome
+      const subject = job.clientActions?.pollPurpose === 'billing' || job.billingError?.status === 429 ? '费用查询' : '后续状态或费用查询'
+      if (primary) return `${primary.replace(/[。；]$/, '')}；${subject}受限，等待自动恢复查询`
+    }
     if (job.saveStatus === 'SAVED') return `${outcome ?? `${name}已生成`}并保存，状态或费用查询受限，等待自动恢复查询`
     if (['SUCCEEDED', 'PARTIAL_SUCCEEDED'].includes(job.generationStatus)) return `${outcome}，请求受限，等待自动恢复原结果，无需重新生成`
     return outcome ? `${outcome}；后续状态或费用查询受限，等待自动恢复查询` : '请求受限，正在等待自动重试原请求'
@@ -179,30 +216,36 @@ export function mediaIssueMessage(job: MediaIssueState, kind: 'image' | 'video',
     const reason = failureReason({ ...job, error: null })
     return `${name}本轮恢复已达查询或时长上限，${state}；${expiry.any ? `${expiryMessage}；` : ''}${originalRecoveryAdvice(job)}${reason ? `；${reason}` : ''}`
   }
+  // The embedded notice and plain text share the same evidence and recovery advice.
+  const unconfirmed = mediaUnconfirmedNotice(job, kind)
+  if (unconfirmed) return `${unconfirmed.title}${unconfirmed.detail ? `；已知异常：${unconfirmed.detail}` : ''}；${unconfirmed.advice}，勿重复提交`
+  const outputReasons = outputFailureReasons(job)
   if (job.receiptVersion === 2 && job.execution) {
     const execution = job.execution
-    const taskError = diagnosticText(execution.taskError)
-    const submissionError = diagnosticText(execution.submissionError)
-    const recordError = diagnosticText(execution.submissionRecordError)
-    const operationError = mediaUpstreamMessage(execution.operationError?.body)
-    const billingError = mediaUpstreamMessage(job.billingError?.body) ?? mediaUpstreamMessage(execution.billing.error)
+    const taskError = mediaUpstreamReason(execution.taskError) ?? mediaUpstreamReason(job.upstreamError?.body)
+    const submissionError = mediaUpstreamReason(execution.submissionError)
+      ?? (job.submissionFailure ? failureReason({ ...job, failure: job.submissionFailure, error: null }) : null)
+    const recordError = mediaUpstreamReason(execution.submissionRecordError)
+    const operationError = mediaUpstreamReason(execution.operationError?.body)
     const messages: string[] = []
-    if (job.generationStatus === 'SUBMISSION_UNKNOWN') messages.push(`${name}提交结果尚未确认，请查询原任务，勿重复提交`)
-    else if (execution.submissionStatus === 'protocol_error') messages.push(`${name}提交因协议错误结束${submissionError ? `：${submissionError}` : ''}`)
-    else if (job.generationStatus === 'FAILED') messages.push(`${name}${execution.submissionStatus === 'not_submitted' ? '未提交' : '生成失败'}${submissionError || taskError ? `：${submissionError ?? taskError}` : ''}`)
-    else if (job.generationStatus === 'CANCELLED') messages.push(`${name}任务已取消`)
+    let primaryReason: string | null = null
+    if (execution.submissionStatus === 'protocol_error' || job.generationStatus === 'FAILED') {
+      const protocol = execution.submissionStatus === 'protocol_error'
+      const title = protocol ? name + '提交因服务响应异常结束' : outcome ?? name + '生成失败'
+      const reason = submissionError ?? taskError ?? receiptFailureReason(job, name)
+      primaryReason = reason
+      const unknown = protocol ? '，请联系平台管理员' : '，未取得具体原因，请联系平台管理员'
+      messages.push(title + (reason ? '：' + reason : job.failure || outputReasons ? '' : unknown))
+    } else if (job.generationStatus === 'CANCELLED') messages.push(`${name}任务已取消`)
     else if (expiry.any) messages.push(`${outcome ?? `${name}生成流程已结束`}；${expiryMessage}`)
-    else if (job.saveStatus !== 'SAVED' && execution.generationStatus === 'completed' && job.fileStatus === 'download_failed') messages.push(`${name}生成已完成，取得文件失败${job.clientActions?.shouldPoll ? '，可恢复原任务获取原文件' : '，原结果当前不可下载，请联系平台管理员'}`)
-    if (operationError) messages.push(`原任务操作异常：${operationError}`)
-    if (submissionError && job.generationStatus !== 'FAILED') messages.push(`原提交失败原因：${submissionError}`)
-    if (taskError && submissionError && taskError !== submissionError) messages.push(`任务错误：${taskError}`)
-    if (execution.submissionHttpStatus !== undefined) messages.push(`原提交 HTTP ${execution.submissionHttpStatus}`)
-    if (recordError) messages.push(`提交回执保存异常：${recordError}`)
-    if (execution.diagnosticTruncated) messages.push('错误详情已截断')
-    if (execution.billing.status === 'not_charged' && job.billingError) messages.push('上游确认不扣费，平台预留金额尚待核对')
-    else if (job.clientActions?.pollPurpose === 'billing') messages.push('生成流程已结束，费用待核对')
-    if (billingError) messages.push(`费用异常：${billingError}`)
-    if (job.failure) { const reason = failureReason(job); if (reason) messages.push(reason) }
+    else if (job.saveStatus !== 'SAVED' && execution.generationStatus === 'completed' && job.fileStatus === 'download_failed') messages.push(`${name}生成已完成，取得文件失败${job.clientActions?.shouldPoll && mediaCanQueryOriginal(job) ? '，可恢复原任务获取原文件' : '，原结果当前不可下载，请联系平台管理员'}`)
+    if (outputReasons && ['FAILED', 'PARTIAL_SUCCEEDED', 'SUCCEEDED'].includes(job.generationStatus)) messages.push(primaryReason ? outputFailureReasons(job, primaryReason) : outputReasons)
+    if (execution.operationError) messages.push('查询或处理原任务时遇到异常' + (operationError ? '：' + operationError : '，请查看原任务状态'))
+    if (submissionError && submissionError !== primaryReason && job.generationStatus !== 'FAILED') messages.push(`原提交失败原因：${submissionError}`)
+    if (taskError && submissionError && taskError !== submissionError && taskError !== primaryReason) messages.push(`任务错误：${taskError}`)
+    if (execution.submissionRecordError != null) messages.push('无法保存提交回执' + (recordError ? '：' + recordError : ''))
+    messages.push(...receiptBillingNotices(job, execution))
+    if (job.failure && job.failure !== job.submissionFailure) { const reason = failureReason(job); if (reason && reason !== primaryReason) messages.push(reason) }
     if (job.saveStatus === 'SAVE_FAILED' && !expiry.all) {
       const unavailable = job.canRetrySave === false || job.canDownload === false || job.fileStatus === 'unavailable'
       messages.push(unavailable
@@ -210,24 +253,21 @@ export function mediaIssueMessage(job: MediaIssueState, kind: 'image' | 'video',
         : `${outcome ?? name}，本地保存失败，${saveRecoveryAdvice(job)}，无需重新生成`)
     }
     if (job.trackingStatus === 'INTERRUPTED' && outcome) messages.push(`${outcome}；本地状态查询已中断，${originalRecoveryAdvice(job)}`)
-    if (job.trackingStatus === 'AUTH_REQUIRED') messages.push('请恢复授权后查询原任务')
-    if (messages.length) return messages.join('；')
+    if (job.trackingStatus === 'AUTH_REQUIRED') messages.push(mediaCanQueryOriginal(job) ? '请恢复授权后查询原任务' : '任务的访问授权不可用，' + originalRecoveryAdvice(job))
+    if (job.trackingStatus === 'INTERRUPTED' && !outcome && !mediaCanQueryOriginal(job)) messages.push(originalRecoveryAdvice(job))
+    if (messages.length) return [...new Set(messages)].join('；')
   }
-  // An unconfirmed submission must never be presented as a proven rejection.
-  const unconfirmed = mediaUnconfirmedNotice(job, kind)
-  if (unconfirmed) return `${unconfirmed.title}${unconfirmed.detail ? `；已知异常：${unconfirmed.detail}` : ''}；${unconfirmed.advice}，勿重复提交`
   const reason = failureReason(job)
   const rejected = job.submissionFailure ?? job.failure
   if (job.generationStatus === 'FAILED' && mediaSubmissionRejected(rejected)) {
-    const original = (options.diagnostics !== false ? diagnosticText(rejected?.diagnostic?.body) : null) ?? failureReason({ ...job, failure: rejected, error: null })
+    const original = failureReason({ ...job, failure: rejected, error: null })
     const billing = rejected?.billingState === 'not_reserved' ? '未预占费用'
       : rejected?.billingState === 'released' ? '预占费用已释放'
         : rejected?.billingState === 'settled' ? '费用已结算' : '费用状态待核对'
-    return [`${name}未提交，本次请求已结束`, original, options.diagnostics !== false && rejected?.httpStatus ? `提交 HTTP ${rejected.httpStatus}` : null,
+    return [`${name}未提交，本次请求已结束`, original,
       billing, job.failure !== rejected ? reason : null].filter(Boolean).join('；')
   }
   const receiptReason = job.upstreamError ? mediaUpstreamReason(job.upstreamError.body) : null
-  const outputReasons = outputFailureReasons(job)
   const generationIssue = ['FAILED', 'PARTIAL_SUCCEEDED'].includes(job.generationStatus) && receiptReason
     ? `${job.generationStatus === 'PARTIAL_SUCCEEDED' ? `部分${name}` : name}生成失败：${receiptReason}`
     : outcome && (job.failure?.stage.endsWith('-query') || ['SUCCEEDED', 'PARTIAL_SUCCEEDED'].includes(job.generationStatus) && job.saveStatus === 'SAVE_FAILED') ? outcome : ''
@@ -246,7 +286,7 @@ export function mediaIssueMessage(job: MediaIssueState, kind: 'image' | 'video',
   if (job.failure && reason) {
     const advice = job.saveStatus === 'SAVE_FAILED'
       ? saveRecoveryAdvice(job)
-      : mediaRecoveryAdvice(recoveryCode)
+      : !mediaCanQueryOriginal(job) && job.failure.stage.endsWith('-query') ? originalRecoveryAdvice(job) : mediaRecoveryAdvice(recoveryCode)
     return `${generationIssue ? `${generationIssue}；` : ''}${reason}${outputReasons ? `；${outputReasons}` : ''}${job.generationStatus === 'PARTIAL_SUCCEEDED' ? '；已生成的成果可继续使用' : ''}；${advice}，勿重复生成。`
   }
   if (job.upstreamError && ['FAILED', 'PARTIAL_SUCCEEDED'].includes(job.generationStatus)) {
@@ -260,17 +300,20 @@ export function mediaIssueMessage(job: MediaIssueState, kind: 'image' | 'video',
       : `${name}生成失败；${details}；${mediaRecoveryAdvice(job.error)}。`
   }
   if (job.error === 'MEDIA_FORBIDDEN') return `当前账号没有${name}生成权限，请联系企业管理员开通权限。`
+  if (job.error === 'VIDEO_AUTH_REQUIRED' && !mediaCanQueryOriginal(job)) return `${name}任务的访问授权不可用；${originalRecoveryAdvice(job)}。`
   if (job.error && Object.hasOwn(MEDIA_BUSINESS_MESSAGES, job.error)) return `${outcome && job.trackingStatus === 'INTERRUPTED' ? `${outcome}；` : ''}${MEDIA_BUSINESS_MESSAGES[job.error]}`
   if (job.error === 'QUERY_UNAVAILABLE') return `${outcome ? `${outcome}；` : ''}平台当前无法查询原${name}任务，请联系平台管理员核实。`
   if (job.error === 'DOWNLOAD_UNAVAILABLE') return `原${name}结果暂时不允许下载，请稍后重新保存原结果，勿重复生成；持续失败请联系平台管理员。`
   if (job.saveStatus === 'MISSING') return '本地成果文件缺失，请重新保存原结果'
   if (job.error === 'VIDEO_LOCAL_OUTPUT_INVALID') return '本地视频文件损坏或与保存记录不一致，请重新保存原结果，勿重复生成。'
   if (job.saveStatus === 'SAVE_FAILED') return `${outcome && ['SUCCEEDED', 'PARTIAL_SUCCEEDED'].includes(job.generationStatus) ? `${outcome}；` : ''}${name}成果下载、文件校验或本地保存失败，请重新保存原结果，并检查磁盘空间和保存权限，勿重复生成。`
-  if (job.trackingStatus === 'AUTH_REQUIRED') return `${name}任务的访问授权不可用，请重新登录后恢复原任务；仍失败请联系平台管理员检查授权。`
+  if (job.trackingStatus === 'AUTH_REQUIRED') return mediaCanQueryOriginal(job)
+    ? `${name}任务的访问授权不可用，请重新登录后恢复原任务；仍失败请联系平台管理员检查授权。`
+    : `${name}任务的访问授权不可用；${originalRecoveryAdvice(job)}。`
   if (receiptReason && ['RUNNING', 'QUEUED'].includes(job.generationStatus)) return `${name}任务尚未完成；已知异常：${receiptReason}；请查看原任务状态，勿重复生成；持续失败请联系平台管理员。`
   if (job.trackingStatus === 'INTERRUPTED') return outcome
     ? `${outcome}；本地状态查询已中断，${originalRecoveryAdvice(job)}。`
-    : `${name}任务跟踪已中断，尚未确认原任务的最新状态，请恢复原任务跟踪，勿重复生成。`
+    : `${name}任务跟踪已中断，尚未确认原任务的最新状态；${mediaCanQueryOriginal(job) ? '请恢复原任务跟踪' : originalRecoveryAdvice(job)}，勿重复生成。`
   const details = [reason, outputReasons].filter(Boolean).join('；') || '尚无可展示的具体原因'
   if (job.generationStatus === 'FAILED') return `${name}生成失败；${details}；${mediaRecoveryAdvice(job.error)}。`
   if (job.generationStatus === 'PARTIAL_SUCCEEDED') return `部分${name}未生成成功；${details}；已生成的成果可继续使用。`

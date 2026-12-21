@@ -3,7 +3,7 @@ import type { WorkDeliverable } from '../../features/enterprise/types';
 import { attachmentDocumentFormat } from '../../shared/document-preview';
 import { DocumentPreviewButton } from '../workspace/DocumentPreviewButton';
 import Markdown, { type Components } from 'react-markdown';
-import { hideCadViewerLinks, messageRemarkPlugins } from '../../features/enterprise/message-markdown';
+import { hideCadViewerLinks, hideLocalResultLinks, messageRemarkPlugins } from '../../features/enterprise/message-markdown';
 
 const COPY_FEEDBACK_MS = 2500;
 
@@ -11,6 +11,7 @@ interface MessageContentProps {
   content: string;
   hideCadViewerLinks?: boolean;
   documents?: { taskId: string; root: string; files: readonly WorkDeliverable[] };
+  localResultPaths?: readonly string[];
 }
 
 interface CopyTextProps {
@@ -89,9 +90,11 @@ const safeUrl = (url: string): string => /^https?:\/\//i.test(url) ? url : '';
 
 const conversationPlugins = [...messageRemarkPlugins, hideCadViewerLinks];
 
-export const MessageContent = memo(function MessageContent({ content, hideCadViewerLinks: hideViewer, documents }: MessageContentProps) {
+export const MessageContent = memo(function MessageContent({ content, hideCadViewerLinks: hideViewer, documents, localResultPaths }: MessageContentProps) {
+  const plugins = hideViewer ? conversationPlugins : messageRemarkPlugins;
   return <Documents.Provider value={documents}><div className="ent-markdown">
-    <Markdown skipHtml remarkPlugins={hideViewer ? conversationPlugins : messageRemarkPlugins} components={components}
+    <Markdown skipHtml remarkPlugins={localResultPaths?.length ? [...plugins, [hideLocalResultLinks, localResultPaths]] : plugins}
+      components={components}
       urlTransform={(url, key, node) => documents && key === 'href' && node.tagName === 'a' ? url : safeUrl(url)}>{content}</Markdown>
   </div></Documents.Provider>;
 });

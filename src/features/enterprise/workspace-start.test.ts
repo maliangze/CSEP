@@ -47,6 +47,7 @@ function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ su
     './auto-planning-scope': { usePlanningSession: () => ({ subscribe() {}, getRecords: () => [] }) },
     './planning-records': { mergePlanningRecords: (items: unknown) => items },
     './use-arrangement-plans': { useArrangementPlans: () => ({ plans: {}, events: {}, executions: {}, recordEvent() {} }) },
+    './use-work-script-jobs': { useWorkScriptJobs: () => [] },
     './use-skill-library': { useSkillLibrary: () => ({ skills: [] }) },
     './skill-load-state': { needsSkillLibrary: () => false },
     './skill-page-state': {
@@ -115,6 +116,24 @@ test('legacy conversations prompt once on approval, continue without a flag and 
   assert.equal(await send('next'), true)
   assert.deepEqual(calls.map(call => [call.messageId, call.approveConversationFullFileAccess]), [['workspace-only', undefined], ['allowed', true], ['next', undefined]])
   assert.equal(ui.confirmations.length, 3)
+})
+
+test('desktop messages reuse a current WeChat grant without saving desktop consent', async () => {
+  const plan = { mode: 'conversation', permissions: { preset: 'full-local' } } as ArrangementPlanSnapshot
+  const calls: Parameters<ElectronAPI['continueTask']>[0][] = []
+  let bound = true
+  const ui = mountWorkspace(undefined, {
+    async getArrangementPlan() { return { success: true, plan, wechatFullFileAccess: bound ? true : undefined } },
+    async continueTask(input) { calls.push(input); return { success: true } },
+  }, '', { preset: 'workspace-edit', async confirm() { return false } })
+  const send = (id: string) => ui.render().sendMessage('chat', '发送消息', [], undefined, undefined, id)
+  assert.equal(await send('first'), true)
+  assert.deepEqual(ui.confirmations, [])
+  assert.equal(calls[0]?.approveConversationFullFileAccess, undefined)
+  bound = false
+  assert.equal(await send('after-disconnect'), false)
+  assert.equal(ui.confirmations.length, 1)
+  assert.equal(calls.length, 1)
 })
 
 test('authenticated workspace starts on the personal home and navigation can return to it', () => {
@@ -302,7 +321,7 @@ test('scheduled rerun confirmation preserves mapped business errors and sanitize
   } })
   assert.equal(await rejected.render().startConversation(GENERAL_ASSISTANT_ID, '生成报告'), true)
   await rejected.render().rerunWork('work')
-  assert.deepEqual(confirmationResults.at(-1), { success: false, message: '本次重试未能完成，请稍后再试。' })
+  assert.deepEqual(confirmationResults.at(-1), { success: false, message: '未能确认重试结果，请先查看工作记录和原任务状态，避免重复执行。' })
   assert.doesNotMatch((confirmationResults.at(-1) as { message?: string } | undefined)?.message ?? '', /private IPC details/)
 })
 

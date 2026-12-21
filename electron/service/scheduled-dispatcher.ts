@@ -9,11 +9,13 @@ import { classifyScheduledError } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
 import { logger } from '../common/logger'
 import { withTimeout } from '../common/with-timeout'
+import { SCHEDULED_RUN_TIMEOUT_MS } from '../runtime/script-run-limits'
 import { scheduledEffectsAuthorized } from './scheduled-operations'
 
 const log = logger.child('scheduled-dispatcher')
 const active = new Set<ScheduledRunStatus>(['preparing', 'launching', 'running', 'waiting_approval', 'cancelling'])
 const cleanupIntervalMs = 30_000
+const scheduledTimeout: ScheduledIssue = { code: 'SCHEDULED_RUN_TIMEOUT', action: 'fail', message: '本次定时任务已达到 4 小时执行上限，未自动重跑。' }
 const executionUncertain: ScheduledIssue = {
   code: 'EXECUTION_UNCERTAIN', action: 'fail', outcomeUncertain: true, message: '执行已中断或结果无法确认，本次未自动重跑。',
 }
@@ -26,7 +28,7 @@ const convertLegacyIssue = (issue: ScheduledIssue): ScheduledIssue => ({ code: i
   action: 'fail', outcomeUncertain: true })
 export interface ScheduledRunnerPort {
   prepare(run: ScheduledOccurrence, guard: () => void): Promise<void>
-  launch(run: ScheduledOccurrence, guard: () => void): Promise<void>
+  launch(run: ScheduledOccurrence, guard: () => void, remainingScheduledTime: () => number): Promise<void>
   inspect(run: ScheduledOccurrence): Promise<{ state: 'pending' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'interrupted' | 'missing'; error?: ScheduledIssue; contentEvidence?: ScheduledOccurrence['contentEvidence'] }>
   cancel(run: ScheduledOccurrence): Promise<void>
   conflicts?(left: ScheduledOccurrence, right: ScheduledOccurrence): Promise<boolean>
@@ -114,6 +116,10 @@ export class ScheduledDispatcher {
       if (['waiting_auth', 'blocked'].includes(run.status)) continue
       const manualWaitingForQueue = run.manualRetry && run.error?.code === scheduledManualRetryQueuedCode && run.status === 'waiting_retry'
       if (!manualWaitingForQueue && run.nextRetryAt !== null && run.nextRetryAt > this.now()) { earlierQueued = true; continue }
+      if (!run.manualRetry && data.occurrences.some(item => item.id !== run.id && item.definitionId === run.definitionId && active.has(item.status))) {
+        await this.finish(scope, run.id, 'missed', { code: 'PREVIOUS_OCCURRENCE_ACTIVE', message: '同一定时任务上一次执行尚未结束，本次已跳过。', action: 'blocked' })
+        continue
+      }
       // Only a live execution can continue to reserve the workspace of a failed occurrence.
       let occupied = (Boolean(run.manualRetry) && earlierQueued) || data.occurrences.some(item => item.id !== run.id && active.has(item.status))
       if (!occupied) for (const uncertain of liveFailures) {
@@ -183,13 +189,14 @@ export class ScheduledDispatcher {
           item.status = 'launching'
         })
         failureStage = 'runtime-admission'
+        const runtimeStartedAt = this.now()
         try {
           let expired = false
           const admission = { cancelled: false }
           this.admissions.set(run.id, admission)
           const launching = Promise.resolve().then(() => this.runner.launch(launch, () => {
             guard(); if (expired || admission.cancelled) throw new AppError('INVALID_STATE')
-          })).finally(() => {
+          }, () => runtimeStartedAt + SCHEDULED_RUN_TIMEOUT_MS - this.now())).finally(() => {
             if (this.admissions.get(run.id) === admission) this.admissions.delete(run.id)
           })
           // A timed-out admission may still be committing its runtime record.
@@ -207,7 +214,7 @@ export class ScheduledDispatcher {
         })
         await this.change(scope, run.id, item => {
           if (item.status !== 'launching') return
-          item.status = 'running'; item.startedAt = this.now(); item.attempts.at(-1)!.status = 'admitted'
+          item.status = 'running'; item.startedAt = runtimeStartedAt; item.attempts.at(-1)!.status = 'admitted'
         })
       } catch (error) {
         guard()
@@ -284,7 +291,7 @@ export class ScheduledDispatcher {
     } else if (run.status === 'cancelling') {
       if (result.state === 'pending') await this.finish(scope, run.id, run.stopReason ?? 'cancelled')
       else if (this.now() - (run.nextRetryAt ?? this.now()) > 15000) await this.failUncertain(scope, run.id)
-    } else if ((run.startedAt !== null && this.now() - run.startedAt >= 3600000) || (run.startedAt === null && this.now() >= run.startDeadline)) {
+    } else if ((run.startedAt !== null && this.now() - run.startedAt >= SCHEDULED_RUN_TIMEOUT_MS) || (run.startedAt === null && this.now() >= run.startDeadline)) {
       const stopping = await this.change(scope, run.id, item => { item.status = 'cancelling'; item.stopReason = 'timed_out'; item.nextRetryAt = this.now() })
       await withTimeout(this.runner.cancel(stopping), 15000, 'scheduled-stop').catch(() => this.failUncertain(scope, run.id))
     } else if (result.state === 'running' && run.status === 'waiting_approval') {
@@ -329,7 +336,7 @@ export class ScheduledDispatcher {
       // The live stop intent wins even when it arrived after the inspection snapshot.
       const stoppedWhileSettling = item.stopReason && status !== item.stopReason
       item.status = item.stopReason ?? status; item.finishedAt = this.now(); item.nextRetryAt = null
-      item.error = stoppedWhileSettling ? null : error ?? null
+      item.error = item.status === 'timed_out' && item.startedAt !== null ? scheduledTimeout : stoppedWhileSettling ? null : error ?? null
       const evidence = item.stopReason ? undefined : scheduledContentEvidenceSchema.parse(contentEvidence)
       if (evidence?.length) item.contentEvidence = evidence
       const attempt = item.attempts.at(-1)

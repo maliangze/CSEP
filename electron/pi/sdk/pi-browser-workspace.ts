@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { Message } from '@earendil-works/pi-ai'
+import type { PiMessage as Message } from './pi-coding-agent-adapter'
 import { markWorkspaceImage, openWorkspaceMcp, WorkspaceMcpSession } from './pi-workspace-mcp'
 import { Type } from 'typebox'
 import { z } from 'zod'
