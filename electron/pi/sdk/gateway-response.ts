@@ -42,6 +42,7 @@ export async function guardGatewayResponse(response: Response, options: {
   secrets?: readonly string[]
   signal?: AbortSignal | null
   onFailure: (failure: GatewayResponseFailure) => void
+  onResponseEvent?: () => void
   onCallIdObservation?: (observation: ResponsesCallObservation) => void
 }): Promise<Response> {
   const report = (kind: GatewayResponseFailure['kind'], diagnostic: ApiDiagnostic): void => {
@@ -116,6 +117,8 @@ export async function guardGatewayResponse(response: Response, options: {
         return
       }
       if (event.data.trim() === '[DONE]') { sawTrailer = true; return }
+      // Count even frames buffered by the call_id guard before the SDK can observe them.
+      options.onResponseEvent?.()
       if (terminal) {
         const status = nested.status
         if (complete || (status !== 'completed' && status !== 'incomplete') ||

@@ -49,12 +49,12 @@ export class ModelRequestTracker {
     if (event.type === 'auto_retry_end') this.retryPending = false
   }
 
-  async prepare(signal?: AbortSignal): Promise<ModelRequestSnapshot> {
+  async prepare(signal?: AbortSignal, historyRecovery = false): Promise<ModelRequestSnapshot> {
     signal?.throwIfAborted()
     if (this.persistFailure) throw this.persistFailure
     const kind: ModelRequestKind = this.compactionActive
       ? 'compaction'
-      : this.recoveryPending
+      : historyRecovery || this.recoveryPending
         ? 'recovery'
         : this.retryPending ? 'retry' : 'execution'
     let snapshot: ModelRequestProgress

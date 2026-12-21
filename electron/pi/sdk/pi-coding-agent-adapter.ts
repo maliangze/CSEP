@@ -103,6 +103,7 @@ import { powerShellTool, powerShellToolAllowed, pythonFixtureTool, pythonTool, p
 import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-model-trace'
 import { fetchWithModelDiagnostics } from './model-transport-diagnostics'
 import { guardGatewayResponse } from './gateway-response'
+import { normalizeHistoryIds, rejectedHistory, withHistoryRecovery } from './responses-history'
 import { callIdTrace, ResponsesInputError, summarizeResponsesInput, validateResponsesInput } from './responses-call-id'
 import { ToolBatch } from './pi-tool-batch'
 import { gatewayDisallowsRetry } from '../../errors/gateway-response-error'
@@ -676,7 +677,7 @@ export function normalizeGatewayPayload(payload: unknown): unknown {
   const source = payload as Record<string, unknown>
   validateResponsesInput(source.input)
   return {
-    model: source.model, input: source.input, store: false,
+    model: source.model, input: normalizeHistoryIds(source.input), store: false,
     ...(typeof source.temperature === 'number' ? { temperature: source.temperature } : {}),
     ...(typeof source.stream === 'boolean' ? { stream: source.stream } : {}),
     ...(Array.isArray(source.tools) ? { tools: source.tools } : {}),
@@ -1494,7 +1495,8 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
       baseUrl: config.gatewayUrl,
       apiKey: 'placeholder',
       api: 'openai-responses',
-      streamSimple: (model, context, options) => lazyStream(model, async () => {
+      streamSimple: (model, context, options) => lazyStream(model, async () => withHistoryRecovery(async attempt => {
+        const { recovery } = attempt
         if (config.vision === false && context.messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === 'image'))) {
           settingsManager.setRetryEnabled(false)
           throw new AppError('MODEL_NOT_ALLOWED', { message: RUNTIME_FAILURE_MESSAGES.MODEL_VISION_UNSUPPORTED })
@@ -1505,7 +1507,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         let snapshot: ModelRequestSnapshot | undefined
         try {
           // Persist outside extension hooks: Pi reports hook errors but can still send the request.
-          snapshot = await requestTracker?.prepare(options?.signal)
+          snapshot = await requestTracker?.prepare(options?.signal, !!recovery)
         } catch (error) {
           settingsManager.setRetryEnabled(false)
           if (error instanceof AppError && requestTracker?.failure === error) {
@@ -1549,8 +1551,8 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             : systemPrompt,
         }
         const number = ++requestNumber
-        const purpose = requestsInPrompt++ === 0 ? requestPurpose : '工具执行后续轮'
-        const requestKind = snapshot?.kind ?? observedKind
+        const purpose = recovery ? '历史上下文恢复' : requestsInPrompt++ === 0 ? requestPurpose : '工具执行后续轮'
+        const requestKind = snapshot?.kind ?? (recovery ? 'recovery' : observedKind)
         const requestId = `${config.runId}-${traceSessionId}-${number}`
         let startedAt = Date.now()
         let headersMs: number | undefined
@@ -1562,13 +1564,20 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         const timing = config.timing
         const fields = { taskId: timing?.taskId, runId: config.runId, taskTitle: config.taskTitle, nodeTitle: config.nodeTitle, phase: config.tracePhase, requestNumber: number, model: config.modelId }
         const requestRecord: typeof record = entry => record({ ...entry, requestId, requestNumber: number })
+        let sentPayload: unknown
+        if (recovery) {
+          const { originalRequestId, removedReasoning, removedIds } = recovery
+          log.info('Responses history recovery', { ...fields, traceRequestId: requestId, originalRequestId, removedReasoning, removedIds })
+          void requestRecord({ phase: '', kind: 'status', text: '历史上下文引用失效，已重建请求副本，仅恢复一次。',
+            metrics: { 原请求标识: originalRequestId, 移除推理条目数: removedReasoning, 移除历史标识数: removedIds } })
+        }
         void requestRecord({ phase: '', kind: 'status', text: `第 ${number} 次请求；用途：${purpose}；类型：${requestKind}；运行标识：${config.runId}`, metrics: { 模型: config.modelId, 请求用途: purpose, 请求类型: requestKind } })
         const source = streamSimple({ ...model, api: 'openai-responses' }, requestContext, {
           ...options,
           cacheRetention: 'none',
           maxRetries: 0,
           onPayload: async (payload, requestModel) => {
-            const replacement = await options?.onPayload?.(payload, requestModel)
+            const replacement = recovery?.payload ?? await options?.onPayload?.(payload, requestModel)
             // Standalone summaries omit the Agent hooks; normalize once after any caller hook.
             let normalized: unknown
             try {
@@ -1592,12 +1601,14 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
               text: `Responses 请求 call_id 摘要\n${readableTraceValue(summarizeResponsesInput(input))}` })
             if (Array.isArray(input)) overview.callIdTraces = input.filter(item => item?.type === 'function_call')
               .slice(-16).map(item => callIdTrace(item.call_id))
+            sentPayload = wire
             void requestRecord({ phase: '', kind: 'input', text: modelPayloadText(wire) })
             return wire
           },
           fetch: async (input, init) => {
             const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
             const accessToken = await config.getAccessToken()
+            options?.signal?.throwIfAborted()
             headers.set('authorization', buildBearerAuthorizationHeader(accessToken))
             startedAt = Date.now()
             if (timing) timing.modelRequests++
@@ -1633,9 +1644,11 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             void requestRecord({ phase: '', kind: 'status', text: `收到响应头；状态码 ${providerStatus}`,
               metrics: { 响应头耗时毫秒: headersMs, 平台请求标识: platformRequestId, 响应状态码: providerStatus,
                 请求体字节数: typeof init?.body === 'string' ? Buffer.byteLength(init.body) : undefined } })
-            if (!retryWait.inspect(response)) settingsManager.setRetryEnabled(false)
+            const allowed = retryWait.inspect(response)
+            if (!allowed) settingsManager.setRetryEnabled(false)
             return guardGatewayResponse(response, {
               signal: init?.signal, secrets: [accessToken],
+              onResponseEvent: attempt.onResponseEvent,
               onCallIdObservation: observation => {
                 const code = observation.stage === 'skipped' ? 'call_id_missing_skipped'
                   : observation.recovered ? 'call_id_recovered'
@@ -1652,8 +1665,11 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
               },
               onFailure: ({ kind, diagnostic }) => {
                 retryWait.inspectDiagnostic(diagnostic)
-                if (gatewayDisallowsRetry(diagnostic) || diagnostic.headers?.['x-should-retry'] === 'false'
-                  || kind === 'sse' && diagnostic.retryable !== true) settingsManager.setRetryEnabled(false)
+                const stale = rejectedHistory(diagnostic)
+                const repairing = stale && allowed && !isolated && kind !== 'incomplete' && !init?.signal?.aborted
+                  && attempt.recover(sentPayload, requestId)
+                if (!repairing && (stale || gatewayDisallowsRetry(diagnostic) || diagnostic.headers?.['x-should-retry'] === 'false'
+                  || kind === 'sse' && diagnostic.retryable !== true)) settingsManager.setRetryEnabled(false)
                 if (isolated) {
                   log.warn('isolated model gateway response failed', { ...fields, kind, status: providerStatus })
                   return
@@ -1670,6 +1686,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
           return config.isolatedWorkspace ? source : isolatedTextStream(source)
         }
         return traceModelStream(source, requestRecord, async (response, timings) => {
+          if (recovery && response.stopReason === 'error') settingsManager.setRetryEnabled(false)
           if (requestOverhead && response.stopReason !== 'error' && response.stopReason !== 'aborted') {
             latestOverhead = { timestamp: response.timestamp, value: requestOverhead }
           }
@@ -1694,7 +1711,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
           void requestRecord({ phase: '', kind: 'status', text: '模型流式响应进度（首个 SDK 事件不等同于网络首字节）',
             metrics: { 首个SDK流事件毫秒: timings.firstEventMs, 首次思考毫秒: timings.firstThinkingMs, 首次正文毫秒: timings.firstTextMs } })
         })
-      }),
+      }, options?.signal)),
       models: [{
         id: config.modelId,
         name: config.modelId,
