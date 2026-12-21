@@ -34,7 +34,7 @@ export type BrowserPageAction =
       nextControl?: { label: string; role?: string; group?: string; writing: boolean; occurrence?: number; maskedContext?: string } }
   | { action: 'marks'; generation: string }
   | { action: 'authentication'; requireContent?: boolean }
-  | { action: 'readTable'; generation: string; table: string; pager?: string; page: number }
+  | { action: 'readTable'; generation: string; table: string; pager?: string; page: number; prepareNext?: boolean }
   | { action: 'waitForText'; text: string }
   | { action: 'verify'; generation: string; index: number; submit?: boolean; preview?: boolean; sequence?: boolean; writingText?: boolean; downloadButton?: boolean }
   | { action: 'matchesValue'; generation: string; index: number; value: string }

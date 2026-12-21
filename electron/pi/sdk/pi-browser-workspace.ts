@@ -16,7 +16,7 @@ import type { BrowserHandoff } from './pi-browser-owner'
 import type { BrowserRateLimit } from './pi-browser-access-guard'
 import type { BrowserCallAdmission, BrowserCallContext, McpRuntime, McpToolResult } from './pi-mcp-client'
 import { toolOperationKey } from './tool-progress-guard'
-import { collectTable, collectionInput } from './browser-table-collection'
+import { collectTable, collectionInput, prepareTableAdvance, type TableProgress } from './browser-table-collection'
 
 const target = z.string().regex(/^e[1-9][0-9]{0,4}$/)
 const text = z.string().max(12_000)
@@ -93,7 +93,7 @@ interface BrowserCallPermit {
 
 type NextControl = Extract<BrowserPageAction, { action: 'snapshot' }>['nextControl']
 interface SequenceProgress {
-  collectionPage?: number
+  collection?: TableProgress
   nextControl?: NextControl
   waitForText?: string
   completedSteps: number
@@ -294,7 +294,8 @@ export function createEmbeddedBrowserRuntime(
     if (blocked) throw new SiteLimited(blocked)
   }
   const connection = new WorkspaceMcpSession(connect)
-  const newTiming = () => ({ connectMs: 0, connections: 0, reuses: 0, actionMs: 0, downloadMs: 0, publishMs: 0, steps: 0 })
+  const newTiming = (): NonNullable<McpToolResult['details']['browserTiming']> =>
+    ({ connectMs: 0, connections: 0, reuses: 0, actionMs: 0, downloadMs: 0, publishMs: 0, steps: 0 })
   let timing = newTiming()
   async function session(page: BrowserWorkspacePage, signal: AbortSignal) {
     return connection.acquire(page, signal, controlRevision, timing)
@@ -406,7 +407,6 @@ export function createEmbeddedBrowserRuntime(
     if (scheduled && (action === 'click' || action === 'press_key' || action === 'type' && input.submit === true)) {
       const { element: _label, target: _target, ...parameters } = input
       const identity = [page.url, inputVersions.get(page.id) ?? 0, paths, parameters]
-      if (sequence?.collectionPage) identity.push({ collectionPage: sequence.collectionPage })
       const outcome = await scheduled.submit(`mcp__playwright__browser_${action}`, { identity }, signal, async () => {
         try {
           await dispatch()
@@ -594,7 +594,9 @@ export function createEmbeddedBrowserRuntime(
             const payload = isError && (name === 'click_sequence' || name === 'collect_table') && value && typeof value === 'object'
               ? { completedSteps: progress.completedSteps, details: progress.details,
                   uncertainStep: progress.inFlight ? progress.completedSteps + 1 : undefined,
-                  next: '先核对当前页面，只处理未完成步骤，勿重放整组。', ...value }
+                  ...(progress.collection ? { collection: progress.collection,
+                    next: '未生成输入。先核对当前页，勿重复点击。重新采集须从第 1 页开始。' }
+                    : { next: '先核对当前页面，只处理未完成步骤，勿重放整组。' }), ...value }
               : value
             return { content: [{ type: 'text', text: redactText(JSON.stringify(payload), 64_000) }],
               details: { serverName: 'playwright', toolName, isError } }
@@ -702,7 +704,7 @@ export function createEmbeddedBrowserRuntime(
             else if (error instanceof HandoffClosed) failure.details.browserSessionClosed = true
             else if (error instanceof PageHttpError) failure.details.browserHttpStatus = error.status
             else if (error instanceof BrowserWorkspaceActionDenied && !progress.inFlight) {
-              if (!progress.completedSteps) failure.details.notExecuted = true
+              if (!progress.completedSteps && !progress.collection?.attempts) failure.details.notExecuted = true
               if (error instanceof SequenceTargetMissing && !combined.aborted) {
                 failure.content = result({ error: error.message, reason: error.reason, candidates: error.candidates, observed: error.observed }, true).content
               }
@@ -755,6 +757,7 @@ export function createEmbeddedBrowserRuntime(
             return failure
           } finally {
             timing.steps = progress.completedSteps
+            if (progress.collection) timing.collection = progress.collection
             try {
               if (reusable && !combined.aborted && workspace.state().controlRevision === controlRevision) {
                 await connection.finish(workspace.current(), controlRevision)
@@ -940,24 +943,43 @@ export function createEmbeddedBrowserRuntime(
     tool('collect_table', '从第1页按页采集可见 HTML 表格，需行范围或当前页标志。expectedRows 为总行数，keyColumn 为唯一列序号（从1开始），table 和 pager 可选 CSS 选择器，maxPages 最多50。成功回执 inputs 传给 run_python 读取 inputs/table.json，含 headers 和 rows 文本数组。', collectionInput,
       async (input, signal, context, progress) => {
         const { id, check, checkAuth } = batchGuard(signal)
+        const collection: TableProgress = { page: 1, verifiedPages: 0, verifiedRows: 0, stage: 'read',
+          attempts: 0, waits: 0, refreshes: 0, lostReceipts: 0 }
+        progress.collection = collection
         await checkAuth()
-        return collectTable(input, context.tableInputs!, async page => {
-          progress.collectionPage = page
-          const read = () => waitWithSignal(check().inspect({ action: 'readTable', generation: snapshots.get(id)!.generation,
-            table: input.table ?? 'table,[role=table],[role=grid]', pager: input.pager, page }), signal)
-          const data = await read()
+        const read = async (page: number, prepareNext = false) => {
+          const inspect = () => waitWithSignal(check().inspect({ action: 'readTable', generation: snapshots.get(id)!.generation,
+            table: input.table ?? 'table,[role=table],[role=grid]', pager: input.pager, page, prepareNext }), signal)
+          const data = await inspect()
           if (data && typeof data === 'object' && 'refresh' in data) {
+            collection.refreshes++
             await snapshot(check(), signal)
-            return read()
+            return inspect()
           }
           return data
-        }, async index => {
-          const target = snapshots.get(id)?.controls[index]?.ref
-          if (!target) throw new ChangedControl(staleTarget)
-          const receipt = await interact('click', { target }, signal, progress)
+        }
+        const advance = async (view: Parameters<typeof prepareTableAdvance>[0]) => {
+          const mcp = await session(check(), signal)
+          const path = await prepareTableAdvance(view, () => read(collection.page, true), checkAuth, signal, collection)
+          check()
+          collection.stage = 'click'
+          collection.attempts++
+          // Only this verified pager path is read-only. Ordinary clicks still use scheduled.submit.
+          try {
+            await mcp.call('click', { target: 'css:light=' + path })
+          } catch {
+            check()
+            collection.lostReceipts++
+            await connection.reset()
+          }
+          // Never replay a click. The collector must verify the next page even if the receipt was lost.
           await checkAuth()
-          if (!receipt.observed) throw new BrowserOperationDenied('翻页后未能核对页面，已停止采集。')
-        }, checkAuth, signal)
+        }
+        try {
+          return await collectTable(input, context.tableInputs!, read, advance, checkAuth, signal, collection)
+        } finally {
+          progress.completedSteps = Math.max(0, collection.verifiedPages - 1)
+        }
       })
     tool('extract_batch', '并行提取同一标签页 2 至 4 个独立区域，queries 每项同 browser_extract，按输入顺序返回结果。', z.object({
       queries: z.array(extractInput).min(2).max(4),

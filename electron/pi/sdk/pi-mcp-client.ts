@@ -35,7 +35,8 @@ export interface McpToolResult {
   browserImage?: { type: 'image'; mimeType: 'image/jpeg'; data: string }
   details: { serverName: string; toolName: string; isError: boolean; executionUncertain?: true; notExecuted?: true; browserSessionClosed?: true; scheduledReadOnly?: true; scheduledAttachmentSha256?: string;
     websiteAuthenticationRequired?: true
-    browserTiming?: { connectMs: number; connections: number; reuses: number; actionMs: number; downloadMs: number; publishMs: number; steps: number }
+    browserTiming?: { connectMs: number; connections: number; reuses: number; actionMs: number; downloadMs: number; publishMs: number; steps: number
+      collection?: import('./browser-table-collection').TableProgress }
     browserWorkspaceRetained?: true
     browserRateLimit?: { origin: string; trigger: 'http-429' | 'page-message' }; browserHttpStatus?: number; browserFailure?: BrowserToolFailure;
     connectorFailure?: import('../../domain/connectors').ScheduledConnectorFailure }

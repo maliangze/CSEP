@@ -274,7 +274,6 @@ export function browserPageScript(input: BrowserPageAction, visibleTab = false):
     };
     if (input.action === 'waitForText') return waitUntil(() => document.body?.innerText.includes(input.text), 4000);
     ${paginationScript}
-    ${input.action === 'readTable' ? '{' + readTableScript + '}' : ''}
     const path = element => {
       const parts = [];
       for (let node = element; node.parentElement; node = node.parentElement) {
@@ -284,6 +283,7 @@ export function browserPageScript(input: BrowserPageAction, visibleTab = false):
       }
       return ':root > ' + parts.join(' > ');
     };
+    ${input.action === 'readTable' ? '{' + readTableScript + '}' : ''}
     if (input.action === 'marks') {
       const refs = globalThis.__yuanjiPageRefs;
       if (refs?.generation !== input.generation) return [];

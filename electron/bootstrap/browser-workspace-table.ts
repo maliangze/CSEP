@@ -25,7 +25,8 @@ export const paginationScript = String.raw`
 
 export const readTableScript = String.raw`
     const refs = globalThis.__yuanjiPageRefs;
-    if (refs?.generation !== input.generation || loading()) return null;
+    if (refs?.generation !== input.generation) return { refresh: true };
+    if (loading()) return null;
     const tableSelector = 'table,[role=table],[role=grid]';
     const tables = [...document.querySelectorAll(input.table)].filter(t=>t.matches(tableSelector) && visible(t));
     if (!tables.length || tables.length>2 || tables.some(t=>t.querySelector(tableSelector+','+protectedField) ||
@@ -65,6 +66,17 @@ export const readTableScript = String.raw`
     const target = targets.length===1 && targets[0];
     const next = target ? refs.nodes.findIndex(([el,key])=>el===target.el && fingerprint(el)===key) : undefined;
     if (next===-1) return { refresh: true };
-    return { headers, rows, range: range?.slice(1).map(n=>Number(n.replaceAll(',',''))),
+    const view = { headers, rows, range: range?.slice(1).map(n=>Number(n.replaceAll(',',''))),
       current: active?.length===1 ? active[0] : undefined, next };
+    if (!input.prepareNext || !target) return view;
+    const el = target.el;
+    if (unsafeTarget(el) || highRisk(el) || protectedForm(el) || el.querySelector(protectedField) ||
+        el.closest('[download],[formaction],[form],a,summary') || el.parentElement.closest('button,[role=button]') ||
+        /发送|提交|确认|付款|删除|支付|下载|导出|send|submit|confirm|delete|pay|download|export/i.test(
+          [el.innerText,el.title,el.getAttribute('aria-label')].join(' '))) return { blocked: true };
+    el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+    if (!r.width || !r.height || !hit || !el.contains(hit)) return { obscured: true };
+    return { ...view, path: path(el) };
 `
