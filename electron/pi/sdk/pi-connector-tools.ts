@@ -9,7 +9,7 @@ import { managedFileWriteAccess } from '../../../pi-extension/guard';
 import { resolveWorkspaceResult } from '../../data/workspace-result-path';
 import { isSafeDeliveryPath } from '../../domain/arrangement-plan';
 import { ToolSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { ConnectorInputError, SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError } from '../../domain/connectors';
+import { connectorCommandMinArgs, ConnectorInputError, SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError } from '../../domain/connectors';
 import { waitWithSignal } from '../../common/with-timeout';
 import type { ConnectorBinding, ConnectorCommandBinding, ConnectorCommandResult, ConnectorFileReader, ConnectorWorkspaceOutput, ScheduledToolExecution } from '../../domain/connectors';
 import type { PiAgentSessionConfig } from './pi-agent-runtime';
@@ -18,7 +18,7 @@ import { scheduledConnectorCatalogSchema, type ScheduledConnectorCatalog, type S
 import type { ConnectorId } from '../../../src/shared/connectors';
 import { scheduledMcpServers } from '../../runtime/connector-tool-names';
 const Ajv = createRequire(import.meta.url)('ajv') as typeof import('ajv');
-const executeInput = z.object({ args: z.array(z.string().max(64000)).min(2).max(128) }).strict();
+const executeInput = (id: ConnectorId) => z.object({ args: z.array(z.string().max(64000)).min(connectorCommandMinArgs(id)).max(128) }).strict();
 const pathInput = z.object({ path: z.string().min(1).max(256) }).strict();
 const remoteInput = z.object({ tool: z.string().min(1).max(120), args: z.record(z.string(), z.unknown()) }).strict();
 const toolPrefix = (id: string): string => id.replaceAll('-', '_');
@@ -251,7 +251,7 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
                 return toResult(descriptor, descriptor.commandKind === 'reference'
                     ? { text: await provider.reference(path, signal), isError: false } : await provider.schema(path, signal));
             }
-            const parsed = executeInput.safeParse(params);
+            const parsed = executeInput(provider.id).safeParse(params);
             if (!parsed.success)
                 throw new ConnectorInputError('连接器参数不符合工具契约。');
             const args = parsed.data.args;
@@ -263,7 +263,7 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
                 catch (error) {
                     return rejected(error, signal);
                 }
-                return provider.execute(args, workspaceDir, signal, isScheduled, provider.optionalWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' ? mailFiles : undefined);
+                return provider.execute(args, workspaceDir, signal, isScheduled, provider.optionalWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' || provider.id === 'wecom' ? mailFiles : undefined);
             };
             let value: ConnectorCommandResult;
             if (readOnly) {
@@ -338,7 +338,8 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
         evaluateConnectorCommand(toolName, input) {
             const descriptor = descriptors.find(item => item.kind === 'command' && item.commandKind === 'execute' && item.name === toolName);
             const provider: ConnectorCommandBinding | undefined = descriptor ? bindings.get(descriptor.connectorId)?.commands?.find(item => item.id === descriptor.connectorId) : undefined;
-            const parsed = executeInput.safeParse(input);
+            if (!provider) return;
+            const parsed = executeInput(provider.id).safeParse(input);
             if (parsed.success)
                 return provider?.evaluateCommand?.(parsed.data.args);
         },
@@ -397,7 +398,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                 scheduledConnectorExecutors.add(name);
             const field = kind === 'execute' ? 'args' : 'path';
             return { name, label: `${provider.name}：${kind}`, description: provider.instructions[kind], promptSnippet: provider.instructions[kind],
-                parameters: Type.Unsafe<Record<string, unknown>>({ type: 'object', properties: { [field]: kind === 'execute' ? { type: 'array', minItems: 2, maxItems: 128, items: { type: 'string', maxLength: 64000 } } : { type: 'string', minLength: 1, maxLength: 256 } }, required: [field], additionalProperties: false }),
+                parameters: Type.Unsafe<Record<string, unknown>>({ type: 'object', properties: { [field]: kind === 'execute' ? { type: 'array', minItems: connectorCommandMinArgs(provider.id), maxItems: 128, items: { type: 'string', maxLength: 64000 } } : { type: 'string', minLength: 1, maxLength: 256 } }, required: [field], additionalProperties: false }),
                 executionMode: 'sequential' as const,
                 async execute(_id: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<McpToolResult> {
                     let readOnly = false;
@@ -408,17 +409,17 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                         if (scheduled?.isActive && !await scheduled.isActive(signal)) throw new ScheduledConnectorError('cancelled');
                         let value: ConnectorCommandResult;
                         if (kind === 'execute') {
-                            const parsed = executeInput.safeParse(params);
+                            const parsed = executeInput(provider.id).safeParse(params);
                             if (!parsed.success) throw new ConnectorInputError('连接器工具参数必须是包含字符串数组 args 的对象。');
                             const { args } = parsed.data;
                             readOnly = provider.isScheduledReadOnly?.(args) === true || provider.evaluateCommand?.(args)?.kind === 'read';
                             if (scheduled && !readOnly) {
                                 const operation = provider.scheduledOperation?.(args) ?? { identity: ['command', args] };
-                                value = await scheduled.submit(name, operation, signal, () => provider.execute(args, workspaceDir, signal, true, undefined, provider.id === 'mail-assistant' ? mailFiles : undefined));
+                                value = await scheduled.submit(name, operation, signal, () => provider.execute(args, workspaceDir, signal, true, provider.optionalWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' || provider.id === 'wecom' ? mailFiles : undefined));
                                 readOnly = value.notExecuted === true && (value.scheduledReason === 'read-diagnostic-rejected' ||
                                     (operation.diagnostic === true && value.scheduledReason === 'diagnostic-rejected'));
                             } else {
-                                value = await provider.execute(args, workspaceDir, signal, undefined, provider.requiresWorkspaceOutput || provider.optionalWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' ? mailFiles : undefined);
+                                value = await provider.execute(args, workspaceDir, signal, undefined, provider.requiresWorkspaceOutput || provider.optionalWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' || provider.id === 'wecom' ? mailFiles : undefined);
                                 if (readOnly) await scheduled?.recordQuery?.(name, queryAction(provider, args), value, signal);
                             }
                         } else {
@@ -462,7 +463,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
         connectorWriteIdentity(toolName, input) {
             const provider = binding.commands?.find(command => `${toolPrefix(command.id)}_execute` === toolName);
             if (!provider) return runtime.connectorWriteIdentity?.(toolName, input);
-            const parsed = executeInput.safeParse(input);
+            const parsed = executeInput(provider.id).safeParse(input);
             if (!parsed.success) return undefined;
             const operation = provider.scheduledOperation?.(parsed.data.args);
             return operation?.replayIdentity ?? operation?.identity;
@@ -470,7 +471,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
         evaluateConnectorCommand(toolName, input) {
             const provider = binding.commands?.find(command => `${toolPrefix(command.id)}_execute` === toolName);
             if (!provider) return runtime.evaluateConnectorCommand?.(toolName, input);
-            const parsed = executeInput.safeParse(input);
+            const parsed = executeInput(provider.id).safeParse(input);
             if (parsed.success) return provider.evaluateCommand?.(parsed.data.args);
         },
     };

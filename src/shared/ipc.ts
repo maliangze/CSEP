@@ -346,6 +346,7 @@ export interface ElectronAPI {
   confirmWechatBinding(scanId: string, modelId: string, allowScannedAccount: true, permissionPreset?: WechatPermissionPreset, allowFullFileAccess?: true): Promise<IpcCommandResult & { data?: WechatConnectorState }>
   disconnectWechat(): Promise<IpcCommandResult>
   connectConnector(id: import('./connectors').ConnectorId): Promise<{ success: boolean; error?: IpcError }>
+  configureWecomChannel(input: import('./wecom-channel').WecomChannelAction): Promise<{ success: boolean; data?: import('./connectors').ConnectorState; error?: IpcError }>
   connectQQMail(credentials: import('./connectors').QQMailCredentials): Promise<{ success: boolean; error?: IpcError }>
   connectMailAssistant(credentials: import('./mail-assistant').MailAssistantCredentials): Promise<{ success: boolean; error?: IpcError }>
   connectGitHub(credentials: import('./connectors').GitHubCredentials): Promise<{ success: boolean; error?: IpcError }>

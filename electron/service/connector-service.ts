@@ -26,6 +26,19 @@ export class ConnectorService {
       ? error.message : '无法发起连接器授权，请检查网络和系统安全存储后重试。' }) }
   }
   async disconnect(id: ConnectorId): Promise<void> { const owner = requireScope(this.scope); await (await (await this.runtime()).provider(id)).disconnect(owner) }
+  async resumeWecom(): Promise<void> {
+    const owner = this.scope.currentScope()
+    if (!owner) return
+    const provider = await (await this.runtime()).provider('wecom')
+    await provider.resume?.(owner)
+  }
+  async configureWecom(input: import('../../src/shared/wecom-channel').WecomChannelAction): Promise<void> {
+    const owner = requireScope(this.scope)
+    const provider = await (await this.runtime()).provider('wecom')
+    if (!provider.configureWecomChannel) throw appError('INVALID_STATE')
+    try { await provider.configureWecomChannel(owner, input) }
+    catch (error) { throw appError('INVALID_ARGUMENT', { message: error instanceof ConnectorInputError ? error.message : '企业微信会话操作未完成，请检查连接状态。' }) }
+  }
   async connectDatabase(credentials: DatabaseCredentials): Promise<void> {
     const owner = requireScope(this.scope)
     const parsed = databaseCredentialsSchema.safeParse(credentials)

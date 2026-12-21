@@ -15,6 +15,104 @@
 .wechat-logo { color: var(--ent-ready); }
 .wechat-scan-status { margin: 12px 0 6px; }
 .wechat-qr { display: block; width: min(100%, 224px); height: auto; aspect-ratio: 1; margin-block: 8px; image-rendering: pixelated; }
+.wecom-channel-summary { display: grid; min-width: 0; gap: 8px; margin-block: 12px; }
+.wecom-summary-status, .wecom-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.wecom-summary-status { font-size: var(--ent-fs-ui); font-weight: 600; }
+.wecom-summary-pair, .wecom-summary-time, .wecom-muted { color: var(--ent-ink-3); font-size: 13px; font-weight: 400; }
+.wecom-summary-time { margin: 0; }
+.wecom-status { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; padding: 3px 8px; border-radius: var(--ent-radius-pill); color: var(--ent-ink-2); background: var(--ent-panel-subtle); font-size: 12px; font-weight: 600; }
+.wecom-status.is-online { color: var(--ent-ready); background: var(--ent-ready-bg); }
+.wecom-status.is-warning { color: var(--ent-attention); background: var(--ent-attention-bg); }
+.wecom-wrap, .wecom-error { min-width: 0; overflow-wrap: anywhere; }
+.wecom-error { margin: 0; color: var(--ent-danger); font-size: 13px; }
+
+/* This is a settings form, not the two-column icon/message feedback layout. */
+.feedback-dialog.wecom-channel-dialog {
+  --wecom-inset: 24px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 0;
+  width: 520px;
+  min-height: 0;
+  max-height: min(760px, 86dvh, calc(100dvh - 32px));
+  padding: 0;
+  border-color: var(--ent-line);
+  color: var(--ent-ink);
+  background: var(--ent-panel);
+  font-family: var(--ent-font-readable);
+  line-height: 1.5;
+  color-scheme: light;
+}
+:is(.ent-shell.dark .wecom-channel-summary, :root:has(.ent-shell.dark) .feedback-dialog.wecom-channel-dialog) {
+  --ent-ready: #80d9ab;
+  --ent-attention: #f1ce80;
+  --ent-danger: #ff929e;
+  color-scheme: dark;
+}
+:root:has(.ent-shell.dark) .feedback-dialog.wecom-channel-dialog { color: var(--ent-ink); border-color: var(--ent-line); background: var(--ent-panel); }
+.wecom-dialog-header { display: flex; align-items: center; gap: 12px; padding: 16px var(--wecom-inset); padding-inline-end: max(var(--wecom-inset), 52px); border-bottom: 1px solid var(--ent-line); }
+.wecom-dialog-icon { display: grid; flex: 0 0 40px; height: 40px; place-items: center; border: 1px solid var(--ent-ready-line); border-radius: 8px; color: var(--ent-ready); background: var(--ent-ready-bg); }
+.wecom-dialog-heading { min-width: 0; }
+.wecom-dialog-heading .feedback-title { margin: 0; }
+.wecom-dialog-heading .feedback-description { margin-top: 2px; color: var(--ent-ink-2); font-size: 13px; }
+.wecom-dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-inline-start: var(--wecom-inset); padding-inline-end: max(6px, calc(var(--wecom-inset) - 10px)); }
+.wecom-section { display: grid; min-width: 0; gap: 10px; padding-block: 14px; }
+.wecom-section + .wecom-section { border-top: 1px solid var(--ent-line-soft); }
+.wecom-section-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.wecom-section-heading h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; }
+.wecom-section p { margin: 0; }
+.wecom-connection-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0; padding: 8px 12px; border-radius: 6px; background: var(--ent-panel-subtle); font-size: 13px; }
+.wecom-connection-facts > div { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.wecom-connection-facts dt { color: var(--ent-ink-3); }
+.wecom-connection-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.wecom-channel-dialog .ent-btn { max-width: 100%; min-height: 36px; white-space: normal; }
+.wecom-disclosure { display: block; padding-block: 0; }
+.wecom-disclosure[open] { padding-bottom: 14px; }
+.wecom-disclosure summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px; min-height: 46px; cursor: pointer; font-weight: 600; list-style: none; }
+.wecom-disclosure summary::-webkit-details-marker { display: none; }
+.wecom-disclosure summary > svg, .wecom-section-heading h3 > svg { color: var(--ent-ink-3); }
+.wecom-disclosure summary:hover > span:first-of-type { color: var(--ent-brand-ink); }
+.wecom-disclosure[open] summary > svg:last-child { rotate: 180deg; }
+.wecom-disclosure-count { grid-column: 3; }
+.wecom-disclosure summary > svg:last-child { grid-column: 4; }
+.wecom-groups { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.wecom-checkbox { display: flex; min-width: 0; align-items: start; gap: 8px; cursor: pointer; }
+.wecom-checkbox input { flex: 0 0 auto; margin: 4px 0 0; accent-color: var(--ent-brand-solid); }
+.wecom-freeze small { display: block; color: var(--ent-ink-3); }
+.wecom-callout { display: grid; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--ent-line); border-radius: 6px; background: var(--ent-panel-subtle); }
+.wecom-callout strong { font-size: 13px; }
+.wecom-review-heading { font-size: 13px; font-weight: 600; }
+.wecom-callout code { color: var(--ent-ink); overflow-wrap: anywhere; user-select: text; }
+.wecom-pair-code { display: block; margin-top: 4px; }
+.wecom-callout > button { justify-self: start; }
+.wecom-secret { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.wecom-channel-dialog .wecom-advanced-toggle { padding-inline: 6px; }
+.wecom-advanced-toggle[aria-expanded='true'] { margin-bottom: 6px; }
+.wecom-advanced-toggle[aria-expanded='true'] svg { rotate: 180deg; }
+.wecom-secret .wecom-field { min-width: min(100%, 200px); flex: 1 1 200px; }
+.wecom-field { display: grid; min-width: 0; gap: 5px; margin: 0; color: var(--ent-ink-2); font-size: 13px; }
+.wecom-field :is(input, select, textarea) { box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; padding: 6px 9px; border: 1px solid var(--ent-line-strong); border-radius: 6px; color: var(--ent-ink); background: var(--ent-panel); font: inherit; }
+.wecom-field textarea { resize: vertical; }
+.wecom-send-form { display: grid; min-width: 0; gap: 10px; margin: 0; padding: 0; border: 0; }
+.wecom-message-review { max-height: 10em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wecom-success { color: var(--ent-ready); }
+.wecom-dialog-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; padding: 10px var(--wecom-inset); border-top: 1px solid var(--ent-line); }
+.wecom-dialog-footer > :is(.wecom-error, .wecom-progress) { flex: 1 1 180px; max-height: 4.5em; overflow: auto; }
+.wecom-dialog-footer .feedback-actions button { border-color: var(--ent-line-strong); color: var(--ent-ink); background: var(--ent-panel); }
+.wecom-dialog-footer .feedback-actions button:hover:not(:disabled) { background: var(--ent-panel-subtle); }
+.wecom-progress { display: flex; align-items: center; gap: 6px; }
+.wecom-channel-dialog :is(.ent-btn, .wecom-field :is(input, select, textarea), .wecom-checkbox input, summary, .wecom-review-heading, .wecom-message-review):focus-visible {
+  outline: 2px solid var(--ent-brand) !important;
+  outline-offset: -2px;
+  box-shadow: none !important;
+}
+@media (max-width: 420px), (max-height: 540px) {
+  .feedback-dialog.wecom-channel-dialog { --wecom-inset: 14px; }
+  .wecom-dialog-header { padding-block: 12px; }
+  .wecom-section { padding-block: 10px; }
+  .wecom-disclosure { padding-block: 0; }
+  .wecom-disclosure[open] { padding-bottom: 10px; }
+}
 .douyin-authorization, .douyin-actions { margin-block: 16px; }
 .douyin-actions .connectors-search { width: 100%; }
 .douyin-actions textarea { width: 100%; min-width: 0; padding-block: 8px; resize: vertical; border: 0; outline: 0; color: var(--ent-ink); background: transparent; font: inherit; }

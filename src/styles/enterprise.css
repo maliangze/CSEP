@@ -154,7 +154,7 @@
 
 /* 深色主题只覆盖语义令牌，页面组件不需要分别维护两套颜色。 */
 .ent-shell.dark,
-:root:has(.ent-shell.dark) :is(.kb-overlay, .kb-dialog, .kb-document-drawer, .skill-dialog-overlay, .skill-save-dialog, .ent-knowledge-popover, .ent-model-popover, .ent-chat-pop, .sep-composer-add-menu, .sep-composer-connectors-overlay, .sep-composer-connectors-dialog, .compute-drawer-backdrop, .context-usage-card, .ent-file-mention-popup, .ent-file-mention-image-preview, .home-subscription-dialog, .ent-catalog-employee-drawer) {
+:root:has(.ent-shell.dark) :is(.kb-overlay, .kb-dialog, .kb-document-drawer, .skill-dialog-overlay, .skill-save-dialog, .ent-knowledge-popover, .ent-model-popover, .ent-chat-pop, .sep-composer-add-menu, .sep-composer-connectors-overlay, .sep-composer-connectors-dialog, .compute-drawer-backdrop, .context-usage-card, .ent-file-mention-popup, .ent-file-mention-image-preview, .home-subscription-dialog, .ent-catalog-employee-drawer, .wecom-channel-dialog) {
   --work-canvas: #1a1d26;
   --work-rail: #261f27;
   --work-list: #201f27;

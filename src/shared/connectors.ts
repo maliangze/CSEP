@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { MailAssistantCredentials } from './mail-assistant'
+import { wecomChannelStateSchema } from './wecom-channel'
 
 export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github', 'cad-toolbox', 'database', 'yutong', 'wangdiantong'])
 export type ConnectorId = z.infer<typeof connectorIdSchema>
@@ -16,6 +17,7 @@ export const connectorStateSchema = z.object({
   notice: z.string().optional(),
   unavailable: z.boolean().optional(),
   canDisconnect: z.boolean().optional(),
+  wecomChannel: wecomChannelStateSchema.optional(),
   douyinQr: z.object({ png: z.string().max(174764).regex(/^[a-z0-9+/]+={0,2}$/i), expiresAt: z.number().int().positive() }).optional(),
 })
 export type ConnectorState = z.infer<typeof connectorStateSchema>

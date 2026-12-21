@@ -7,8 +7,13 @@ import { captureWechatWorkspace } from '../../data/wechat-workspace'
 import { AppError } from '../../errors/app-error'
 import { INVOKE_CHANNELS } from '../channels'
 import { NO_INPUT, route } from '../router'
+import { wecomChannelActionSchema } from '../../../src/shared/wecom-channel'
 
 export const connectorRoutes = [
+  route(INVOKE_CHANNELS.WECOM_CHANNEL_CONFIGURE, wecomChannelActionSchema, async (ctx, input) => {
+    await ctx.connectors.configureWecom(input)
+    return { success: true, data: connectorStateSchema.parse(await ctx.connectors.state('wecom')) }
+  }, { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.CONNECTOR_STATE, connectorIdSchema, async (ctx, id) => ({ success: true, data: connectorStateSchema.parse(await ctx.connectors.state(id)) }), { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.CONNECTOR_CONNECT, connectorIdSchema, async (ctx, id) => { await ctx.connectors.connect(id); return { success: true } }, { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.CONNECTOR_QQ_MAIL_CONNECT, qqMailCredentialsSchema, async (ctx, credentials) => { await ctx.connectors.connectQQMail(credentials); return { success: true } }, { trustedMainFrame: true }),

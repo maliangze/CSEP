@@ -12,6 +12,7 @@ import { MailAssistantConnectDialog } from '../../components/enterprise/MailAssi
 import { DatabaseConnectDialog } from '../../components/enterprise/DatabaseConnectDialog';
 import { DouyinConnectorActions } from '../../components/enterprise/DouyinConnectorActions';
 import { WechatConnectorCard, wechatConnectorName, wechatConnectorCategory, wechatConnectorDescription } from '../../components/enterprise/WechatConnectorCard';
+import { WecomChannelControls } from '../../components/enterprise/WecomChannelControls';
 import '../../styles/connectors.css';
 
 function ConnectorLogo({ connector }: { connector: ConnectorDefinition }): React.JSX.Element {
@@ -21,7 +22,7 @@ function ConnectorLogo({ connector }: { connector: ConnectorDefinition }): React
   </span>;
 }
 
-function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connector: ConnectorDefinition; query: string; onDouyinStart?: (prompt: string) => Promise<boolean> }): React.JSX.Element | null {
+function ConnectorEntry({ connector: selected, query, onDouyinStart, onOpenConversation }: { connector: ConnectorDefinition; query: string; onDouyinStart?: (prompt: string) => Promise<boolean>; onOpenConversation?: (id: string) => void }): React.JSX.Element | null {
   const connection = useConnectors(selected.id);
   const [mailOpen, setMailOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
@@ -56,6 +57,7 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
         {failure}<p className="connector-card-description">{selected.description}</p>
         <div className="connector-capabilities">{selected.capabilities.slice(0, 4).map(capability => <span key={capability.name}>{capability.name}</span>)}</div>
         {notice ? <p className="connector-notice" role={state.error && !cadConnecting ? 'alert' : 'status'}><Info size={14} aria-hidden /><span>{notice}</span></p> : null}
+        {selected.id === 'wecom' && state.wecomChannel ? <WecomChannelControls state={state.wecomChannel} refresh={connection.refresh} onOpenConversation={onOpenConversation} /> : null}
         {qr ? <div className="douyin-authorization">
           <img className="wechat-qr" src={`data:image/png;base64,${qr.png}`} alt="抖音登录二维码" />
           <a className="github-token-link" href="https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html" target="_blank" rel="noreferrer">抖音 CLI 使用说明</a>
@@ -115,7 +117,7 @@ export function ConnectorsPage({ onOpenConversation, onDouyinStart }: { onOpenCo
       <h2>全部连接器 <span>{CONNECTOR_CATALOG.length + 1}</span></h2>
       <label className="connectors-search"><Search size={16} aria-hidden /><input type="search" aria-label="搜索连接器" placeholder="搜索连接器" value={query} onChange={event => setQuery(event.target.value)} /></label>
     </div>
-    <div className="connectors-grid">{CONNECTOR_CATALOG.map(connector => <ConnectorEntry key={connector.id} connector={connector} query={query} onDouyinStart={onDouyinStart} />)}{showWechat ? <WechatConnectorCard onOpenConversation={onOpenConversation} /> : null}</div>
+    <div className="connectors-grid">{CONNECTOR_CATALOG.map(connector => <ConnectorEntry key={connector.id} connector={connector} query={query} onDouyinStart={onDouyinStart} onOpenConversation={onOpenConversation} />)}{showWechat ? <WechatConnectorCard onOpenConversation={onOpenConversation} /> : null}</div>
     {!filtered.length && !showWechat ? <div className="connectors-empty" role="status"><Search size={26} aria-hidden /><h3>没有找到匹配的连接器</h3><button type="button" className="ent-btn ghost" onClick={() => setQuery('')}>清除搜索</button></div> : null}
   </main>;
 }
