@@ -13,6 +13,27 @@ assert.equal(dirname(fixture), scratch)
 const server = createServer((request, response) => {
   response.setHeader('Content-Type', 'text/html; charset=utf-8')
   if (request.url === '/app') return response.end('<!doctype html><div id="root"></div>')
+  if (request.url === '/orders') return response.end(`<main></main><script>
+    const area = document.querySelector('main')
+    const show = page => {
+      const start = (page - 1) * 20
+      area.innerHTML = '<table><tr><th>编号</th></tr>' +
+        Array.from({length:20},(_,i)=>'<tr style="height:52px"><td>'+(start+i+1)+'</td></tr>').join('') +
+        '</table><div>第 '+(start+1)+'-'+(start+20)+' 条，共 220 条<div>' +
+        Array.from({length:11},(_,i)=>'<button>'+(i+1)+'</button>').join('')+'</div></div>'
+    }
+    area.onclick = event => {
+      if (event.target.localName !== 'button') return
+      const page = Number(event.target.innerText)
+      area.innerHTML = '<div>加载中...</div>'
+      setTimeout(()=>show(page),140)
+    }
+    show(1)
+    const cover = document.createElement('div')
+    cover.style.cssText = 'position:fixed;inset:0;background:white'
+    document.body.append(cover)
+    addEventListener('scroll',()=>setTimeout(()=>cover.remove(),250),{once:true})
+  </script>`)
   if (request.url === '/check-session') return response.end(`<main></main><a href="/download">下载文件</a>
     <button onclick="location.href='/download'">导出账单</button><button>立即付款</button><button>删除订单</button><script>
     document.querySelector('main').textContent = document.cookie.includes('fixture=ok') && localStorage.ready === 'yes'
@@ -152,6 +173,25 @@ try {
             return decision?.kind
           }
           globalThis.browserTest = {
+            async collectOrders(base) {
+              const background = host.scheduledAgent(owner, 'orders', [base])
+              let submissions = 0
+              const worker = createEmbeddedBrowserRuntime(background, undefined, undefined, undefined, {
+                submit: async (_tool, _operation, _signal, invoke) => { submissions++; return invoke() },
+              })
+              const invoke = async (name, input) => {
+                const id = String(++call)
+                if (prepare(name, id, input, worker) !== 'allow') throw new Error('Unexpected tool denial: ' + name)
+                return worker.tools.find(t => t.name === toolName(name)).execute(id, input)
+              }
+              try {
+                await invoke('navigate', { url: base + '/orders' })
+                const result = await invoke('collect_table', { expectedRows: 220, keyColumn: 1 })
+                const data = JSON.parse(result.content[0].text)
+                const rows = data.inputs && JSON.parse(tableInputs.get(data.inputs[0].path).toString()).rows
+                return { data, rows, submissions, timing: result.details.browserTiming }
+              } finally { await worker.dispose() }
+            },
             async manualLogin(base) {
               const browser = host.scheduledAgent(owner, 'manual', [base], true)
               try {
@@ -890,6 +930,14 @@ try {
   const refresh = JSON.parse(toSecond.content[0].text).observed.controls.find(c=>c.label==='刷新列表')
   const refreshed = await tool('click',{target:refresh.ref})
   assert.match(JSON.parse(refreshed.content[0].text).observed.text,/第 1-20 条/)
+  await fixtureScript(`document.querySelector('#collection table + div button:nth-child(2)').title = '发送订单'`)
+  await tool('snapshot')
+  const blockedPage = await tool('collect_table',{table:'#collection table',expectedRows:220,keyColumn:1})
+  assert.equal(blockedPage.details.notExecuted,true,blockedPage.content[0].text)
+  assert.equal(blockedPage.details.browserTiming.collection.stage,'prepare')
+  assert.match(blockedPage.content[0].text,/可能触发业务操作/)
+  await fixtureScript(`document.querySelector('#collection table + div button:nth-child(2)').removeAttribute('title')`)
+  await tool('snapshot')
   const allRows = await tool('collect_table',{table:'#collection table',expectedRows:220,maxPages:11,keyColumn:1})
   assert.equal(allRows.details.isError,false,allRows.content[0].text)
   const collected = JSON.parse(allRows.content[0].text)
@@ -1230,6 +1278,13 @@ try {
   await panel.getByRole('button', { name: '已完成，继续' }).click()
   assert.equal((await handoff).details.isError, false)
   assert.equal((await page()).text, 'Confirmed Background', 'handoff preserves the live DOM')
+  const orders = await electron.evaluate((_, origin) => globalThis.browserTest.collectOrders(origin), base)
+  assert.equal(orders.data.pages, 11, JSON.stringify(orders.data))
+  assert.deepEqual(orders.rows.flat(), Array.from({length:220}, (_, i) => String(i + 1)))
+  assert.equal(orders.submissions, 0, 'verified pagination is not a business submission')
+  assert.equal(orders.timing.steps, 10)
+  assert.equal(orders.timing.collection.lostReceipts, 0)
+  process.stdout.write('PASS: scheduled hidden window collected 220 unique orders on 11 pages\n')
   const runs = await electron.evaluate((_, url) => globalThis.browserTest.scheduled(url), base)
   assert.match(runs.shared.result, /authenticated fixture/)
   assert.deepEqual(runs.shared.blocked, ['website-authentication-required'])

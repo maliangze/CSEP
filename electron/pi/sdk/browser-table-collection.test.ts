@@ -23,6 +23,17 @@ for (const [name, second] of [
   })
 }
 
+test('collection waits for a late next button before advancing once', async () => {
+  let reads = 0
+  let clicks = 0
+  const result = await collectTable({ expectedRows: 2, keyColumn: 1 }, new Map(),
+    async page => ({ headers: ['id'], rows: [[String(page)]], current: page,
+      next: page === 1 && ++reads > 2 ? 0 : undefined }),
+    async () => { clicks++ }, async () => {}, new AbortController().signal)
+  assert.equal(clicks, 1)
+  assert.equal(result.rowCount, 2)
+})
+
 test('a remaining next button requires a verified final range', async () => {
   const inputs = new Map<string, Buffer>()
   const collect = (range?: number[]) => collectTable({ expectedRows: 1 }, inputs,

@@ -30,7 +30,7 @@ test('reviewed login can land on a sibling host without widening background navi
   assert.equal(isScheduledWebsiteSource('https://example.com:8443/orders'), false)
 })
 
-test('scheduled collection distinguishes the same next button on consecutive pages', async t => {
+test('scheduled pagination verifies a lost click receipt without replay or business submission', async t => {
   const seen = new Set<string>()
   const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
     async issue() { return undefined },
@@ -43,9 +43,11 @@ test('scheduled collection distinguishes the same next button on consecutive pag
   })
   t.after(() => f.runtime.dispose())
   const page = f.workspace.current()!
+  f.loseClickReceipt(1)
   const inspect = page.inspect
   page.inspect = async input => input.action === 'readTable'
-    ? { headers: ['number'], rows: [[String(f.clicks()+1)]], current: f.clicks()+1, next: f.clicks() < 2 ? 0 : undefined }
+    ? { headers: ['number'], rows: [[String(f.clicks()+1)]], current: f.clicks()+1, next: f.clicks() < 2 ? 0 : undefined,
+        path: input.prepareNext ? ':root > :nth-child(1)' : undefined }
     : inspect(input)
   f.prepare('snapshot', 's')
   await f.execute('snapshot', 's')
@@ -55,8 +57,41 @@ test('scheduled collection distinguishes the same next button on consecutive pag
   assert.equal(permission?.kind, 'allow')
   const response = await f.execute('collect_table', 'c', input)
   assert.equal(response.details.isError, false, response.content[0].text)
-  assert.equal(seen.size, 2)
+  assert.equal(seen.size, 0)
+  assert.equal(f.clicks(), 2)
+  assert.equal(response.details.browserTiming?.collection?.lostReceipts, 1)
+  assert.equal(response.details.browserTiming?.collection?.verifiedRows, 3)
 })
+
+for (const reason of ['changed', 'paused', 'unchanged'] as const) {
+  test('scheduled pagination stops without publishing partial data when ' + reason, async t => {
+    const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
+      async issue() { return undefined }, async submit() { return assert.fail('unexpected submission') },
+    })
+    t.after(() => f.runtime.dispose())
+    const page = f.workspace.current()!
+    const inspect = page.inspect
+    page.inspect = async input => {
+      if (input.action !== 'readTable') return inspect(input)
+      if (input.prepareNext && reason === 'paused') f.pause()
+      return { headers: ['id'], rows: [[input.prepareNext && reason === 'changed' ? 'other' : '1']],
+        current: 1, next: 0, path: ':root > :nth-child(1)' }
+    }
+    f.prepare('snapshot', 's')
+    await f.execute('snapshot', 's')
+    const input = { expectedRows: 2 }
+    const tableInputs = new Map<string, Buffer>()
+    assert.equal(f.runtime.prepareBrowserCall!(name('collect_table'), 'c', input,
+      { allowExtract: true, vision: false, tableInputs })?.kind, 'allow')
+    const response = await f.execute('collect_table', 'c', input)
+    assert.equal(response.details.isError, true)
+    assert.equal(tableInputs.size, 0)
+    assert.equal(f.clicks(), reason === 'unchanged' ? 1 : 0)
+    assert.equal(response.details.browserTiming?.steps, 0)
+    assert.equal(response.details.browserTiming?.collection?.stage, reason === 'unchanged' ? 'confirm' : 'prepare')
+    if (reason === 'unchanged') assert.equal(response.details.notExecuted, undefined)
+  })
+}
 
 test('scheduled navigation can reread after a post-dispatch document change', async t => {
   const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
