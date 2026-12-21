@@ -237,6 +237,33 @@ test('a failed scheduled occurrence exposes its actual output files without fina
   assert.deepEqual(await listArrangementOutputFiles({ ...task, workDir: f.workspace, files: [] }), [])
 })
 
+test('historical scheduled outputs can be listed, previewed and opened through the verified profile alias', async t => {
+  const f = await conversationFixture(t)
+  const alias = join(f.root, 'profile-alias')
+  await symlink(f.root, alias, 'junction')
+  const parent = new ScopePath(alias).defaultWorkspaceDir(f.owner, 'parent')
+  const workDir = join(parent, 'scheduled-occurrence')
+  await mkdir(workDir, { recursive: true })
+  const registered = join(workDir, 'registered.md'), extra = join(workDir, 'extra.md')
+  await writeFile(registered, 'registered')
+  await writeFile(extra, 'extra')
+  await symlink(f.workspace, join(workDir, 'other'), 'junction')
+  const task: TaskReadView = { ...f.task, workDir, files: [registered], workType: { state: 'resolved', kind: 'arrangement' },
+    scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' } }
+  const files = await listArrangementOutputFiles(task, f.root)
+  assert.deepEqual(files.map(file => file.path).sort(), ['extra.md', 'registered.md'])
+  assert.deepEqual(files, await listArrangementOutputFiles({ ...task, workDir: await realpath(workDir), files: [await realpath(registered)] }, f.root))
+  const fileId = files.find(file => file.path === 'extra.md')!.id
+  const results = new ResultFileStore(f.root, f.store, async () => task)
+  assert.equal(await results.revealPath(f.owner, { taskId: task.id, fileId }), await realpath(extra))
+  assert.equal((await f.store.readConversation(f.owner, task, fileId))?.bytes.toString(), 'extra')
+  assert.equal(await f.store.getConversationPath({ ...f.owner, memberId: 'other' }, task, fileId), null)
+  assert.deepEqual(await listArrangementOutputFiles({ ...task, files: [] }, f.workspace), [])
+  await rename(workDir, join(parent, 'moved'))
+  await symlink(f.workspace, workDir, 'junction')
+  assert.deepEqual(await listArrangementOutputFiles({ ...task, files: [] }, f.root), [])
+})
+
 test('a shared arrangement workspace exposes registered files only', async t => {
   const f = await conversationFixture(t)
   await writeFile(join(f.workspace, 'unrelated.md'), 'not an output')

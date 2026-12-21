@@ -8,7 +8,7 @@
  * 参数形状由控制层校验；这里负责业务前置条件和错误语义。
  */
 import type { ClientTask, ClientTaskMessage, ClientTaskStats, RerunTaskOutcome, TaskExecutionEvent, TaskReadView } from '../../src/shared/types'
-import type { TaskOwnerScope } from '../data/scope-path'
+import { TaskScopeError, type TaskOwnerScope } from '../data/scope-path'
 import type { TaskMetadata, TaskMetadataStore } from '../data/task-metadata-store'
 import type { TaskRunRecord, TaskRunStore } from '../data/task-run-store'
 import { projectTaskMessages } from '../data/task-messages'
@@ -636,8 +636,16 @@ export class TaskService {
   async list(): Promise<TaskReadView[]> {
     return this.stableRead(async scope => {
       const tasks = await this.deps.taskManager.getAllTasks()
-      const visible = await Promise.all(tasks.map(async task => ({ task, archived: await this.deps.media?.isArchived?.(task.id) ?? false })))
-      return Promise.all(visible.filter(item => !item.archived).map(item => this.projectTask(scope, item.task)))
+      const visible = await Promise.all(tasks.map(async task => {
+        try {
+          return await this.deps.media?.isArchived?.(task.id) ? null : task
+        } catch (error) {
+          if (error instanceof AppError || error instanceof TaskScopeError) throw error
+          // An unreadable archive marker hides only its own record, as on initial load.
+          return null
+        }
+      }))
+      return Promise.all(visible.filter(task => task !== null).map(task => this.projectTask(scope, task)))
     })
   }
 

@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { storageKinds, type FileStorageCommand, type FileStorageState } from '../../src/shared/file-storage'
 import type { AttachmentPool } from '../data/attachment-pool'
+import { TaskScopeError } from '../data/scope-path'
 import { checkStorageFolder, legacyOverrides, unavailableOverrides, type StorageLayout, type StorageOverrides } from '../data/storage-layout'
 import { scratchUsage, taskUsage } from '../data/storage-usage'
 import { resolveUnlinkedDirectory } from '../data/workspace-result-path'
-import { appError } from '../errors/app-error'
+import { appError, isAppError } from '../errors/app-error'
 import type { ResultArchiveService } from './result-archive-service'
 import type { LocalMediaSettingsService } from './local-media-settings-service'
 import { requireScope, type ScopeSource } from './scope-guard'
@@ -15,7 +16,8 @@ export class FileStorageService {
     private readonly pool: AttachmentPool, private readonly archive: ResultArchiveService,
     private readonly media: LocalMediaSettingsService,
     private readonly workspace: () => Promise<string | null>,
-    private readonly tasks: () => Promise<{ id: string; workDir: string | null }[]>) {}
+    private readonly tasks: () => Promise<{ id: string; workDir: string | null }[]>,
+    private readonly profile: string) {}
 
   async command(input: FileStorageCommand, pick: () => Promise<string | undefined>, open: (path: string) => Promise<string>): Promise<FileStorageState> {
     const owner = requireScope(this.source), assert = this.archive.assertOwner(owner)
@@ -40,19 +42,31 @@ export class FileStorageService {
     }
     if (input.action === 'get') return state
     if (input.action === 'usage' || input.action === 'clean-temp') {
-      const temp = await this.media.settings()
+      const unavailable = (error: unknown) => {
+        assert()
+        if (error instanceof TaskScopeError || (isAppError(error) && error.code === 'AUTH_REQUIRED')) throw error
+        return null
+      }
+      const clean = input.action === 'clean-temp'
+      const temp = clean ? await this.media.settings() : await this.media.settings().catch(unavailable)
       assert()
-      if (input.action === 'clean-temp') {
-        if (!temp.supported) throw appError('INVALID_STATE')
+      if (clean) {
+        if (!temp?.supported) throw appError('INVALID_STATE')
         const freed = await scratchUsage(owner, temp.path, assert, true)
         state.message = freed ? `已清理 ${(freed / 1024 ** 2).toFixed(2)} MB 临时文件。` : '没有可安全清理的临时文件。'
       }
-      const tasks = await this.tasks()
+      const tasks = await this.tasks().catch(unavailable)
+      assert()
+      const measured = tasks && await taskUsage(owner, tasks, this.archive.store, this.profile, assert)
+      assert()
+      state.incompleteUsage = measured?.incomplete
+      const scratch = temp?.supported ? await scratchUsage(owner, temp.path, assert).catch(unavailable) : temp ? 0 : null
       assert()
       state.usage = {
-        ...await taskUsage(owner, tasks, this.archive.store, assert),
-        temp: temp.supported ? await scratchUsage(owner, temp.path, assert).catch(() => null) : 0,
-        attachments: await this.pool.settings(owner, { action: 'get' }).then(data => data.usedBytes, () => null),
+        workspace: measured?.usage.workspace ?? null,
+        archive: measured?.usage.archive ?? null,
+        temp: scratch,
+        attachments: await this.pool.settings(owner, { action: 'get' }).then(data => data.usedBytes, unavailable),
       }
       assert()
       return state

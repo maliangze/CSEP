@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import { lstat, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
-import { resolveUnlinkedChild, resolveUnlinkedDirectory } from './workspace-result-path'
+import { lstat, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { basename, isAbsolute, join } from 'node:path'
+import { resolveTaskWorkspace, resolveUnlinkedChild, resolveUnlinkedDirectory } from './workspace-result-path'
 import type { ResultArchiveStore } from './result-archive-store'
 import type { TaskOwnerScope } from './scope-path'
 
@@ -32,9 +32,9 @@ export async function releaseScratch(path: string, removeMarker = false) {
   if (removeMarker) await unlink(join(path, marker)).catch(() => undefined)
 }
 
-async function bytes(root: string, assert: () => void, scratchOnly = false) {
+async function bytes(canonicalRoot: string, assert: () => void, scratchOnly = false) {
   let total = 0
-  const stack = [await resolveUnlinkedDirectory(root)]
+  const stack = [canonicalRoot]
   while (stack.length) {
     assert()
     const directory = stack.pop()!
@@ -73,22 +73,32 @@ export async function scratchUsage(owner: TaskOwnerScope, path: string, assert: 
   return total
 }
 
-export async function taskUsage(scope: TaskOwnerScope, tasks: { id: string; workDir: string | null }[], archive: ResultArchiveStore, assert: () => void) {
-  let workspace: number | null = 0, generated: number | null = 0
+export async function taskUsage(scope: TaskOwnerScope, tasks: { id: string; workDir: string | null }[],
+  archive: ResultArchiveStore, profile: string, assert: () => void) {
+  let workspace = 0, generated = 0
+  const incomplete = { workspace: 0, archive: 0 }
   const saved = new Set<string>()
   for (const task of tasks) {
     assert()
     // Never walk an explicitly shared project or a whole drive.
-    if (workspace !== null && task.workDir && basename(task.workDir) === task.id) {
-      try { workspace += await bytes(task.workDir, assert) } catch { workspace = null }
+    if (task.workDir && isAbsolute(task.workDir) && basename(task.workDir) === task.id) {
+      try { workspace += await bytes(await resolveTaskWorkspace(task.workDir, profile), assert) } catch {
+        assert()
+        incomplete.workspace++
+      }
     }
-    if (generated !== null) try {
-      for (const file of await archive.savedFiles(scope, task.id)) {
+    try {
+      const result = await archive.savedFiles(scope, task.id)
+      if (result.incomplete) incomplete.archive++
+      for (const { path: file, size } of result.files) {
         if (saved.has(file)) continue
-        generated += (await stat(file)).size
+        generated += size
         saved.add(file)
       }
-    } catch { generated = null }
+    } catch {
+      assert()
+      incomplete.archive++
+    }
   }
-  return { workspace, archive: generated }
+  return { usage: { workspace, archive: generated }, incomplete }
 }

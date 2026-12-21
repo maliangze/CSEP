@@ -293,13 +293,15 @@ export class ResultArchiveStore {
   async savedFiles(scope: TaskOwnerScope, taskId: string) {
     const result = await diagnoseJsonWithBackup(this.ledgerPath(scope, taskId), value => parse(ledgerSchema, value))
     if (result.state === 'unavailable') throw new Error('STORAGE_LAYOUT_UNAVAILABLE')
-    const files: string[] = []
+    const files: { path: string; size: number }[] = []
+    let incomplete = false
     if (result.state === 'found') for (const entry of Object.values(result.value)) {
       if (!entry.target) continue
-      const path = await this.destination(entry)
-      if (path) files.push(path)
+      const file = await this.resolveDestination(entry)
+      if (file) files.push({ path: file.path, size: file.stat.size })
+      else incomplete = true
     }
-    return files
+    return { files, incomplete }
   }
 
   async entry(scope: TaskOwnerScope, taskId: string, identity: string): Promise<ResultArchiveEntry | undefined> {
@@ -522,13 +524,17 @@ export class ResultArchiveStore {
   }
 
   async destination(entry: ResultArchiveEntry): Promise<string | null> {
+    return (await this.resolveDestination(entry))?.path ?? null
+  }
+
+  private async resolveDestination(entry: ResultArchiveEntry) {
     if (!entry.target) return null
     try {
       const directory = await this.checkDirectory(join(entry.root, entry.day, entry.folder), false)
       if (entry.direct && (!entry.folderIdentity || await folderIdentity(directory) !== entry.folderIdentity)) return null
-      const { path } = await resolveUnlinkedChild(directory, entry.target, 'file')
+      const file = await resolveUnlinkedChild(directory, entry.target, 'file')
       const identity = savedTargetIdentity(entry)
-      return identity !== undefined && await fileIdentity(path) !== identity ? null : path
+      return identity !== undefined && await fileIdentity(file.path) !== identity ? null : file
     } catch { return null }
   }
 }

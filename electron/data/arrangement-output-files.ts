@@ -4,7 +4,7 @@ import { basename, isAbsolute, relative, sep } from 'node:path'
 import type { ArrangementOutputFile, ClientTask, TaskReadView } from '../../src/shared/types'
 import { isSafeDeliveryPath } from '../domain/arrangement-plan'
 import type { TaskOwnerScope } from './scope-path'
-import { resolveUnlinkedChild, resolveUnlinkedDirectory, resolveWorkspaceResult } from './workspace-result-path'
+import { resolveTaskWorkspace, resolveUnlinkedChild, resolveWorkspaceResult } from './workspace-result-path'
 
 const MAX_ENTRIES = 2_000
 const MAX_DEPTH = 12
@@ -19,10 +19,10 @@ export function arrangementOutputVersion(stat: { size: number; ino: number; mtim
 }
 
 /** Only a per-occurrence workspace can be enumerated; a shared workspace may contain unrelated files. */
-async function scheduledFiles(task: ClientTask, workspace: string): Promise<string[]> {
+async function scheduledFiles(task: ClientTask, workspace: string, profile?: string): Promise<string[]> {
   const occurrenceId = task.scheduledOrigin?.occurrenceId
   if (!occurrenceId || basename(workspace) !== `scheduled-${occurrenceId}`) return []
-  const canonicalWorkspace = await resolveUnlinkedDirectory(workspace).catch(() => null)
+  const canonicalWorkspace = await resolveTaskWorkspace(workspace, profile).catch(() => null)
   if (!canonicalWorkspace) return []
   const root = canonicalWorkspace
   const files: string[] = []
@@ -44,10 +44,10 @@ async function scheduledFiles(task: ClientTask, workspace: string): Promise<stri
   return files
 }
 
-export async function listArrangementOutputFiles(task: ClientTask): Promise<ArrangementOutputFile[]> {
+export async function listArrangementOutputFiles(task: ClientTask, profile?: string): Promise<ArrangementOutputFile[]> {
   const workspace = task.workDir
   if (!workspace || !isAbsolute(workspace)) return []
-  const candidates = new Set([...task.files.filter(Boolean), ...await scheduledFiles(task, workspace)])
+  const candidates = new Set([...task.files.filter(Boolean), ...await scheduledFiles(task, workspace, profile)])
   const files = new Map<string, ArrangementOutputFile>()
   for (const candidate of candidates) {
     const source = await resolveWorkspaceResult(workspace, candidate).catch(() => null)
@@ -60,10 +60,10 @@ export async function listArrangementOutputFiles(task: ClientTask): Promise<Arra
   return [...files.values()]
 }
 
-export async function resolveArrangementOutput(scope: TaskOwnerScope, task: TaskReadView, id: string) {
+export async function resolveArrangementOutput(scope: TaskOwnerScope, task: TaskReadView, id: string, profile: string) {
   if (!/^output-[a-f0-9]{64}$/.test(id) || !task.workDir || task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId ||
     task.workType.state !== 'resolved' || task.workType.kind !== 'arrangement') return null
-  const file = (await listArrangementOutputFiles(task)).find(file => file.id === id)
+  const file = (await listArrangementOutputFiles(task, profile)).find(file => file.id === id)
   if (!file) return null
   const source = await resolveWorkspaceResult(task.workDir, file.path)
   return source.stat.nlink === 1 ? source : null
