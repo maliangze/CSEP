@@ -65,9 +65,6 @@
 .ent-arr-mode-head { margin-bottom: 18px; }
 .ent-arr-workbench-head { display: flex; align-items: center; gap: 18px; margin: 0 0 26px; }
 .ent-arr-workbench-head > .ent-wk-inspector-trigger { margin-left: auto; }
-.ent-scroll-arrange:has(> .ent-browser-workspace) { flex-direction: row; }
-.ent-scroll-arrange > .ent-arr[hidden] { display: none; }
-.ent-scroll-arrange:has(> .ent-browser-workspace) > .ent-arr { min-width: 0; flex: 1; }
 .ent-arr-mode-switch, .ent-arr-submode { display: inline-flex; align-items: center; gap: 3px; padding: 3px; border: 1px solid var(--arr-line); border-radius: 10px; background: var(--arr-surface-subtle); }
 .ent-arr-mode-switch button, .ent-arr-submode button { min-height: 34px; padding: 0 18px; border: 0; border-radius: 7px; color: var(--ent-ink-3); background: transparent; font: inherit; font-size: 13px; cursor: pointer; transition: color 180ms var(--arr-ease), background 180ms var(--arr-ease), box-shadow 180ms var(--arr-ease); }
 .ent-arr-mode-switch button:hover, .ent-arr-submode button:hover { color: var(--ent-ink); }

@@ -373,8 +373,12 @@ try {
         useEffect(() => window.electronAPI.onToolApprovalRequest(setRequest), [])
         if (workId === 'login') return <LoginFixture />
         if (workId === 'draft') return <FeedbackProvider><main className="ent-shell ent-work-shell">
-          <div className="ent-scroll ent-scroll-arrange"><ArrangeWorkPage mode="chat" workspace={{ ...workspace,
-            myEmployees: [{ id: 'test', name: '测试助手', allowedModels: ['fixture'] }] }} /></div>
+          <div className="ent-shell-main"><div className="ent-scroll ent-scroll-work"><div className="ent-work-hub">
+            <main className="ent-work-main"><section className="ent-work-create">
+              <ArrangeWorkPage mode="chat" workspace={{ ...workspace,
+                myEmployees: [{ id: 'test', name: '测试助手', allowedModels: ['fixture'] }] }} />
+            </section></main>
+          </div></div></div>
         </main></FeedbackProvider>
         return <BrowserHandoffs.Provider value={{ requests: request ? [request] : [], resolve: (requestId, approved) => {
           window.electronAPI.sendToolApprovalResponse({ requestId, approved })
@@ -472,7 +476,17 @@ try {
   await app.getByText('开始一段对话').waitFor()
   const draftToggle = app.getByRole('button', { name: '浏览器工作区' })
   await draftToggle.click()
+  const pane = app.locator('.ent-work-create > .ent-browser-workspace')
+  await pane.waitFor()
+  const draftBounds = await app.locator('.ent-work-create > .ent-arr').boundingBox()
+  const paneBounds = await pane.boundingBox()
+  assert.ok(paneBounds.x >= draftBounds.x + draftBounds.width - 1 && Math.abs(paneBounds.y - draftBounds.y) < 2,
+    'new chat opens the browser to the right of the composer: ' + JSON.stringify({ draftBounds, paneBounds }))
   const draftAddress = app.locator('.ent-browser-address-bar input')
+  assert.ok(await draftAddress.evaluate(input => input.getBoundingClientRect().bottom <= innerHeight))
+  await pane.getByRole('button', { name: '展开浏览器' }).click()
+  assert.ok(await app.locator('.ent-work-create > .ent-arr').isHidden())
+  await pane.getByRole('button', { name: '恢复并排' }).click()
   await draftAddress.fill(base + '/next')
   await draftAddress.press('Enter')
   await waitAttached(true)
