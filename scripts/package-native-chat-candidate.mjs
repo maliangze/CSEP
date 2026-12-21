@@ -110,6 +110,7 @@ export async function stageCandidateResources(source, destination, pins) {
 export function candidatePackConfig(base, outputDirectory, afterPack, internalStartup = false) {
   const build = structuredClone(base)
   const { name, productName, appId } = internalStartup ? internalIdentity : blockedIdentity
+  const files = [build.files ?? ['out/**/*', '!out/**/*.map']].flat()
   return {
     ...build,
     appId,
@@ -119,7 +120,7 @@ export function candidatePackConfig(base, outputDirectory, afterPack, internalSt
     extraMetadata: { ...build.extraMetadata, name, productName,
       main: internalStartup ? internalEntry : blockedEntry },
     directories: { ...build.directories, output: outputDirectory },
-    files: ['package.json', 'out/**/*', '!out/**/*.map'],
+    files: files.includes('package.json') ? files : ['package.json', ...files],
     win: { icon: build.win.icon, target: ['dir'], signAndEditExecutable: false },
     npmRebuild: false,
     forceCodeSigning: false,

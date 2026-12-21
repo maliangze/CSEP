@@ -80,6 +80,11 @@ jobs:
           test "$normalized" = "$expected"
       - run: npm run typecheck
       - run: npm run test:packaging
+      - name: Verify script workbook delivery
+        run: >-
+          node --import tsx --test --test-concurrency=1
+          --test-name-pattern="ordinary arrangement only within its existing workspace scope: workspace|scheduled Python script registers"
+          electron/runtime/arrangement-executor.test.ts electron/runtime/scheduled-work-integration.test.ts
       - run: npm run test:updates
 
   preflight:
@@ -171,6 +176,14 @@ jobs:
           FFMPEG_BUILD_JOBS: 3
         run: bash scripts/build-local-media-mac.sh "$TARGET_ARCH"
       - run: npm run package:ci:stable:mac -- dmg zip --${{ matrix.arch }}
+      - name: Export and read back a PDF from the packaged application
+        shell: bash
+        run: |
+          shopt -s nullglob
+          product=$(node -p 'require("./package.json").build.productName')
+          archives=(dist/local/stable/mac*/"$product.app"/Contents/Resources/app.asar)
+          test "${#archives[@]}" = 1
+          SEP_TEST_PDF_APP_ASAR="$PWD/${archives[0]}" npm run test:pdf-export:electron
       - name: Verify embedded WeChat Share Extension
         shell: bash
         run: |
@@ -312,6 +325,10 @@ jobs:
       - name: Check bundled Bash corresponding sources
         run: node scripts/bash-runtime-packaging.mjs --check-sources
       - run: npm run package:ci:stable:win
+      - name: Export and read back a PDF from the packaged application
+        env:
+          SEP_TEST_PDF_APP_ASAR: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources/app.asar
+        run: npm run test:pdf-export:electron
       - name: Verify bundled Windows WeChat share target
         run: node scripts/windows-share-assets.mjs --verify "${{ github.workspace }}/dist/local/stable/win-unpacked/resources"
       - name: Exercise bundled Python (Windows)

@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { scheduledFilePublicationTool } from '../service/scheduled-operations'
 import { powerShellTool, pythonTool } from '../pi/sdk/pi-coding-agent-adapter'
 import { DEFAULT_SCRIPT_JOB_TIMEOUT_MS } from './script-run-limits'
+import { assertPythonXlsx, mockPythonXlsx, pythonXlsxScript } from './python-xlsx-fixture'
 
 type NativeImages = Pick<Parameters<typeof internalScheduledScriptBackends>[0], 'packaged' | 'resourcesPath' | 'imagePins'>
 
@@ -30,7 +31,10 @@ export interface ScheduledNativeFixtureReceipt {
 
 /** The caller owns a new isolated root; no platform auth or connector port is used. */
 export async function runScheduledNativeFixture(root: string, realFixture?: NativeImages,
-  { scriptDelayMs = 0, pythonOnly = false } = {}): Promise<ScheduledNativeFixtureReceipt> {
+  { scriptDelayMs = 0, pythonOnly = false, xlsx = false } = {}): Promise<ScheduledNativeFixtureReceipt> {
+  if (xlsx) assert.ok(pythonOnly)
+  const reportPath = xlsx ? 'report.xlsx' : 'report.md'
+  const outputName = xlsx ? reportPath : 'result.txt'
   const data = join(root, 'app-data'), workspace = join(root, 'workspace'), destination = join(root, 'published')
   const runs = new TaskRunStore(data), tasks = new TaskManager(data, null, undefined, runs)
   const workPlans = new WorkPlanStore(data), metadata = new TaskMetadataStore(data), checkpoints = new ArrangementCheckpointStore(data)
@@ -51,9 +55,10 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
     'try:',
     '    outside.write_bytes(b"unexpected change")',
     'except PermissionError:',
-    '    Path("outputs/result.txt").write_bytes(b"python")',
+    '    pass',
     'else:',
     '    raise RuntimeError("Outside write was not denied")',
+    xlsx ? pythonXlsxScript : 'Path("outputs/result.txt").write_bytes(b"python")',
   ].join('\n')
   const powershell = [
     ...(scriptDelayMs ? [`Start-Sleep -Milliseconds ${scriptDelayMs}`] : []),
@@ -70,8 +75,8 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
     authorizeModel: authorize, execution: async () => { assert.ok(runtime); return runtime } })
   const service = new ScheduledTaskService({ scope, repository: storage, employee: authorize, authorizeModel: authorize, now: () => now,
     nativeScriptsForNewDefinitions: true,
-    planner: async () => ({ status: 'ready', objective: 'Produce a synthetic report', instruction: 'Create report.md', expectedOutput: 'Report',
-      deliverables: [{ id: 'report', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Result'], acceptanceCriteria: ['Result'] }] }),
+    planner: async () => ({ status: 'ready', objective: 'Produce a synthetic report', instruction: 'Create ' + reportPath, expectedOutput: 'Report',
+      deliverables: [{ id: 'report', name: 'Report', format: xlsx ? 'xlsx' : 'md', path: reportPath, contentOutline: ['Result'], acceptanceCriteria: ['Result'] }] }),
     runner: {
       prepare: (run, guard) => taskRunner.prepare(run, guard),
       inspect: run => taskRunner.inspect(run),
@@ -90,7 +95,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
           : bindScheduledScriptBackends(tasks, async (engine, _code, layout, _assert, _signal, access, timeout) => {
             assert.equal(access, 'staged')
             assert.equal(timeout, DEFAULT_SCRIPT_JOB_TIMEOUT_MS)
-            await writeFile(join(layout.outputs, 'result.txt'), engine)
+            await writeFile(join(layout.outputs, outputName), xlsx ? await mockPythonXlsx() : engine)
             return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
           })
         assert.ok(scheduledScriptBackends)
@@ -108,15 +113,15 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
             for (const [engine, tool, code] of pythonOnly ? scripts.slice(0, 1) : scripts) {
               engines.push(engine)
               const response = await tool.execute(engine, { purpose: 'Produce fixture output', code,
-                output: { name: 'result.txt', path: `${engine}.txt` } }, undefined, undefined, {} as never)
+                output: { name: outputName, path: xlsx ? reportPath : engine + '.txt' } }, undefined, undefined, {} as never)
               if (response.details.isError) {
                 executionFailure = `${engine}: ${JSON.stringify(response.content)}`
                 assert.fail(executionFailure)
               }
-              results.push(await readFile(join(context.workspaceDir, `${engine}.txt`), 'utf8'))
+              if (!xlsx) results.push(await readFile(join(context.workspaceDir, engine + '.txt'), 'utf8'))
             }
-            await writeFile(join(context.workspaceDir, 'report.md'), results.join('\n'))
-            await options.onResponseSettled?.({ text: JSON.stringify({ nodeId: 'employee-work', summary: 'Ready', finalDeliverables: [{ id: 'report', path: 'report.md' }] }), stopReason: 'stop' })
+            if (!xlsx) await writeFile(join(context.workspaceDir, reportPath), results.join('\n'))
+            await options.onResponseSettled?.({ text: JSON.stringify({ nodeId: 'employee-work', summary: 'Ready', finalDeliverables: [{ id: 'report', path: reportPath }] }), stopReason: 'stop' })
           }, async abort() {}, async dispose() {} }),
         })
         admitted.push(run.taskId)
@@ -125,6 +130,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
     },
   })
   try {
+    await mkdir(root, { recursive: true })
     await Promise.all([mkdir(publication, { recursive: true }), mkdir(destination)])
     await writeFile(olderReport, 'Previous report')
     await tasks.initialize(); await tasks.setCurrentUser(owner.memberId, owner.enterpriseId)
@@ -140,7 +146,7 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
     assert.ok(occurrence)
     assert.equal(occurrence.definitionId, definition.id)
     assert.deepEqual(admitted, [occurrence.taskId])
-    const deadline = Date.now() + (realFixture ? 190_000 + 2 * scriptDelayMs : 10_000)
+    const deadline = Date.now() + (realFixture ? 190_000 + 2 * scriptDelayMs : xlsx ? 60_000 : 10_000)
     while ((await tasks.getTask(occurrence.taskId))?.activeRunId && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15))
     await service.scan(); await service.recover(); await service.scan()
     const settled = (await service.list()).occurrences
@@ -154,19 +160,22 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
     }
     assert.deepEqual(settled.map(run => [run.id, run.status, run.attempts.length]), [[occurrence.id, 'completed', 1]])
     assert.deepEqual(settled[0]?.operations?.map(operation => [operation.tool, operation.target, operation.status]),
-      [[scheduledFilePublicationTool, 'report.md', 'succeeded']])
+      [[scheduledFilePublicationTool, reportPath, 'succeeded']])
     assert.equal((await service.list()).definitions[0]?.enabled, false)
     assert.deepEqual(admitted, [occurrence.taskId])
     const expectedEngines = pythonOnly ? ['python'] : ['python', 'powershell']
     assert.deepEqual(engines, expectedEngines)
     const plan = await workPlans.get(owner, occurrence.taskId)
     assert.ok(plan?.workspace.path)
-    assert.equal(await readFile(join(plan.workspace.path, 'report.md'), 'utf8'), expectedEngines.join('\n'))
-    assert.equal(await readFile(join(publication, 'report.md'), 'utf8'), expectedEngines.join('\n'))
+    const saved = await readFile(join(publication, reportPath))
+    assert.deepEqual(saved, await readFile(join(plan.workspace.path, reportPath)))
+    if (xlsx) await assertPythonXlsx(saved)
+    else assert.equal(saved.toString(), expectedEngines.join('\n'))
+    assert.deepEqual(await readdir(publication), [reportPath])
     assert.equal(await readFile(olderReport, 'utf8'), 'Previous report')
     assert.deepEqual(await readdir(destination), ['older-report.md'])
     return { occurrenceId: occurrence.id, taskId: occurrence.taskId, revision: occurrence.revision,
-      status: 'completed', attempts: settled[0]!.attempts.length, engines, published: 'report.md', previousReportUnchanged: true }
+      status: 'completed', attempts: settled[0]!.attempts.length, engines, published: reportPath, previousReportUnchanged: true }
   } finally {
     service.stop()
     await runtime?.stopAll()

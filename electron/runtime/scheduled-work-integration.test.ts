@@ -119,22 +119,36 @@ test('native scheduled scripts require a matching host grant and expire with the
   }
 })
 
+async function scheduledWindowsFixture(fixture: string | undefined) {
+  if (!fixture) return undefined
+  assert.ok(isAbsolute(fixture) && process.platform === 'win32' && process.arch === 'x64')
+  return { packaged: true, resourcesPath: join(fixture, 'resources'),
+    imagePins: JSON.parse(await readFile(process.env.CSEP_TEST_WINDOWS_SCRIPT_PINS ?? join(fixture, 'native-chat-sandbox.images.json'), 'utf8')) as unknown }
+}
+
 test('a one-time scheduled occurrence supplies the exact host grant and is not dispatched twice', async t => {
   const fixture = process.env.CSEP_TEST_SCHEDULED_NATIVE_FIXTURE
   const longScripts = fixture ? process.env.CSEP_TEST_LONG_SCRIPTS : undefined
   const root = await realpath(await mkdtemp(join(tmpdir(), 'sched-')))
   if (!fixture) t.after(() => rm(root, { recursive: true, force: true }))
   if (fixture) {
-    assert.ok(isAbsolute(fixture) && process.platform === 'win32' && process.arch === 'x64')
     t.diagnostic('Using the real Windows broker and interpreters from a pinned fixture.')
     t.diagnostic(`Fixture data and evidence: ${root}`)
     if (longScripts) t.diagnostic(`Running ${longScripts === 'python' ? 'Python' : 'both interpreters'} through the Windows broker for 125 seconds each.`)
   }
-  await runScheduledNativeFixture(root, fixture ? { packaged: true, resourcesPath: join(fixture, 'resources'),
-    imagePins: JSON.parse(await readFile(process.env.CSEP_TEST_WINDOWS_SCRIPT_PINS ?? join(fixture, 'native-chat-sandbox.images.json'), 'utf8')) as unknown } : undefined,
+  await runScheduledNativeFixture(root, await scheduledWindowsFixture(fixture),
     { scriptDelayMs: longScripts ? 125_000 : 0, pythonOnly: longScripts === 'python' })
 })
 
+test('a scheduled Python script registers and publishes its XLSX output once', async t => {
+  // Keep the nested staging paths within the Windows broker's path budget.
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sx-')))
+  const fixture = await scheduledWindowsFixture(process.env.CSEP_TEST_SCHEDULED_NATIVE_FIXTURE)
+  if (!fixture) t.after(() => rm(root, { recursive: true, force: true }))
+  else t.diagnostic(`Windows broker XLSX evidence: ${root}`)
+  const receipt = await runScheduledNativeFixture(join(root, 'new'), fixture, { xlsx: true, pythonOnly: true })
+  assert.equal(receipt.published, 'report.xlsx')
+})
 
 for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat', 'text-only', 'unclassified'] as const) test(mode === 'text-only'
   ? 'an imported text-only plan completes successive occurrences from accepted summaries'

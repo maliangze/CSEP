@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { extractFile, listPackage } from '@electron/asar'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { verifyPackagedDependencies } from './verify-packaged-dependencies.mjs'
 
 const require = createRequire(import.meta.url)
 const provider = '@earendil-works/pi-ai'
@@ -12,29 +13,50 @@ const providerModule = `${provider}/api/openai-responses`
 const expectedVersion = '0.83.0'
 const documentWorker = 'out/main/document-preview-worker.js'
 const xlsxMarker = 'packaged-xlsx-probe'
+const architectures = { 0: 'ia32', 1: 'x64', 2: 'armv7l', 3: 'arm64', 4: 'universal' }
+
+const esmGuard = `
+import { relative, isAbsolute, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+let archive
+export function initialize(root) { archive = root }
+function inside(url) {
+  if (!url?.startsWith('file:')) return false
+  const location = relative(archive, fileURLToPath(url))
+  return !isAbsolute(location) && location !== '..' && !location.startsWith('..' + sep)
+}
+export async function resolve(specifier, context, nextResolve) {
+  const result = await nextResolve(specifier, context)
+  if (inside(context.parentURL) && result.url.startsWith('file:') && !inside(result.url))
+    throw new Error('Packaged ESM dependency resolved outside app.asar: ' + specifier + ' imported by ' + context.parentURL)
+  return result
+}
+`
 
 // Resolve from the task worker inside ASAR, never from this repository's node_modules.
 const probe = `
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import Module from 'node:module'
-import { dirname, isAbsolute, join, relative } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-const [archive, parent, specifier, worker, marker, pdf, wangdiantong] = process.argv.slice(1)
+const [archive, parent, specifier, worker, marker, pdf, wangdiantong, production, guard] = process.argv.slice(1)
 assert.ok(process.versions.electron, 'The packaged runtime probe must run under Electron')
 const inArchive = file => {
   const location = relative(archive, file)
-  return !isAbsolute(location) && !location.startsWith('..')
+  return !isAbsolute(location) && location !== '..' && !location.startsWith('..' + sep)
 }
-const url = import.meta.resolve(specifier, pathToFileURL(parent).href)
-assert.ok(inArchive(fileURLToPath(url)), 'Provider resolved outside app.asar: ' + url)
-const { streamSimple } = await import(url)
-assert.equal(typeof streamSimple, 'function', 'Missing provider streamSimple export')
+const packagedImport = async specifier => {
+  const url = import.meta.resolve(specifier, pathToFileURL(parent).href)
+  assert.ok(inArchive(fileURLToPath(url)), 'Dependency resolved outside app.asar: ' + url)
+  return import(url)
+}
+Module.register(guard, { data: archive })
 
 // An archive under the checkout can otherwise pick up missing dependencies from disk.
 const resolveFilename = Module._resolveFilename
 let externalDependency
-let dependencyKind = 'Wangdiantong connection and preview'
+let dependencyKind = 'Pi provider'
 let earlyXlsxLoad = false
 Module._resolveFilename = function (...args) {
   if (dependencyKind === 'Wangdiantong connection and preview' && (args[0] === 'exceljs' || args[0].startsWith('exceljs/'))) {
@@ -48,6 +70,8 @@ Module._resolveFilename = function (...args) {
   return resolved
 }
 const taskRequire = Module.createRequire(parent)
+assert.equal(typeof (await packagedImport(specifier)).streamSimple, 'function', 'Missing provider streamSimple export')
+dependencyKind = 'Wangdiantong connection and preview'
 const { WangdiantongWorkspace } = await import(pathToFileURL(wangdiantong).href)
 const owner = { enterpriseId: 'packaged-probe', memberId: 'packaged-probe' }
 let record
@@ -127,10 +151,38 @@ dependencyKind = 'PDF export'
 const pdfModule = await import(pathToFileURL(pdf).href)
 assert.equal(typeof pdfModule.renderMarkdownPdf, 'function', 'Missing packaged PDF export function')
 assert.equal(externalDependency, undefined, 'Packaged PDF export dependency resolved outside app.asar: ' + externalDependency)
-console.log(JSON.stringify({ module: specifier, wangdiantong: 'ready', browser: 'ready', xlsx: extraction.status, xlsxAnalysis: 'ready', pdf: 'ready', electron: process.versions.electron, node: process.versions.node }))
+if (production === 'true') {
+  dependencyKind = 'production modules'
+  const { Workbook } = taskRequire('exceljs')
+  const workbook = new Workbook()
+  workbook.addWorksheet('Probe').getCell('A1').value = marker
+  const readback = new Workbook()
+  await readback.xlsx.load(await workbook.xlsx.writeBuffer())
+  assert.equal(readback.getWorksheet('Probe').getCell('A1').value, marker)
+  const { unified } = await packagedImport('unified')
+  const { default: remarkParse } = await packagedImport('remark-parse')
+  const { default: remarkGfm } = await packagedImport('remark-gfm')
+  const { default: remarkCjkFriendly } = await packagedImport('remark-cjk-friendly')
+  await packagedImport('react-markdown')
+  const tree = unified().use(remarkParse).use(remarkGfm).use(remarkCjkFriendly)
+    .parse('中文 **重点** 内容\\n\\n| 商品 | 价格 |\\n| --- | --- |\\n| 收纳盒 | 29 |')
+  assert.equal(tree.children[1]?.type, 'table', 'Packaged Markdown failed to parse a GFM table')
+  for (const name of ['mammoth', 'word-extractor', 'imapflow', 'nodemailer']) taskRequire(name)
+  assert.equal(typeof taskRequire('sherpa-onnx-node').OfflineRecognizer, 'function')
+  const canvas = taskRequire('@napi-rs/canvas').createCanvas(8, 8)
+  assert.ok(canvas.toBuffer('image/png').length > 0)
+  const mail = await taskRequire('mailparser').simpleParser('Subject: Probe\\r\\n\\r\\nPackaged mail')
+  assert.equal(mail.text.trim(), 'Packaged mail')
+  assert.equal(typeof (await packagedImport('@earendil-works/pi-ai/api/openai-completions')).streamSimple, 'function')
+  const threads = taskRequire('node:worker_threads')
+  // Same compatibility setup as the main process before its lazy Pi import.
+  threads.markAsUncloneable ??= () => {}
+  assert.equal(typeof (await packagedImport('@earendil-works/pi-coding-agent')).createAgentSession, 'function')
+}
+console.log(JSON.stringify({ module: specifier, wangdiantong: 'ready', browser: 'ready', xlsx: extraction.status, xlsxAnalysis: 'ready', pdf: 'ready', productionModules: production === 'true', electron: process.versions.electron, node: process.versions.node }))
 `
 
-export async function verifyPackagedRuntime(archivePath) {
+export async function verifyPackagedRuntime(archivePath, { production = false } = {}) {
   const archive = realpathSync(resolve(archivePath))
   const entries = new Set(listPackage(archive).map(entry => entry.replaceAll('\\', '/')))
   const app = JSON.parse(extractFile(archive, 'package.json').toString())
@@ -170,6 +222,7 @@ export async function verifyPackagedRuntime(archivePath) {
     const child = spawn(require('electron'), [
       '--experimental-import-meta-resolve', '--input-type=module', '--eval', probe,
       archive, parent, providerModule, join(archive, documentWorker), xlsxMarker, join(archive, pdf.slice(1)), join(archive, wangdiantong.slice(1)),
+      String(production), 'data:text/javascript,' + encodeURIComponent(esmGuard),
     ], { cwd: dirname(archive), env, timeout: 30_000, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
@@ -187,18 +240,22 @@ export async function verifyPackagedRuntime(archivePath) {
   return { version: app.version, ...JSON.parse(output) }
 }
 
-export async function verifyAfterPack(context) {
+export async function verifyAfterPack(context, { production = true } = {}) {
   const resources = context.electronPlatformName === 'darwin'
     ? join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
     : join(context.appOutDir, 'resources')
-  const result = await verifyPackagedRuntime(join(resources, 'app.asar'))
+  const archive = join(resources, 'app.asar')
+  const dependencies = verifyPackagedDependencies(archive, { platform: context.electronPlatformName, arch: architectures[context.arch] ?? process.arch })
+  const result = await verifyPackagedRuntime(archive, { production })
+  console.log(`Verified ${dependencies.edges} dependency declarations in ${dependencies.packages} packaged modules and ${dependencies.imports} application imports.`)
   console.log(`Verified packaged task provider imports, browser runtime, XLSX preview, extraction and analysis, PDF export imports, and Wangdiantong connection and Excel export: ${result.version}, target ${context.electronPlatformName}, host Electron ${result.electron}/${process.arch}`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     if (process.argv.length !== 3) throw new Error('usage: node scripts/verify-packaged-runtime.mjs <path/to/app.asar>')
-    console.log(JSON.stringify(await verifyPackagedRuntime(process.argv[2])))
+    const dependencies = verifyPackagedDependencies(process.argv[2])
+    console.log(JSON.stringify({ ...await verifyPackagedRuntime(process.argv[2], { production: true }), dependencies }))
   } catch (error) {
     console.error(error.message)
     process.exitCode = 1
