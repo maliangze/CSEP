@@ -953,7 +953,8 @@ export class ArrangementExecutor {
       } : scheduledTools
       const browserSources = plan.scheduledOrigin?.browserSources ?? []
       const browserWorkspace = nodeTools && this.options.scope && !localOnly
-        ? this.options.browserWorkspace?.scheduledAgent?.(this.options.scope, nodeRunId, browserSources) : undefined
+        ? this.options.browserWorkspace?.scheduledAgent?.(this.options.scope, nodeRunId, browserSources,
+          plan.scheduledOrigin?.manualWebsiteLogin) : undefined
       worker = this.options.createWorker({
         context: {
           taskId, runId: nodeRunId, subscriptionId: node.subscriptionId, modelId: node.modelId,

@@ -158,6 +158,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       planHash: `${run.id}:${run.revision}`, createdAt: Date.now(), scheduledOrigin: { definitionId: run.definitionId, occurrenceId: run.id,
         requestedGoal: run.input.goal, connectorRevision: run.connectorRevision ?? null,
         ...(scheduledWebsiteSources(run.input).length ? { browserSources: scheduledWebsiteSources(run.input) } : {}),
+        ...(run.manualRetry && !localIdentity ? { manualWebsiteLogin: true as const } : {}),
         ...(run.outputRequirements?.length ? { outputRequirements: structuredClone(run.outputRequirements) } : {}),
         ...(run.connectorCatalog ? { connectorCatalog: structuredClone(run.connectorCatalog) } : {}),
         ...(run.wechatIntent ? { wechatIntent: run.wechatIntent } : {}),

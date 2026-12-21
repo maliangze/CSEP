@@ -4,11 +4,14 @@ const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const url = z.string().trim().min(1).max(4096)
 const tabId = z.number().int().positive()
 export const scheduleLoginPrefix = 'schedule-login-'
+export const runLoginPrefix = 'run-login-'
+export const draftBrowserPrefix = 'chat-draft-'
 
 export const browserWorkspaceCommand = z.object({
   taskId: id,
   command: z.discriminatedUnion('action', [
     z.object({ action: z.literal('state') }).strict(),
+    z.object({ action: z.literal('cancelRunLogin') }).strict(),
     z.object({ action: z.literal('openLogin'), url }).strict(),
     z.object({ action: z.literal('releaseLogin') }).strict(),
     z.object({ action: z.literal('attach'), token: z.string().uuid() }).strict(),

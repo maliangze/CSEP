@@ -662,6 +662,21 @@ export function createEmbeddedBrowserRuntime(
           } catch (error) {
             if (scheduled && (error instanceof BrowserWorkspaceWebsiteAuthRequired ||
               error instanceof BrowserWorkspaceRedirectBlocked && error.authentication)) {
+              if (workspace.waitForLogin && !combined.aborted && !uncertain) {
+                await connection.reset()
+                operation?.finish()
+                operation = undefined
+                snapshots.clear()
+                const wait = AbortSignal.any([lifetime.signal, AbortSignal.timeout(180_000), ...(signal ? [signal] : [])])
+                if (await workspace.waitForLogin(wait) && !wait.aborted && (!scheduled.isActive || await scheduled.isActive(wait))) {
+                  operation = await workspace.beginOperation(wait)
+                  try {
+                    const observed = await snapshot(current(), operation.signal)
+                    return result({ loginVerified: true, observed, completedSteps: progress.completedSteps,
+                      message: '用户已完成登录。请核对当前页面和已有操作结果，仅继续未完成的步骤。不要重复提交或下载。' })
+                  } catch { /* Never replay the interrupted operation if the page changed during verification. */ }
+                }
+              }
               authRequired = true
               await scheduled.recordBlocked?.(fullName, 'website-authentication-required')
               const failure = result({ error: new BrowserWorkspaceWebsiteAuthRequired().message }, true)

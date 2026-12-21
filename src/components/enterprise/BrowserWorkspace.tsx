@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowRight, Globe2, Maximize2, Minimize2, Minus, Plus, RotateCw, Square, X } from 'lucide-react'
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { browserWorkspaceState, browserWorkspaceUrl, type BrowserWorkspaceCommand, type BrowserWorkspaceState,
+import { browserWorkspaceState, browserWorkspaceUrl, runLoginPrefix, type BrowserWorkspaceCommand, type BrowserWorkspaceState,
   type BrowserWorkspaceViewport } from '../../shared/browser-workspace'
 import type { ToolAuthorizationRequest } from '../../shared/types'
 import '../../styles/browser-workspace.css'
@@ -110,6 +110,47 @@ export function useBrowserWorkspace(taskId?: string) {
     },
     command,
   }
+}
+
+const RunLoginActive = createContext(false)
+
+export function ScheduledLoginHost({ children, hidden }: { children: React.ReactNode; hidden: boolean }) {
+  const [queue, setQueue] = useState<string[]>([])
+  useEffect(() => window.electronAPI?.onBrowserWorkspaceChanged?.(id => {
+    if (id.startsWith(runLoginPrefix)) setQueue(list => list.includes(id) ? list : [...list, id])
+  }), [])
+  const taskId = queue[0]
+  const browser = useBrowserWorkspace(taskId)
+  useEffect(() => {
+    if (taskId && browser.state && !browser.state.handoff) setQueue(list => list.filter(id => id !== taskId))
+  }, [taskId, browser.state])
+  const active = !!taskId && !!browser.state?.handoff && !hidden
+  return <RunLoginActive.Provider value={active}>
+    {children}
+    {active && <ScheduledLoginPanel key={taskId} taskId={taskId} browser={browser} />}
+  </RunLoginActive.Provider>
+}
+
+function ScheduledLoginPanel({ taskId, browser }: { taskId: string; browser: ReturnType<typeof useBrowserWorkspace> }) {
+  const { host, attachFailed } = useNativeViewport(taskId, true, false)
+  const { state, command, busy } = browser
+  const tab = state?.tabs.find(item => item.id === state.activeId)
+  const site = tab?.url && browserWorkspaceUrl(tab.url)?.host
+  return <aside className="ent-browser-workspace ent-run-login" aria-label="定时任务网站登录">
+    <header className="ent-browser-header"><Globe2 size={16} aria-hidden /><strong>{site || '定时任务'} · 等待登录</strong></header>
+    <section className="ent-browser-handoff">
+      <span role="status">请核对网站并完成登录或验证，返回业务页面后将自动继续。</span>
+      <button type="button" className="ent-btn sm" disabled={busy} onClick={() => void command({ action: 'cancelRunLogin' })}>取消执行</button>
+    </section>
+    {state && state.tabs.length > 1 && <div className="ent-browser-tabs">{state.tabs.map(item =>
+      <button key={item.id} type="button" className="ent-browser-tab-label" aria-pressed={tab === item} disabled={busy}
+        onClick={() => void command({ action: 'select', tabId: item.id })}>{item.title || '网页'}</button>)}</div>}
+    {(browser.error || tab?.notice || tab?.error) && <p className="ent-browser-error" role="status">{browser.error || tab?.error || tab?.notice}</p>}
+    <div className="ent-browser-viewport" ref={host}>
+      {attachFailed ? '无法显示网页，请取消后重试。' : tab?.error &&
+        <button type="button" className="ent-btn sm" onClick={() => void command({ action: 'reload', tabId: tab.id })}>重新加载</button>}
+    </div>
+  </aside>
 }
 
 function useNativeViewport(taskId: string, show: boolean, obscured: boolean) {
@@ -279,7 +320,8 @@ export function BrowserWorkspacePanel({ taskId, browser, obscured, onClosed, ful
   const zoomDisabled = !tab?.url || !!tab.error || busy
   const [draft, setDraft] = useState<string | null>(null)
   const address = useRef<HTMLInputElement>(null)
-  const { host, showing, attachFailed } = useNativeViewport(taskId, true, obscured)
+  const loginActive = useContext(RunLoginActive)
+  const { host, showing, attachFailed } = useNativeViewport(taskId, true, obscured || loginActive)
   const handoffHost = tab?.url && browserWorkspaceUrl(tab.url)?.host
   const scheduleLogin = handoff?.input && typeof handoff.input === 'object' && 'scheduleLogin' in handoff.input && handoff.input.scheduleLogin === true
   useEffect(() => { setDraft(null) }, [tab?.id])

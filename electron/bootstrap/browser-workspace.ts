@@ -3,10 +3,10 @@ import { basename, join } from 'node:path'
 import { captureButtonDownload, handleWorkspaceDownload } from './browser-workspace-download'
 import { app, session, WebContentsView, BrowserWindow, type Session, type WebContents } from 'electron'
 import { isWebsiteLoginUrl } from '../../src/shared/browser-navigation'
-import { browserWorkspaceDisplayUrl, browserWorkspaceUrl, type BrowserWorkspaceHostCommand, type BrowserWorkspaceState, type BrowserWorkspaceViewport } from '../../src/shared/browser-workspace'
+import { browserWorkspaceDisplayUrl, browserWorkspaceUrl, runLoginPrefix, type BrowserWorkspaceHostCommand, type BrowserWorkspaceState, type BrowserWorkspaceViewport } from '../../src/shared/browser-workspace'
 import type { BrowserPageAction, BrowserWorkspaceAgent, BrowserWorkspaceOwner, BrowserWorkspacePage, BrowserWorkspaceRuntimePort } from '../domain/browser-workspace'
 import { BrowserWorkspaceActionDenied, BrowserWorkspaceDataResponse, BrowserWorkspaceNavigationFailed, BrowserWorkspacePolicyDenied, BrowserWorkspaceRedirectBlocked } from '../domain/browser-workspace'
-import { browserWorkspaceAllowsRedirect, browserWorkspaceLoadError } from '../common/browser-workspace-navigation'
+import { browserWorkspaceAllowsRedirect, browserWorkspaceLoadError, sameLoginSite } from '../common/browser-workspace-navigation'
 import { redactText } from '../common/redact'
 import { appError } from '../errors/app-error'
 import { browserWorkspaceAllowsFrame, browserWorkspaceAllowsPage, installBrowserWorkspaceNetworkGuard, validateBrowserFixtureOrigin } from './browser-workspace-network'
@@ -30,6 +30,7 @@ interface Tab {
   notice?: string
   blockedDataUrl?: string
   loginRedirect?: URL
+  requestedOrigin?: string
   agentNavigation?: { origin: string; blockedOrigin?: string; authentication?: boolean; jsonStatus?: number }
 }
 
@@ -38,6 +39,7 @@ interface Workspace {
   autoHidden?: boolean
   owner: BrowserWorkspaceOwner
   scheduledSources?: readonly string[]
+  login?: { origin: string; cancel(): void }
   taskId: string
   tabs: Map<number, Tab>
   activeId: number | null
@@ -152,7 +154,13 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
 
   command(owner: BrowserWorkspaceOwner, { taskId, command }: BrowserWorkspaceHostCommand): BrowserWorkspaceState {
     const key = workKey(owner, taskId)
-    if (command.action === 'state') return this.state(this.workspaces.get(key))
+    const active = this.workspaces.get(key)
+    if (taskId.startsWith(runLoginPrefix)) {
+      if (!active?.login) return this.state()
+      if (command.action === 'cancelRunLogin') active.login.cancel()
+      if (!active.login || !['select', 'reload'].includes(command.action)) return this.state(active.login ? active : undefined)
+    }
+    if (command.action === 'state') return this.state(active)
     if (command.action === 'releaseLogin') {
       this.close(owner, taskId)
       return this.state()
@@ -160,6 +168,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     const work = this.getOrCreate(owner, taskId)
     this.keepAlive(work)
     switch (command.action) {
+      case 'cancelRunLogin': throw appError('INVALID_ARGUMENT')
       case 'pause': this.pause(work); break
       case 'resume':
         work.paused = false
@@ -253,8 +262,8 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     return this.createAgent(owner, taskId)
   }
 
-  scheduledAgent(owner: BrowserWorkspaceOwner, runId: string, sources: readonly string[]): BrowserWorkspaceAgent {
-    return this.createAgent(owner, `scheduled:${runId}`, sources.slice())
+  scheduledAgent(owner: BrowserWorkspaceOwner, runId: string, sources: readonly string[], manualLogin = false): BrowserWorkspaceAgent {
+    return this.createAgent(owner, manualLogin ? runLoginPrefix + randomUUID() : `scheduled:${runId}`, sources.slice())
   }
 
   private createAgent(owner: BrowserWorkspaceOwner, taskId: string, scheduledSources?: readonly string[]): BrowserWorkspaceAgent {
@@ -310,6 +319,8 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         return this.page(current, this.requireTab(current, current.activeId))
       },
       open: () => { const target = ensure(); return this.page(target, this.open(target, true)) },
+      waitForLogin: scheduledSources && taskId.startsWith(runLoginPrefix)
+        ? signal => this.waitForLogin(ensure(), signal) : undefined,
       prepareLogin: url => {
         if (scheduledSources) throw new BrowserWorkspaceActionDenied('后台任务无法请求登录。')
         const target = ensure()
@@ -356,11 +367,68 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     }
   }
 
+  private async waitForLogin(work: Workspace, signal: AbortSignal): Promise<boolean> {
+    const initial = work.activeId && work.tabs.get(work.activeId)
+    if (!initial || work.operation || work.login || signal.aborted) return false
+    const origin = initial.requestedOrigin ?? browserWorkspaceUrl(initial.view.webContents.getURL())?.origin
+    if (!origin || work.scheduledSources?.length && !work.scheduledSources.some(url => browserWorkspaceAllowsRedirect(url, origin))) return false
+    const redirect = initial.loginRedirect
+    if (redirect && !sameLoginSite(origin, redirect.href)) return false
+    work.handoff = true
+    work.controlRevision++
+    work.reveal = Math.abs(work.reveal) + 1
+    return new Promise<boolean>(resolve => {
+      let checking = false
+      let stable: string | undefined
+      const cancel = () => finish(false)
+      const finish = (success: boolean) => {
+        if (work.login !== login) return
+        clearInterval(poll)
+        signal.removeEventListener('abort', cancel)
+        work.login = undefined
+        work.handoff = false
+        work.reveal = -work.reveal
+        work.controlRevision++
+        if (this.presented?.key === workKey(work.owner, work.taskId)) this.presented = undefined
+        this.update(work)
+        this.changed(work.taskId)
+        resolve(success)
+      }
+      const check = async () => {
+        if (checking || work.login !== login) return
+        const tab = work.activeId && work.tabs.get(work.activeId)
+        if (!tab) return cancel()
+        const page = tab.view.webContents
+        const revision = tab.revision
+        const ready = () => work.login === login && tab === initial && usable(page) && page.id === work.activeId && revision === tab.revision
+          && !page.isLoadingMainFrame() && !tab.error && !tab.loginBlocked && (tab.status ?? 200) < 400
+          && browserWorkspaceAllowsRedirect(origin, page.getURL()) && !isWebsiteLoginUrl(new URL(page.getURL()))
+        checking = true
+        try {
+          const valid = ready() && await page.executeJavaScriptInIsolatedWorld(1001, [{
+            code: browserPageScript({ action: 'authentication', requireContent: true }, false),
+          }]) === false && ready()
+          const key = valid ? `${page.id}:${revision}` : undefined
+          if (key && stable === key) return finish(true)
+          stable = key
+        } catch { stable = undefined } finally { checking = false }
+      }
+      const login = { origin, cancel }
+      const poll = setInterval(() => { void check() }, 1200)
+      signal.addEventListener('abort', cancel, { once: true })
+      work.login = login
+      initial.loginRedirect = undefined
+      this.update(work)
+      if (redirect) void this.load(work, initial, redirect.href).catch(() => undefined)
+    })
+  }
+
   close(owner: BrowserWorkspaceOwner, taskId: string): void {
     const key = workKey(owner, taskId)
     const work = this.workspaces.get(key)
     if (!work) return
     clearTimeout(work.idle)
+    work.login?.cancel()
     work.operation?.abort()
     work.idleConnection?.close()
     this.workspaces.delete(key)
@@ -420,7 +488,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     }
     work.revision = ++this.revision
     this.present()
-    if (!work.scheduledSources) this.changed(work.taskId)
+    if (!work.scheduledSources || work.login) this.changed(work.taskId)
   }
 
   private keepAlive(work: Workspace): void {
@@ -506,7 +574,11 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         const destination = url.replace(/^blob:/, '')
         const allowed = sources.some(source => browserWorkspaceAllowsRedirect(source, destination))
         const blocked = !allowed && mainFrame && browserWorkspaceUrl(url)
-        if (blocked && isWebsiteLoginUrl(blocked)) tab.loginBlocked = true
+        if (work.login && sameLoginSite(work.login.origin, destination)) return true
+        if (blocked && isWebsiteLoginUrl(blocked)) {
+          tab.loginBlocked = true
+          if (work.taskId.startsWith(runLoginPrefix)) tab.loginRedirect = blocked
+        }
         return allowed
       })
     }
@@ -529,7 +601,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         if (destination && !browserWorkspaceAllowsRedirect(tab.agentNavigation.origin, destination.href)) {
           tab.agentNavigation.blockedOrigin = destination.origin
           tab.agentNavigation.authentication = isWebsiteLoginUrl(destination)
-          if (!work.scheduledSources && tab.agentNavigation.authentication) {
+          if ((!work.scheduledSources || work.taskId.startsWith(runLoginPrefix)) && tab.agentNavigation.authentication) {
             tab.loginRedirect = destination
             notify(`网站请求跳转到 ${destination.origin}，请核对登录站点。`)
           } else notify(`跨站跳转已拦截，目标站点为 ${destination.origin}。请核对后在地址栏打开。`)
@@ -703,6 +775,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         assertActive(true)
         signal.throwIfAborted()
         const navigation: NonNullable<Tab['agentNavigation']> = { origin: url.origin }
+        tab.requestedOrigin = url.origin
         tab.agentNavigation = navigation
         const stop = () => {
           if (!contents.isDestroyed() && tab.agentNavigation === navigation) contents.stop()
@@ -792,7 +865,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     const window = candidate && !candidate.isDestroyed() ? candidate : null
     const target = this.presented
     const work = target && this.workspaces.get(target.key)
-    const tab = work?.activeId == null ? undefined : work.tabs.get(work.activeId)
+    const tab = work?.activeId == null || (work.scheduledSources && !work.login) ? undefined : work.tabs.get(work.activeId)
     const [width, height] = window?.getContentSize() ?? [0, 0]
     const zoom = window?.webContents.getZoomFactor() ?? 1
     const css = target?.bounds

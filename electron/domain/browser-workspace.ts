@@ -33,7 +33,7 @@ export type BrowserPageAction =
   | { action: 'snapshot'; generation: string; clicked?: { generation: string; index: number }; waitForChange?: 'open' | 'search'
       nextControl?: { label: string; role?: string; group?: string; writing: boolean; occurrence?: number; maskedContext?: string } }
   | { action: 'marks'; generation: string }
-  | { action: 'authentication' }
+  | { action: 'authentication'; requireContent?: boolean }
   | { action: 'readTable'; generation: string; table: string; pager?: string; page: number }
   | { action: 'waitForText'; text: string }
   | { action: 'verify'; generation: string; index: number; submit?: boolean; preview?: boolean; sequence?: boolean; writingText?: boolean; downloadButton?: boolean }
@@ -72,6 +72,7 @@ export interface BrowserWorkspaceAgent {
   current(): BrowserWorkspacePage | undefined
   open(): BrowserWorkspacePage
   prepareLogin?(url?: string): void
+  waitForLogin?(signal: AbortSignal): Promise<boolean>
   select(id: number): void
   close(id: number): void
   reveal(handoff: boolean): void
@@ -83,6 +84,6 @@ export interface BrowserWorkspaceAgent {
 export interface BrowserWorkspaceRuntimePort {
   beginConversationTurn?(owner: BrowserWorkspaceOwner, taskId: string): (completed?: boolean) => void
   agent(owner: BrowserWorkspaceOwner, taskId: string): BrowserWorkspaceAgent
-  scheduledAgent?(owner: BrowserWorkspaceOwner, runId: string, sources: readonly string[]): BrowserWorkspaceAgent
+  scheduledAgent?(owner: BrowserWorkspaceOwner, runId: string, sources: readonly string[], manualLogin?: boolean): BrowserWorkspaceAgent
   close(owner: BrowserWorkspaceOwner, taskId: string): void
 }
