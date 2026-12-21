@@ -1850,7 +1850,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             ...(mcp.permissions.has(BROWSER_DOWNLOAD) ? ['下载使用 browser_download，filename 填本次计划中的文件名（含后缀，不带目录），保存后核对返回路径。'] : []),
             ...(config.browserWorkspace || config.browserProfileScopeDir ? ['先打开任务中已保存的目标网址核对网站登录状态。后台标签页独立于对话；保存的网页来源可使用本账号在 CSEP 浏览器的登录态。'] : []),
             config.browserWorkspace?.waitForLogin
-              ? '手动重跑遇到网站登录或验证时，浏览器工具会等待用户处理。收到 loginVerified 后根据新快照继续，先核对结果，不要重复提交或下载。登录未完成时报告阻塞，不代填凭据或验证码。'
+              ? '遇到网站登录或验证时，浏览器工具会等待用户处理。收到 loginVerified 后根据新快照继续，先核对结果，不要重复提交或下载。登录未完成时报告阻塞，不代填凭据或验证码。'
               : '需要登录、扫码或验证码时报告未执行。表单使用普通网页工具操作，根据站点实际反馈验证结果。']
           : mcp.builtinBrowser && config.browserWorkspace ? [
             '网页在当前对话的浏览器工作区打开。你与用户操作同一个活动标签页，不同对话的标签页相互独立。',
