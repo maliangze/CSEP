@@ -126,7 +126,10 @@ try {
           ui.on('restore', () => host.refresh())
           bridge.attach(ui, rendererDocument)
           let approvalCount = 0
-          const approvals = new ToolApprovals({ onRequest: request => { approvalCount++; bridge.approvalRequest(request) } })
+          const approvals = new ToolApprovals({
+            onRequest: request => { approvalCount++; bridge.approvalRequest(request) },
+            onResolved: request => bridge.taskEvent({ type: 'approval_resolved', data: { requestId: request.requestId } }),
+          })
           const backend = { peekTaskRuntime: () => ({ pendingApproval: id => approvals.getPending(id), respondToApproval: response => approvals.respond(response) }) }
           const approve = systemListeners.find(listener => listener.channel === SEND_CHANNELS.TOOL_APPROVAL_RESPONSE)
           const chatId = z.enum(['chat', 'other'])
@@ -150,7 +153,7 @@ try {
           let failAfterType = false
           const runtime = await browserOwner.acquire('chat', async () => createEmbeddedBrowserRuntime(host.agent(owner, 'chat'), detection => approvals.request({
             taskId: 'chat', runId: 'test', subscriptionId: 'test', toolName: 'mcp__playwright__browser_set_mode',
-            input: { operation: 'manual-handoff', embedded: true },
+            input: { operation: 'manual-handoff', embedded: true, autoDetect: !!detection?.waitForCompletion },
           }, detection), { path: join(__dirname, 'outputs'), taskId: 'chat' }, async (page, signal) => {
             const mcp = await openWorkspaceMcp(page, signal)
             return { ...mcp, async call(action, input) {
@@ -412,6 +415,9 @@ try {
         window.showDraft = () => setWorkId('draft')
         const [request, setRequest] = useState(null)
         useEffect(() => window.electronAPI.onToolApprovalRequest(setRequest), [])
+        useEffect(() => window.electronAPI.onPiEvent(event => {
+          if (event.type === 'approval_resolved') setRequest(current => current?.requestId === event.data.requestId ? null : current)
+        }), [])
         if (workId === 'login') return <LoginFixture />
         if (workId === 'draft') return <FeedbackProvider><main className="ent-shell ent-work-shell">
           <div className="ent-shell-main"><div className="ent-scroll ent-scroll-work"><div className="ent-work-hub">
@@ -1279,7 +1285,18 @@ try {
   const handoff = tool('set_mode', { mode: 'visible' })
   await panel.waitFor()
   assert.ok(Math.abs((await panel.boundingBox()).width - adjustedWidth) < 2, 'the saved split survives hiding and reopening')
-  await panel.getByRole('button', { name: '已完成，继续' }).click()
+  const loginPrompt = panel.getByRole('region', { name: '浏览器人工接管' })
+  await loginPrompt.waitFor({ timeout: 5000 })
+  assert.equal(await panel.getByRole('button', { name: '已完成，继续' }).count(), 0)
+  assert.equal(await loginPrompt.getByRole('button', { name: '取消' }).count(), 1)
+  await delay(2600)
+  assert.ok(await loginPrompt.isVisible(), 'must wait for password and code controls to disappear')
+  await fixtureScript(`document.querySelectorAll('input').forEach(el => el.hidden = true)
+    document.body.insertAdjacentHTML('afterbegin','<div id="qr">请使用手机扫一扫</div>')`)
+  await delay(2600)
+  assert.ok(await loginPrompt.isVisible(), 'must wait for QR verification to disappear')
+  await fixtureScript("document.querySelector('#qr').remove()")
+  await loginPrompt.waitFor({ state: 'hidden', timeout: 7500 })
   assert.equal((await handoff).details.isError, false)
   assert.equal((await page()).text, 'Confirmed Background', 'handoff preserves the live DOM')
   const orders = await electron.evaluate((_, origin) => globalThis.browserTest.collectOrders(origin), base)
