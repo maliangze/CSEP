@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { test } from 'node:test'
-import { createPackageWithOptions } from '@electron/asar'
+import { createPackageWithOptions, listPackage } from '@electron/asar'
 import { resolveConfig } from 'electron-vite'
 import { _electron } from 'playwright-core'
 import { build } from 'vite'
@@ -33,23 +33,34 @@ async function copyDependency(name, parent, destination) {
   }
 }
 
-test('exports Chinese Markdown and GFM tables from an isolated ASAR without Markdown packages', { timeout: 90_000 }, async t => {
+const releaseArchive = process.env.SEP_TEST_PDF_APP_ASAR
+test(releaseArchive ? 'exports Chinese Markdown and GFM tables from the release ASAR'
+  : 'exports Chinese Markdown and GFM tables from an isolated ASAR without Markdown packages', { timeout: 90_000 }, async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'sep-pdf-export-')))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const app = join(directory, 'app')
   await mkdir(app)
-  const { config } = await resolveConfig({}, 'build', 'production')
-  await build({
-    ...config.main, logLevel: 'error',
-    build: {
-      ...config.main.build, outDir: join(app, 'out/main'),
-      rollupOptions: {
-        ...config.main.build.rollupOptions,
-        input: { 'pdf-export': resolve('electron/runtime/pdf-export.ts') },
+  let entry
+  if (releaseArchive) {
+    const archive = await realpath(releaseArchive)
+    const chunk = listPackage(archive).map(file => file.replaceAll('\\', '/'))
+      .find(file => /^\/out\/main\/chunks\/pdf-export-[^/]+\.js$/.test(file))
+    assert.ok(chunk, 'Missing PDF export chunk')
+    entry = join(archive, chunk.slice(1))
+  } else {
+    const { config } = await resolveConfig({}, 'build', 'production')
+    await build({
+      ...config.main, logLevel: 'error',
+      build: {
+        ...config.main.build, outDir: join(app, 'out/main'),
+        rollupOptions: {
+          ...config.main.build.rollupOptions,
+          input: { 'pdf-export': resolve('electron/runtime/pdf-export.ts') },
+        },
       },
-    },
-  })
-  for (const dependency of ['react', 'react-dom', 'pdf-lib']) await copyDependency(dependency, process.cwd(), app)
+    })
+    for (const dependency of ['react', 'react-dom', 'pdf-lib']) await copyDependency(dependency, process.cwd(), app)
+  }
   await writeFile(join(app, 'package.json'), JSON.stringify({ name: 'pdf-export-probe', type: 'module', main: 'main.cjs' }))
   await writeFile(join(app, 'main.cjs'), `
     const { app } = require('electron')
@@ -59,7 +70,7 @@ test('exports Chinese Markdown and GFM tables from an isolated ASAR without Mark
     globalThis.pdfProbe = async output => {
       const { pathToFileURL } = await import('node:url')
       const { writeFile } = await import('node:fs/promises')
-      const { renderMarkdownPdf } = await import(pathToFileURL(__dirname + '/out/main/pdf-export.js').href)
+      const { renderMarkdownPdf } = await import(pathToFileURL(process.env.SEP_PDF_TEST_ENTRY || __dirname + '/out/main/pdf-export.js').href)
       const { bytes, pages } = await renderMarkdownPdf(
         '# PDF 导出回归\\n\\n中文选品分析，**重点商品**。\\n\\n| 商品 | 价格 |\\n| --- | ---: |\\n| 收纳盒 | 29.90 |\\n\\n- [x] 完成分析',
         '中文选品分析',
@@ -71,6 +82,8 @@ test('exports Chinese Markdown and GFM tables from an isolated ASAR without Mark
   const archive = join(directory, 'app.asar')
   await finished(await createPackageWithOptions(app, archive, {}))
   const env = { ...process.env, SEP_PDF_TEST_PROFILE: join(directory, 'profile') }
+  if (entry) env.SEP_PDF_TEST_ENTRY = entry
+  else delete env.SEP_PDF_TEST_ENTRY
   delete env.ELECTRON_RUN_AS_NODE
   delete env.NODE_OPTIONS
   delete env.NODE_PATH

@@ -25,6 +25,7 @@ import type { ArrangementMediaLink } from '../domain/arrangement-media'
 import { bindConversationScriptBackend, windowsScriptBackends } from './conversation-script-runtime'
 import { powerShellTool, pythonTool } from '../pi/sdk/pi-coding-agent-adapter'
 import { DEFAULT_SCRIPT_JOB_TIMEOUT_MS } from './script-run-limits'
+import { assertPythonXlsx, mockPythonXlsx, pythonXlsxScript } from './python-xlsx-fixture'
 import type { PiTaskWorkerContext } from '../pi/sdk/pi-task-worker'
 import type { PiAgentSessionConfig } from '../pi/sdk/pi-agent-runtime'
 
@@ -90,15 +91,19 @@ describe('TaskRuntime arrangement integration', () => {
       if (mode === 'no-write') arrangement.permissions.allowedTools = ['read']
       const fixture = mode === 'workspace' ? process.env.CSEP_TEST_SCHEDULED_NATIVE_FIXTURE : undefined
       const longScripts = fixture ? process.env.CSEP_TEST_LONG_SCRIPTS : undefined
-      const realBackends = fixture && longScripts ? windowsScriptBackends({
+      const realBackends = fixture ? windowsScriptBackends({
         resourcesPath: join(fixture, 'resources'), systemRoot: process.env.SystemRoot, userDataDir: root,
         imagePins: JSON.parse(await readFile(process.env.CSEP_TEST_WINDOWS_SCRIPT_PINS ?? join(fixture, 'native-chat-sandbox.images.json'), 'utf8')) as unknown,
       }, manager, false).conversation : undefined
       const pythonOnly = longScripts === 'python'
       const expected = mode === 'workspace' || mode === 'reap-unknown' ? pythonOnly ? ['python'] : ['python', 'powershell']
         : mode === 'python-only' ? ['python'] : mode === 'powershell-only' ? ['powershell'] : []
-      if (realBackends) t.diagnostic(`Running ${pythonOnly ? 'Python' : 'both interpreters'} through the Windows broker for 125 seconds each.`)
+      if (realBackends) t.diagnostic(`Running ${pythonOnly ? 'Python' : 'both interpreters'} through the Windows broker${longScripts ? ' for 125 seconds each' : ''}.`)
       const downstream = mode === 'workspace'
+      const outputName = (engine: string) => engine === 'python' && downstream ? 'report.xlsx' : 'result.bin'
+      const outputPath = (engine: string) => engine === 'python' && downstream ? 'python.xlsx' : engine + '.bin'
+      const binary = Buffer.from([0, 255, 1])
+      let registeredWorkbook: Buffer | undefined
       if (downstream) arrangement.nodes.push({ ...arrangement.nodes[0], id: 'node-b', title: 'Check output', dependsOn: ['node-a'] })
       let downstreamCalls = 0
       const launches: string[] = []
@@ -111,7 +116,7 @@ describe('TaskRuntime arrangement integration', () => {
           assert.equal(access, 'staged')
           assert.equal(timeoutMs, mode === 'reap-unknown' ? undefined : DEFAULT_SCRIPT_JOB_TIMEOUT_MS)
           if (mode === 'reap-unknown') return { state: 'reap-unknown', error: new Error('Synthetic process stop failure') }
-          await writeFile(join(layout.outputs, 'result.bin'), Buffer.from([0, 255, 1]))
+          await writeFile(join(layout.outputs, outputName(engine)), downstream && engine === 'python' ? await mockPythonXlsx() : binary)
           return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
         }, name)
       let context: PiTaskWorkerContext | undefined
@@ -128,7 +133,9 @@ describe('TaskRuntime arrangement integration', () => {
           if (options.context.arrangementNodeId === 'node-b') {
             downstreamCalls++
             assert.deepEqual(collected, expected)
-            assert.deepEqual(await readFile(join(options.context.workspaceDir, 'python.bin')), Buffer.from([0, 255, 1]))
+            const bytes = await readFile(join(options.context.workspaceDir, outputPath('python')))
+            assert.deepEqual(bytes, registeredWorkbook)
+            await assertPythonXlsx(bytes)
             return
           }
           context = options.context
@@ -145,17 +152,19 @@ describe('TaskRuntime arrangement integration', () => {
               const config: PiAgentSessionConfig = { ...options.context, getAccessToken: async () => '', authorizeTool: async () => true }
               const tool = engine === 'python' ? pythonTool(config, '', execute) : powerShellTool(config, execute)
               const code = !realBackends ? 'fixture' : engine === 'python'
-                ? 'import time; from pathlib import Path; time.sleep(125); Path("outputs/result.bin").write_bytes(bytes([0, 255, 1]))'
-                : 'Start-Sleep -Seconds 125; [IO.File]::WriteAllBytes([IO.Path]::Combine($PWD.Path, "outputs", "result.bin"), [byte[]]@(0,255,1))'
+                ? (longScripts ? 'import time; time.sleep(125)\n' : '') + pythonXlsxScript
+                : (longScripts ? 'Start-Sleep -Seconds 125; ' : '') + '[IO.File]::WriteAllBytes([IO.Path]::Combine($PWD.Path, "outputs", "result.bin"), [byte[]]@(0,255,1))'
               const start = Date.now()
               const result = await tool.execute(engine, { purpose: 'Produce a synthetic result', code,
-                output: { name: 'result.bin', path: `${engine}.bin` } }, undefined, undefined, {} as never)
+                output: { name: outputName(engine), path: outputPath(engine) } }, undefined, undefined, {} as never)
               assert.equal(result.details.isError, false, JSON.stringify(result.content))
-              assert.deepEqual(await readFile(join(context.workspaceDir, `${engine}.bin`)), Buffer.from([0, 255, 1]))
+              const saved: Buffer = await readFile(join(context.workspaceDir, outputPath(engine)))
+              if (downstream && engine === 'python') registeredWorkbook = saved
+              else assert.deepEqual(saved, binary)
               if (realBackends) {
                 launches.push(engine)
-                assert.ok(Date.now() - start >= 125_000)
-                t.diagnostic(`${engine}: saved byte-for-byte output after ${Date.now() - start} ms.`)
+                if (longScripts) assert.ok(Date.now() - start >= 125_000)
+                t.diagnostic(`${engine}: saved ${outputPath(engine)} after ${Date.now() - start} ms.`)
               }
               collected.push(engine)
             }
@@ -164,7 +173,7 @@ describe('TaskRuntime arrangement integration', () => {
       })
       try {
         await runtime.executeTask(task.id)
-        await waitFor(async () => !(await manager.getTask(task.id))?.activeRunId, realBackends ? 310_000 : 10_000)
+        await waitFor(async () => !(await manager.getTask(task.id))?.activeRunId, realBackends ? 310_000 : downstream ? 60_000 : 10_000)
         const settled = await manager.getTask(task.id)
         assert.equal(settled?.status, mode === 'reap-unknown' ? TaskStatus.PAUSED : TaskStatus.COMPLETED, settled?.error ?? mode)
         assert.ok(context)
