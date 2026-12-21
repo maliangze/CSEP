@@ -1082,8 +1082,7 @@ class BackendRuntime {
   }
 
   private scriptJobsEnabled(): boolean {
-    return windowsScriptJobsAdmitted({ packaged: app.isPackaged, platform: process.platform, arch: process.arch,
-      isolatedCandidate: isolatedNativeCandidate, candidateOptIn: process.env.SEP_NATIVE_CHAT_SANDBOX,
+    return windowsScriptJobsAdmitted({ platform: process.platform, arch: process.arch,
       jobsOptIn: process.env.SEP_INTERNAL_SCRIPT_JOBS })
   }
 
