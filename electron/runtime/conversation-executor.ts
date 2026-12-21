@@ -699,6 +699,7 @@ export class ConversationExecutor {
           runId,
           taskTitle: task.title,
           tracePhase: '对话执行',
+          conversationProgress: interactiveConversation && !wechat,
           subscriptionId: queued.subscriptionId,
           modelId: employee.modelId,
           vision: employee.vision,

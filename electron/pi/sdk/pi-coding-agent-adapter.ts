@@ -771,13 +771,32 @@ function projectSessionEvent(raw: Record<string, unknown>): unknown {
     ...(Array.isArray(toolResults) ? { toolResults: toolResults.map(projectMessage) } : {}) })
 }
 
-export function normalizeEvent(event: AgentSessionEvent): PiAgentEvent | null {
+function isResponsesCommentary(block: unknown): boolean {
+  if (!block || typeof block !== 'object') return false
+  const { type, textSignature } = block as { type?: unknown; textSignature?: unknown }
+  if (type !== 'text' || typeof textSignature !== 'string' || textSignature.length > 512) return false
+  try {
+    const signature = JSON.parse(textSignature)
+    return signature?.v === 1 && typeof signature.id === 'string' && signature.phase === 'commentary'
+  } catch { return false }
+}
+
+export function normalizeEvent(event: AgentSessionEvent, progressBlockPrefix?: string): PiAgentEvent | null {
   const raw = event as unknown as Record<string, unknown>
   switch (event.type) {
     case 'message_update': {
       const update = raw.assistantMessageEvent as Record<string, unknown> | undefined
+      if (update?.type === 'text_end' && typeof update.content === 'string' && Number.isSafeInteger(update.contentIndex)) {
+        // Pi attaches phase at block completion, so the live reply can only reclassify here.
+        const partial = update.partial as { api?: string; content?: unknown[] } | undefined
+        if (progressBlockPrefix === undefined || partial?.api !== 'openai-responses' ||
+            !isResponsesCommentary(partial.content?.[update.contentIndex as number])) return null
+        return { type: 'model_commentary', data: { text: redactModelTraceText(update.content).trim().slice(0, 1200), blockId: `${progressBlockPrefix}:${update.contentIndex}` } }
+      }
       if ((update?.type !== 'text_delta' && update?.type !== 'thinking_delta') || typeof update.delta !== 'string') return null
-      return { type: update.type, data: { text: update.type === 'thinking_delta' ? redactModelTraceText(update.delta) : redactText(update.delta) } }
+      return { type: update.type, data: { text: update.type === 'thinking_delta' ? redactModelTraceText(update.delta) : redactText(update.delta),
+        ...(progressBlockPrefix !== undefined && update.type === 'text_delta' && Number.isSafeInteger(update.contentIndex)
+          ? { blockId: `${progressBlockPrefix}:${update.contentIndex}` } : {}) } }
     }
     case 'tool_execution_start':
       return {
@@ -1270,7 +1289,7 @@ class PiCodingAgentSession implements PiAgentSession {
     private readonly flushTrace: () => Promise<void> = async () => {},
     private readonly diagnostics?: {
       current: () => PiAgentSessionConfig
-      update: (config: Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace'>) => void
+      update: (config: Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace' | 'conversationProgress'>) => void
       purpose: (purpose: string) => void
       observe: (event: AgentSessionEvent) => void
       startPrompt: () => void
@@ -1282,12 +1301,16 @@ class PiCodingAgentSession implements PiAgentSession {
   ) {
     const toolStarts = new Map<string, number>()
     const operationStarts = new Map<string, number>()
+    let progressBlockPrefix: string | undefined
     this.unsubscribe = session.subscribe(event => {
       this.diagnostics?.observe(event)
       if (event.type === 'auto_retry_end' && event.success === true) retryWait.reset()
       const delayMs = event.type === 'auto_retry_start' || event.type === 'summarization_retry_scheduled'
         ? retryWait.schedule() : undefined
       const config = this.diagnostics?.current()
+      if (event.type === 'message_start' && event.message.role === 'assistant') {
+        progressBlockPrefix = config?.conversationProgress && event.message.api === 'openai-responses' ? randomUUID() : undefined
+      }
       if (config && (event.type === 'tool_execution_start' || event.type === 'tool_execution_end')) {
         const started = event.type === 'tool_execution_start'
         if (started) toolStarts.set(event.toolCallId, Date.now())
@@ -1329,13 +1352,16 @@ class PiCodingAgentSession implements PiAgentSession {
             ? RUNTIME_FAILURE_MESSAGES.SIDE_EFFECT_UNCONFIRMED : RUNTIME_FAILURE_MESSAGES.TOOL_LOOP_STOPPED
           for (const listener of this.listeners) listener({ type: 'tool_loop_detected', data: {}, failure })
         }
+        const separateCommentary = config?.conversationProgress && event.message.api === 'openai-responses'
         this.settledResponse = {
-          text: event.message.content.filter(part => part.type === 'text').map(part => part.text).join(''),
+          text: event.message.content.flatMap(part => part.type === 'text' &&
+            !(separateCommentary && isResponsesCommentary(part)) ? [part.text] : []).join(''),
           stopReason: event.message.stopReason,
         }
       }
       this.requestTracker?.observe(event)
-      const normalized = normalizeEvent(event)
+      const normalized = normalizeEvent(event, progressBlockPrefix)
+      if (event.type === 'message_end' && event.message.role === 'assistant') progressBlockPrefix = undefined
       if (!normalized) return
       if (event.type === 'tool_execution_start' && event.toolName === 'read') {
         const path = (event.args as { path?: unknown } | null)?.path
@@ -1363,7 +1389,7 @@ class PiCodingAgentSession implements PiAgentSession {
     return this.session.sessionId
   }
 
-  setDiagnostics(config: Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace'>): void {
+  setDiagnostics(config: Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace' | 'conversationProgress'>): void {
     this.diagnostics?.update(config)
   }
 

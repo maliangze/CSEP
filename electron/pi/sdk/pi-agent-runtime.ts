@@ -14,7 +14,7 @@ export interface PiAgentEvent {
 
 export interface PiAgentSession {
   getContextUsage?(): import('../../../src/shared/context-usage').ContextUsage | null
-  setDiagnostics?(config: Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace'>): void
+  setDiagnostics?(config: Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace' | 'conversationProgress'>): void
   setRequestPurpose?(purpose: string): void
   readonly sessionId: string
   readonly sessionFile: string | null
@@ -50,6 +50,8 @@ export interface PiAgentSessionConfig {
   modelTrace?: import('../../domain/model-trace').ModelTraceRecorder
   taskTitle?: string
   tracePhase?: string
+  /** Enable the public progress timeline for interactive desktop conversations. */
+  conversationProgress?: boolean
   nodeTitle?: string
   runId: string
   modelId: string

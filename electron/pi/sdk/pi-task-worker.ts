@@ -24,6 +24,7 @@ export interface PiTaskWorkerContext {
   modelTrace?: PiAgentSessionConfig['modelTrace']
   taskTitle?: string
   tracePhase?: string
+  conversationProgress?: boolean
   nodeTitle?: string
   taskId: string
   runId: string
@@ -191,6 +192,7 @@ export class PiTaskWorker {
         modelTrace: this.context.modelTrace,
         taskTitle: this.context.taskTitle,
         tracePhase: this.context.tracePhase,
+        conversationProgress: this.context.conversationProgress,
         nodeTitle: this.context.nodeTitle,
         runId: this.context.runId,
         modelId: this.context.modelId,
@@ -305,7 +307,7 @@ export class PiTaskWorker {
 
     this.session = session
     session.setDiagnostics?.({ runId: this.context.runId, taskTitle: this.context.taskTitle, tracePhase: this.context.tracePhase,
-      nodeTitle: this.context.nodeTitle, modelTrace: this.context.modelTrace })
+      nodeTitle: this.context.nodeTitle, modelTrace: this.context.modelTrace, conversationProgress: this.context.conversationProgress })
     void this.context.modelTrace?.({ phase: '', kind: 'status', text: `Pi 会话：${session.sessionId}\n会话文件：${session.sessionFile ?? '未提供'}\n运行标识：${this.context.runId}` }).catch(() => undefined)
     const subscribe = this.sessionAdapter
       ? (listener: (event: import('./pi-agent-runtime').PiAgentEvent) => void) => this.sessionAdapter!.subscribe(listener)

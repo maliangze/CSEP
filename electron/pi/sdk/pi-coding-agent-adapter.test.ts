@@ -55,6 +55,81 @@ describe('thinking event projection', () => {
   })
 })
 
+it('only explicit, completed Responses commentary becomes model progress', () => {
+  const update = (phase: unknown, api = 'openai-responses') => ({ type: 'message_update', assistantMessageEvent: {
+    type: 'text_end', contentIndex: 0, content: '正在核对。 Bearer fixture-private-value',
+    partial: { api, content: [{ type: 'text', textSignature: JSON.stringify({ v: 1, id: 'msg_test', phase }) }] },
+  } }) as unknown as AgentSessionEvent
+  assert.deepEqual(normalizeEvent(update('commentary'), 'message-x'), {
+    type: 'model_commentary', data: { text: '正在核对。 Bearer [redacted]', blockId: 'message-x:0' },
+  })
+  assert.equal(normalizeEvent(update('commentary')), null)
+  assert.equal(normalizeEvent(update('final_answer'), 'message-x'), null)
+  assert.equal(normalizeEvent(update(undefined), 'message-x'), null)
+  assert.equal(normalizeEvent(update('commentary', 'openai-completions'), 'message-x'), null)
+})
+
+it('keeps reply deltas streaming and removes completed commentary in a real Pi session without tools', async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'sep-commentary-'))
+  const { RunResponseBuffer } = await import('../../../src/shared/run-response')
+  const buffer = new RunResponseBuffer()
+  const frame = (type: string, fields: object) => `data: ${JSON.stringify({ type, ...fields })}\n\n`
+  const message = (id: string, phase: string | undefined, text: string, status: string) => ({
+    id, role: 'assistant', type: 'message', ...(phase ? { phase } : {}), status,
+    content: text ? [{ type: 'output_text', text, annotations: [] }] : [],
+  })
+  const progress = message('msg_progress', 'commentary', 'Checking.', 'completed')
+  const final = message('msg_final', undefined, 'Done now.', 'completed')
+  const server = createServer((request, response) => {
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      for (const [output_index, item, parts] of [[0, progress, ['Checking.']], [1, final, ['Done ', 'now.']]] as const) {
+        response.write(frame('response.output_item.added', { output_index, item: message(item.id, item.phase, '', 'in_progress') }))
+        for (const delta of parts) response.write(frame('response.output_text.delta', { output_index, item_id: item.id, delta }))
+        response.write(frame('response.output_item.done', { output_index, item }))
+      }
+      response.end(frame('response.completed', { response: { status: 'completed', output: [progress, final] } }))
+    })
+  })
+  let session: Awaited<ReturnType<PiCodingAgentAdapter['createSession']>> | undefined
+  const restoreLog = setLogSink(() => {})
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    session = await new PiCodingAgentAdapter().createSession({
+      runId: 'run', modelId: 'model', gatewayUrl: `http://127.0.0.1:${address.port}/v1`,
+      workspaceDir: root, agentDir: join(root, 'agent'), sessionDir: join(root, 'sessions'), mcpServers: [],
+      getAccessToken: async () => 'synthetic-token', authorizeTool: async () => false, disableTools: true, conversationProgress: true,
+    })
+    const answers: (string | undefined)[] = []
+    const commentary: string[] = []
+    session.subscribe(event => {
+      buffer.applyTextEvent('run', event)
+      if (event.type === 'text_delta' || event.type === 'model_commentary') answers.push(buffer.get('run'))
+      if (event.type === 'model_commentary') commentary.push((event.data as { text: string }).text)
+    })
+    await session.prompt('Test desktop conversation output.')
+    assert.deepEqual(commentary, ['Checking.'])
+    assert.deepEqual(answers, ['Checking.', undefined, 'Done ', 'Done now.'])
+    assert.equal(session.getSettledResponse?.().text, 'Done now.')
+    session.setDiagnostics?.({ runId: 'run', conversationProgress: false })
+    buffer.clear()
+    commentary.length = 0
+    await session.prompt('Test unchanged output when the timeline is disabled.')
+    assert.deepEqual(commentary, [])
+    assert.equal(buffer.get('run'), 'Checking.Done now.')
+    assert.equal(session.getSettledResponse?.().text, 'Checking.Done now.')
+  } finally {
+    await session?.dispose()
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    await rm(root, { recursive: true, force: true })
+    restoreLog()
+  }
+})
+
 describe('task tool policy session options', () => {
   it('advertises PDF export only with a managed write grant', () => {
     const policy = { ...readOnlyPolicy, fileAccess: 'workspace' as const, allowedTools: ['write'] }

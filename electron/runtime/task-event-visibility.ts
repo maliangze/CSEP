@@ -18,6 +18,7 @@ const INTERNAL_EVENT_TYPES = new Set([
 const IMPORTANT_EVENT_TYPES = new Set([
   CONVERSATION_SCHEDULE_EVENT,
   'context_usage',
+  'model_commentary',
   'tool_execution_start',
   'tool_execution_update',
   'tool_execution_end',
