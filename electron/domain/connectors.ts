@@ -98,7 +98,7 @@ export interface ScheduledToolExecution {
   recordQuery?(tool: string, action: string | undefined, result: ConnectorCommandResult, signal?: AbortSignal): Promise<void>
   isActive?(signal?: AbortSignal): Promise<boolean>
   canSendWechat?(signal?: AbortSignal, item?: import('./scheduled-wechat-delivery').ScheduledWechatItem): Promise<boolean>
-  recordBlocked?(tool: string, reason: NonNullable<import('../../src/shared/scheduled-tasks').ScheduledOperation['reason']>): Promise<void>
+  recordBlocked?(tool: string, reason: NonNullable<import('../../src/shared/scheduled-tasks').ScheduledOperation['reason']>, browserHttpStatus?: number): Promise<void>
   issue(workCompleted?: boolean): Promise<import('../../src/shared/scheduled-tasks').ScheduledIssue | undefined>
   submit(tool: string, operation: ScheduledExternalOperation, signal: AbortSignal | undefined,
     invoke: () => Promise<ConnectorCommandResult>): Promise<ConnectorCommandResult>

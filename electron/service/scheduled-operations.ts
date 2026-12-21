@@ -153,14 +153,17 @@ export class ScheduledOperations {
           !run.wechatIntent || run.input.goal !== definition.input.goal || JSON.stringify(run.wechatIntent) !== JSON.stringify(definition.wechatIntent))) return undefined
       return run
     }
-    const recordBlocked: NonNullable<ScheduledToolExecution['recordBlocked']> = async (tool, reason) => {
+    const recordBlocked: NonNullable<ScheduledToolExecution['recordBlocked']> = async (tool, reason, browserHttpStatus) => {
       const safeTool = /^[a-z0-9_]{1,120}$/i.test(tool) ? tool : 'scheduled_unsupported_tool'
       const key = createHash('sha256').update(JSON.stringify(['scheduled-blocked', safeTool, reason])).digest('hex')
       await this.repository.update(scope, data => {
         const run = occurrence(data)
         if (!currentOwner() || !run || !['launching', 'running', 'cancelling'].includes(run.status)) return
         const operations = run.operations ??= []
-        if (operations.length < 256 && !operations.some(item => item.key === key)) operations.push({ key, tool: safeTool, status: 'not-executed', reason })
+        if (operations.length < 256 && !operations.some(item => item.key === key)) operations.push({
+          key, tool: safeTool, status: 'not-executed', reason,
+          ...(browserHttpStatus !== undefined ? { browserHttpStatus } : {}),
+        })
       })
     }
     const authorizedWechat = (data: Awaited<ReturnType<ScheduledRepository['read']>>, signal?: AbortSignal, item?: ScheduledWechatItem) => {

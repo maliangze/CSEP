@@ -567,6 +567,7 @@ export class ArrangementExecutor {
     let scheduledAccessError: ScheduledPathDeniedError | undefined
     let websiteBlocker: DeliveryIssue | undefined
     let browserIssue: { code: string; reason: string } | undefined
+    let navigationStatus: number | undefined
     const externalOutcomeUncertain = (): DeliveryIssue | undefined => delivery.executionBlocker?.code === externalOutcomeUncertainCode ? delivery.executionBlocker : undefined
     let diagnosticPhase: DiagnosticPhase = 'node-setup'
     const mediaEvidence = this.options.arrangementDiagnostics ? trackMediaToolFailureEvidence() : undefined
@@ -1037,9 +1038,10 @@ export class ArrangementExecutor {
           if (result.status === 'accepted') {
             output = result.submission.summary
             if (plan.scheduledOrigin && result.submission.externalWorkBlocked) {
-              await this.options.scheduledTools?.recordBlocked?.('scheduled_external_work', 'not-attempted')
+              const toolName = navigationStatus ? 'mcp__playwright__browser_navigate' : 'scheduled_external_work'
+              await this.options.scheduledTools?.recordBlocked?.(toolName, 'not-attempted', navigationStatus)
               await this.options.onEvent({ taskId, runId: nodeRunId, subscriptionId: node.subscriptionId,
-                type: 'scheduled_operation_failed', data: { toolName: 'scheduled_external_work' }, occurredAt: Date.now(), sequence: 0 })
+                type: 'scheduled_operation_failed', data: { toolName }, occurredAt: Date.now(), sequence: 0 })
             }
             accepted = true
             return
@@ -1049,6 +1051,11 @@ export class ArrangementExecutor {
         onEvent: async event => {
           if (event.type === 'tool_execution_end') {
             const result = event.data as { toolName?: unknown; success?: unknown; failureReason?: unknown } | null
+            if (result?.toolName === 'mcp__playwright__browser_navigate') {
+              const status = (event.data as { error?: { details?: { browserHttpStatus?: unknown } } }).error?.details?.browserHttpStatus
+              navigationStatus = result.success === false && result.failureReason === 'browser-http-error' &&
+                typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined
+            }
             if (!plan.scheduledOrigin && result?.failureReason === 'execution-uncertain') {
               delivery = { ...delivery, finalFiles: [], acceptedRunId: undefined, pendingSubmission: undefined,
                 executionBlocker: { code: externalOutcomeUncertainCode, message: RUNTIME_FAILURE_MESSAGES.SIDE_EFFECT_UNCONFIRMED } }

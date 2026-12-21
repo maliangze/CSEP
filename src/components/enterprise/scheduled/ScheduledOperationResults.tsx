@@ -71,7 +71,8 @@ function OperationRow({ operation, position, active }: { operation: ScheduledOpe
     <strong>{action ? `钉钉 · ${action}` : operationNames[operation.tool] ?? '外部操作'}
       {target ? <> · <bdi>{target}</bdi></> : null} · <span className={`ent-sch-operation-status is-${operation.status}`}>{status}</span></strong>
     {!action && operation.tool === 'dingtalk_execute' ? <small>未记录具体钉钉动作</small> : null}
-    {operation.reason ? <small>{reasons[operation.reason]}</small> : null}
+    {operation.browserHttpStatus ? <small>网页访问失败（HTTP {operation.browserHttpStatus}）</small>
+      : operation.reason ? <small>{reasons[operation.reason]}</small> : null}
     {receipt ? <small>回执：<code className="ent-sch-path">{receipt}</code></small> : null}
   </li>
 }
