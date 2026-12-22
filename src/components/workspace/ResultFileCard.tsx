@@ -193,7 +193,7 @@ export function ResultFileCard({ taskId, file, visible = true, conversation = fa
     {!list && !inlineCad && inlineMedia}
     <div className={inlineCad ? 'result-file-footer result-file-cad-header' : 'result-file-footer'}>
       {list ? <span className="result-list-file-icon" data-kind={detectedKind ?? 'file'}><Icon size={17} aria-hidden /></span> : inlineCad ? <Box size={17} aria-hidden /> : !kind ? <FileText size={22} aria-hidden /> : null}
-      {list ? <div className="result-list-file-label"><strong className="result-file-name" title={file.name}>{file.name}</strong><small>{fileType}</small></div>
+      {list ? <div className="result-list-file-label"><strong className="result-file-name" title={file.name}>{file.name}</strong><small>{[fileType, mediaRequest && file.note].filter(Boolean).join(' · ')}</small></div>
         : <strong className="result-file-name" title={file.name}>{file.name}</strong>}
       <div className="result-file-actions">
         {listMediaPreview && request ? <ResultFileOpenMenu key={requestKey} file={request} name={file.name} preview={() => setPreviewExpanded(true)}>

@@ -6,6 +6,7 @@ import { videoOutputSchema, videoOutputExtension, type VideoOutput } from '../..
 import type { ResultSaveIntent } from '../../src/shared/result-files'
 import { assertVideoJobUpdate, localVideoAssetSchema, localVideoJobSchema, videoLocalIdSchema, videoOutputAssetId, videoScopeSchema,
   type LocalVideoAsset, type LocalVideoJob, type VideoAssetState, type VideoScope, type VideoStorePort } from '../domain/video-media'
+import { storedVideoName } from '../domain/media-result-naming'
 import { encodeTaskScopeSegment, ScopePath, type TaskOwnerScope } from './scope-path'
 import { VideoFiles, VideoIntegrityError, VideoPersistenceError, videoFileMissing, videoSha256, MAX_VIDEO_BYTES } from './video-files'
 import { WriteChain } from './write-chain'
@@ -271,7 +272,7 @@ export class VideoStore implements VideoStorePort {
       }
       const manifest = this.file(scope, taskId, 'assets', id)
       const publish = !existing || existing.direct ? await this.generated?.prepare(scope, { taskId, jobId, outputId: output.outputId },
-        `视频.${videoOutputExtension(output.mimeType)}`, asset.createdAt, job.createdAt, job.runId, scope.subscriptionId) : undefined
+        storedVideoName(await this.jobs(scope, taskId), job, output.outputId), asset.createdAt, job.createdAt, job.runId, scope.subscriptionId) : undefined
       if (existing?.direct && !publish) throw new VideoPersistenceError('Generated video location is unavailable.')
       if (publish) {
         asset.direct = true

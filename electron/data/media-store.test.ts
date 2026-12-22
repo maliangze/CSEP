@@ -99,7 +99,7 @@ it('streams generated images to the configured disk and keeps their original loc
   const path = await reopened.verifiedAssetPath(owner, 'task-a', asset.localAssetId)
   assert.equal(dirname(path), folder)
   assert.deepEqual(await readFile(path), png)
-  assert.deepEqual(await readdir(folder), ['图片.png'])
+  assert.deepEqual(await readdir(folder), ['图片成果1.png'])
   assert.deepEqual(await readdir(replaced), [])
   await assert.rejects(reopened.verifiedAssetPath(other, 'task-a', asset.localAssetId))
 })

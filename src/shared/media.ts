@@ -90,6 +90,8 @@ export interface MediaJobView extends MediaExecutionFields {
   failure?: MediaFailure
   submissionFailure?: MediaFailure
   outputErrors?: { index: number; code: string }[]
+  /** Original receipt order, including outputs still waiting to be saved. */
+  outputIds?: string[]
   createdAt: number
   updatedAt: number
   assets: MediaAssetView[]

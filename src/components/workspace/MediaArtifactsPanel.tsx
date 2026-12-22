@@ -6,6 +6,7 @@ import { mediaGenerationLabels, mediaJobGenerationLabel, mediaInputProblem, medi
 import { mediaGenerationFinished } from '../../shared/media-execution'
 import { videoRuntimeSchema } from '../../shared/video-media'
 import { imageReferenceSupport, MAX_MEDIA_REFERENCES, mediaReferenceProblem } from '../../shared/media-references'
+import { imageExtension, savedImageResults } from '../../shared/media-result-naming'
 import { VideoTaskPanel } from './VideoArtifactsPanel'
 import { mediaReplayJobs, mediaRetryState, type MediaJobSummary, type MediaRetryState } from '../../shared/media-retry'
 import { useMediaParameterPreferences } from './media-preference-scope'
@@ -300,8 +301,9 @@ function MediaPreviewDialog({ taskId, asset, busy, onClose, onExport, feedback }
   </dialog>
 }
 
-function imageResultFile(asset: MediaAssetView): WorkDeliverable {
-  return { id: asset.localAssetId, name: `图片成果.${asset.mime.split('/')[1] || 'bin'}`, path: '', note: '', format: asset.mime.split('/')[1], sourceArtifact: { kind: 'image', artifactId: asset.localAssetId, sha256: '' } }
+function imageResultFile(asset: MediaAssetView, name: string): WorkDeliverable {
+  const note = asset.width && asset.height ? `${asset.width}×${asset.height}` : ''
+  return { id: asset.localAssetId, name, path: '', note, format: imageExtension(asset.mime), sourceArtifact: { kind: 'image', artifactId: asset.localAssetId, sha256: '' } }
 }
 
 function MediaTaskPanel({ taskId, retryRunId, visible = true, onSummary, presentation = 'full' }: { taskId: string; retryRunId?: string | null; visible?: boolean; onSummary?: (summary: MediaJobSummary) => void; presentation?: 'full' | 'results' }) {
@@ -410,10 +412,7 @@ function MediaTaskPanel({ taskId, retryRunId, visible = true, onSummary, present
   }
   const references = view?.assets.filter(asset => asset.taskId === taskId && asset.source === 'reference') || []
   const jobs = view?.jobs.filter(job => job.taskId === taskId) || []
-  const outputs = new Map<string, MediaAssetView>()
-  for (const asset of [...(view?.assets || []), ...jobs.flatMap(job => job.assets)]) {
-    if (asset.taskId === taskId && asset.source === 'output' && asset.status === 'SAVED') outputs.set(asset.localAssetId, asset)
-  }
+  const outputs = view ? [...savedImageResults(taskId, view).values()] : []
   const outputCount = savedImageOutputCount(taskId, view, jobs, Boolean(error))
   const taskIssue = mediaTaskIssue(jobs)
   const summaryError = error || taskIssue
@@ -421,7 +420,7 @@ function MediaTaskPanel({ taskId, retryRunId, visible = true, onSummary, present
   useEffect(() => { onSummary?.({ outputs: outputCount, error: summaryError, retryState }) }, [onSummary, outputCount, summaryError, retryState])
   const busy = pending !== null
   const feedback = { pending, exported }
-  if (!visible || (presentation === 'results' && view && !error && !busy && jobs.length === 0 && outputs.size === 0 && !preview)) return null
+  if (!visible || (presentation === 'results' && view && !error && !busy && jobs.length === 0 && outputs.length === 0 && !preview)) return null
   return <section className={`media-artifacts ${presentation === 'results' ? 'media-results-compact' : 'artifact-section'}`} aria-label="图片成果">
     {presentation === 'full' && <h3><ImageIcon size={15} />图片创作与成果<button type="button" className="media-icon-button" title="刷新图片能力与任务" aria-label="刷新图片能力与任务" onClick={() => { void refresh(true) }}><RefreshCw size={14} /></button></h3>}
     {!view && !error && <p className="artifact-empty" role="status">{presentation === 'results' ? '正在读取图片成果…' : '正在读取图片能力'}</p>}
@@ -440,7 +439,7 @@ function MediaTaskPanel({ taskId, retryRunId, visible = true, onSummary, present
       {!view.capabilities?.tools.includes('media_generate_image') && videoReferenceAvailable && <div className="media-subheading"><span>视频参考图</span><button type="button" className="media-command" disabled={busy || view.archived} onClick={() => { void run('video-import', api => api.importVideoReferences(taskId)) }}><ImagePlus size={14} />导入视频参考图</button></div>}
       </>}
       {!!jobs.length && <MediaJobList jobs={jobs} archived={view.archived} busy={busy} onAction={jobAction} compact={presentation === 'results'} />}
-      {outputs.size > 0 && <>{presentation === 'results' ? <div className="result-file-list">{[...outputs.values()].map(asset => <ResultFileCard key={asset.localAssetId} taskId={taskId} file={imageResultFile(asset)} presentation="list" mediaRequest={{ taskId, assetId: asset.localAssetId }} />)}</div> : <><h4>图片成果</h4><MediaAssetGrid taskId={taskId} assets={[...outputs.values()]} onPreview={setPreview} onExport={exportAsset} disabled={busy} /></>}</>}
+      {outputs.length > 0 && <>{presentation === 'results' ? <div className="result-file-list">{outputs.map(({ asset, name }) => <ResultFileCard key={asset.localAssetId} taskId={taskId} file={imageResultFile(asset, name)} presentation="list" mediaRequest={{ taskId, assetId: asset.localAssetId }} />)}</div> : <><h4>图片成果</h4><MediaAssetGrid taskId={taskId} assets={outputs.map(item => item.asset)} onPreview={setPreview} onExport={exportAsset} disabled={busy} /></>}</>}
     </>}
     {preview && <MediaPreviewDialog key={preview.localAssetId} taskId={taskId} asset={preview} busy={busy} feedback={feedback} onClose={() => setPreview(null)} onExport={() => exportAsset(preview)} />}
   </section>

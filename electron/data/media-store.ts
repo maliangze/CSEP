@@ -11,6 +11,7 @@ import { resultSaveIntentSchema, type ResultSaveIntent } from '../../src/shared/
 import type { ImageReplacementDecision, LocalMediaAsset, LocalMediaJob, MediaOutput, MediaRunSnapshot, MediaStorePort } from '../domain/media'
 import { writeJsonAtomic } from './atomic-file'
 import { inspectMediaImage, MAX_MEDIA_BYTES, MAX_MEDIA_DIMENSION, MAX_MEDIA_PIXELS } from './media-image'
+import { storedImageName } from '../domain/media-result-naming'
 import { isSafeId, ScopePath, TaskScopeError, type TaskOwnerScope } from './scope-path'
 import { WriteChain } from './write-chain'
 import { mediaUpstreamErrorSchema } from '../../src/shared/media-upstream-error'
@@ -548,7 +549,8 @@ export class MediaStore implements MediaStorePort {
       const createdAt = existing?.createdAt ?? Date.now()
       const manifest = this.file(scope, taskId, 'assets', id)
       const publish = !existing || existing.direct ? await this.generated?.prepare(scope, { taskId, assetId: id },
-        `图片.${extensions[output.mime]}`, createdAt, job.createdAt, job.runId) : undefined
+        storedImageName(await this.listJobs(scope, taskId), taskId, jobId, output.outputId) ?? `图片.${extensions[output.mime]}`,
+        createdAt, job.createdAt, job.runId) : undefined
       if (existing?.direct && !publish) throw new MediaPersistenceError('Generated image location is unavailable.')
       if (publish) {
         let committed = existing

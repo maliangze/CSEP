@@ -1,3 +1,5 @@
+import { orderedGenerations, videoResultName } from '../../shared/media-result-naming'
+import { videoOutputExtension } from '../../shared/video-media'
 import type { ResultFileRequest } from '../../shared/result-files'
 import type { VideoTaskView } from '../../shared/video-host'
 import type { ConversationReplyItem } from './conversation-transcript'
@@ -30,13 +32,14 @@ function readableResultText(text: string): string {
 
 export function savedConversationVideos(taskId: string, view: VideoTaskView): ConversationResult[] {
   const seen = new Set<string>()
-  return view.jobs.filter(job => job.taskId === taskId).flatMap(job => job.outputs.flatMap((output, index) => {
+  return orderedGenerations(taskId, view.jobs).flatMap((job, jobIndex) => job.outputs.flatMap((output, index) => {
     const key = `${job.jobId}:${output.outputId}`
     const saved = job.savedOutputIds === undefined ? job.saveStatus === 'SAVED' : job.savedOutputIds.includes(output.outputId)
     if (!saved || seen.has(key)) return []
     seen.add(key)
-    const format = output.mimeType.split('/')[1]
-    return [{ file: { id: key, name: `视频成果${index + 1}.${format}`, format, path: '', note: '', previewVersion: output.sha256,
+    const format = videoOutputExtension(output.mimeType)
+    const name = videoResultName(jobIndex, index, job.outputs.length, output.mimeType)
+    return [{ file: { id: key, name, format, path: '', note: '', previewVersion: output.sha256,
       sourceArtifact: { kind: 'video' as const, artifactId: output.outputId, sha256: output.sha256 } },
     request: { taskId, jobId: job.jobId, outputId: output.outputId }, createdAt: job.createdAt }]
   }))

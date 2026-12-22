@@ -10,6 +10,7 @@ import { mediaSpecMetadataSchema, mediaSpecsEqual, videoRequestedSpecSchema } fr
 import { MAX_REFERENCE_IMAGE_IMPORT_COUNT, mediaReferenceIssue } from '../../src/shared/media-references'
 import { inspectMediaImage } from '../data/media-image'
 import type { MediaAssetView } from '../../src/shared/media'
+import { storedVideoName } from '../domain/media-result-naming'
 import { videoDefaultRecoveryExclusions, videoQueryAllowed, videoSubmissionRejected, videoSpecAcceptance, videoLocalIdSchema, videoScopeSchema, type LocalVideoJob, type VideoScope, type VideoStorePort } from '../domain/video-media'
 import { AppError } from '../errors/app-error'
 import { retryRateLimited } from '../common/rate-limit-retry'
@@ -389,7 +390,7 @@ export class MockVideoHostService {
     if (!output || asset?.status !== 'SAVED') throw new AppError('NOT_FOUND')
     if (link && (job.runId !== link.nodeRunId || !link.outputs.some(item =>
       item.artifactId === asset.localAssetId && item.sha256 === asset.output.sha256))) throw new AppError('NOT_FOUND')
-    return { scope, output, asset, validate, validateTask }
+    return { scope, job, output, asset, validate, validateTask }
   }
   private operation<T>(taskId: string, call: () => Promise<T>): Promise<T> {
     const pending = Promise.resolve().then(call)
@@ -636,7 +637,10 @@ export class MockVideoHostService {
     return { mime: asset.output.mimeType, bytes }
   }
   async outputInfo(taskId: string, jobId: string, outputId: string) {
-    return (await this.savedOutput(taskId, jobId, outputId, this.signal(taskId))).output
+    const { scope, job, output, validateTask } = await this.savedOutput(taskId, jobId, outputId, this.signal(taskId))
+    const jobs = await this.options.store.listJobs(scope, taskId)
+    await validateTask()
+    return { ...output, name: storedVideoName(jobs, job, outputId) }
   }
   async generate(taskId: string, value: VideoGenerationInput, parent?: AbortSignal, run?: GenerationRun): Promise<VideoJobView> {
     const input = videoGenerationInputSchema.parse(value)

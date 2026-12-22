@@ -669,7 +669,9 @@ for (const real of [false, true]) {
     })
     try {
       const preview = await host.preview('task-a', f.job.jobId, f.outputId)
-      assert.equal((await host.outputInfo('task-a', f.job.jobId, f.outputId)).outputId, f.outputId)
+      const info = await host.outputInfo('task-a', f.job.jobId, f.outputId)
+      assert.equal(info.outputId, f.outputId)
+      assert.equal(info.name, '视频成果1.mp4')
       if (real) { assert.equal(preview.opened, true); assert.equal('bytes' in preview, false); assert.equal(opened, 1) }
       else assert.deepEqual(preview.bytes, await f.store.readAsset(scope, 'task-a', f.job.jobId, f.outputId))
       assert.deepEqual(f.gateway.calls, calls)
