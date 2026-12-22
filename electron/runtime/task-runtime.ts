@@ -149,6 +149,7 @@ export interface TaskRuntimeOptions {
   knowledgeSearch?: KnowledgeSearchPort
   attachmentInputs?: AttachmentInputPort
   workspaceXlsx?: import('../domain/xlsx-analysis').RunXlsxQuery
+  convertSpreadsheet?: import('../domain/xlsx-analysis').ConvertSpreadsheet
   findEmployeeReplacement?: (input: ArrangementReplacementSearchInput) => Promise<ArrangementReplacementSearchResult>
 }
 
@@ -185,6 +186,7 @@ export class TaskRuntime {
   private readonly knowledgeSearch: KnowledgeSearchPort | undefined
   private readonly attachmentInputs: AttachmentInputPort | undefined
   private readonly workspaceXlsx: TaskRuntimeOptions['workspaceXlsx']
+  private readonly convertSpreadsheet: TaskRuntimeOptions['convertSpreadsheet']
   private readonly findEmployeeReplacement: TaskRuntimeOptions['findEmployeeReplacement']
   private readonly arrangementPreparations = new Map<string, AbortController>()
   private readonly arrangementPlanWrites = new WriteChain()
@@ -264,6 +266,7 @@ export class TaskRuntime {
     this.knowledgeSearch = options.knowledgeSearch
     this.attachmentInputs = options.attachmentInputs
     this.workspaceXlsx = options.workspaceXlsx
+    this.convertSpreadsheet = options.convertSpreadsheet
     this.findEmployeeReplacement = options.findEmployeeReplacement
     this.locks = new WorkspaceLockManager(this.getTaskWorkspaceRoot())
     this.events = new EventPipeline({ handle: event => this.handleWorkerEvent(event) })
@@ -352,6 +355,8 @@ export class TaskRuntime {
       createModelTrace: this.createModelTrace,
       knowledgeSearch: this.knowledgeSearch,
       attachmentInputs: this.attachmentInputs,
+      workspaceXlsx: this.workspaceXlsx,
+      convertSpreadsheet: this.convertSpreadsheet,
       wechatFullFileAccess: options.wechatFullFileAccess,
       wechatFiles: options.wechatFiles,
       wechatOutbound: options.wechatOutbound,
@@ -1253,6 +1258,7 @@ export class TaskRuntime {
         knowledgeSearch: this.knowledgeSearch,
         attachmentInputs: this.attachmentInputs,
         workspaceXlsx: origin ? this.workspaceXlsx : undefined,
+        convertSpreadsheet: origin ? this.convertSpreadsheet : undefined,
         findReplacement: plan.scheduledOrigin?.execution ? undefined : this.findEmployeeReplacement,
         replacePlanEmployee: (taskId, nodeId, subscriptionId) => this.arrangementPlanWrites.run(taskId, async () => {
           const owner = scope

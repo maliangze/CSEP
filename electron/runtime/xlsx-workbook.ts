@@ -10,7 +10,7 @@ const relationshipsNs = 'http://schemas.openxmlformats.org/package/2006/relation
 const workbookPart = /^xl\/(?:workbook|styles|sharedStrings|worksheets\/sheet\d+|tables\/table\d+|comments\d+)\.xml$/
 const relationshipsPart = /^xl\/(?:_rels\/workbook\.xml|worksheets\/_rels\/sheet\d+\.xml)\.rels$/
 
-function normalizeExcelJsParts(bytes: Uint8Array): Uint8Array | undefined {
+export function normalizeXlsxParts(bytes: Uint8Array): Uint8Array | undefined {
   let count = 0, expanded = 0
   const files = unzipSync(bytes, { filter: file => {
     if (++count > 2048 || (expanded += file.originalSize) > 64 * 1024 * 1024) throw new Error('XLSX_ARCHIVE_LIMIT')
@@ -83,7 +83,7 @@ export async function loadXlsxWorkbook(bytes: Uint8Array, options?: Partial<impo
   let workbook: import('exceljs').Workbook
   try { workbook = await load(bytes) }
   catch (error) {
-    const normalized = normalizeExcelJsParts(bytes)
+    const normalized = normalizeXlsxParts(bytes)
     if (!normalized) throw error
     workbook = await load(normalized)
   }

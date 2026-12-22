@@ -105,7 +105,7 @@ import { ToolProgressGuard, TOOL_RESULT_UNCERTAIN, UncertainToolWrites, toolOper
 import { prepareCommonSkills, type CommonSkillsResult } from './common-skills'
 import { attachOfficeRuntime, officeTaskPolicy } from './pi-office-runtime'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
-import { managedFileTools as createManagedFileTools, PDF_EXPORT_TOOL, pdfExportEnabled, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
+import { managedFileTools as createManagedFileTools, PDF_EXPORT_TOOL, SPREADSHEET_CONVERT_TOOL, pdfExportEnabled, scheduledTextDeliveryEnabled, spreadsheetConvertEnabled } from './pi-managed-file-tools'
 import { managedReadTools as createManagedReadTools } from './pi-managed-read-tools'
 import { workspaceXlsxEnabled, workspaceXlsxTool, XLSX_FILE_TOOL } from './pi-xlsx-tools'
 import { bindScheduledSkills, isScheduledSkillAlias, isScheduledSkillCacheEntry } from './pi-scheduled-skill-read'
@@ -648,13 +648,14 @@ export function sessionToolOptions(
   powerShellEnabled = false,
   scriptJobsEnabled = false,
   workspaceXlsx = false,
+  spreadsheetConversionEnabled = false,
 ): { tools?: string[]; noTools?: 'all' } {
   if (disableTools) return { noTools: 'all' }
   const allowedTools = toolPolicy && isUnrestrictedToolPolicy(toolPolicy)
     ? [...BUILTIN_TOOL_NAMES]
     : toolPolicy ? [...toolPolicy.allowedTools] : [...DEFAULT_SESSION_TOOLS]
   return { tools: [...new Set([
-    ...allowedTools.filter(name => !isScriptTool(name) && !scriptJobToolNames.has(name) && name !== PDF_EXPORT_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && name !== WECHAT_SEND_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
+    ...allowedTools.filter(name => !isScriptTool(name) && !scriptJobToolNames.has(name) && name !== PDF_EXPORT_TOOL && name !== XLSX_FILE_TOOL && name !== SPREADSHEET_CONVERT_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && name !== WECHAT_SEND_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
       (!name.startsWith('media_') || registeredMediaNames.includes(name as MediaToolName)) &&
       (!name.startsWith('video_') || registeredVideoNames.includes(name as VideoToolName))),
     ...(!toolPolicy || allowedTools.length > 0 ? [CURRENT_TIME_TOOL_NAME] : []),
@@ -663,6 +664,7 @@ export function sessionToolOptions(
     ...registeredVideoNames,
     ...(attachmentsEnabled ? [CONVERSATION_ATTACHMENT_TOOL] : []),
     ...(workspaceXlsx ? [XLSX_FILE_TOOL] : []),
+    ...(spreadsheetConversionEnabled ? [SPREADSHEET_CONVERT_TOOL] : []),
     ...(pdfExportEnabled(toolPolicy) ? [PDF_EXPORT_TOOL] : []),
     ...(localMediaEnabled ? [LOCAL_MEDIA_TOOL] : []),
     ...(conversationScheduleEnabled ? [CREATE_SCHEDULED_TASK_TOOL] : []),
@@ -954,7 +956,8 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       createBashToolDefinition, createGrepToolDefinition, createReadToolDefinition, defineTool, getShellConfig,
     })
     for (const tool of definitions) {
-      if (selected.includes(tool.name) || tool.name === SCHEDULED_TEXT_DELIVERY_TOOL && scheduledTextDeliveryEnabled(config)) pi.registerTool(tool)
+      if (selected.includes(tool.name) || tool.name === SCHEDULED_TEXT_DELIVERY_TOOL && scheduledTextDeliveryEnabled(config) ||
+        tool.name === SPREADSHEET_CONVERT_TOOL && spreadsheetConvertEnabled(config)) pi.registerTool(tool)
     }
     if (selected.includes(CURRENT_TIME_TOOL_NAME)) pi.registerTool(currentTimeToolDefinition())
     if (conversationAttachmentsEnabled(config) && config.conversationAttachments) pi.registerTool(conversationAttachmentTool(config.conversationAttachments))
@@ -1177,6 +1180,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       if (toolName === XLSX_FILE_TOOL) {
         return workspaceXlsxEnabled(config) && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: 'Workspace XLSX analysis is unavailable.' }
+      }
+      if (toolName === SPREADSHEET_CONVERT_TOOL) {
+        return spreadsheetConvertEnabled(config) && pi.getActiveTools().includes(toolName)
+          ? { block: false } : { block: true, reason: 'Spreadsheet conversion is unavailable under this file policy.' }
       }
       if (toolName === CURRENT_TIME_TOOL_NAME) {
         const enabled = sessionToolOptions(config.toolPolicy, config.disableTools).tools?.includes(toolName) === true
@@ -2295,7 +2302,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         resourceLoader,
         sessionManager,
         // Advertise only the task policy's tools so the model cannot select denied tools.
-        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!(config.nativeExecutionFixture || config.executePython || pythonExecutable), !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config), powerShellToolAllowed(config), !!config.scriptJobs, workspaceXlsxEnabled(config)),
+        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!(config.nativeExecutionFixture || config.executePython || pythonExecutable), !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config), powerShellToolAllowed(config), !!config.scriptJobs, workspaceXlsxEnabled(config), spreadsheetConvertEnabled(config)),
         // Apply retries at the session layer only; never inherit workstation CLI retry overrides.
         settingsManager,
       })

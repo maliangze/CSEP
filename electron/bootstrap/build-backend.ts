@@ -337,10 +337,10 @@ class BackendRuntime {
         return !task || task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId ||
           !!task.activeRunId || !isTaskTerminal(task.status) || this.resultFiles.isPreviewing(hash)
       })
-    this.attachments = new AttachmentService(this.attachmentStore, () => this.currentScope(), async (bytes, query, signal, validate) => {
+    this.attachments = new AttachmentService(this.attachmentStore, () => this.currentScope(), async (bytes, query, signal, validate, format) => {
       const runtime = await this.xlsxAnalysisRuntime.get()
       validate()
-      return runtime.run(bytes, query, signal)
+      return runtime.run(bytes, query, signal, format)
     }, async (bytes, page, signal, validate) => {
       const runtime = await this.pdfPageRuntime.get()
       validate()
@@ -1227,7 +1227,8 @@ class BackendRuntime {
       scheduledTaskManagement: this.scheduledTasks,
       scheduledCreationManagement: this.scheduledCreations,
       attachmentInputs: this.attachments,
-      workspaceXlsx: async (bytes, query, signal) => (await this.xlsxAnalysisRuntime.get()).run(bytes, query, signal),
+      workspaceXlsx: async (bytes, query, signal, format) => (await this.xlsxAnalysisRuntime.get()).run(bytes, query, signal, format),
+      convertSpreadsheet: async (bytes, format, signal) => (await this.xlsxAnalysisRuntime.get()).convert(bytes, format, signal),
     })
     log.info('task runtime loaded')
     return runtime

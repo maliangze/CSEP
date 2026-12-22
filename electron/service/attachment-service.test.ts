@@ -342,19 +342,20 @@ test('dropping into a closed or non-composer import session cannot bind original
   }
 })
 
-test('XLSX analysis uses only authorized frozen bytes and never returns results after cancellation or identity change', async t => {
+test('spreadsheet analysis uses only authorized frozen bytes and never returns results after cancellation or identity change', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-attachment-xlsx-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const source = join(root, 'source.xlsx')
+  const source = join(root, 'source.ods')
   await writeFile(source, 'original bytes')
   const store = new AttachmentStore(root, undefined, async () => ({ status: 'partial', text: 'summary', warnings: ['TEXT_TRUNCATED'] }))
   let owner = ownerA, canRead = true, calls = 0
   let afterRead: () => void = () => undefined
   const query = { operation: 'xlsx_inspect' } as const
-  const service = new AttachmentService(store, () => owner, async (bytes, _query, _signal, validate) => {
+  const service = new AttachmentService(store, () => owner, async (bytes, _query, _signal, validate, format) => {
     validate()
     calls++
     assert.equal(Buffer.from(bytes).toString(), 'original bytes')
+    assert.equal(format, 'ods')
     afterRead()
     return { ...query, visibleSheets: 0, omittedSheets: 0, sheets: [] }
   })
