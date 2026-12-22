@@ -322,8 +322,8 @@ test('attachment composers support file drops and preserve conversation drafts a
       import { defaultRunSettings } from '/features/enterprise/run-settings.ts';
       const params = new URL(location.href).searchParams;
       const employees = params.has('employee-switch') ? [
-        { id: 'a', name: '员工甲', roleName: '', intro: '', allowedModels: ['test-model'] },
-        { id: 'b', name: '员工乙', roleName: '', intro: '', allowedModels: ['test-model'] },
+        { id: 'a', name: '员工甲', roleName: '', intro: '', allowedModels: ['test-model', 'model-a'] },
+        { id: 'b', name: '员工乙', roleName: '', intro: '', allowedModels: ['test-model', 'model-b'] },
       ] : [];
       const busy = params.has('busy');
       const demo = params.has('demo');
@@ -334,19 +334,41 @@ test('attachment composers support file drops and preserve conversation drafts a
       function Composer() {
         const [value, onChange] = React.useState('');
         const [employeeId, setEmployeeId] = React.useState(employees[0]?.id ?? '');
+        const [pendingEmployee, setPendingEmployee] = React.useState();
+        const [switchingModel, setSwitchingModel] = React.useState(false);
+        const [modelId, setModelId] = React.useState('test-model');
+        const submit = (recipient, text, attachments, sessionId) => {
+          window.fixtureSubmissions.push({ recipient, text, names: attachments.map(item => item.displayName), sessionId });
+          return true;
+        };
         if (params.has('skill')) return React.createElement(ModelCatalogProvider, { models: [{ modelId: 'test-model', displayName: 'test-model' }] },
           React.createElement('div', { className: 'skill-detail' }, React.createElement(SkillRewriteComposer, skill)));
         if (params.has('home')) return React.createElement('div', { className: 'sep-home' }, React.createElement(HomeAssistantCard, { employees, busy, demo, draft: createHomeDraft(), onSubmit() {}, onCreate() {}, onManageConnectors() {} }));
         if (params.has('auto')) return React.createElement(GoalComposer, { ...shared, value, onChange, submitLabel: '开始编排', submitDisabled: !value, onSubmit() {} });
         if (params.has('manual')) return React.createElement(ManualArrange, { ...shared, seed: { steps: [{ id: 'step', employeeId: '', title: '', input: '', output: '', dependsOn: [] }] }, onSave() {}, onStart() {} });
-        if (params.has('existing')) return React.createElement(WorkConversation, { work: { id: 'work', status: 'completed', title: '工作', goal: '', kind: 'conversation', currentEmployeeId: 'employee', currentEmployeeName: '员工', messages: [] }, workspace: { employees, myEmployees: [], busy, attachmentScopeKey: 'fixture' } });
+        if (params.has('existing')) {
+          const work = { id: 'work', status: 'completed', title: '工作', goal: '', kind: 'conversation', currentEmployeeId: employeeId, currentEmployeeName: employees.find(item => item.id === employeeId)?.name ?? '员工', modelId, messages: [] };
+          const workspace = { employees, myEmployees: employees, busy, attachmentScopeKey: 'fixture',
+            pendingEmployeeId: id => id === work.id ? pendingEmployee : undefined,
+            isSwitchingModel: id => id === work.id && switchingModel,
+            switchEmployee: async (_id, target) => {
+              setPendingEmployee(target);
+              if (await new Promise(resolve => { window.finishEmployeeSwitch = resolve; })) setEmployeeId(target);
+              setPendingEmployee(undefined);
+            },
+            switchModel: async (_id, target) => {
+              setSwitchingModel(true);
+              if (await new Promise(resolve => { window.finishModelSwitch = resolve; })) setModelId(target);
+              setSwitchingModel(false);
+            },
+            sendMessage: async (_id, text, attachments, sessionId) => submit(employeeId, text, attachments, sessionId),
+          };
+          return React.createElement(WorkConversation, { work, workspace });
+        }
         if (params.has('legacy')) return React.createElement(WorkspaceComposer, { ...shared, mode: params.has('workflow') ? 'workflow' : 'conversation', draft: { employeeId: '', modelId: '', skillIds: [], workspace: { path: '', displayName: '', accessMode: 'read-write' } }, skills: [], workflows: [], onDraftChange() {}, onConversationSubmit() {}, onWorkflowSubmit() {} });
         if (params.has('employee-switch')) return React.createElement(ChatArrange, { ...shared,
           settings: { ...shared.settings, modelId: 'test-model' }, models: ['test-model'], attachmentBindingKey: 'fixture', employeeId, onEmployeeChange: setEmployeeId,
-          onStart: (recipient, text, attachments, session) => {
-            window.fixtureSubmissions.push({ recipient, text, names: attachments.map(item => item.displayName), sessionId: session?.sessionId });
-            return true;
-          },
+          onStart: (recipient, text, attachments, session) => submit(recipient, text, attachments, session?.sessionId),
         });
         return React.createElement(ChatArrange, { ...shared, employeeId: '', onEmployeeChange() {}, onStart() {} });
       }
@@ -475,6 +497,63 @@ test('attachment composers support file drops and preserve conversation drafts a
     await zone.getByRole('button', { name: '开始工作', exact: true }).click()
     assert.deepEqual(await page.evaluate(() => window.fixtureSubmissions), [{
       recipient: 'b', text: draftText.trimEnd(), names: ['report.txt', 'picked.mp4'], sessionId: 'drop-session',
+    }])
+    await page.goto(new URL('?employee-switch&existing', base).href)
+    await page.locator('[data-attachment-drop-zone]:not([data-attachment-drop-disabled])').waitFor()
+    const existingPicker = zone.getByRole('button', { name: '换一位员工接手' })
+    const modelPicker = zone.getByRole('combobox', { name: '模型' })
+    const send = zone.getByRole('button', { name: '发送', exact: true })
+    const chooseEmployee = async () => {
+      await existingPicker.click()
+      await page.getByRole('dialog', { name: '选择员工' }).getByRole('option', { name: '员工乙' }).click()
+      await page.getByText('正在切换员工…', { exact: true }).waitFor()
+    }
+    await editor.fill('分析 ')
+    await zone.evaluate(element => window.completeFixtureImport(element.getAttribute('data-attachment-drop-zone'), 'drop', 'report.txt'))
+    await zone.getByRole('button', { name: '移除 report.txt' }).waitFor()
+    await mention.click()
+    await page.getByRole('option', { name: 'report.txt' }).click()
+    await reference.waitFor()
+    const existingDraft = await editor.inputValue()
+    await chooseEmployee()
+    assert.equal(await existingPicker.isDisabled(), true)
+    assert.equal(await modelPicker.isEnabled(), true)
+    await modelPicker.click()
+    await page.getByRole('option', { name: 'model-b' }).waitFor()
+    assert.equal(await page.getByRole('option', { name: 'model-a' }).count(), 0)
+    await page.getByRole('button', { name: '关闭模型选择' }).click()
+    assert.equal(await send.isDisabled(), true)
+    assert.equal(await add.isEnabled(), true)
+    assert.equal(await mention.isEnabled(), true)
+    await editor.press('Enter')
+    assert.deepEqual(await page.evaluate(() => window.fixtureSubmissions), [])
+    await add.click()
+    await page.getByRole('menuitem', { name: '添加文件', exact: true }).click()
+    await zone.getByRole('button', { name: '移除 picked.mp4' }).waitFor()
+    await page.evaluate(() => window.finishEmployeeSwitch(false))
+    await page.getByText('正在切换员工…', { exact: true }).waitFor({ state: 'hidden' })
+    assert.match(await existingPicker.innerText(), /员工甲/)
+    assert.equal(await editor.inputValue(), existingDraft)
+    assert.equal(await reference.isVisible(), true)
+    await chooseEmployee()
+    await page.evaluate(() => window.finishEmployeeSwitch(true))
+    await existingPicker.getByText('员工乙', { exact: true }).waitFor()
+    await modelPicker.click()
+    await page.getByRole('option', { name: 'model-b' }).click()
+    await page.getByText('正在切换模型…', { exact: true }).waitFor()
+    assert.equal(await modelPicker.isDisabled(), true)
+    assert.equal(await existingPicker.isEnabled(), true)
+    assert.equal(await send.isDisabled(), true)
+    assert.equal(await add.isEnabled(), true)
+    assert.equal(await mention.isEnabled(), true)
+    await page.evaluate(() => window.finishModelSwitch(true))
+    await modelPicker.getByText('model-b', { exact: true }).waitFor()
+    assert.equal(await editor.inputValue(), existingDraft)
+    assert.equal(await reference.isVisible(), true)
+    assert.deepEqual(await page.evaluate(() => window.fixtureAttachmentCalls), ['begin'])
+    await send.click()
+    assert.deepEqual(await page.evaluate(() => window.fixtureSubmissions), [{
+      recipient: 'b', text: existingDraft.trimEnd(), names: ['report.txt', 'picked.mp4'], sessionId: 'drop-session',
     }])
     for (const query of ['?home&demo', '?busy']) {
       await page.goto(new URL(query, base).href)

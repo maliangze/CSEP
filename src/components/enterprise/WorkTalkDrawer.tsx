@@ -104,7 +104,7 @@ function WechatConversationRecord({ work, workspace, onClose, state, models, mod
 }): React.JSX.Element {
   const currentChat = state.taskId === work.id;
   const connected = currentChat && (state.status === 'online' || state.status === 'retrying');
-  const modelLocked = workspace.busy || work.isActive;
+  const modelLocked = workspace.busy || work.isActive || workspace.isSwitchingModel(work.id);
   const canSendMedia = currentChat && state.status === 'online' && typeof window.electronAPI?.sendWechatMedia === 'function';
   const status = work.isActive ? '正在处理微信消息' : canSendMedia ? '微信已连接'
     : currentChat && state.status === 'rebind' ? '微信需要重新扫码' : '微信会话记录 · 只读';
@@ -145,6 +145,11 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
   const body = useRef<HTMLDivElement | null>(null);
   useSyncExternalStore(savedSession.subscribe, () => savedSession.revision, () => savedSession.revision);
   const sending = savedSession.sending;
+  const pendingEmployeeId = workspace.pendingEmployeeId(work.id);
+  const switchingEmployee = !!pendingEmployeeId;
+  const switchingModel = workspace.isSwitchingModel(work.id);
+  const configurationPending = switchingEmployee || switchingModel;
+  const conversationBusy = workspace.busy || configurationPending;
   const draft = savedSession.draft;
   const setDraft = useCallback((update: SetStateAction<string>) => {
     savedSession.setDraft(typeof update === 'function' ? update(savedSession.draft) : update);
@@ -208,14 +213,17 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
   const preparing = (queued.queue.preparing === true || queued.queue.preparing === undefined && hasInitialInput && !work.lastRunId) && work.status === 'arranging' && !work.isActive;
   const unstarted = queued.queue.preparing === false && hasInitialInput && work.status === 'arranging' && !work.isActive && !work.lastRunId;
   const isReplying = work.isActive === true || preparing;
-  const models = work.currentEmployeeId === GENERAL_ASSISTANT_ID
+  const modelEmployeeId = pendingEmployeeId ?? work.currentEmployeeId;
+  const models = modelEmployeeId === GENERAL_ASSISTANT_ID
     ? wechatModels ?? generalAssistant(workspace.myEmployees.filter(item => item.availability !== 'unavailable')).allowedModels
-    : workspace.myEmployees.find(item => item.id === work.currentEmployeeId)?.allowedModels ?? [];
-  const modelLocked = workspace.busy || sending || queued.busy || isReplying || queued.queue.items.length > 0 || !!queued.queue.failed;
+    : workspace.myEmployees.find(item => item.id === modelEmployeeId)?.allowedModels ?? [];
+  const configurationLocked = workspace.busy || sending || queued.busy || isReplying || queued.queue.items.length > 0 || !!queued.queue.failed || !!work.scheduledOrigin;
   const hasStreamingReply = work.messages.some(message => message.id === `${work.id}-streaming`);
   const blockedRetry = !skipped && mediaRetryState !== 'clear' && (!!queued.queue.failed || work.status === 'failed' || work.status === 'paused');
   const canSkip = blockedRetry && mediaRetryState !== 'checking' && !!queued.queue.skipToken && !isReplying;
-  const statusText = skipped && !isReplying ? (queued.queue.paused ? '未完成的请求已跳过，新消息队列已暂停' : '已跳过未完成的请求，可以发送新消息')
+  const statusText = switchingEmployee ? switchingModel ? '正在切换员工和模型…' : '正在切换员工…'
+    : switchingModel ? '正在切换模型…'
+    : skipped && !isReplying ? (queued.queue.paused ? '未完成的请求已跳过，新消息队列已暂停' : '已跳过未完成的请求，可以发送新消息')
     : blockedRetry && !isReplying ? mediaRetryNotice(mediaRetryState)
     : work.status === 'completed' ? '本轮回复已完成，可继续提问'
     : work.status === 'paused' ? '工作已终止，已收到的内容仍保留'
@@ -254,7 +262,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
   }, [savedSession]);
 
   const canSend = hasConversationInput(mention.submissionText, mention.attachments, mention.attachmentSessionId)
-    && !workspace.busy && !queued.busy && !canSkip && !sending && !speech.busy && !attachmentsBusy && !mention.invalid && !mention.pending;
+    && !conversationBusy && !queued.busy && !canSkip && !sending && !speech.busy && !attachmentsBusy && !mention.invalid && !mention.pending;
   const send = async () => {
     if (!canSend || savedSession.sending) return;
     const text = withComposerConnector(mention.submissionText, savedSession.connectorId);
@@ -274,7 +282,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
   };
 
   const sendScheduleAction = async (action: ConversationScheduleDraftAction) => {
-    if (workspace.busy || queued.busy || work.isActive || savedSession.sending || canSkip) return false;
+    if (conversationBusy || queued.busy || work.isActive || savedSession.sending || canSkip) return false;
     const messageId = savedSession.beginSend(JSON.stringify(action));
     if (!messageId) return false;
     followsLatest.current = true;
@@ -319,7 +327,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
             <FileAttachmentTarget.Provider value={addFile}>
               <ConversationMessages work={work} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey} preparing={preparing} mediaState={mediaState}
                 onOpenSchedule={id => workspace.navigate({ name: 'scheduled', taskId: id, view: 'configuration' })}
-                onScheduleAction={sendScheduleAction} scheduleActionDisabled={workspace.busy || queued.busy || work.isActive || sending || canSkip} openScriptPanel={openScriptPanel} />
+                onScheduleAction={sendScheduleAction} scheduleActionDisabled={conversationBusy || queued.busy || work.isActive || sending || canSkip} openScriptPanel={openScriptPanel} />
             </FileAttachmentTarget.Provider>
           </div>
         </div>
@@ -331,8 +339,8 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
             {queued.queue.failed ? <p>未完成：{conversationDisplayText(queued.queue.failed.prompt, !!queued.queue.failed.attachmentNames.length) || queued.queue.failed.attachmentNames.join('、')}</p> : null}
             <ol>{queued.queue.items.map(item => <li key={item.id}><span>{conversationDisplayText(item.prompt, !!item.attachmentNames.length)}{item.attachmentNames.length ? <small>附件：{item.attachmentNames.join('、')}</small> : null}</span>{work.isActive && !queued.queue.paused ? <button type="button" className="ent-btn sm ghost" disabled={queued.busy} onClick={() => void queued.prioritize(item.id)}>优先执行</button> : null}</li>)}</ol>
             {!blockedRetry && queued.queue.failed?.recoveryConfirmationRequired ? <p>会话文件已损坏，需要确认后根据任务历史重建上下文。</p> : null}
-            {queued.queue.paused && !blockedRetry ? <button type="button" className="ent-btn sm" disabled={queued.busy || work.isActive} onClick={() => void (queued.queue.failed?.recoveryConfirmationRequired ? queued.recover() : queued.resume())}>{queued.queue.failed?.recoveryConfirmationRequired ? '重建会话并继续' : queued.queue.failed || !skipped && work.status === 'failed' ? '重试并继续' : '继续处理'}</button> : null}
-            {over ? <button type="button" className="ent-btn sm ghost" disabled={workspace.busy} onClick={() => void workspace.stopWork(work.id, '用户终止了这项工作')}>终止</button> : null}
+            {queued.queue.paused && !blockedRetry ? <button type="button" className="ent-btn sm" disabled={queued.busy || work.isActive || configurationPending} onClick={() => void (queued.queue.failed?.recoveryConfirmationRequired ? queued.recover() : queued.resume())}>{queued.queue.failed?.recoveryConfirmationRequired ? '重建会话并继续' : queued.queue.failed || !skipped && work.status === 'failed' ? '重试并继续' : '继续处理'}</button> : null}
+            {over ? <button type="button" className="ent-btn sm ghost" disabled={conversationBusy} onClick={() => void workspace.stopWork(work.id, '用户终止了这项工作')}>终止</button> : null}
           </details> : null}
           {hasNewContent ? <button type="button" className="ent-btn sm ent-new-content" onClick={scrollToLatest}>
             <ArrowDown size={14} aria-hidden />有新内容，回到最新
@@ -340,8 +348,8 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
           <p className="ent-conversation-status" role="status">
             {isReplying ? <span className="ent-reply-dot" aria-hidden /> : null}{statusText}
           </p>
-          {canSkip ? <button type="button" className="ent-btn sm ent-conversation-skip" disabled={queued.busy || workspace.busy || sending} onClick={() => void queued.skip()}><SkipForward size={13} aria-hidden />跳过本轮，继续对话</button> : null}
-          {unstarted ? <button type="button" className="ent-btn sm" disabled={queued.busy || workspace.busy} onClick={() => void queued.resume()}>开始执行</button> : null}
+          {canSkip ? <button type="button" className="ent-btn sm ent-conversation-skip" disabled={queued.busy || conversationBusy || sending} onClick={() => void queued.skip()}><SkipForward size={13} aria-hidden />跳过本轮，继续对话</button> : null}
+          {unstarted ? <button type="button" className="ent-btn sm" disabled={queued.busy || conversationBusy} onClick={() => void queued.resume()}>开始执行</button> : null}
           {work.scheduledFollowup && <ScheduledFollowupPrompts draft={draft} rerunDisabled={rerunDisabled || isReplying || queued.queue.paused || work.status === 'paused'}
             filePermission={followupPermission ?? 'unknown'}
             disabled={workspace.busy || queued.busy || sending || speech.busy || speech.compositionActive || canSkip} onSelect={message => {
@@ -379,17 +387,17 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
                       currentEmployee={workspace.employees.find(item => item.id === work.currentEmployeeId)}
                       currentName={work.currentEmployeeName}
                       label="换一位员工接手"
-                      disabled={workspace.busy || sending || queued.busy || isReplying || queued.queue.items.length > 0 || !!queued.queue.failed || !!work.scheduledOrigin}
+                      disabled={configurationLocked || switchingEmployee}
                       onChange={employeeId => void workspace.switchEmployee(work.id, employeeId)}
                     />
                   ) : null}
                   <KnowledgeSelector value={knowledge} onChange={setKnowledge} disabled={workspace.busy || sending} scopeKey={workspace.attachmentScopeKey} />
-                  {work.kind === 'conversation' ? <ModelSelector models={models} value={work.modelId ?? ''} title={modelLocked ? '请等待当前回复和排队消息处理完毕后切换模型' : work.modelId || '选择模型'} allowEmpty={false} disabled={modelLocked || !!work.scheduledOrigin} onChange={modelId => { if (modelId !== work.modelId) void workspace.switchModel(work.id, modelId); }} /> : null}
+                  {work.kind === 'conversation' ? <ModelSelector models={models} value={work.modelId ?? ''} title={configurationLocked ? '请等待当前回复和排队消息处理完毕后切换模型' : switchingEmployee ? '选择新员工的模型，员工切换完成后生效' : work.modelId || '选择模型'} allowEmpty={false} disabled={configurationLocked || switchingModel} onChange={modelId => { if (switchingEmployee || modelId !== work.modelId) void workspace.switchModel(work.id, modelId); }} /> : null}
                   {modelFeedback}
                 </div>
                 <div className="ent-ask-actions">
                   {over || (!hasInitialInput && !work.lastRunId && !isReplying && queued.queue.items.length === 0) ? null : (
-                    <button type="button" className="ent-ask-stop" disabled={workspace.busy} onClick={() => { void workspace.stopWork(work.id, '用户终止了这项工作'); }}>
+                    <button type="button" className="ent-ask-stop" disabled={conversationBusy} onClick={() => { void workspace.stopWork(work.id, '用户终止了这项工作'); }}>
                       <StopCircle size={13} aria-hidden />
                       终止
                     </button>

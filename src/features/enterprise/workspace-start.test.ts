@@ -461,6 +461,70 @@ test('sends attachment-only and mixed messages through the same continuation pat
   ])
 })
 
+for (const first of ['employee', 'model'] as const) {
+  test(`conversation configuration serializes ${first} changes and blocks sending until both settle`, async () => {
+    const actions: string[] = []
+    let finishEmployee!: (result: { success: boolean }) => void
+    let finishModel!: (result: { success: boolean }) => void
+    const ui = mountWorkspace(undefined, {
+      switchConversationEmployee: ({ taskId }) => new Promise(resolve => { actions.push(`employee:${taskId}`); finishEmployee = resolve }),
+      switchConversationModel: ({ taskId }) => new Promise(resolve => { actions.push(`model:${taskId}`); finishModel = resolve }),
+      async continueTask({ taskId }) { actions.push(`send:${taskId}`); return { success: true } },
+    })
+    const workspace = ui.render()
+    const changeEmployee = () => workspace.switchEmployee('work-a', GENERAL_ASSISTANT_ID)
+    const changeModel = () => workspace.switchModel('work-a', 'model-b')
+    const initial = first === 'employee' ? changeEmployee() : changeModel()
+    const pending = ui.render()
+    assert.equal(pending.busy, false)
+    assert.equal(pending.pendingEmployeeId('work-a'), first === 'employee' ? GENERAL_ASSISTANT_ID : undefined)
+    assert.equal(pending.isSwitchingModel('work-a'), first === 'model')
+    assert.equal(pending.pendingEmployeeId('work-b'), undefined)
+    assert.equal(pending.isSwitchingModel('work-b'), false)
+    await (first === 'employee' ? changeEmployee() : changeModel())
+    const next = first === 'employee' ? changeModel() : changeEmployee()
+    assert.equal(ui.render().pendingEmployeeId('work-a'), GENERAL_ASSISTANT_ID)
+    assert.equal(ui.render().isSwitchingModel('work-a'), true)
+    assert.equal(await workspace.sendMessage('work-a', '等待切换'), false)
+    assert.equal(await workspace.sendMessage('work-b', '另一段对话'), true)
+    assert.deepEqual(actions, [`${first}:work-a`, 'send:work-b'])
+    const second = first === 'employee' ? 'model' : 'employee'
+    ;(first === 'employee' ? finishEmployee : finishModel)({ success: true })
+    await initial
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(actions, [`${first}:work-a`, 'send:work-b', `${second}:work-a`])
+    assert.equal(ui.render().pendingEmployeeId('work-a'), second === 'employee' ? GENERAL_ASSISTANT_ID : undefined)
+    assert.equal(ui.render().isSwitchingModel('work-a'), second === 'model')
+    assert.equal(await workspace.sendMessage('work-a', '仍在切换'), false)
+    ;(second === 'employee' ? finishEmployee : finishModel)({ success: true })
+    await next
+    const settled = ui.render()
+    assert.equal(settled.pendingEmployeeId('work-a'), undefined)
+    assert.equal(settled.isSwitchingModel('work-a'), false)
+    assert.equal(await settled.sendMessage('work-a', '切换完成'), true)
+    assert.deepEqual(actions, [`${first}:work-a`, 'send:work-b', `${second}:work-a`, 'send:work-a'])
+  })
+}
+
+test('a model queued for a replacement employee is not applied to the old employee after a failed handoff', async () => {
+  let finishEmployee!: (result: { success: boolean }) => void
+  let modelChanges = 0
+  const ui = mountWorkspace(undefined, {
+    switchConversationEmployee: () => new Promise(resolve => { finishEmployee = resolve }),
+    async switchConversationModel() { modelChanges++; return { success: true } },
+  })
+  const workspace = ui.render()
+  const employee = workspace.switchEmployee('work-a', GENERAL_ASSISTANT_ID)
+  const model = workspace.switchModel('work-a', 'model-b')
+  await new Promise(resolve => setImmediate(resolve))
+  finishEmployee({ success: false })
+  await Promise.all([employee, model])
+  assert.equal(modelChanges, 0)
+  assert.equal(ui.failures.length, 1)
+  assert.equal(ui.render().pendingEmployeeId('work-a'), undefined)
+  assert.equal(ui.render().isSwitchingModel('work-a'), false)
+})
+
 test('accepts a persisted queued message without a success popup and still reports overflow', async () => {
   let finish!: (value: Awaited<ReturnType<ElectronAPI['continueTask']>>) => void
   const ui = mountWorkspace(undefined, { continueTask: () => new Promise(resolve => { finish = resolve }) })
