@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { access, mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
-import { scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionGrantSchema, scheduledActionResultSchema, scheduledManualRetrySchema, scheduledOperationSchema, scheduledContentEvidenceSchema, scheduledConnectorCatalogSchema, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
+import { scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionGrantSchema, scheduledActionResultSchema, scheduledManualRetrySchema, scheduledOperationSchema, scheduledContentEvidenceSchema, scheduledConnectorCatalogSchema, scheduledNativeScriptPolicySchema, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { scheduledCreationSchema } from '../../src/shared/scheduled-creation'
 import { scheduledOutputRequirementsSchema } from '../../src/shared/scheduled-output-requirements'
 import { resolvedScheduledDataRangeSchema } from '../../src/shared/scheduled-data-range'
@@ -29,7 +29,7 @@ const time = z.number().int().nonnegative()
 const definition = z.object({
   outputRequirements: scheduledOutputRequirementsSchema.optional(),
   outputRequirementsRevision: z.number().int().nonnegative().optional(),
-  nativeScriptPolicy: z.literal('windows-v1').optional(),
+  nativeScriptPolicy: scheduledNativeScriptPolicySchema.optional(),
   wechatIntent: scheduledWechatIntentSchema.optional(),
   connectorCatalog: scheduledConnectorCatalogSchema.optional(),
   id, revision: z.number().int().positive(), input: scheduleInputSchema, plan: scheduledPlanSchema.nullable(),
@@ -39,7 +39,7 @@ const definition = z.object({
 }).strict()
 const occurrence = z.object({
   outputRequirements: scheduledOutputRequirementsSchema.optional(),
-  nativeScriptPolicy: z.literal('windows-v1').optional(),
+  nativeScriptPolicy: scheduledNativeScriptPolicySchema.optional(),
   wechatIntent: scheduledWechatIntentSchema.optional(),
   connectorCatalog: scheduledConnectorCatalogSchema.optional(),
   id, definitionId: id, revision: z.number().int().positive(), scheduledAt: time, taskId: id, input: scheduleInputSchema, plan: scheduledPlanSchema,

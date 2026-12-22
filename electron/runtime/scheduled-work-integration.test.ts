@@ -150,6 +150,12 @@ test('a scheduled Python script registers and publishes its XLSX output once', a
   assert.equal(receipt.published, 'report.xlsx')
 })
 
+test('a macOS staged schedule supplies the exact host grant and publishes once', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-mac-native-occurrence-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await runScheduledNativeFixture(root, undefined, { policy: 'mac-staged-v1' })
+})
+
 for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat', 'text-only', 'unclassified'] as const) test(mode === 'text-only'
   ? 'an imported text-only plan completes successive occurrences from accepted summaries'
   : mode === 'unclassified' ? 'a finished fileless plan needs no external operation evidence'

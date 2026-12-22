@@ -325,10 +325,12 @@ export const scheduledIssueSchema = z.object({ code: z.string(), message: z.stri
   outcomeUncertain: z.literal(true).optional(),
 }).strict()
 export type ScheduledIssue = z.infer<typeof scheduledIssueSchema>
+export const scheduledNativeScriptPolicySchema = z.enum(['windows-v1', 'mac-staged-v1'])
+export type ScheduledNativeScriptPolicy = z.infer<typeof scheduledNativeScriptPolicySchema>
 export interface ScheduledDefinition {
   outputRequirements?: ScheduledOutputRequirement[]
   outputRequirementsRevision?: number
-  nativeScriptPolicy?: 'windows-v1'
+  nativeScriptPolicy?: ScheduledNativeScriptPolicy
   wechatIntent?: ScheduledWechatIntent
   connectorCatalog?: ScheduledConnectorCatalog
   id: string; revision: number; input: ScheduleInput; plan: ScheduledWorkPlan | null
@@ -357,7 +359,7 @@ export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {
   queryEvidence?: ScheduledQueryEvidence[]
   outputRequirements?: ScheduledOutputRequirement[]
-  nativeScriptPolicy?: 'windows-v1'
+  nativeScriptPolicy?: ScheduledNativeScriptPolicy
   wechatIntent?: ScheduledWechatIntent
   connectorCatalog?: ScheduledConnectorCatalog
   id: string; definitionId: string; revision: number; scheduledAt: number; taskId: string

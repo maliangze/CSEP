@@ -1,7 +1,7 @@
 import { mkdir, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { prepareStandardWindowsScriptResources } from './prepare-windows-script-resources.mjs'
-import { stageMacNativePython } from './mac-native-python-assets.mjs'
+import { stageMacNativePowerShell, stageMacNativePython } from './mac-native-python-assets.mjs'
 
 try {
   const [input, ...extra] = process.argv.slice(2)
@@ -14,7 +14,7 @@ try {
     await prepareStandardWindowsScriptResources(output, process.env.SEP_WINDOWS_SCRIPT_ARCHIVE_DIR)
   } else if (process.platform === 'darwin' && ['arm64', 'x64'].includes(process.arch)) {
     await mkdir(output)
-    await stageMacNativePython(output, process.arch)
+    await Promise.all([stageMacNativePython(output, process.arch), stageMacNativePowerShell(output, process.arch)])
   } else {
     throw new Error('Native development scripts require Windows x64 or macOS arm64/x64.')
   }

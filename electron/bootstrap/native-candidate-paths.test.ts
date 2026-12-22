@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { App } from 'electron'
-import { configureNativeCandidatePaths } from './native-candidate-paths'
+import { configureNativeCandidatePaths, configureNativeDevelopmentPaths } from './native-candidate-paths'
 
 function fixture(t: TestContext, isPackaged = true) {
   const appData = realpathSync(mkdtempSync(join(tmpdir(), 'csep-candidate-profile-')))
@@ -15,6 +15,20 @@ function fixture(t: TestContext, isPackaged = true) {
   } satisfies Pick<App, 'isPackaged' | 'getPath' | 'setPath'>
   return { app, appData, paths, profile: join(appData, 'CSEP-Native-Chat-Schedule-Candidate') }
 }
+
+test('only explicit native development isolates schedules and Chromium, never changing the installed profile', t => {
+  const development = fixture(t, false)
+  const packaged = fixture(t)
+  configureNativeDevelopmentPaths(packaged.app, 'inherited')
+  configureNativeDevelopmentPaths(development.app, undefined)
+  assert.equal(packaged.paths.size + development.paths.size, 0)
+  const profile = join(development.appData, 'CSEP-Native-Development')
+  for (const value of ['invalid', join(development.appData, 'resources')]) {
+    configureNativeDevelopmentPaths(development.app, value)
+    assert.equal(development.paths.get('userData'), profile)
+    assert.equal(development.paths.get('sessionData'), join(profile, 'chromium'))
+  }
+})
 
 test('packaged candidate uses a separate data and Chromium profile and supports restarting', t => {
   const { app, appData, paths, profile } = fixture(t)

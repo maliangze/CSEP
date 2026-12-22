@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
@@ -12,9 +12,11 @@ import { Arch, DebugLogger } from 'builder-util'
 import { normalizeOptions } from 'electron-builder/out/builder.js'
 import { computeArchToTargetNamesMap } from 'app-builder-lib/out/targets/targetFactory.js'
 import { createBuilderConfig } from './generate-builder-config.mjs'
-import { checkMacNativePythonResults } from './check-mac-native-python-results.mjs'
-import { afterMacNativePythonPack, verifyMacNativePythonPack } from './mac-native-python-assets.mjs'
+import { afterMacNativePythonPack, verifyMacNativePythonPack, verifyMacScriptArchives } from './mac-native-python-assets.mjs'
+import { checkMacNativeResults, macCrashSummaries, macFailureAnnotations } from './check-mac-native-results.mjs'
 import signAdhoc from './mac-adhoc-sign.cjs'
+import macPythonLock from '../electron/runtime/mac-native-python.lock.json' with { type: 'json' }
+import macPowerShellLock from '../electron/runtime/mac-native-powershell.lock.json' with { type: 'json' }
 
 const root = process.cwd()
 
@@ -96,6 +98,25 @@ test('release assembles once and gates production access and upload for each run
       }
     }
   }
+})
+
+test('Windows release validates the same installed NSIS payload before publishing and keeps evidence out of downloads', () => {
+  const { jobs } = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
+  const build = jobs['build-win']
+  assert.ok(build.steps.find(step => step.run === 'npm run package:ci:stable:win').env.SEP_WINDOWS_BUILD_RECEIPT)
+  assert.equal(build.steps.find(step => step.with?.name === 'sep-native-windows-receipt').with['if-no-files-found'], 'error')
+  const verify = jobs['verify-win-native']
+  assert.equal(verify.needs, 'build-win')
+  assert.ok(verify['runs-on'].includes('sep-disposable-desktop'))
+  const install = verify.steps.at(-1)
+  assert.match(install.run, /Get-FileHash[\s\S]*Start-Process[\s\S]*verify-installed-native-scripts\.mjs/)
+  assert.match(install.run, /verify-installed-native-scripts\.mjs[\s\S]*MainWindowHandle[\s\S]*Responding/)
+  assert.match(install.run, /\$client = Start-Process [^\n]*-WindowStyle Normal/)
+  assert.match(install.run, /Test-Path -LiteralPath \$profileDir[\s\S]*\$install = Start-Process/)
+  assert.equal(install['continue-on-error'], undefined)
+  const check = jobs.publish.steps.findIndex(step => step.run?.includes('sha256sum --check --strict'))
+  assert.ok(check >= 0 && check < jobs.publish.steps.findIndex(step => step.name === 'Merge platform artifacts'))
+  assert.equal(jobs.publish.steps[check].env.EXPECTED_SHA256, install.env.EXPECTED_SHA256)
 })
 
 test('platform artifacts contain only downloadable release files without recompressing installers', () => {
@@ -183,7 +204,7 @@ test('release workflow builds macOS architectures in parallel without rebuilding
   assert.deepEqual(job.strategy.matrix.arch, ['arm64', 'x64'])
   assert.equal(job.strategy['max-parallel'], 2)
   assert.equal(job.strategy['fail-fast'], false)
-  assert.deepEqual(job.needs, ['validate', 'preflight'])
+  assert.equal(job.needs, 'mac-native')
   const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
   const config = createBuilderConfig(pkg.build, 'stable')
   assert.match(pkg.scripts['package:ci:stable:mac'], /--mac$/)
@@ -207,40 +228,137 @@ test('release workflow builds macOS architectures in parallel without rebuilding
   assert.equal(upload.with.name, 'sep-client-mac-${{ matrix.arch }}')
 })
 
-test('macOS release tests native Python and the retained WASI runtime from the package before upload', () => {
+test('macOS release tests native scripts and the retained WASI runtime from the package before upload', () => {
   const workflow = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
   const steps = workflow.jobs['build-mac'].steps
   const pack = steps.findIndex(step => step.run?.startsWith('npm run package:ci:stable:mac'))
   const wasi = steps.findIndex(step => step.name === 'Exercise signed bundled Python (macOS)')
-  const native = steps.findIndex(step => step.name === 'Exercise bundled native Python sandbox (macOS)')
+  const native = steps.findIndex(step => step.name === 'Exercise bundled native script sandboxes (macOS)')
   const upload = steps.findIndex(step => step.uses === 'actions/upload-artifact@v4')
   assert.ok(pack >= 0 && pack < wasi && pack < native && wasi < upload && native < upload)
   assert.match(steps[wasi].run, /python-runtime-packaging\.mjs --smoke/)
   assert.match(steps[native].run, /SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES[^\n]*\/\$\{paths\[0\]\}/)
   assert.match(steps[native].run, /test -f [^\n]*mac-native-python\.tar\.gz/)
-  assert.match(steps[native].run, /check-mac-native-python-results\.mjs/)
+  assert.match(steps[native].run, /test -f [^\n]*mac-native-powershell\.tar\.gz/)
+  assert.match(steps[native].run, /check-mac-native-results\.mjs --run/)
+  const standalone = yaml.load(readFileSync(resolve(root, '.github/workflows/mac-native-python-check.yml'), 'utf8'))
+  assert.match(standalone.jobs.sandbox.steps.at(-1).run, /check-mac-native-results\.mjs --run/)
+  assert.throws(() => checkMacNativeResults('# fail 0\n# cancelled 0\n# skipped 0\n# todo 0'), /one passing test/)
+  assert.throws(() => checkMacNativeResults('# fail 0\n# cancelled 0\n# skipped 1\n# todo 0'), /skipped/)
 })
 
-test('macOS native Python CI requires both real sandbox cases to pass', () => {
-  const delivery = 'ok 1 - native macOS Python can deliver a staged result but cannot access host data, network or child processes'
-  const timeout = 'ok 2 - native macOS Python is stopped on timeout and never publishes partial output'
-  assert.doesNotThrow(() => checkMacNativePythonResults([delivery, timeout].join('\n')))
-  for (const result of ['', timeout + ' # SKIP', timeout + ' # TODO', 'not ' + timeout, timeout + '\n' + timeout]) {
-    assert.throws(() => checkMacNativePythonResults([delivery, result].join('\n')), /Expected one passing/)
+test('both macOS architectures must pass without packaging before any installer is built', () => {
+  const { jobs } = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
+  const gate = jobs['mac-native']
+  assert.deepEqual(gate.needs, ['validate', 'preflight'])
+  assert.equal(gate.uses, './.github/workflows/mac-native-python-check.yml')
+  const check = yaml.load(readFileSync(resolve(root, gate.uses), 'utf8'))
+  for (const trigger of ['workflow_call', 'workflow_dispatch']) assert.ok(Object.hasOwn(check.on, trigger))
+  assert.deepEqual(check.jobs.sandbox.strategy.matrix.include.map(row => row.arch).sort(), ['arm64', 'x64'])
+  assert.equal(check.jobs.sandbox.strategy['fail-fast'], false)
+  assert.doesNotMatch(JSON.stringify(check.jobs), /package:ci|electron-builder|build-local-media/)
+  const evaluate = (job, needs, cancelled = false) => runInNewContext(job.if.replace(/^\$\{\{|\}\}$/g, ''), { needs, cancelled: () => cancelled })
+  for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
+    assert.equal(evaluate(gate, { validate: { result: 'success' }, preflight: { result } }), ['success', 'skipped'].includes(result))
+    assert.equal(evaluate(gate, { validate: { result }, preflight: { result: 'success' } }), result === 'success')
+    for (const job of [jobs['build-mac'], jobs['build-win']]) {
+      assert.equal(job.needs, 'mac-native')
+      assert.equal(evaluate(job, { 'mac-native': { result } }), result === 'success')
+      assert.equal(evaluate(job, { 'mac-native': { result } }, true), false)
+    }
   }
 })
 
-test('macOS arm64 and x64 package probes require the native archive without any opt-in', async t => {
+test('macOS native evidence requires one complete passing run for both engines', () => {
+  const names = [
+    'native macOS Python delivers staged output but cannot read host samples, bind listeners or spawn children',
+    'bundled macOS PowerShell delivers staged output but cannot read host samples, bind listeners or spawn children',
+    'macOS python connects directly to a loopback service',
+    'macOS powershell connects directly to a loopback service',
+    'macOS native interpreters publish a new scheduled report once',
+    'native macOS python is stopped on timeout and never publishes partial output',
+    'native macOS powershell is stopped on timeout and never publishes partial output',
+    'native macOS python reaps an explicitly cancelled script without delivering output',
+    'native macOS powershell reaps an explicitly cancelled script without delivering output',
+    "native macOS python preserves another running interpreter's staged files",
+    "native macOS powershell preserves another running interpreter's staged files",
+  ]
+  const passed = names.map((name, i) => `ok ${i + 1} - ${name}`).join('\r\n') + '\r\n# fail 0\r\n# cancelled 0\r\n# skipped 0\r\n# todo 0'
+  const failed = `not ok 1 - ${names[0]}\n  ---\n  error: 'exit=null, signal=SIGABRT, checkpoint=entered; /private/user'\n  ...\n` +
+    `not ok 2 - ${names[1]}\n  error: 'exit=1, signal=none; secret'\n# exit=42\nnot ok 3 - arbitrary text\n`
+  assert.deepEqual(macFailureAnnotations(failed), [`${names[0]}; exit=null; SIGABRT; checkpoint=entered`, `${names[1]}; exit=1; none`])
+  assert.equal(macFailureAnnotations(failed.replace('entered', 'private'))[0], `${names[0]}; exit=null; SIGABRT`)
+  for (const checkpoint of ['uname', 'ctypes', 'icu']) {
+    assert.equal(macFailureAnnotations(failed.replace('entered', checkpoint))[0], `${names[0]}; exit=null; SIGABRT; checkpoint=${checkpoint}`)
+  }
+  assert.deepEqual(macFailureAnnotations(passed), [])
+  checkMacNativeResults(passed)
+  assert.throws(() => checkMacNativeResults(`${passed}\n# fail 1`), /fail/)
+  for (const name of names) {
+    assert.throws(() => checkMacNativeResults(`${passed}\nok ${names.length + 1} - ${name}`), /one passing test/)
+    assert.throws(() => checkMacNativeResults(passed.replace(name, 'missing')), /one passing test/)
+  }
+  assert.throws(() => checkMacNativeResults(passed.replace('ok 1', 'not ok 1')), /Failed/)
+})
+
+test('macOS crash summaries only classify recent reports from the real broker test worker', async t => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'csep-mac-reports-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const tap = '# CSEP macOS broker parent=42\r\n'
+  const report = { procName: 'python3.12', parentPid: 42, termination: { namespace: 'SIGNAL' },
+    threads: [{ triggered: true, frames: [{ imageIndex: 0 }, { imageIndex: 1 }, { imageIndex: 2 }] }],
+    usedImages: [{ name: 'libignition.dylib' }, { name: 'dyld' }, { name: '/private/secret' }] }
+  const write = (name, overrides) => writeFileSync(resolve(dir, name), `{"private":"data"}\n${JSON.stringify({ ...report, ...overrides })}`)
+  write('python3.12-current.ips', {})
+  write('python3.12-duplicate.ips', {})
+  write('pwsh-unrelated.ips', { procName: 'pwsh', parentPid: 41 })
+  write('pwsh-old.ips', { procName: 'pwsh' })
+  utimesSync(resolve(dir, 'pwsh-old.ips'), 1, 1)
+  write('pwsh-mismatch.ips', { procName: 'private' })
+  write('pwsh-current.ips', { procName: 'pwsh', termination: { namespace: 'private' }, threads: [] })
+  writeFileSync(resolve(dir, 'pwsh-incomplete.ips'), '{')
+  assert.deepEqual(await macCrashSummaries(dir, '', 2000), [])
+  assert.deepEqual(await macCrashSummaries(dir, tap, 2000).then(rows => rows.sort()),
+    ['pwsh; termination=other; frames=other', 'python3.12; termination=SIGNAL; frames=libignition.dylib,dyld'])
+})
+
+test('a valid macOS Python archive does not mask a same-size PowerShell digest mismatch', async t => {
+  const resources = mkdtempSync(resolve(tmpdir(), 'sep-mac-digest-'))
+  t.after(() => rmSync(resources, { recursive: true, force: true }))
+  const pin = (resource, data) => ({ resource, targets: { arm64: { size: data.length,
+    sha256: createHash('sha256').update(data).digest('hex') } } })
+  const py = pin(macPythonLock.resource, 'test-python')
+  const ps = pin(macPowerShellLock.resource, 'test-pwsh')
+  const check = () => verifyMacScriptArchives({ arch: 'arm64', resources }, py, ps)
+  writeFileSync(resolve(resources, py.resource), 'test-python')
+  writeFileSync(resolve(resources, ps.resource), 'test-pwsh')
+  await check()
+  writeFileSync(resolve(resources, ps.resource), 'bad!-pwsh')
+  await assert.rejects(check(), /SHA-256 mismatch.*mac-native-powershell/)
+})
+
+test('macOS arm64 and x64 package probes require both native archives without any opt-in', async t => {
   const appOutDir = mkdtempSync(resolve(tmpdir(), 'csep-mac-python-package-'))
   t.after(() => rmSync(appOutDir, { recursive: true, force: true }))
   const mac = { electronPlatformName: 'darwin', appOutDir, packager: { appInfo: { productFilename: 'Package Probe' } } }
   const resources = resolve(appOutDir, 'Package Probe.app', 'Contents', 'Resources')
   mkdirSync(resources, { recursive: true })
-  for (const arch of [Arch.arm64, Arch.x64]) {
-    await assert.rejects(verifyMacNativePythonPack({ ...mac, arch }), { code: 'ENOENT' })
+  const python = resolve(resources, macPythonLock.resource)
+  const powershell = resolve(resources, macPowerShellLock.resource)
+  for (const arch of ['arm64', 'x64']) {
+    const verify = () => verifyMacNativePythonPack({ ...mac, arch: Arch[arch] })
+    await assert.rejects(verify(), { code: 'ENOENT', path: python })
+    writeFileSync(python, 'not a valid archive')
+    await assert.rejects(verify(), /Invalid packaged macOS Python archive/)
+    truncateSync(python, macPythonLock.targets[arch].size)
+    await assert.rejects(verify(), { code: 'ENOENT', path: powershell })
+    writeFileSync(powershell, 'not a valid archive')
+    await assert.rejects(verify(), /Invalid packaged macOS PowerShell archive/)
+    truncateSync(powershell, macPowerShellLock.targets[arch].size)
+    await assert.rejects(verify(), /SHA-256 mismatch.*mac-native-python/)
+    rmSync(python)
+    rmSync(powershell)
   }
-  writeFileSync(resolve(resources, 'mac-native-python.tar.gz'), 'not a valid archive')
-  await assert.rejects(verifyMacNativePythonPack({ ...mac, arch: Arch.arm64 }), /Invalid packaged macOS Python archive/)
   const windows = { ...mac, electronPlatformName: 'win32', arch: Arch.x64 }
   await afterMacNativePythonPack(windows)
   await verifyMacNativePythonPack(windows)
@@ -412,7 +530,7 @@ test('checksums cover installers and release notes are generated', () => {
   const version = JSON.parse(readFileSync(resolve(dir, 'package.json'), 'utf8')).version
   assert.match(readFileSync(resolve(dir, 'dist/RELEASE-NOTES-beta.md'), 'utf8'), new RegExp(`SEP Client ${version} \\(beta\\)`))
 })
-test('local release packaging builds the complete macOS and Windows artifact set', () => {
+test('local, signed and CI packaging prepare native resources on the target host', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
   for (const channel of ['stable']) {
     assert.match(pkg.scripts['package:' + channel], new RegExp('release:config:' + channel))
@@ -425,7 +543,9 @@ test('local release packaging builds the complete macOS and Windows artifact set
     assert.match(pkg.scripts['package:' + channel], new RegExp(`generate-checksums\\.mjs dist/${channel}`))
     assert.match(pkg.scripts['package:' + channel], new RegExp(`generate-release-notes\\.mjs ${channel} dist/${channel}`))
     assert.doesNotMatch(pkg.scripts['package:' + channel], /--mac --win/)
-    assert.match(pkg.scripts['package:local:' + channel], /--mac --win/)
+    assert.match(pkg.scripts['package:local:' + channel], /stable-native-script-build\.mjs native/)
+    assert.doesNotMatch(pkg.scripts['package:local:' + channel], /--mac|--win/)
+    assert.match(pkg.scripts['package:ci:' + channel + ':mac'], /stable-native-script-build\.mjs mac/)
     assert.match(pkg.scripts['package:ci:' + channel + ':mac'], /--mac/)
     assert.doesNotMatch(pkg.scripts['package:ci:' + channel + ':mac'], /--win/)
     assert.match(pkg.scripts['package:ci:' + channel + ':win'], /--win/)

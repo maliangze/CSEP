@@ -1,4 +1,10 @@
 import { isAbsolute } from 'node:path'
+import type { ScheduledNativeScriptPolicy } from '../../src/shared/scheduled-tasks'
+
+// Keep new schedules readable by the last Windows-only schema until rollback is qualified.
+export function newScheduleScriptPolicy(available: ScheduledNativeScriptPolicy | undefined): ScheduledNativeScriptPolicy | undefined {
+  return available === 'windows-v1' ? available : undefined
+}
 
 export function nativeScriptAdmission(options: {
   packaged: boolean

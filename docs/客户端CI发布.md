@@ -8,13 +8,21 @@ Windows x64、macOS x64/arm64 构建的组件随平台产物合并，发布前�
 
 客户端第一次连接时只下载对应连接器组件，验证归档及各文件后写入用户目录的 `connector-runtime/<id>/<归档哈希>/`。列表查询和任务工具发现不下载；已有授权但缓存缺失时，在首次调用资料、契约或命令前补齐。下载支持进度、取消及重试，失败不执行命令。下载由 Electron 网络栈使用系统网络配置，不携带平台登录凭据。腾讯会议和 QQ 邮箱继续使用内置实现。Mac 本地包组件采用 ad hoc 签名，正式签名包的组件另行 Developer ID 签名和公证；Windows 正式签名包组件使用现有打包签名器。各系统真实下载、执行及公证仍需在发布验收中验证。
 
-### Windows 原生脚本沙箱
+### 原生脚本沙箱与安装验收
+
+排查 Mac 原生执行故障时，先在目标分支单独运行 `mac-native-python-check.yml`，不生成安装包。它仍使用两台 Mac runner。`client-release.yml` 复用同一检查，只有两种架构都通过才启动 Windows 与 Mac 打包，打包后仍从 `.app` 取资源复测。先看失败用例对应的退出码和信号，再看定时任务汇总状态。若预检失败、跳过或取消，不要重跑完整打包。
+
+`npm run package` / `npm run package:local:stable` 按本机平台构建。Windows x64、macOS 分机准备，不再从一台机器跨平台打两个系统的包。标准包构建会清理开发与内部候选开关；安装后的资源来自应用自身，不能要求用户配置开发目录。开发资源、未安装的包体、安装后运行和完整对话交付是四类不同证据。
+
+启用 Windows 安装验收时，配置一次性、干净的 Windows x64 桌面验收机，标签为 `self-hosted`、`Windows`、`X64`、`sep-disposable-desktop`。使用普通用户交互式桌面、全新用户资料、PowerShell 7 和系统 Windows PowerShell。限制可用仓库与受信任的发布引用，配置 `sep-native-validation` 环境审批，每次验收后由基础设施销毁虚拟机。准备完成后将仓库变量 `SEP_WINDOWS_NATIVE_DESKTOP` 设为 `enabled`，验收必须通过才能发布。未启用时仍运行构建和安装包摘要校验。
+
+`build-win` 生成 `sep-native-windows-receipt`，独立保存安装程序、客户端 EXE、`app.asar` 和资源摘要，不随下载文件发布。`verify-win-native` 校验同轮 NSIS 后在一次性桌面安装，使用 `scripts/verify-installed-native-scripts.mjs` 比对安装目录与回执，加载安装后的 broker 和 Python、系统 PowerShell，检查中文名文件字节、失败不交付、主动取消、超时及定时交付一次，再单独检查正式客户端首次启动窗口。汇总时复核 NSIS SHA-256。此处脚本测试由同一提交的 Node 测试驱动，不代表在已登录的 Electron 会话中通过了审批、实际对话、升级或回退；这些仍须同包验收。不要用 WASI、替换资源、提升权限或关闭执行策略解决失败。
+
+若 Windows 报 `NativeScriptHostIntegrity`，分开核对启动会话和安装目录中的 broker，不能仅凭父进程判断。若出现 PowerShell `AuthorizationManager`，保留非交互限制，在干净桌面核对脚本来源确认和企业策略，禁止自动重跑。macOS 两种架构按各自宿主跑真实解释器，`check-mac-native-results.mjs` 要求七项指定用例逐项通过且零跳过。
 
 官网 Windows x64 构建仍运行 `npm run package:ci:stable:win`；命令经 `scripts/stable-native-script-build.mjs win` 下载并校验锁定版本的 Python 嵌入式发行包、编译 Windows 脚本 broker，在系统临时目录生成资源及 SHA-256 清单。清单随主进程构建写入 `app.asar`；`afterPack` 将匹配的资源复制到 `resources/native-chat-sandbox/` 并核验完整目录，`afterSign` 再核验一次。正式签名版 `npm run package:stable` 使用相同资源准备和检查逻辑，但仍先执行发布预检，并保留现有签名、签名验收、更新清单验签、校验和及版本说明步骤；本接入不触发发布或自动更新策略变化。
 
-Windows CI 生成安装包、主程序、ASAR 和原生脚本资源的校验回执，发布汇总前核对安装包摘要。设置仓库变量 `SEP_WINDOWS_NATIVE_DESKTOP=enabled` 后，流程会在标记为 `sep-disposable-desktop` 的一次性 Windows x64 普通用户桌面上安装同一份包，验证 Python 与 PowerShell 成功交付、失败退出、取消、超时及定时单次交付。启用后，验收必须通过才能发布。未配置该桌面时，仍运行构建和摘要校验。
-
-macOS 的 Apple 芯片和 Intel 安装包都随包分发原生 Python 与 WASI，无需试验开关。符合准入规则的暂存型 Python 任务优先选原生沙箱；完全访问、显式路径规则及仍可用 Python 的定时自动执行保留原 WASI 路径。macOS 不新增 PowerShell；原生执行一旦选中，失败不会回退重跑。打包、签名后及运行前校验锁定归档。发布 CI 在产物上传前从实际包体分别测试 WASI 和原生沙箱，独立的 `mac-native-python-check.yml` 也可运行内核隔离测试。
+macOS 的 Apple 芯片和 Intel 安装包都随包分发原生 Python、PowerShell 7 与 WASI，无需试验开关。macOS 15 及以上，符合准入规则的工作区暂存型对话可优先选择原生 Python 和 PowerShell。兼容版能读取 `mac-staged-v1`，但在最低回退版本通过演练前，不为新定时任务签发该标记，不自动迁移旧任务。CI 的定时夹具使用隔离的合成授权，不能视为已开放新建入口。macOS 12–14 保留原有的 Python 路径，不注册 PowerShell。完全访问和显式路径规则不走 macOS 原生脚本沙箱，符合既有条件的 Python 请求仍可使用 WASI。原生执行一旦选中，失败不会回退重跑。打包、签名后及运行前校验锁定归档。发布 CI 在产物上传前从实际包体分别测试 WASI 和两个原生解释器，独立的 `mac-native-python-check.yml` 可在两个架构上验证内核隔离。
 
 Windows x64 正式原生资源不包含验收专用 Python 扩展包；没有嵌入正式资源清单的 Windows 构建继续使用原有运行路径。普通聊天、定时任务及文件审批由客户端权限策略决定，不在构建步骤中额外授权。
 

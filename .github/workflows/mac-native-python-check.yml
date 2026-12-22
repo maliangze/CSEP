@@ -1,7 +1,8 @@
-name: macOS Native Python Check
+name: macOS Native Script Check
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -23,7 +24,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --ignore-scripts
-      - name: Verify the pinned interpreter and real sandbox permissions
+      - name: Verify pinned interpreters and real sandbox permissions
         shell: bash
         env:
           TARGET_ARCH: ${{ matrix.arch }}
@@ -32,4 +33,4 @@ jobs:
           export SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES="$RUNNER_TEMP/mac-native-python"
           mkdir -p "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES"
           node scripts/mac-native-python-assets.mjs "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES"
-          node scripts/check-mac-native-python-results.mjs
+          node scripts/check-mac-native-results.mjs --run

@@ -6,7 +6,19 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { test } from 'node:test'
-import { afterStandardScriptPack, checkWindowsInstall, releaseDigest, stableBuildEnvironment, verifyStandardScriptPack } from './stable-native-script-build.mjs'
+import { afterStandardScriptPack, checkWindowsInstall, releaseDigest, stableBuildEnvironment, stableBuildTarget, verifyStandardScriptPack } from './stable-native-script-build.mjs'
+
+test('stable builds reject unsupported and mixed targets before preparing any artifacts', () => {
+  for (const [platform, arch, target] of [['win32', 'x64', 'win'], ['darwin', 'arm64', 'mac'], ['darwin', 'x64', 'mac']]) {
+    assert.equal(stableBuildTarget('native', ['--publish', 'never'], platform, arch), target)
+    assert.equal(stableBuildTarget(target, [`--${target}`], platform, arch), target)
+    assert.throws(() => stableBuildTarget('native', ['--mac', '--win'], platform, arch))
+    assert.throws(() => stableBuildTarget(target, ['--win', '--mac'], platform, arch))
+  }
+  assert.throws(() => stableBuildTarget('win', ['--win'], 'darwin', 'x64'))
+  assert.throws(() => stableBuildTarget('native', [], 'win32', 'arm64'))
+  assert.throws(() => stableBuildTarget('native', [], 'linux', 'x64'))
+})
 
 test('stable Windows builds clear candidate-only state before injecting the standard stage', () => {
   const env = stableBuildEnvironment({

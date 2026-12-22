@@ -81,7 +81,7 @@ for (const engine of ['python', 'powershell']) {
   }
   console.log(`Verified installed ${engine}: delivery, unsuccessful exit, cancellation and timeout.`)
 }
-const scheduled = await runScheduledNativeFixture(root, { packaged: true, ...images })
+const scheduled = await runScheduledNativeFixture(root, { standardWindows: images })
 assert.deepEqual(scheduled.engines, ['python', 'powershell'])
 assert.equal(scheduled.attempts, 1)
 await checkWindowsInstall(app, pkg, receipt)

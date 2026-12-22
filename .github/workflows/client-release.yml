@@ -114,10 +114,15 @@ jobs:
             node scripts/server-pull-release.mjs --preflight "$version"
           fi
 
+  mac-native:
+    needs: [validate, preflight]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped') }}
+    uses: ./.github/workflows/mac-native-python-check.yml
+
   build-mac:
     name: Build macOS (${{ matrix.arch }})
-    needs: [validate, preflight]
-    if: always() && needs.validate.result == 'success' && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
+    needs: mac-native
+    if: ${{ !cancelled() && needs['mac-native'].result == 'success' }}
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-26' || 'macos-15-intel' }}
     strategy:
       fail-fast: false
@@ -206,7 +211,7 @@ jobs:
           export SEP_PYTHON_DEV_RESOURCES="$PWD/${paths[0]}"
           node scripts/python-runtime-packaging.mjs --smoke "$SEP_PYTHON_DEV_RESOURCES"
           npx --no-install tsx --test --test-name-pattern 'Python' electron/runtime/python-runtime.test.ts electron/pi/sdk/pi-coding-agent-adapter.test.ts
-      - name: Exercise bundled native Python sandbox (macOS)
+      - name: Exercise bundled native script sandboxes (macOS)
         shell: bash
         env:
           TARGET_ARCH: ${{ matrix.arch }}
@@ -218,7 +223,8 @@ jobs:
           test "$(node -p 'process.arch')" = "$TARGET_ARCH"
           export SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES="$PWD/${paths[0]}"
           test -f "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES/mac-native-python.tar.gz"
-          node scripts/check-mac-native-python-results.mjs
+          test -f "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES/mac-native-powershell.tar.gz"
+          node scripts/check-mac-native-results.mjs --run
       - name: Exercise the signed FFmpeg binaries from the macOS app
         shell: bash
         env:
@@ -259,10 +265,10 @@ jobs:
           retention-days: 14
 
   build-win:
-    needs: [validate, preflight]
+    needs: mac-native
     outputs:
       installer-sha256: ${{ steps.native-receipt.outputs.sha256 }}
-    if: always() && needs.validate.result == 'success' && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
+    if: ${{ !cancelled() && needs['mac-native'].result == 'success' }}
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -417,6 +423,16 @@ jobs:
           if ($install.ExitCode -ne 0) { throw 'Installation failed' }
           node --import tsx scripts/verify-installed-native-scripts.mjs (Get-Item -LiteralPath $app).FullName candidate-receipt/native-windows.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Join-Path $app "$($pkg.build.productName).exe"
+          # The first-launch check needs a visible, interactive window on this disposable desktop.
+          $client = Start-Process -FilePath $exe -PassThru -WindowStyle Normal
+          $deadline = (Get-Date).AddSeconds(45)
+          do {
+            Start-Sleep -Milliseconds 500
+            $client.Refresh()
+            if ($client.HasExited) { throw 'Installed client exited during first launch' }
+          } until ($client.MainWindowHandle -ne 0 -or (Get-Date) -ge $deadline)
+          if ($client.MainWindowHandle -eq 0 -or !$client.Responding) { throw 'Installed client did not open a responsive main window' }
 
   publish:
     permissions:

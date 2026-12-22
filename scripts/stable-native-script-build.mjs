@@ -51,6 +51,18 @@ export async function verifyStandardScriptPack(context, env = process.env) {
   if (input) await verifyStandardProbePackage(input.resources, input.pins, input.pkg)
 }
 
+export function stableBuildTarget(mode, args, platform = process.platform, arch = process.arch) {
+  const windows = platform === 'win32' && arch === 'x64'
+  const mac = platform === 'darwin' && ['x64', 'arm64'].includes(arch)
+  const target = windows ? 'win' : mac ? 'mac' : undefined
+  if (!target || (mode !== 'native' && mode !== target)) throw new Error('Build on Windows x64 or macOS arm64/x64 for the matching target.')
+  const switches = args.filter(arg => /^--?(?:mac|win|windows|macos|linux|platform|[mwl]+)(?:=|$)/i.test(arg))
+  if (switches.length !== (mode === 'native' ? 0 : 1) || switches.some(arg => arg !== `--${target}`)) {
+    throw new Error('Cross-platform packaging is not supported by the native script build.')
+  }
+  return target
+}
+
 export async function releaseDigest(file) {
   const stat = await lstat(file)
   if (!stat.isFile() || stat.nlink !== 1 || !stat.size) throw new Error('Expected a regular release file.')
@@ -89,13 +101,10 @@ async function recordWindowsBuild(stage, output) {
 }
 
 async function buildStable(mode, args) {
-  if (mode !== 'win' && mode !== 'native') throw new Error('Expected the win or native stable packaging mode.')
-  const windows = process.platform === 'win32'
-  if (mode === 'win' && (!windows || process.arch !== 'x64')) throw new Error('Stable Windows packaging must run on a Windows x64 host.')
-  if (mode === 'native' && windows && process.arch !== 'x64') throw new Error('Stable Windows packaging must run on a Windows x64 host.')
+  const windows = stableBuildTarget(mode, args) === 'win'
   const temporary = windows ? await realpath(tmpdir()) : undefined
-  const buildRoot = windows && temporary && await mkdtemp(join(temporary, 'csep-stable-script-'))
-  const stage = buildRoot && join(buildRoot, 'images')
+  const buildRoot = temporary ? await mkdtemp(join(temporary, 'csep-stable-script-')) : undefined
+  const stage = buildRoot ? join(buildRoot, 'images') : undefined
   const buildEnv = stableBuildEnvironment(process.env, stage)
   try {
     if (stage) await prepareStandardWindowsScriptResources(stage, process.env.SEP_WINDOWS_SCRIPT_ARCHIVE_DIR)
@@ -117,7 +126,7 @@ async function buildStable(mode, args) {
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
     const [mode, ...args] = process.argv.slice(2)
-    if (!args.length) throw new Error('Usage: node scripts/stable-native-script-build.mjs win <electron-builder options>')
+    if (!args.length) throw new Error('Usage: node scripts/stable-native-script-build.mjs <native|win|mac> <electron-builder options>')
     await buildStable(mode, args)
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error))

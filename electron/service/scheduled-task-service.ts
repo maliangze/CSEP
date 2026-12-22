@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { connectorNames } from '../../src/shared/connectors'
 import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
 import { sameLoginSite } from '../common/browser-workspace-navigation'
-import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledConnectorCatalog, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
-import { hasScheduledFullFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduleTimeRequestSchema, scheduleTimeResultSchema, scheduledClientImagesMissing, type ScheduleTimeRequest, type ScheduleTimeResult } from '../../src/shared/scheduled-tasks'
-import { occurrenceId, planInputKey, employeePlanSchema, employeePlanSchemaForGoal, missingScheduledImageContract, scheduledClientImageMismatch, scheduledClientImagePlanningRule, scheduledImagePlanMissing, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledReadOnlyOutputDenied, scheduledReadOnlyOutputIssue, scheduledWorkspacePathCheck, scheduledWorkspaceGoal } from '../domain/scheduled-task'
+import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledConnectorCatalog, ScheduledDefinition, ScheduledNativeScriptPolicy, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
+import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduleTimeRequestSchema, scheduleTimeResultSchema, scheduledClientImagesMissing, type ScheduleTimeRequest, type ScheduleTimeResult } from '../../src/shared/scheduled-tasks'
+import { allowsScheduledNativeScriptPolicy, occurrenceId, planInputKey, employeePlanSchema, employeePlanSchemaForGoal, missingScheduledImageContract, scheduledClientImageMismatch, scheduledClientImagePlanningRule, scheduledImagePlanMissing, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledReadOnlyOutputDenied, scheduledReadOnlyOutputIssue, scheduledWorkspacePathCheck, scheduledWorkspaceGoal } from '../domain/scheduled-task'
 import { previewScheduledWechatIntent } from '../../src/shared/scheduled-wechat-delivery'
 import { scheduledWechatFileMismatch } from '../domain/scheduled-wechat-delivery'
 import type { ModelScheduledInput } from '../../src/shared/scheduled-tasks'
@@ -92,8 +92,8 @@ export interface ScheduledServiceOptions {
   arrangementPlanner?(input: ScheduleInput, signal: AbortSignal, report?: ReportCorrection): Promise<ArrangementWorkPlan | { status: 'blocked'; reasons: string[] }>
   timeInterpreter?(input: ScheduleTimeRequest, signal: AbortSignal): Promise<ScheduleTimeResult>
   runner: ScheduledRunnerPort
-  /** Isolated Windows candidate only. Never sourced from schedule input. */
-  nativeScriptsForNewDefinitions?: boolean
+  /** Local runtime capability. Never sourced from schedule input. */
+  nativeScriptsForNewDefinitions?(): Promise<ScheduledNativeScriptPolicy | undefined>
   connectorRevision?(scope: TaskOwnerScope): Promise<string | null>
   connectorSnapshot?(scope: TaskOwnerScope, workspaceDir: string): Promise<{ revision: string | null; catalog: ScheduledConnectorCatalog }>
   isolatedDevelopmentProfile?: boolean
@@ -228,6 +228,7 @@ export class ScheduledTaskService {
     if (parsed.outputDirectory) throw new AppError('INVALID_ARGUMENT', { message: '请在工作目标中指定交付位置，无需单独设置产出目录。' })
     const input: ScheduleInput = { ...parsed, recurrence: parsed.recurrence ?? { frequency: 'once', interval: 1 } }
     const id = occurrenceId(`definition:${requestId}`, 0)
+    const scriptPolicy = await this.options.nativeScriptsForNewDefinitions?.()
     const result = await this.options.repository.update(scope, data => {
       this.assertScope(scope, generation)
       guard?.()
@@ -249,9 +250,8 @@ export class ScheduledTaskService {
         initialInput = { ...input, scheduledAt }
       }
       const created: ScheduledDefinition = { id, revision: 1, input: initialInput, plan: null, planInputKey: null, enabled: false, deleted: false, nextRunAt: null, pausedAt: null, createdAt: now, updatedAt: now }
-      if (this.options.nativeScriptsForNewDefinitions && !initialInput.localWorkspaceIdentity &&
-          (initialInput.permissions.preset === 'workspace-edit' || hasScheduledFullFileAccess(initialInput.permissions))) {
-        created.nativeScriptPolicy = 'windows-v1'
+      if (scriptPolicy && allowsScheduledNativeScriptPolicy(scriptPolicy, initialInput)) {
+        created.nativeScriptPolicy = scriptPolicy
       }
       data.definitions.push(created)
       this.linkCreation(data, created, creation)
@@ -292,7 +292,7 @@ export class ScheduledTaskService {
         item.plan = null; item.planInputKey = null
       }
       Object.assign(item, { input: normalized, enabled: false, nextRunAt: null, pausedAt: null, revision: item.revision + 1, updatedAt: this.now() })
-      if ((normalized.permissions.preset !== 'workspace-edit' && !hasScheduledFullFileAccess(normalized.permissions)) || normalized.localWorkspaceIdentity) {
+      if (item.nativeScriptPolicy && !allowsScheduledNativeScriptPolicy(item.nativeScriptPolicy, normalized)) {
         delete item.nativeScriptPolicy
       }
       if (goalChanged) delete item.wechatIntent
