@@ -179,10 +179,10 @@ export class EmployeeAuthorizer {
     const preferred = available.find(instance => instance.subscriptionId === preferredSubscriptionId)
     const selected = scheduled && preferredSubscriptionId ? preferred : preferred ?? available[0]
     if (!selected) return null
-    const capabilities = this.modelCatalog
-      ? await this.readModelCapabilities(modelId, await this.session.getValidAccessToken()) : {}
+    const modelDetails = this.modelCatalog
+      ? await this.readModelDetails(modelId, await this.session.getValidAccessToken()) : {}
     if (!scope.isCurrent()) return null
-    const grant = { subscriptionId: selected.subscriptionId, modelId, gatewayUrl: this.gatewayUrl, ...capabilities }
+    const grant = { subscriptionId: selected.subscriptionId, modelId, gatewayUrl: this.gatewayUrl, ...modelDetails }
     if (!this.runtimeProvider) return grant
     const runtime = this.generalRuntimeForModel(await this.readRuntime(selected.subscriptionId), modelId)
     if (!scope.isCurrent() || !runtime) return null
@@ -401,7 +401,7 @@ export class EmployeeAuthorizer {
         manifest.runtime.allowedModels.includes(candidate) && instance.allowedModels.includes(candidate)))
       : employee.modelId
     if (!selectedModel || (manifest && !manifest.runtime.allowedModels.includes(selectedModel)) || !instance.allowedModels.includes(selectedModel)) return null
-    const capabilities = await this.readModelCapabilities(selectedModel, accessToken)
+    const modelDetails = await this.readModelDetails(selectedModel, accessToken)
     if (!scope.isCurrent()) return null
     const skillArtifactProtocolVersion = manifest?.runtime.skillArtifactProtocolVersion
     // Keep the approved versions and resource identities fixed throughout asynchronous preparation.
@@ -443,7 +443,7 @@ export class EmployeeAuthorizer {
       throw error
     }
     if (!scope.isCurrent()) return null
-    if (!manifest || !approvedSkills) return { ...employee, ...capabilities, additionalSkillPaths: [...prepared.skillPaths] }
+    if (!manifest || !approvedSkills) return { ...employee, ...modelDetails, additionalSkillPaths: [...prepared.skillPaths] }
     const parsedSkills = preparedEmployeeSkillSchema.array().safeParse(prepared.skills ?? [])
     if (!parsedSkills.success) throw new Error('Employee runtime skills were not fully prepared.')
     const actualSkills = parsedSkills.data
@@ -483,7 +483,7 @@ export class EmployeeAuthorizer {
     return {
       ...employee,
       modelId: selectedModel,
-      ...capabilities,
+      ...modelDetails,
       additionalSkillPaths: [...prepared.skillPaths],
       systemPrompt: manifest.runtime.systemPrompt,
       ...(manifest.runtime.media !== undefined ? { media: manifest.runtime.media } : {}),
@@ -492,10 +492,11 @@ export class EmployeeAuthorizer {
     }
   }
 
-  private async readModelCapabilities(modelId: string, accessToken: string): Promise<Pick<EmployeeRuntimeConfig, 'vision'>> {
+  private async readModelDetails(modelId: string, accessToken: string): Promise<Pick<EmployeeRuntimeConfig, 'vision' | 'modelDisplayName'>> {
     if (!this.modelCatalog) return {}
     const models = await this.modelCatalog.list(accessToken)
-    return { vision: models.find(model => model.modelId === modelId)?.vision ?? null }
+    const model = models.find(entry => entry.modelId === modelId)
+    return model ? { vision: model.vision, modelDisplayName: model.displayName } : { vision: null }
   }
 
   /** Refresh the grant before a scheduled plan is created; return only prompt-safe profile data. */
