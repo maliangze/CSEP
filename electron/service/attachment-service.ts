@@ -16,7 +16,8 @@ import { isEmptyAttachment, localAttachment, scanAttachment, selectedAttachmentO
 import type { AttachmentStorageAction } from '../../src/shared/attachment-contracts'
 import { inspectMediaImage } from '../data/media-image'
 import { AppError } from '../errors/app-error'
-import { attachmentImportLimits, skippedAttachmentName, referenceAttachmentSelectionSchema, referenceTextLimit, XLSX_MEDIA_TYPE, type ReferenceAttachmentSelection, type ReferenceMaterials } from '../../src/shared/attachment-contracts'
+import { attachmentImportLimits, skippedAttachmentName, referenceAttachmentSelectionSchema, referenceTextLimit, type ReferenceAttachmentSelection, type ReferenceMaterials } from '../../src/shared/attachment-contracts'
+import { attachmentSpreadsheetFormat, type SpreadsheetFormat } from '../../src/shared/document-formats'
 import { assertAttachmentFolderEntry, scanAttachmentFolder, type AttachmentFolderEntry } from '../data/attachment-folder'
 import type { WechatShareOwner, WechatTranscriptPreview } from '../../src/shared/attachment-contracts'
 import { WechatShareInbox } from './wechat-share-inbox'
@@ -162,14 +163,17 @@ export class AttachmentService {
   private epoch = 0
 
   constructor(private readonly store: AttachmentStorePort, private readonly scopeProvider?: () => TaskOwnerScope | null,
-    private readonly runXlsx?: (...args: [...Parameters<RunXlsxQuery>, validate: () => void]) => ReturnType<RunXlsxQuery>,
+    private readonly runXlsx?: (bytes: Uint8Array, query: XlsxQuery, signal: AbortSignal | undefined, validate: () => void, format: SpreadsheetFormat) => ReturnType<RunXlsxQuery>,
     private readonly runPdfPage?: (...args: [...Parameters<RunPdfPage>, validate: () => void]) => ReturnType<RunPdfPage>) {
     if (runXlsx) this.queryTaskXlsx = async (scope, taskId, ref, query, signal) => {
       const validate = this.taskAttachmentGuard(scope, signal)
       validate()
-      const { bytes } = await this.readTaskAttachment(taskId, ref.attachmentId, ref.sha256, { mediaType: XLSX_MEDIA_TYPE, typeError: 'XLSX_INVALID_REQUEST' })
+      const { bytes, item } = await this.readTaskAttachment(taskId, ref.attachmentId, ref.sha256, {
+        accepts: item => !!attachmentSpreadsheetFormat(item), typeError: 'XLSX_INVALID_REQUEST',
+        maxBytes: ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES, sizeError: 'XLSX_BUDGET_EXCEEDED',
+      })
       validate()
-      const result = await runXlsx(bytes, query, signal, validate)
+      const result = await runXlsx(bytes, query, signal, validate, attachmentSpreadsheetFormat(item)!)
       validate()
       return result
     }
@@ -561,13 +565,13 @@ export class AttachmentService {
   }
 
   private async readTaskAttachment(taskId: string, attachmentId: string, sha256: string,
-    expected?: { mediaType: string; typeError: string; maxBytes?: number }) {
+    expected?: { mediaType?: string; accepts?: (item: AttachmentView) => boolean; typeError: string; maxBytes?: number; sizeError?: string }) {
     const scope = this.currentScope()
     const metadata = await this.store.readTaskMetadata(scope, taskId)
     const item = metadata.items.find(candidate => candidate.attachmentId === attachmentId && candidate.sha256 === sha256)
     if (!item) throw new Error('ATTACHMENT_REFERENCE_INVALID')
-    if (expected && item.mediaType !== expected.mediaType) throw new Error(expected.typeError)
-    if (expected?.maxBytes !== undefined && item.byteLength > expected.maxBytes) throw new Error('This PDF exceeds the 20 MiB page rendering limit.')
+    if (expected && !(expected.accepts ? expected.accepts(item) : item.mediaType === expected.mediaType)) throw new Error(expected.typeError)
+    if (expected?.maxBytes !== undefined && item.byteLength > expected.maxBytes) throw new Error(expected.sizeError ?? 'This PDF exceeds the 20 MiB page rendering limit.')
     if (item.byteLength > attachmentImportLimits.maxFileBytes) throw new Error('ATTACHMENT_TOO_LARGE')
     const bytes = await this.store.readTask(scope, taskId, attachmentId)
     if (bytes.byteLength !== item.byteLength || createHash('sha256').update(bytes).digest('hex') !== sha256) {
@@ -641,12 +645,12 @@ export class AttachmentService {
   private discussionInputs(owner: TaskOwnerScope, taskId: string, items: AttachmentView[], texts: Map<string, string>,
     files: DiscussionFiles, signal: AbortSignal): AttachmentInputPort {
     const guard = this.taskAttachmentGuard(owner, signal)
-    const read = async (scope: TaskOwnerScope, id: string, ref: AttachmentRef, expected?: string) => {
+    const read = async (scope: TaskOwnerScope, id: string, ref: AttachmentRef, accepts?: (item: AttachmentView) => boolean) => {
       guard()
       if (!this.sameOwner(owner, scope) || id !== taskId) throw new AppError('INVALID_ARGUMENT')
       const item = items.find(value => value.attachmentId === ref.attachmentId && value.sha256 === ref.sha256)
-      if (!item || (expected && item.mediaType !== expected) || item.byteLength > attachmentImportLimits.maxFileBytes ||
-        (expected === PDF_MEDIA_TYPE && item.byteLength > ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES)) throw new AppError('INVALID_ARGUMENT')
+      if (!item || item.byteLength > attachmentImportLimits.maxFileBytes ||
+        (accepts && (!accepts(item) || item.byteLength > ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES))) throw new AppError('INVALID_ARGUMENT')
       const bytes = await files.read(ref.attachmentId)
       guard()
       if (bytes.length !== item.byteLength || createHash('sha256').update(bytes).digest('hex') !== ref.sha256) {
@@ -677,9 +681,9 @@ export class AttachmentService {
         const active = operation ? AbortSignal.any([signal, operation]) : signal
         const validate = () => { guard(); active.throwIfAborted() }
         validate()
-        const { bytes } = await read(scope, id, ref, XLSX_MEDIA_TYPE)
+        const { bytes, item } = await read(scope, id, ref, item => !!attachmentSpreadsheetFormat(item))
         validate()
-        const result = await runXlsx(bytes, query, active, validate)
+        const result = await runXlsx(bytes, query, active, validate, attachmentSpreadsheetFormat(item)!)
         validate()
         return result
       }),
@@ -687,7 +691,7 @@ export class AttachmentService {
         const active = operation ? AbortSignal.any([signal, operation]) : signal
         const validate = () => { guard(); active.throwIfAborted() }
         validate()
-        const { bytes } = await read(scope, id, ref, PDF_MEDIA_TYPE)
+        const { bytes } = await read(scope, id, ref, item => item.mediaType === PDF_MEDIA_TYPE)
         validate()
         const result = await runPdfPage(bytes, page, active, validate)
         validate()

@@ -46,3 +46,16 @@ test('timeout, lifecycle stop, invalid response and wrong response operation do 
   await assert.rejects(fourth, /XLSX_WORKER_FAILED/)
   assert.ok(workers.every(worker => worker.killed))
 })
+
+test('spreadsheet conversion uses the same worker cancellation and response validation', async () => {
+  const { runtime, workers } = setup()
+  const bytes = Buffer.from('a,b\n1,2')
+  const conversion = runtime.convert(bytes, 'csv')
+  await assert.rejects(runtime.run(bytes, query), /XLSX_BUSY/)
+  const output = Uint8Array.from([80, 75, 3, 4])
+  workers[0].reply?.({ result: output })
+  assert.deepEqual(await conversion, output)
+  const invalid = runtime.convert(bytes, 'csv')
+  workers[1].reply?.(reply)
+  await assert.rejects(invalid, /XLSX_WORKER_FAILED/)
+})

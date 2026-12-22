@@ -5,9 +5,127 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { extractAttachment } from './attachment-extractor'
 import { queryXlsx } from './xlsx-analyzer'
 import { XLSX_MEDIA_TYPE } from '../../src/shared/attachment-contracts'
-import { xlsxResultSchema } from '../domain/xlsx-analysis'
+import { xlsxResultSchema, type XlsxQuery } from '../domain/xlsx-analysis'
+import { convertDocumentPreview } from './document-preview-converter'
+import { documentMediaType } from '../../src/shared/document-formats'
+import { exportSpreadsheetCopy } from './spreadsheet-reader'
 
 const ExcelJS = createRequire(import.meta.url)('exceljs') as typeof import('exceljs')
+const SheetJS = createRequire(import.meta.url)('xlsx') as typeof import('xlsx')
+
+function odsFixture(rows: string) {
+  const content = `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2">
+    <office:automatic-styles>
+      <style:style style:family="table" style:name="hidden"><style:table-properties table:display="false"/></style:style>
+    </office:automatic-styles>
+    <office:body><office:spreadsheet>
+      <table:table table:name="Hidden" table:style-name="hidden"><table:table-row>
+        <table:table-cell office:value-type="string"><text:p>private</text:p></table:table-cell>
+      </table:table-row></table:table>
+      <table:table table:name="Data">${rows}</table:table>
+    </office:spreadsheet></office:body></office:document-content>`
+  const workbook = SheetJS.utils.book_new()
+  SheetJS.utils.book_append_sheet(workbook, {}, 'Data')
+  const files = unzipSync(SheetJS.write(workbook, { type: 'buffer', bookType: 'ods' }))
+  files['content.xml'] = strToU8(content)
+  return zipSync(files)
+}
+
+test('ODS visibility applies to summaries, previews, totals and converted workbooks', async () => {
+  const row = (amount: number, attributes = '') => `<table:table-row ${attributes}>
+    <table:table-cell office:value-type="string"><text:p>A</text:p></table:table-cell>
+    <table:table-cell office:value-type="float" office:value="${amount}"><text:p>${amount}</text:p></table:table-cell>
+  </table:table-row>`
+  const bytes = odsFixture(row(10, 'table:visibility="collapse" table:number-rows-repeated="2"') +
+    row(10, 'table:visibility="filter"') + row(50))
+  const query: XlsxQuery = { operation: 'xlsx_analyze', sheet: 'Data', range: 'A1:B4', kind: 'group_sum', columns: ['A'], valueColumn: 'B' }
+  for (const format of ['ods', 'xlsx'] as const) {
+    const input = format === 'ods' ? bytes : exportSpreadsheetCopy(bytes, 'ods')
+    const visible = await queryXlsx(input, { ...query, visibleRowsOnly: true }, format)
+    assert.equal(visible.operation, 'xlsx_analyze')
+    assert.deepEqual([visible.total, visible.hiddenRows, visible.skippedHiddenRows], [50, 3, 3])
+    const all = await queryXlsx(input, query, format)
+    assert.equal(all.operation, 'xlsx_analyze')
+    assert.equal(all.total, 80)
+    const preview = await convertDocumentPreview(format, input)
+    assert.equal(preview.kind, 'html')
+    assert.deepEqual(preview.sections.map(section => section.title), ['Data'])
+    const summary = await extractAttachment(documentMediaType(format)!, input)
+    assert.match(summary.text, /B4: 50/)
+    assert.doesNotMatch(summary.text, /private|Hidden/)
+  }
+})
+
+test('ODS distinguishes missing formula results from blanks and cached zero', async () => {
+  const bytes = odsFixture(`<table:table-row>
+    <table:table-cell/><table:table-cell table:formula="of:=1+2" table:number-columns-repeated="2"/>
+    <table:table-cell table:formula="of:=1-1" office:value-type="float" office:value="0"/>
+    <table:table-cell table:formula="of:=1+1" office:value-type="float"></table:table-cell>
+  </table:table-row>`)
+  const query = { operation: 'xlsx_read_range', sheet: 'Data', range: 'A1:E1' } as const
+  const result = await queryXlsx(bytes, query, 'ods')
+  assert.equal(result.operation, 'xlsx_read_range')
+  assert.deepEqual(result.cells.map(cell => cell.state), ['blank', 'uncached_formula', 'uncached_formula', 'value', 'uncached_formula'])
+  assert.equal(result.cells[3].value, 0)
+  assert.equal(result.cells[3].cachedFormula, true)
+  const preview = await convertDocumentPreview('ods', bytes)
+  assert.equal(preview.kind, 'html')
+  assert.match(preview.sections[0].html, /公式结果未缓存/)
+  const copy = await queryXlsx(exportSpreadsheetCopy(bytes, 'ods'), query)
+  assert.equal(copy.operation, 'xlsx_read_range')
+  assert.equal(copy.cells[1].value, '[FORMULA_RESULT_NOT_CACHED]')
+  assert.equal(copy.cells[3].value, 0)
+})
+
+test('a missing visible worksheet blocks analysis, preview, extraction and export', async () => {
+  const workbook = new ExcelJS.Workbook()
+  workbook.addWorksheet('First').addRow(['present'])
+  workbook.addWorksheet('Second').addRow(['missing'])
+  const parts = unzipSync(new Uint8Array(await workbook.xlsx.writeBuffer()))
+  delete parts['xl/worksheets/sheet2.xml']
+  const bytes = zipSync(parts)
+  await assert.rejects(queryXlsx(bytes, { operation: 'xlsx_inspect' }), /XLSX_PARSE_FAILED/)
+  await assert.rejects(convertDocumentPreview('xlsx', bytes), { reason: 'SPREADSHEET_PARSE_FAILED' })
+  assert.equal((await extractAttachment(XLSX_MEDIA_TYPE, bytes)).status, 'failed')
+  assert.throws(() => exportSpreadsheetCopy(bytes, 'xlsx'), /INVALID_SPREADSHEET/)
+})
+
+test('legacy and alternate workbooks use the same preview, extraction and analysis', async () => {
+  const workbook = SheetJS.utils.book_new()
+  SheetJS.utils.book_append_sheet(workbook, SheetJS.utils.aoa_to_sheet([['编号', '金额'], ['001', 4], ['001', 8]]), '销售')
+  for (const format of ['xls', 'xlsm', 'xlsb', 'ods'] as const) {
+    const bytes = new Uint8Array(SheetJS.write(workbook, { type: 'buffer', bookType: format }))
+    const preview = await convertDocumentPreview(format, bytes)
+    assert.equal(preview.kind, 'html', format)
+    assert.match(preview.sections[0].html, /001/u, format)
+    assert.match((await extractAttachment(documentMediaType(format)!, bytes)).text, /A2: 001/u, format)
+    const result = await queryXlsx(bytes, { operation: 'xlsx_analyze', sheet: '销售', range: 'A2:B3', kind: 'group_sum',
+      columns: ['A'], valueColumn: 'B' }, format)
+    assert.equal(result.operation, 'xlsx_analyze')
+    assert.deepEqual(result.groups, [{ key: ['001'], count: 2, sum: 12 }], format)
+    await assert.rejects(queryXlsx(bytes, { operation: 'xlsx_inspect' }), /XLSX_PARSE_FAILED/, format)
+  }
+})
+
+test('delimited spreadsheets preserve identifiers and literal values and support numeric totals', async () => {
+  for (const [format, separator] of [['csv', ','], ['tsv', '\t']] as const) {
+    const bytes = Buffer.from([`编号${separator}金额${separator}备注`, `001${separator}0${separator}"含有${separator}分隔符\n换行"`,
+      `001${separator}2.5${separator}=1+2`].join('\r\n'))
+    const preview = await convertDocumentPreview(format, bytes)
+    assert.equal(preview.kind, 'html')
+    assert.match(preview.sections[0].html, /001/)
+    const result = await queryXlsx(bytes, { operation: 'xlsx_analyze', sheet: 'Sheet1', range: 'A2:C3', kind: 'group_sum',
+      columns: ['A'], valueColumn: 'B' }, format)
+    assert.equal(result.operation, 'xlsx_analyze')
+    assert.deepEqual(result.groups, [{ key: ['001'], count: 2, sum: 2.5 }])
+    const values = await queryXlsx(bytes, { operation: 'xlsx_read_range', sheet: 'Sheet1', range: 'C2:C3' }, format)
+    assert.equal(values.operation, 'xlsx_read_range')
+    assert.deepEqual(values.cells.map(cell => cell.value), [`含有${separator}分隔符\n换行`, '=1+2'])
+    await assert.rejects(queryXlsx(Buffer.from([0, 1, 2, 3]), { operation: 'xlsx_inspect' }, format), /XLSX_PARSE_FAILED/)
+  }
+})
 
 test('reads past the summary and across empty rows; the final row changes the group sum', async () => {
   const workbook = new ExcelJS.Workbook()

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { SpreadsheetFormat } from '../../src/shared/document-formats'
 
 export const XLSX_RESULT_BYTES = 24_000
 export const xlsxColumnPattern = '^[A-Z]{1,3}$'
@@ -49,4 +50,5 @@ export const xlsxResultSchema = z.discriminatedUnion('operation', [
 export type XlsxResult = z.infer<typeof xlsxResultSchema>
 export const xlsxFailureSchema = z.enum(['XLSX_INVALID_REQUEST', 'XLSX_SHEET_NOT_AVAILABLE', 'XLSX_BUDGET_EXCEEDED', 'XLSX_PARSE_FAILED', 'XLSX_NUMERIC_OVERFLOW', 'XLSX_BUSY', 'XLSX_TIMEOUT', 'XLSX_WORKER_FAILED'])
 export type XlsxFailure = z.infer<typeof xlsxFailureSchema>
-export type RunXlsxQuery = (bytes: Uint8Array, query: XlsxQuery, signal?: AbortSignal) => Promise<XlsxResult>
+export type RunXlsxQuery = (bytes: Uint8Array, query: XlsxQuery, signal?: AbortSignal, format?: SpreadsheetFormat) => Promise<XlsxResult>
+export type ConvertSpreadsheet = (bytes: Uint8Array, format: SpreadsheetFormat, signal?: AbortSignal) => Promise<Uint8Array>

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { attachmentPreviewRequestSchema } from './attachment-contracts'
+import { fileExtension, supportsDocumentFormat } from './document-formats'
 
 export const DOCUMENT_PREVIEW_FULL_FILE_MIB = 32
 export const DOCUMENT_PREVIEW_FULL_FILE_BYTES = DOCUMENT_PREVIEW_FULL_FILE_MIB * 1024 * 1024
@@ -38,13 +39,11 @@ export interface DocumentPreview {
   content: DocumentPreviewContent
 }
 
-const formats = new Set(['pdf', 'doc', 'docx', 'xlsx', 'pptx', 'txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'xml', 'html', 'css', 'js', 'ts', 'py', 'yaml', 'yml', 'sql', 'log'])
 export function supportsDocumentPreview(format: string): boolean {
-  return formats.has(format.toLowerCase().replace(/^\./, ''))
+  return supportsDocumentFormat(format.toLowerCase().replace(/^\./, ''))
 }
 
 export function attachmentDocumentFormat(name: string): string | undefined {
-  const dot = name.lastIndexOf('.')
-  const format = dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
+  const format = fileExtension(name)
   return supportsDocumentPreview(format) ? format : undefined
 }

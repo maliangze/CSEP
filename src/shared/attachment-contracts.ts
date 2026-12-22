@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { attachmentSpreadsheetFormat } from './document-formats'
 
 const safeId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/)
@@ -109,10 +110,10 @@ export const attachmentViewSchema = z.object({
   extractionSummary: z.string().max(2000).optional(),
 }).strict()
 export type AttachmentView = z.infer<typeof attachmentViewSchema>
-export const XLSX_MEDIA_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+export { XLSX_MEDIA_TYPE } from './document-formats'
 
 export function hasTruncatedXlsxSummary(item: AttachmentView): boolean {
-  return item.mediaType === XLSX_MEDIA_TYPE && item.extractionStatus === 'partial' &&
+  return !!attachmentSpreadsheetFormat(item) && item.extractionStatus === 'partial' &&
     item.warnings.includes('TEXT_TRUNCATED') && item.warnings.every(warning => warning === 'TEXT_TRUNCATED' || warning === 'FORMULAS_NOT_EXECUTED')
 }
 

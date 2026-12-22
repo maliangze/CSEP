@@ -1,4 +1,5 @@
-import { attachmentRefSchema, XLSX_MEDIA_TYPE, type AttachmentRef } from '../../src/shared/attachment-contracts'
+import { attachmentRefSchema, type AttachmentRef } from '../../src/shared/attachment-contracts'
+import { attachmentSpreadsheetFormat } from '../../src/shared/document-formats'
 import { LEGACY_WORD_MIME } from '../common/legacy-word-format'
 import type { AttachmentInputPort, ConversationAttachmentReader, ResolvedAttachmentInput } from '../domain/attachment-input'
 import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES } from '../domain/attachment-extraction'
@@ -39,6 +40,8 @@ export async function prepareConversationAttachments(input: {
   if (!byId.size) return { history }
   const pdfVisual = (item: ResolvedAttachmentInput) => input.allowsImages && !!store.renderTaskPdfPage &&
     item.mediaType === PDF_MEDIA_TYPE && item.byteLength <= ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES
+  const spreadsheet = (item: ResolvedAttachmentInput) => !!store.queryTaskXlsx &&
+    item.byteLength <= ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES && !!attachmentSpreadsheetFormat(item)
   const combineSignal = (signal?: AbortSignal) => signal && input.lifecycleSignal
     ? AbortSignal.any([signal, input.lifecycleSignal]) : signal ?? input.lifecycleSignal
   let imageNumber = 0
@@ -49,7 +52,7 @@ export async function prepareConversationAttachments(input: {
     if (!input.canRead(item)) return []
     return [{ attachmentId: item.attachmentId, name: item.displayName, mediaType: item.mediaType, messageNumber, imageNumber: number,
       ...(pdfVisual(item) ? { pdfVisual: true as const } : {}),
-      ...(store.queryTaskXlsx && item.mediaType === XLSX_MEDIA_TYPE ? { xlsxAnalysis: true as const } : {}) }]
+      ...(spreadsheet(item) ? { xlsxAnalysis: true as const } : {}) }]
   })
   const visible = new Set(files.map(file => file.attachmentId))
   const reader: ConversationAttachmentReader | undefined = files.length ? {
@@ -91,7 +94,7 @@ export async function prepareConversationAttachments(input: {
     const combinedSignal = combineSignal(signal)
     assertActive(combinedSignal)
     const item = visible.has(id) ? byId.get(id) : undefined
-    if (!item || item.mediaType !== XLSX_MEDIA_TYPE || !input.canRead(item)) throw new Error('Attachment is not available for XLSX analysis in this conversation.')
+    if (!item || !spreadsheet(item) || !input.canRead(item)) throw new Error('Attachment is not available for spreadsheet analysis in this conversation.')
     const result = await store.queryTaskXlsx!(scope, taskId, { attachmentId: id, sha256: item.sha256 }, query, combinedSignal)
     assertActive(combinedSignal)
     if (!input.canRead(item)) throw new Error('Attachment is not available for XLSX analysis in this conversation.')

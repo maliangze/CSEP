@@ -7,11 +7,14 @@ import type { TestContext } from 'node:test'
 import { runtimeFileToolPolicy } from '../../runtime/file-tool-policy'
 import { effectivePermissionPolicy } from '../../domain/arrangement-plan'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
-import { PDF_EXPORT_TOOL } from './pi-managed-file-tools'
+import { PDF_EXPORT_TOOL, SPREADSHEET_CONVERT_TOOL } from './pi-managed-file-tools'
+import { exportSpreadsheetCopy } from '../../runtime/spreadsheet-reader'
+import { queryXlsx } from '../../runtime/xlsx-analyzer'
 import { managedFileTools, managedReadTools } from './pi-coding-agent-adapter'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
 import { selectedAttachmentOriginal } from '../../data/attachment-original'
 import { evaluateToolCall } from '../../../pi-extension/guard'
+import { workspaceXlsxEnabled, workspaceXlsxTool } from './pi-xlsx-tools'
 
 async function fixture(t: TestContext) {
   const tmp = await mkdtemp(join(tmpdir(), 'csep-managed-file-'))
@@ -29,6 +32,73 @@ function write(config: PiAgentSessionConfig) {
   const [tool] = managedFileTools(config)
   return (path: string, content: string, signal?: AbortSignal) => tool.execute('call', { path, content }, signal, undefined, {} as never)
 }
+
+test('spreadsheet tool forwards the format for authorized work files and rejects outside files', async t => {
+  const { root, workspaceDir, config } = await fixture(t)
+  const query = { operation: 'xlsx_inspect' } as const
+  const bytes = '编号,金额\n001,10'
+  await writeFile(join(workspaceDir, 'input.CSV'), bytes)
+  await writeFile(join(root, 'outside.csv'), bytes)
+  let calls = 0
+  config.workspaceXlsx = async (input, operation, _signal, format) => {
+    calls++
+    assert.equal(format, 'csv')
+    assert.equal(Buffer.from(input).toString(), bytes)
+    assert.deepEqual(operation, query)
+    return { ...query, sheets: [], visibleSheets: 0, omittedSheets: 0 }
+  }
+  const tool = workspaceXlsxTool(config)
+  const run = (path: string) => tool.execute('call', { ...query, path }, undefined, undefined, {} as never)
+  await run('input.CSV')
+  await assert.rejects(run(join(root, 'outside.csv')), /File access denied/)
+  await assert.rejects(run('input.pdf'), /supported spreadsheet/)
+  assert.equal(calls, 1)
+  const saved = effectivePermissionPolicy({ preset: 'full-local', approvalMode: 'auto-approve' })
+  config.toolPolicy = runtimeFileToolPolicy(saved, workspaceDir, { desktopConversation: true, fullFileAccess: true })
+  assert.equal(workspaceXlsxEnabled(config), true)
+  await run(join(root, 'outside.csv'))
+  config.toolPolicy = runtimeFileToolPolicy(saved, workspaceDir, { unattended: true, scheduledFullFileAccess: true })
+  await run(join(root, 'outside.csv'))
+  config.toolPolicy = { ...config.toolPolicy, allowedTools: ['write'] }
+  await assert.rejects(run('input.CSV'), /unavailable/)
+  assert.equal(calls, 3)
+})
+
+test('spreadsheet conversion saves a new editable workbook, registers it and preserves the source', async t => {
+  const { root, workspaceDir, config } = await fixture(t)
+  const source = 'ID,Amount\n001,42'
+  await writeFile(join(workspaceDir, 'input.csv'), source)
+  await writeFile(join(root, 'outside.csv'), source)
+  const attachmentPath = join(root, 'attachment.blob')
+  await writeFile(attachmentPath, source)
+  config.toolPolicy = { ...config.toolPolicy!, readableAttachmentPaths: [attachmentPath],
+    attachmentNamesByPath: new Map([[attachmentPath, 'attached.csv']]) }
+  config.convertSpreadsheet = async (bytes, format) => exportSpreadsheetCopy(bytes, format)
+  const registered: string[] = []
+  config.registerWrittenFile = async path => { registered.push(path) }
+  const tool = managedFileTools(config).find(tool => tool.name === SPREADSHEET_CONVERT_TOOL)!
+  const convert = (source: string, path: string, signal?: AbortSignal) => tool.execute('call', { source, path }, signal, undefined, {} as never)
+  await convert('input.csv', 'converted.xlsx')
+  const exported = join(workspaceDir, 'converted.xlsx')
+  const result = await queryXlsx(await readFile(exported), { operation: 'xlsx_read_range', sheet: 'Sheet1', range: 'A2:B2' })
+  assert.equal(result.operation, 'xlsx_read_range')
+  assert.deepEqual(result.cells.map(cell => cell.value), ['001', 42])
+  assert.deepEqual(registered, [exported])
+  assert.equal(await readFile(join(workspaceDir, 'input.csv'), 'utf8'), source)
+  await assert.rejects(convert('input.csv', 'converted.xlsx'), /already exists/)
+  await assert.rejects(convert(join(root, 'outside.csv'), 'other.xlsx'), /access denied/)
+  const fromAttachment = join(workspaceDir, 'attached.xlsx')
+  await convert(attachmentPath, 'attached.xlsx')
+  assert.deepEqual(await readFile(fromAttachment), await readFile(exported))
+  const controller = new AbortController()
+  config.convertSpreadsheet = async (bytes, format) => {
+    controller.abort()
+    return exportSpreadsheetCopy(bytes, format)
+  }
+  await assert.rejects(convert(attachmentPath, 'cancelled.xlsx', controller.signal), { name: 'AbortError' })
+  await assert.rejects(readFile(join(workspaceDir, 'cancelled.xlsx')), { code: 'ENOENT' })
+  assert.deepEqual(registered, [exported, fromAttachment])
+})
 
 test('bare conversation filenames default to the artifact directory, not the workspace root', async t => {
   const { workspaceDir, config } = await fixture(t)

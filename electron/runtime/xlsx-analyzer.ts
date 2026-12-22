@@ -1,13 +1,11 @@
-import { Unzip, UnzipInflate, unzipSync, zipSync } from 'fflate'
-import type { Cell, Worksheet } from 'exceljs'
 import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES } from '../domain/attachment-extraction'
 import { XLSX_RESULT_BYTES, type XlsxFailure, type XlsxQuery, type XlsxResult, type XlsxSample, type XlsxScalar } from '../domain/xlsx-analysis'
-import { loadXlsxWorkbook } from './xlsx-workbook'
+import type { SpreadsheetFormat } from '../../src/shared/document-formats'
+import { readSpreadsheet, SpreadsheetReadError, type SpreadsheetCell, type SpreadsheetSheet } from './spreadsheet-reader'
 
 const MAX_SCAN = 1_000_000
 const MAX_ROWS = 100_000
 const MAX_SAMPLE_CELLS = 120
-const MAX_EXPANDED = 64 * 1024 * 1024
 
 export class XlsxAnalysisError extends Error {
   constructor(readonly reason: XlsxFailure) { super(reason) }
@@ -33,14 +31,13 @@ function parseRange(range: string, invalid: XlsxFailure = 'XLSX_INVALID_REQUEST'
 
 type ReadCell = { state: 'value'; value: XlsxScalar; number?: number; cachedFormula?: true } |
   { state: 'blank' | 'error' | 'uncached_formula'; cachedFormula?: true }
-function readCell(cell?: Cell): ReadCell {
-  const raw = cell?.value
-  const formula = raw && typeof raw === 'object' && ('formula' in raw || 'sharedFormula' in raw) ? raw : undefined
-  // ExcelJS's formula value copy drops falsy cached results; Cell.result preserves zero and false.
-  const val = formula ? cell?.result : raw
+function readCell(cell?: SpreadsheetCell): ReadCell {
+  const val = cell?.value
+  const formula = cell?.formula
   if (formula && val == null) return { state: 'uncached_formula' }
   const flags = formula ? { cachedFormula: true as const } : {}
   if (val == null) return { state: 'blank', ...flags }
+  if (cell?.error) return { state: 'error', ...flags }
   if (typeof val === 'number' && Number.isFinite(val)) {
     const fmt = cell?.numFmt
     const padded = fmt && /^0{2,64}$/.test(fmt) && Number.isSafeInteger(val)
@@ -49,8 +46,7 @@ function readCell(cell?: Cell): ReadCell {
   }
   if (typeof val === 'boolean') return { state: 'value', value: val, ...flags }
   if (val instanceof Date && Number.isFinite(val.getTime())) return { state: 'value', value: val.toISOString(), ...flags }
-  const text = typeof val === 'string' ? val : typeof val === 'object' && 'richText' in val
-    ? val.richText.map(part => part.text).join('') : typeof val === 'object' && 'hyperlink' in val ? val.text : undefined
+  const text = typeof val === 'string' ? val : undefined
   if (text !== undefined) return text.trim() ? { state: 'value', value: text, ...flags } : { state: 'blank', ...flags }
   return { state: 'error', ...flags }
 }
@@ -64,7 +60,7 @@ function sample(address: string, result: ReadCell): XlsxSample {
 
 function size(value: unknown): number { return Buffer.byteLength(JSON.stringify(value)) }
 
-function inspect(sheets: Worksheet[], mergeRanges: ReadonlyMap<string, readonly string[]>): XlsxResult {
+function inspect(sheets: SpreadsheetSheet[]): XlsxResult {
   let scanned = 0
   const result: Extract<XlsxResult, { operation: 'xlsx_inspect' }> = {
     operation: 'xlsx_inspect', visibleSheets: sheets.length, omittedSheets: Math.max(0, sheets.length - 16), sheets: [],
@@ -72,24 +68,24 @@ function inspect(sheets: Worksheet[], mergeRanges: ReadonlyMap<string, readonly 
   for (const sheet of sheets.slice(0, 16)) {
     let top = Infinity, bottom = 0, left = Infinity, right = 0
     const info: (typeof result.sheets)[number] = { name: sheet.name, nonEmptyRows: 0, usedRange: null, samples: [], sampleClipped: false,
-      verticalMergedRanges: verticalMerges(mergeRanges.get(sheet.name) ?? []).length }
-    sheet.eachRow(row => {
+      verticalMergedRanges: verticalMerges(sheet.merges).length }
+    for (const [row, cells] of sheet.rows) {
       let used = false
-      row.eachCell((cell, col) => {
+      for (const [col, cell] of cells) {
         if (++scanned > MAX_SCAN) fail('XLSX_BUDGET_EXCEEDED')
         const value = readCell(cell)
-        if (value.state === 'blank' && cell.value == null) return
+        if (value.state === 'blank' && cell.value == null) continue
         used = true
         left = Math.min(left, col); right = Math.max(right, col)
-        if (info.nonEmptyRows >= 5) return
-        if (info.samples.length < 24) info.samples.push(sample(cell.address, value))
+        if (info.nonEmptyRows >= 5) continue
+        if (info.samples.length < 24) info.samples.push(sample(`${columnName(col)}${row}`, value))
         else info.sampleClipped = true
-      })
+      }
       if (used) {
         info.nonEmptyRows++
-        top = Math.min(top, row.number); bottom = Math.max(bottom, row.number)
+        top = Math.min(top, row); bottom = Math.max(bottom, row)
       }
-    })
+    }
     if (right) info.usedRange = `${columnName(left)}${top}:${columnName(right)}${bottom}`
     result.sheets.push(info)
   }
@@ -139,7 +135,7 @@ function mergedKeyAnchors(refs: readonly string[], range: ReturnType<typeof pars
   return anchors
 }
 
-function analyze(sheet: Worksheet, range: ReturnType<typeof parseRange>, query: Extract<XlsxQuery, { operation: 'xlsx_analyze' }>, mergeRanges: readonly string[]): XlsxResult {
+function analyze(sheet: SpreadsheetSheet, range: ReturnType<typeof parseRange>, query: Extract<XlsxQuery, { operation: 'xlsx_analyze' }>): XlsxResult {
   const { kind } = query
   const columns = query.columns ?? []
   if ((kind === 'count' ? columns.length !== 0 : !columns.length) || new Set(columns).size !== columns.length ||
@@ -150,7 +146,7 @@ function analyze(sheet: Worksheet, range: ReturnType<typeof parseRange>, query: 
     return number
   }
   const keys = columns.map(inRange)
-  const anchors = query.fillMergedKeys ? mergedKeyAnchors(mergeRanges, range, keys) : undefined
+  const anchors = query.fillMergedKeys ? mergedKeyAnchors(sheet.merges, range, keys) : undefined
   const valueCol = query.valueColumn ? inRange(query.valueColumn) : 0
   const filters = (query.filters ?? []).map(filter => ({ ...filter, index: inRange(filter.column) }))
   if (filters.some(filter => !['eq', 'ne'].includes(filter.op) && typeof filter.value !== 'number')) fail('XLSX_INVALID_REQUEST')
@@ -163,12 +159,12 @@ function analyze(sheet: Worksheet, range: ReturnType<typeof parseRange>, query: 
   const groups = new Map<string, { key: XlsxScalar[]; count: number; sum: number }>()
   let groupKeySize = 0, total = 0, missingRows = 0
   for (let r = range.r1; r <= range.r2; r++) {
-    const row = sheet.findRow(r)
-    if (row?.hidden) {
+    const row = sheet.rows.get(r)
+    if (sheet.hiddenRows[r - 1]?.hidden) {
       result.hiddenRows++
       if (query.visibleRowsOnly) { result.skippedHiddenRows++; continue }
     }
-    const get = (c: number) => readCell(row?.findCell(c))
+    const get = (c: number) => readCell(row?.get(c))
     let nonEmpty = false
     for (let c = range.c1; row && c <= range.c2; c++) {
       if (get(c).state !== 'blank') { nonEmpty = true; break }
@@ -183,7 +179,7 @@ function analyze(sheet: Worksheet, range: ReturnType<typeof parseRange>, query: 
       const cell = get(column)
       const anchorRow = anchors?.get(column)?.get(r)
       if (cell.state !== 'blank' || anchorRow === undefined || anchorRow === r) return cell
-      const anchor = readCell(sheet.findRow(anchorRow)?.findCell(column))
+      const anchor = readCell(sheet.rows.get(anchorRow)?.get(column))
       filledMergedKey ||= anchor.state === 'value'
       return anchor
     })
@@ -232,76 +228,33 @@ function analyze(sheet: Worksheet, range: ReturnType<typeof parseRange>, query: 
   return result
 }
 
-function boundedArchive(bytes: Uint8Array): Uint8Array {
-  let expanded = 0
-  const declared = new Map<string, number>()
-  unzipSync(bytes, { filter: entry => {
-    if (declared.size >= 2048 || (expanded += entry.originalSize) > MAX_EXPANDED) fail('XLSX_BUDGET_EXCEEDED')
-    if (declared.has(entry.name) || entry.name.length > 1024 || !entry.name || entry.name.includes('\\') ||
-      entry.name.startsWith('/') || entry.name.split('/').some(part => ['.', '..', '__proto__', 'constructor', 'prototype'].includes(part))) fail('XLSX_PARSE_FAILED')
-    declared.set(entry.name, entry.originalSize)
-    return false
-  } })
-  // Bound actual output as well as the ZIP directory's claims. ExcelJS only sees the checked entries.
-  expanded = 0
-  const files: Record<string, Uint8Array> = Object.create(null)
-  const unzip = new Unzip(file => {
-    const expected = declared.get(file.name)
-    if (expected === undefined || Object.hasOwn(files, file.name)) fail('XLSX_PARSE_FAILED')
-    const contents = new Uint8Array(expected)
-    files[file.name] = contents
-    let written = 0
-    file.ondata = (error, chunk, done) => {
-      if (error) fail('XLSX_PARSE_FAILED')
-      expanded += chunk.length
-      if (expanded > MAX_EXPANDED) fail('XLSX_BUDGET_EXCEEDED')
-      if (written + chunk.length > contents.length) fail('XLSX_PARSE_FAILED')
-      contents.set(chunk, written)
-      written += chunk.length
-      if (done) {
-        if (written !== expected) fail('XLSX_PARSE_FAILED')
-        declared.delete(file.name)
-      }
-    }
-    file.start()
-  })
-  unzip.register(UnzipInflate)
-  for (let from = 0; from < bytes.length; from += 16_384) unzip.push(bytes.subarray(from, from + 16_384), from + 16_384 >= bytes.length)
-  if (declared.size) fail('XLSX_PARSE_FAILED')
-  return zipSync(files, { level: 0 })
+function visibleSheets(bytes: Uint8Array, format: SpreadsheetFormat) {
+  try { return readSpreadsheet(bytes, format) }
+  catch (error) { fail(error instanceof SpreadsheetReadError && error.limit ? 'XLSX_BUDGET_EXCEEDED' : 'XLSX_PARSE_FAILED') }
 }
 
-export async function queryXlsx(bytes: Uint8Array, query: XlsxQuery): Promise<XlsxResult> {
+export async function queryXlsx(bytes: Uint8Array, query: XlsxQuery, format: SpreadsheetFormat = 'xlsx'): Promise<XlsxResult> {
   if (!bytes.length || bytes.length > ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) fail('XLSX_BUDGET_EXCEEDED')
   const range = query.operation === 'xlsx_inspect' ? undefined : parseRange(query.range)
   if (range && (range.rows > MAX_ROWS || range.cells > (query.operation === 'xlsx_read_range' ? MAX_SAMPLE_CELLS : MAX_SCAN))) fail('XLSX_BUDGET_EXCEEDED')
-  let parsed: Awaited<ReturnType<typeof loadXlsxWorkbook>>
-  try {
-    const readMergeRanges = query.operation === 'xlsx_inspect' || (query.operation === 'xlsx_analyze' && !!query.fillMergedKeys)
-    const ignoreNodes = ['drawing', 'conditionalFormatting', 'extLst']
-    if (!readMergeRanges) ignoreNodes.push('mergeCells')
-    parsed = await loadXlsxWorkbook(boundedArchive(bytes), { ignoreNodes }, readMergeRanges)
-  } catch (error) { if (error instanceof XlsxAnalysisError) throw error; fail('XLSX_PARSE_FAILED') }
-  const { workbook, mergeRanges } = parsed
-  const sheets = workbook.worksheets.filter(sheet => sheet.state === 'visible')
-  if (query.operation === 'xlsx_inspect') return inspect(sheets, mergeRanges)
+  const sheets = visibleSheets(bytes, format)
+  if (query.operation === 'xlsx_inspect') return inspect(sheets)
   const sheet = sheets.find(sheet => sheet.name === query.sheet)
   if (!sheet) fail('XLSX_SHEET_NOT_AVAILABLE')
-  if (query.operation === 'xlsx_analyze') return analyze(sheet, range!, query, mergeRanges.get(sheet.name) ?? [])
+  if (query.operation === 'xlsx_analyze') return analyze(sheet, range!, query)
   const cells: XlsxSample[] = []
   const { r1, r2, c1, c2 } = range!
   for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) {
-    cells.push(sample(`${columnName(c)}${r}`, readCell(sheet.findRow(r)?.findCell(c))))
+    cells.push(sample(`${columnName(c)}${r}`, readCell(sheet.rows.get(r)?.get(c))))
   }
   const result: XlsxResult = { operation: query.operation, sheet: query.sheet, range: query.range, cells }
   if (size(result) > XLSX_RESULT_BYTES) fail('XLSX_BUDGET_EXCEEDED')
   return result
 }
 
-export async function readXlsxHeadings(bytes: Uint8Array, requestedSheets: readonly (string | undefined)[]) {
+export async function readXlsxHeadings(bytes: Uint8Array, requestedSheets: readonly (string | undefined)[], format: SpreadsheetFormat = 'xlsx') {
   if (!bytes.length || bytes.length > ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) fail('XLSX_BUDGET_EXCEEDED')
-  const { workbook } = await loadXlsxWorkbook(boundedArchive(bytes), { ignoreNodes: ['drawing', 'conditionalFormatting', 'extLst', 'mergeCells'] })
-  const sheets = workbook.worksheets.filter(sheet => sheet.state === 'visible')
+  const sheets = visibleSheets(bytes, format)
   const firstSheet = sheets[0]?.name
   const requested = new Set(requestedSheets.map(name => name ?? firstSheet))
   const headings = new Map<string, Set<string>>()
@@ -310,17 +263,18 @@ export async function readXlsxHeadings(bytes: Uint8Array, requestedSheets: reado
     if (!requested.has(sheet.name)) continue
     const values = new Set<string>()
     let hasHeadingRow = false
-    sheet.eachRow(row => {
-      if (hasHeadingRow || row.hidden) return
-      row.eachCell((cell, column) => {
-        if (sheet.getColumn(column).hidden) return
+    for (const [row, cells] of sheet.rows) {
+      if (hasHeadingRow) break
+      if (sheet.hiddenRows[row - 1]?.hidden) continue
+      for (const [column, cell] of cells) {
+        if (sheet.hiddenColumns[column - 1]?.hidden) continue
         if (++scanned > MAX_SCAN) fail('XLSX_BUDGET_EXCEEDED')
         const result = readCell(cell)
-        if (result.state === 'blank') return
+        if (result.state === 'blank') continue
         hasHeadingRow = true
         if (result.state === 'value') values.add(String(result.value).trim())
-      })
-    })
+      }
+    }
     headings.set(sheet.name, values)
   }
   return { firstSheet, visibleSheets: new Set(sheets.map(sheet => sheet.name)), headings }
