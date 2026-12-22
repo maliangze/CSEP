@@ -190,12 +190,15 @@ export class ConversationService {
     if (plan && plan.mode !== 'conversation') throw new AppError('INVALID_ARGUMENT')
     const toGeneral = typeof target !== 'string'
     if (toGeneral && !plan) throw new AppError('INVALID_STATE', { message: '未找到可修改的会话配置。' })
-    const general = plan?.conversation?.kind === 'general'
-    const participants = general ? [] : plan?.conversation?.participants ?? []
+    const current = plan?.conversation
+    const general = current?.kind === 'general'
+    const participants = general ? [] : current?.participants ?? []
+    const currentModelId = general ? current.modelId : participants.find(item => item.subscriptionId === task.subscriptionId)?.modelId
+    const savedModelId = participants.find(item => item.subscriptionId === target)?.modelId
     enterPhase('authorize')
     const employee = typeof target !== 'string'
       ? await this.deps.employees.authorizeModel(target.modelId, task.subscriptionId ?? undefined)
-      : await this.deps.employees.authorize(target, participants.find(item => item.subscriptionId === target)?.modelId)
+      : await this.deps.employees.authorize(target, savedModelId ?? (currentModelId ? { preferredModelId: currentModelId } : undefined))
     assertScope()
     if (!employee) throw new AppError(toGeneral ? 'MODEL_NOT_ALLOWED' : 'INVALID_ARGUMENT')
     const subscriptionId = employee.subscriptionId
@@ -208,6 +211,8 @@ export class ConversationService {
       activeSubscriptionId: subscriptionId,
     }
     const updated = plan ? { ...plan, conversation } : undefined
+    if (plan) await this.deps.tasks.preserveConversationReplyAuthors(scope, plan)
+    assertScope()
     enterPhase('savePlan')
     // Persist the execution mode before publishing the new employee; undo it if runtime rejects the switch.
     if (updated) await this.deps.workPlans!.save(scope, updated)

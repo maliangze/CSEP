@@ -41,7 +41,8 @@ const dependencies: Record<string, unknown> = {
   './ConversationProcess': { ConversationProcessView },
   './scheduled/CreationProgress': { CreationProgress },
   './DiagnosticExport': { DiagnosticExport },
-  './EmployeeFace': { EmployeeFace: () => null },
+  './EmployeeFace': { EmployeeFace: ({ employee }: { employee?: { id: string } }) => employee
+    ? React.createElement('span', { 'data-avatar-employee': employee.id }) : null },
   './MessageContent': { MessageContent },
   './attachments/AttachmentMediaPreview': attachmentPreview,
   '../../shared/attachment-media-formats': attachmentMediaFormats,
@@ -69,6 +70,23 @@ compileFunction(ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOpt
   return dependencies[id]
 }, componentModule.exports, componentModule)
 const { ConversationMessagesView } = componentModule.exports as typeof import('../../components/enterprise/ConversationMessages')
+
+test('renders historical reply headers with their own names and avatars after the composer changes employee', () => {
+  const work = { id: 'task', currentEmployeeId: 'next', currentEmployeeName: '新员工', updatedAt: 4, messages: [
+    { id: 'first', role: 'employee', content: '第一次回复', employeeName: '通用助手', employeeId: 'builtin:general-assistant', runId: 'run-a', createdAt: 1 },
+    { id: 'second', role: 'employee', content: '第二次回复', employeeName: '原员工', employeeId: 'original', runId: 'run-b', createdAt: 2 },
+    { id: 'question', role: 'user', content: '第三个问题', employeeName: '原员工', employeeId: 'original', runId: 'run-c', createdAt: 3 },
+  ] } as WorkItem
+  const html = renderWithFeedback(React.createElement(ConversationMessagesView, {
+    work, employees: [{ id: 'original' }, { id: 'next' }] as Parameters<typeof ConversationMessagesView>[0]['employees'],
+    preparing: true, loading: false, error: null, onReload() {}, runs: [],
+  }))
+  assert.match(html, /data-run-id="run-a"><span class="ent-say-who">通用助手<\/span>/)
+  for (const runId of ['run-b', 'run-c']) {
+    assert.match(html, new RegExp(`data-run-id="${runId}"><span class="ent-say-who"><span data-avatar-employee="original"></span>原员工</span>`))
+  }
+  assert.match(html, /data-avatar-employee="next"><\/span>新员工/)
+})
 
 test('places a background handoff before the next question and its result after it', () => {
   const work = { id: 'task', currentEmployeeName: '员工', messages: [

@@ -65,7 +65,7 @@ export interface ConversationRunTranscript {
 
 export type ConversationReplyItem =
   | { kind: 'message'; id: string; message: WorkMessage }
-  | { kind: 'reply'; id: string; runId?: string; messages: WorkMessage[]; active: boolean; createdAt: number }
+  | { kind: 'reply'; id: string; runId?: string; messages: WorkMessage[]; input?: WorkMessage; active: boolean; createdAt: number }
 
 /** The initial input can precede its run; queued follow-ups appear here after they start. */
 export function buildConversationReplies(work: WorkItem, preparing: boolean): ConversationReplyItem[] {
@@ -76,15 +76,15 @@ export function buildConversationReplies(work: WorkItem, preparing: boolean): Co
   const items: ConversationReplyItem[] = []
   const shown = new Set<string>()
   const activeRunId = work.isActive ? work.activeRunId : null
-  const appendReply = (runId: string, createdAt: number) => {
+  const appendReply = (runId: string, createdAt: number, input?: WorkMessage) => {
     if (shown.has(runId)) return
     shown.add(runId)
-    items.push({ kind: 'reply', id: `reply:${runId}`, runId, messages: replies.get(runId) ?? [], active: runId === activeRunId, createdAt })
+    items.push({ kind: 'reply', id: `reply:${runId}`, runId, messages: replies.get(runId) ?? [], input, active: runId === activeRunId, createdAt })
   }
   for (const message of work.messages) {
     if (message.role !== 'employee') {
       items.push({ kind: 'message', id: message.id, message })
-      if (message.role === 'user' && message.runId) appendReply(message.runId, message.createdAt)
+      if (message.role === 'user' && message.runId) appendReply(message.runId, message.createdAt, message)
     } else if (message.runId) appendReply(message.runId, message.createdAt)
     else items.push({ kind: 'reply', id: `reply:${message.id}`, messages: [message], active: false, createdAt: message.createdAt })
   }
