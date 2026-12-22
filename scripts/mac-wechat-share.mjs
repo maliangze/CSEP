@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
 const exec = promisify(execFile)
-const extensionName = 'YuanjiAIWechatShare'
+const extensionName = 'YutongWechatShare'
 const extensionBundle = `${extensionName}.appex`
 const sourceDirectory = fileURLToPath(new URL('./mac-wechat-share/', import.meta.url))
 
@@ -18,7 +18,7 @@ export async function afterMacWechatSharePack(context, { runner = exec } = {}) {
   const appName = `${context.packager.appInfo.productFilename}.app`
   const appContents = join(context.appOutDir, appName, 'Contents')
   const sourceRoot = resolve(context.packager.projectDir, 'scripts/mac-wechat-share')
-  const temporary = await mkdtemp(join(tmpdir(), 'yuanji-mac-share-'))
+  const temporary = await mkdtemp(join(tmpdir(), 'yutong-mac-share-'))
   const executable = join(temporary, extensionName)
   const extensionPath = join(appContents, 'PlugIns', extensionBundle)
   try {
@@ -49,7 +49,7 @@ export async function verifyMacWechatShareBundle(appPath, { optional = false } =
   if (!bundle.isDirectory()) throw new Error('Invalid macOS Share Extension bundle')
   const executable = join(extensionPath, 'Contents', 'MacOS', extensionName)
   const info = await readFile(join(extensionPath, 'Contents', 'Info.plist'), 'utf8')
-  if (!info.includes('<string>com.apple.share-services</string>') || !info.includes('<string>YuanjiAIWechatShareViewController</string>')) {
+  if (!info.includes('<string>com.apple.share-services</string>') || !info.includes('<string>YutongWechatShareViewController</string>')) {
     throw new Error('Invalid macOS WeChat Share Extension manifest')
   }
   if (!(await stat(executable)).isFile()) throw new Error('Missing macOS WeChat Share Extension executable')
@@ -77,7 +77,7 @@ export async function verifyMacWechatShareSignatures(extensionPath, appPath, { a
     return { team, identifier }
   }
   const [extension, app] = await Promise.all([inspect(extensionPath), inspect(appPath)])
-  if ((!adhoc && !app.team) || extension.team !== app.team || extension.identifier !== 'cn.longdao.longsilicon.WechatShare') {
+  if ((!adhoc && !app.team) || extension.team !== app.team || extension.identifier !== 'com.yuutong.ai.WechatShare') {
     throw new Error('macOS Share Extension signature does not match the containing CSEP application')
   }
   return { teamIdentifier: app.team ?? null, extensionIdentifier: extension.identifier }

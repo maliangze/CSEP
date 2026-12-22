@@ -9,6 +9,8 @@
  */
 import './common/undici-polyfill'; // Pi SDK 使用的网络兼容层，必须是第一个副作用 import。
 import { isIsolatedNativeCandidate } from './bootstrap/native-candidate-startup';
+import './bootstrap/client-startup';
+import * as identity from './common/client-identity.json';
 import { app, dialog, powerMonitor, safeStorage } from 'electron';
 import { createBackend } from './bootstrap/build-backend';
 import { createAppUpdater } from './bootstrap/create-app-updater';
@@ -88,7 +90,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
   // 比直接退出更糟：用户会以为应用还能用（第 4.3 节、C3）。
   try {
     const rendererDocument = mainRendererDocument(app.isPackaged);
-    if (app.isPackaged && !isIsolatedNativeCandidate) app.setAsDefaultProtocolClient('sep-import');
+    if (app.isPackaged && !isIsolatedNativeCandidate) app.setAsDefaultProtocolClient(identity.skillImportProtocol);
     let importVisible = false;
     const skillImport = await createSkillImport({ userDataDir: app.getPath('userData'), clientVersion: app.getVersion(),
       publish: state => {
@@ -161,7 +163,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
       });
     });
     if (process.platform === 'darwin' && app.isPackaged && !isIsolatedNativeCandidate) {
-      const inbox = join(app.getPath('appData'), 'YuanjiAI', 'WechatShare', 'Inbox');
+      const inbox = join(app.getPath('userData'), 'WechatShare', 'Inbox');
       void cleanExpiredMacWechatShares(inbox);
       deepLinks.attachMacShare((id, cold) => {
         void backend.attachments.wechatShares.receive(cold, consume => receiveMacWechatShare(id, inbox, consume)).then(async accepted => {

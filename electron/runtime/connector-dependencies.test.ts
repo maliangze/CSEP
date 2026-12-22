@@ -29,7 +29,7 @@ test('downloads once for concurrent consumers, validates cache and repairs tampe
   let downloads = 0
   const dependency = new ConnectorDependencies(store, async (url, init) => {
     downloads++
-    assert.equal(String(url), 'https://sep.longdaoec.com/sep-client/stable/connector-assets/component.zip')
+    assert.equal(String(url), 'https://ai.yuutong.com/sep-client/stable/connector-assets/component.zip')
     assert.equal(init?.redirect, 'error')
     return new Response(Uint8Array.from(archive))
   })
@@ -117,7 +117,7 @@ test('pinned wheel entries install as flat files and reject altered executable b
   assert.equal(await store.ready(), false)
 })
 
-test('CAD runtime downloads only from the company component origin and installs nested Python files', async t => {
+test('CAD runtime downloads from the Yutong component directory and installs nested Python files', async t => {
   const { root, component } = await fixture(t)
   const contents = { 'uvx.exe': strToU8('uv launcher'), LICENSE: strToU8('license'),
     'python/python.exe': strToU8('python'), 'wheels/cadgen.whl': strToU8('wheel') }
@@ -127,7 +127,7 @@ test('CAD runtime downloads only from the company component origin and installs 
     files: Object.entries(contents).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha256(bytes) })),
   })
   const dependency = new ConnectorDependencies(store, async (url, init) => {
-    assert.equal(new URL(String(url)).origin, 'https://sep.longdaoec.com')
+    assert.equal(String(url), 'https://ai.yuutong.com/sep-client/stable/connector-assets/cad-runtime.zip')
     assert.equal(init?.redirect, 'error')
     return new Response(archive)
   })

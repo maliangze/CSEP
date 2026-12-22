@@ -131,7 +131,7 @@ export class MailApi {
       const { host, port, security } = servers(credentials).imap
       const user = !credentials.servers && host === 'imap.mail.me.com' ? credentials.email.slice(0, credentials.email.lastIndexOf('@')) : credentials.email
       return new ImapFlow({ host, port, secure: security === 'tls', doSTARTTLS: security === 'starttls',
-        clientInfo: { name: 'CSEP', vendor: 'Longdao' }, maxLiteralSize: MAX_SOURCE,
+        clientInfo: { name: 'CSEP', vendor: 'yutong' }, maxLiteralSize: MAX_SOURCE,
         auth: { user, pass: credentials.authorizationCode }, logger: false, disableAutoIdle: true,
         tls: { rejectUnauthorized: true }, connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 30000,
       })

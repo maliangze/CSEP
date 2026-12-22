@@ -1,6 +1,6 @@
 # 客户端 CI 发布
 
-`.github/workflows/client-release.yml` 只负责 SEP 客户端下载源，不部署 SEP 前端、后端或 Docker 镜像。
+`.github/workflows/client-release.yml` 只负责宇彤枢云客户端下载源，不部署 SEP 前端、后端或 Docker 镜像。业务 API 和客户端更新是两套入口；更新源为 `https://ai.yuutong.com/sep-client/stable/`，不回退到元机发布源。
 
 钉钉、飞书、企业微信采用独立组件分发。`scripts/connector-assets.mjs` 在 afterPack 中按锁定版本准备原生程序、许可证及钉钉资料包，输出到构建目录的 `connector-assets/`；安装包只包含 `connector-dependencies.json` 清单，不携带这三个 CLI。开发启动仍使用本地 npm 开发依赖。
 
@@ -18,7 +18,7 @@ Windows x64 正式原生资源不包含验收专用 Python 扩展包；没有嵌
 
 触发方式：
 
-- 推送与 `package.json` 版本一致的 `v<version>` 或 `client-v<version>` 标签：构建、校验并进入生产发布环境。推荐使用 `v<version>`，例如 `v0.5.1`。
+- 推送与 `package.json` 版本一致的 `yutong-v<version>` 标签：构建、校验并进入宇彤生产发布环境。
 - GitHub Actions 手动运行：`publish=false` 时只构建和汇总包；`publish=true` 时进入生产发布环境。
 - `transfer` 默认选择 `server-pull`（服务器主动下载）；只有手动选择 `ssh` 才使用原来的 SSH/rsync 上传。推送版本标签时也默认使用 `server-pull`。
 
@@ -33,7 +33,7 @@ Windows x64 的 `afterPack` 从 NuGet 获取锁定版本的 Microsoft.Windows.SD
 默认采用本机临时签名。需要替换自动构建时，以下两个环境变量只能指定一个：
 
 - 未签名包覆盖：设置 `SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX` 为来自受控构建的未签名 MSIX 绝对路径。与默认构建一样，随包只复制候选 MSIX、版本和 SHA-256 校验值，不能直接安装未签名候选。用户在「设置 → 微信分享」明确确认后才下载锁定的 Jsign 和 Azul Zulu JRE（合计约 46 MB，版本及 SHA-256 在客户端代码中），只签候选组件，不安装 Java，不上传私钥。临时的 14 天自签证书私钥和签名工具用完即清理；临时签名包和公钥等待手动确认证书，超时、取消或安装后清理。
-- 预签名：设置 `SEP_WINDOWS_SHARE_TARGET_DIR` 为存放 `YuanjiAI.ShareTarget.msix` 和可选 `YuanjiAI.ShareTarget.cer` 的绝对目录。MSIX 须单独签名；客户端 EXE 签名不代替此步骤。自签包须随附匹配的 DER 公钥，不得随包提供私钥。当前身份与 `scripts/windows-share-target/AppxManifest.xml` 一致；正式签名若使用不同的 Publisher，须同步调整安装与卸载的身份校验并验证迁移。
+- 预签名：设置 `SEP_WINDOWS_SHARE_TARGET_DIR` 为存放 `Yutong.ShareTarget.msix` 和可选 `Yutong.ShareTarget.cer` 的绝对目录。MSIX 须单独签名；客户端 EXE 签名不代替此步骤。自签包须随附匹配的 DER 公钥，不得随包提供私钥。当前身份与 `scripts/windows-share-target/AppxManifest.xml` 一致；正式签名若使用不同的 Publisher，须同步调整安装与卸载的身份校验并验证迁移。
 
 NSIS 安装时只复制资源；用户登录后从设置明确确认才安装或更新。自签证书须由用户通过 Windows 证书向导，经管理员确认加入「本地计算机 → 受信任的人」，不要加入根证书存储。客户端不自行添加或删除证书；用户已经手动加入的信任不会因取消启用或关闭入口而撤销，管理员可按指纹移除。「关闭入口」只移除分享组件；覆盖升级保留入口，常规当前用户卸载尝试清理指向本安装路径的分享协议及其包。不启用分享或下载、信任失败，不影响主客户端其他功能。首次分发前须在无旧组件的 Windows x64 机器验收安装、升级、卸载及真实微信点击分享。
 
@@ -67,13 +67,13 @@ Windows x64 安装包在 `resources/bash-runtime/` 放置精简的 MSYS2 Bash �
 4. SSH 只传递小型脚本及发布指令。服务器用 Python 3 标准库和 curl 下载产物，支持断点续传；单次最多下载 300 秒，最多四次，重试时重新获取临时地址。GitHub Token 不发送到服务器，临时地址只经 stdin 传递，不打印、不写入磁盘。
 5. 服务器校验整个归档的 SHA256，限制 ZIP 路径、条目类型、文件数量和大小，再校验版本身份及每个文件的大小和 SHA256。只接受本次发布的文件，拒绝符号链接、越界路径和缺失组件。
 6. 先发布版本目录和内容寻址的连接器组件，保留旧入口文件；文件完整且公开地址可访问后，依次原子替换 `latest.yml`、`latest-mac.yml`、`client-release.json`。三个文件不是一次文件系统操作，切换失败会一起恢复之前的三个文件；首次发布前不存在的文件在回退时删除。
-7. 服务器通过匿名公开 HTTPS 实际下载五个安装包并核验大小和 SHA512，下载九个连接器组件并核验大小和 SHA256，同时核对三个公开入口文件与本次准备内容完全一致；全部通过后才向 Actions 返回发布成功。失败或取消时恢复旧入口文件，已完整上传的版本文件保留供排查和重试。
+7. 服务器通过匿名公开 HTTPS 实际下载五个安装包并核验大小和 SHA512，下载十五个连接器组件并核验大小和 SHA256，同时核对三个公开入口文件与本次准备内容完全一致；全部通过后才向 Actions 返回发布成功。失败或取消时恢复旧入口文件，已完整上传的版本文件保留供排查和重试。
 
 额外的汇总下载产物只保留三天，减少重复占用 GitHub 存储；原始三平台产物仍按原配置保留十四天。临时下载地址过期会重新申请，但已被 GitHub 清理的产物无法继续下载。
 
-服务器需要 Linux、Python 3.10+、curl 以及发布目录写入权限；预检会检查这些条件和剩余磁盘空间。当前下载服务器已具备这些条件，不需要依赖或重启业务 Docker 容器。
+宇彤下载服务器需要 Linux、Python 3.10+、curl 以及发布目录写入权限；预检会检查这些条件和剩余磁盘空间，不需要依赖或重启业务 Docker 容器。
 
-私有缓存默认保存在 `/www/sep/.sep-client-releases/<版本>-<运行ID>-<ArtifactID>/`，目录权限为 700。可通过 Environment Variable `SEP_RELEASE_WORK_ROOT` 调整到公开下载目录以外的专用路径；已有目录必须归 SSH 用户所有且权限为 700，脚本不会修改任意已有目录的权限。缓存包含续传数据、发布事务、旧清单备份及发布结果，不会清理历史客户端版本或历史连接器组件。已完成发布的私有下载归档需要按运维保留策略定期清理，清理前先确认没有运行中的发布及回退需要。
+私有缓存默认保存在 `/data/sep/.yutong-client-releases/<版本>-<运行ID>-<ArtifactID>/`，目录权限为 700。可在 GitHub Environment 配置 `YUTONG_RELEASE_WORK_ROOT`，调整到公开下载目录以外的专用路径。已有目录必须归 SSH 用户所有且权限为 700，脚本不会修改任意已有目录的权限。缓存包含续传数据、发布事务、旧清单备份及发布结果，不会清理历史客户端版本或历史连接器组件。已完成发布的私有下载归档需要按运维保留策略定期清理，清理前先确认没有运行中的发布及回退需要。
 
 Actions 保持 SSH 连接并发送心跳，关闭连接或超过 45 秒没有心跳时服务器会在后续检查点取消操作；入口文件切换后取消会执行回退。强制杀进程、主机断电等不可恢复中断仍需根据私有事务和备份检查现场，不能将三个入口文件理解为跨文件原子事务。
 
@@ -83,7 +83,7 @@ Actions 保持 SSH 连接并发送心跳，关闭连接或超过 45 秒没有心
 
 备用上传同样要求三个入口文件齐全且版本一致。安装包发布后，先检查官网三个下载地址的 HTTP 状态和大小，再备份旧入口并逐个原子替换；替换后的公开内容必须与暂存文件完全一致，验证失败时回退三个文件。此步骤通过服务器 Python 3 标准库访问官方 HTTPS，不携带平台凭据，不重启业务服务。
 
-官网只读取 `https://sep.longdaoec.com/sep-client/stable/client-release.json`，不会从 YML 推断下载地址。后续发布必须执行完整准备和发布流程，不能仅手动上传安装包及两份 YML。修补已发布版本的 JSON 不需要重新打包或重传安装包，但仍需核对线上 YML 的版本、目标安装包大小和哈希，并备份、原子替换和验证 JSON；普通全量发布会拒绝覆盖已有版本目录，不应用于这种补发。
+宇彤官网的下载入口读取 `/sep-client/stable/client-release.json`，清单中的安装包地址使用同域根相对路径 `/sep-client/stable/<发布目录>/SEP-Client-<版本>-<平台>.dmg|exe`，发布工具仍使用 `https://ai.yuutong.com` 校验实际文件。通用安装包名不改变应用品牌和安装身份。发布必须执行完整准备和发布流程，不能仅手动上传安装包及两份 YML。修补已发布版本的 JSON 不需要重新打包或重传安装包，但仍需核对线上 YML 的版本、目标安装包大小和哈希，并备份、原子替换和验证 JSON；普通全量发布会拒绝覆盖已有版本目录，不应用于这种补发。
 
 Windows 的 `npm ci` 使用 CMD，并在安装进程中清除继承的 `PSModulePath`。钉钉 CLI 的安装脚本会经 Node/CMD 启动 `powershell.exe`；清除后由 Windows PowerShell 构造系统模块路径，避免误加载 PowerShell 7 的 Archive 模块导致 `Expand-Archive` 失败。依赖安装脚本仍正常执行。
 
@@ -91,15 +91,14 @@ Windows 的 `npm ci` 使用 CMD，并在安装进程中清除继承的 `PSModule
 
 恢复缓存后仍执行 `speech:prepare` 和 `office:prepare`，核验大小与哈希；OfficeCLI 还会恢复所需执行权限。首次运行、缓存未命中或文件校验失败时才从固定版本的来源下载；打包前后仍保留原有完整性校验。缓存位于 GitHub，不会写入生产下载服务器，缓存被清理后可以重新下载。
 
-在 GitHub Environment `sep-download-production` 配置以下 Secrets：
+在 GitHub Environment `yutong-download-production` 配置以下 Secrets，不沿用元机的发布目录。未配置时仍可执行仅打包的验证流程。
 
-- `SEP_UPLOAD_SSH_KEY_BASE64`：访问华为云下载服务器的私钥文件内容经 Base64 编码后的单行文本
-- `SEP_UPLOAD_KNOWN_HOSTS`：服务器的固定 SSH host key，禁止关闭 host key 校验
-- `SEP_UPLOAD_HOST`：默认 `121.37.128.126`
-- `SEP_UPLOAD_USER`：默认 `root`
-- `SEP_UPLOAD_ROOT`：默认 `/www/sep/downloads/sep-client/stable`
-- `SEP_UPLOAD_PORT`：默认 `22`
+- `YUTONG_UPLOAD_SSH_KEY_BASE64`：宇彤下载服务器的 SSH 发布私钥
+- `YUTONG_UPLOAD_KNOWN_HOSTS`：服务器固定的 SSH host key
+- `YUTONG_UPLOAD_HOST`、`YUTONG_UPLOAD_USER`：宇彤下载服务器与专用发布账号
+- `YUTONG_UPLOAD_ROOT`：客户部署模板使用 `/data/sep/downloads/client/stable`；亦接受宇彤服务器独立的 `/www/yutong/.../sep-client/stable`。发布前由部署方核实实际路径和账号权限，确保仅映射到宇彤 HTTPS 更新源
+- `YUTONG_UPLOAD_PORT`：默认 `22`
 
-将与服务器 `authorized_keys` 匹配的私钥文件做 Base64 编码后，完整保存为 `SEP_UPLOAD_SSH_KEY_BASE64`（macOS/Linux 可运行 `base64 < ~/.ssh/sep_deploy | tr -d '\n'`）。这样可以避免 GitHub Secret 对私钥多行换行的转换导致 OpenSSH 报 `error in libcrypto`。`SEP_UPLOAD_KNOWN_HOSTS` 必须包含 `SEP_UPLOAD_HOST` 对应的完整 host key 行。发布器会在一次运行中为 `ssh` 和 `rsync` 使用同一份临时 SSH 配置，强制使用该私钥并启用 host key 校验。
+私钥用 Base64 单行保存；`YUTONG_UPLOAD_KNOWN_HOSTS` 必须包含对应主机的完整 host key 行。工作流把宇彤 Secrets 映射到发布脚本既有的 `SEP_UPLOAD_*` 参数；`ssh` 和 `rsync` 使用同一份临时配置，并强制验证 host key。
 
 发布 job 使用 GitHub Environment 审批。版本目录已存在时会拒绝覆盖；更新清单发布失败时会恢复旧清单。工作流不会执行 SEP 容器重启、镜像拉取或前端部署。

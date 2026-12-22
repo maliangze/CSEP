@@ -2,17 +2,18 @@ import { Buffer } from 'node:buffer'
 import { createConnection } from 'node:net'
 import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
 import { recordWechatShare } from '../common/wechat-share-log'
+import * as identity from '../common/client-identity.json'
 
-const activation = /^--yuanji-wechat-share=([a-f0-9]{32})$|^yuanji-wechat-share:\/\/receive\/([a-f0-9]{32})\/?$/
+const activation = new RegExp(`^(?:--${identity.wechatShareProtocol}=([a-f0-9]{32})|${identity.wechatShareProtocol}://receive/([a-f0-9]{32})/?)$`)
 
 export function parseWindowsWechatShareArg(arg: string): string | undefined {
   const match = activation.exec(arg)
-  return match?.[1] ?? match?.[2]
+  return match?.[0] === arg ? match[1] ?? match[2] : undefined
 }
 
 export function windowsWechatSharePipe(id: string): string {
   if (!/^[a-f0-9]{32}$/.test(id)) throw new Error('WECHAT_TRANSCRIPT_INVALID')
-  return `\\\\.\\pipe\\YuanjiAI.WechatShare.v1.${id}`
+  return `\\\\.\\pipe\\Yutong.WechatShare.v1.${id}`
 }
 
 /** One length-prefixed ZIP, one status byte. No paths or open-ended streams. */

@@ -1,7 +1,7 @@
 {
   "name": "csep-native-chat-schedule-candidate",
   "productName": "CSEP Native Chat Schedule Candidate",
-  "appId": "cn.longdao.longsilicon.native-chat-schedule-candidate",
+  "appId": "com.yuutong.ai.native-chat-schedule-candidate",
   "profileDirectory": "CSEP-Native-Chat-Schedule-Candidate",
   "installDirectory": "CSEP-NC-02",
   "uninstallKeyName": "CSEP-NativeChat-Internal-02",

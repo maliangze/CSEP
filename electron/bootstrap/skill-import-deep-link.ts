@@ -1,5 +1,5 @@
 import type { App } from 'electron'
-import { parseSkillImportLink } from '../common/skill-import-link'
+import { parseSkillImportLink, skillImportScheme } from '../common/skill-import-link'
 import { logger } from '../common/logger'
 import { recordWechatShare } from '../common/wechat-share-log'
 import { parseMacWechatShareUrl } from '../runtime/mac-wechat-share'
@@ -24,7 +24,7 @@ export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'remov
     onShare?.(id, cold)
   }
   const shareFrom = (argv: readonly string[], cold: boolean) => {
-    if (!options.windowsShare || disposed) return false
+    if (!acceptLinks || !options.windowsShare || disposed) return false
     const ids = argv.map(parseWindowsWechatShareArg).filter((id): id is string => id !== undefined)
     if (ids.length !== 1) {
       if (ids.length > 1) recordWechatShare('activation_ambiguous')
@@ -66,7 +66,7 @@ export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'remov
     if (!macShareFromUrl(url, !onMacShare)) enqueue(url)
   }
   const onSecondInstance = (_event: unknown, argv: string[]) => {
-    const links = argv.filter(arg => arg.startsWith('sep-import:'))
+    const links = argv.filter(arg => arg.startsWith(skillImportScheme))
     if (!shareFrom(argv, false) && !links.length) options.focus()
     for (const arg of links) enqueue(arg)
   }
@@ -78,7 +78,7 @@ export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'remov
   } else {
     application.on('second-instance', onSecondInstance)
     shareFrom(options.argv, true)
-    for (const arg of options.argv) if (arg.startsWith('sep-import:')) enqueue(arg)
+    for (const arg of options.argv) if (arg.startsWith(skillImportScheme)) enqueue(arg)
   }
   return {
     primary,

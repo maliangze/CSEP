@@ -106,7 +106,10 @@ export async function withSshContext(env, action) {
     }
     requireValue(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(context.host), 'SEP_UPLOAD_HOST contains invalid characters')
     requireValue(/^[A-Za-z_][A-Za-z0-9._-]*$/.test(context.user), 'SEP_UPLOAD_USER contains invalid characters')
-    requireValue(context.root.startsWith('/') && context.root !== '/', 'SEP_UPLOAD_ROOT must be a non-root absolute path')
+    // The customer Caddy route strips /sep-client and mounts downloads/client.
+    requireValue(context.root === '/data/sep/downloads/client/stable' ||
+      /^\/www\/yutong(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\/sep-client\/stable$/.test(context.root),
+      'SEP_UPLOAD_ROOT must be the customer download directory or an isolated /www/yutong/.../sep-client/stable directory')
     requireValue(/^\d+$/.test(context.port) && Number(context.port) >= 1 && Number(context.port) <= 65535, 'SEP_UPLOAD_PORT must be between 1 and 65535')
     await writeFile(context.key, decodePrivateKey(env), { mode: 0o600 })
     await writeFile(context.knownHosts, requiredEnv(env, 'SEP_UPLOAD_KNOWN_HOSTS'), { mode: 0o600 })
@@ -125,7 +128,7 @@ async function upload({ source, prepared, channel, env = process.env }) {
   const planPath = resolve(prepared, 'upload-plan.json')
   const plan = JSON.parse(await readFile(planPath, 'utf8'))
   requireValue(plan.schemaVersion === 1 && plan.channel === channel && typeof plan.version === 'string', 'upload plan identity is invalid')
-  requireValue(/^\d+\.\d+\.\d+$/.test(plan.version) && plan.feed === 'https://sep.longdaoec.com/sep-client/stable/', 'upload plan feed or version is invalid')
+  requireValue(/^\d+\.\d+\.\d+$/.test(plan.version) && plan.feed === 'https://ai.yuutong.com/sep-client/stable/', 'upload plan feed or version is invalid')
   requireValue(JSON.stringify(plan.publishLast) === JSON.stringify(MANIFESTS), 'incomplete release metadata set')
   await readClientRelease(prepared, plan)
   const { parseManifest, validateManifestSet } = await import('./verify-update-manifest.mjs')

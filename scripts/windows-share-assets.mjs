@@ -9,10 +9,10 @@ import { SaxesParser } from 'saxes'
 import { buildWindowsWechatShareTarget } from './build-windows-wechat-share-target.mjs'
 
 const exec = promisify(execFile)
-const msixName = 'YuanjiAI.ShareTarget.msix'
-const unsignedName = 'YuanjiAI.ShareTarget.unsigned.msix'
-const certificateName = 'YuanjiAI.ShareTarget.cer'
-const publisher = 'CN=YuanjiAI Share Target Local Integration'
+const msixName = 'Yutong.ShareTarget.msix'
+const unsignedName = 'Yutong.ShareTarget.unsigned.msix'
+const certificateName = 'Yutong.ShareTarget.cer'
+const publisher = 'CN=Yutong Share Target Local Integration'
 const foundation = 'http://schemas.microsoft.com/appx/manifest/foundation/windows10'
 
 function validateWindowsShareManifest(manifest) {
@@ -31,7 +31,7 @@ function validateWindowsShareManifest(manifest) {
   parser.on('closetag', () => { depth-- })
   parser.write(manifest).close()
   const version = identity?.Version?.value
-  if (!packageRoot || identity?.Name?.value !== 'YuanjiAI.ShareTarget.Dev' || identity.Publisher?.value !== publisher
+  if (!packageRoot || identity?.Name?.value !== 'Yutong.ShareTarget.Dev' || identity.Publisher?.value !== publisher
     || identity.ProcessorArchitecture?.value !== 'x64' || !/^\d{1,5}(\.\d{1,5}){3}$/.test(version ?? '')) {
     throw new Error('Windows share target package identity, publisher or architecture does not match CSEP')
   }
@@ -53,7 +53,7 @@ async function inspectPackage(file, env, unsigned = false) {
         ${unsigned ? `$signatures.Count -ne 0 -or @($archive.Entries | Where-Object FullName -IEQ 'AppxSignature.p7x').Count -ne 0` : '$signatures.Count -ne 1 -or $signatures[0].Length -le 0'}) {
         throw '${unsigned ? 'Expected an unsigned MSIX with exactly one manifest' : 'MSIX must contain a manifest and its own signature'}'
       }
-      ${unsigned ? `foreach ($name in @('AppxBlockMap.xml', '[Content_Types].xml', 'YuanjiAI.ShareTarget.exe')) {
+      ${unsigned ? `foreach ($name in @('AppxBlockMap.xml', '[Content_Types].xml', 'Yutong.ShareTarget.exe')) {
         if (@($archive.Entries | Where-Object { $_.FullName -ceq $name -and $_.Length -gt 0 }).Count -ne 1) { throw 'Missing unsigned share target package part' }
       }` : ''}
       $reader = [IO.StreamReader]::new($manifests[0].Open())

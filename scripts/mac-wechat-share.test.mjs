@@ -13,10 +13,10 @@ test('Mac Share Extension packaging is opt-in to macOS and exposes the WeChat sh
   const root = await mkdtemp(join(tmpdir(), 'csep-mac-share-pack-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const app = join(root, '宇彤枢云.app')
-  const extension = join(app, 'Contents', 'PlugIns', 'YuanjiAIWechatShare.appex')
+  const extension = join(app, 'Contents', 'PlugIns', 'YutongWechatShare.appex')
   await mkdir(join(extension, 'Contents', 'MacOS'), { recursive: true })
-  await writeFile(join(extension, 'Contents', 'MacOS', 'YuanjiAIWechatShare'), 'binary')
-  await writeFile(join(extension, 'Contents', 'Info.plist'), `<?xml version="1.0"?><plist><dict><key>NSExtensionPointIdentifier</key><string>com.apple.share-services</string><key>NSExtensionPrincipalClass</key><string>YuanjiAIWechatShareViewController</string></dict></plist>`)
+  await writeFile(join(extension, 'Contents', 'MacOS', 'YutongWechatShare'), 'binary')
+  await writeFile(join(extension, 'Contents', 'Info.plist'), `<?xml version="1.0"?><plist><dict><key>NSExtensionPointIdentifier</key><string>com.apple.share-services</string><key>NSExtensionPrincipalClass</key><string>YutongWechatShareViewController</string></dict></plist>`)
   assert.equal(await verifyMacWechatShareBundle(app), extension)
   assert.match(await readFile(join(extension, 'Contents', 'Info.plist'), 'utf8'), /com\.apple\.share-services/)
 })
@@ -35,27 +35,27 @@ test('nested extension receives its own sandbox entitlements before host signing
 
 test('macOS signature verification requires the CSEP extension identifier and matching team', async () => {
   const signatures = new Map([
-    ['app', 'Identifier=cn.longdao.longsilicon\nTeamIdentifier=ABCDE12345'],
-    ['extension', 'Identifier=cn.longdao.longsilicon.WechatShare\nTeamIdentifier=ABCDE12345'],
+    ['app', 'Identifier=com.yuutong.ai\nTeamIdentifier=ABCDE12345'],
+    ['extension', 'Identifier=com.yuutong.ai.WechatShare\nTeamIdentifier=ABCDE12345'],
   ])
   const runner = async (_command, args) => ({ stderr: signatures.get(args.at(-1)) ?? '' })
   assert.deepEqual(await verifyMacWechatShareSignatures('extension', 'app', { runner }), {
-    teamIdentifier: 'ABCDE12345', extensionIdentifier: 'cn.longdao.longsilicon.WechatShare',
+    teamIdentifier: 'ABCDE12345', extensionIdentifier: 'com.yuutong.ai.WechatShare',
   })
-  signatures.set('extension', 'Identifier=cn.longdao.longsilicon.WechatShare\nTeamIdentifier=OTHER12345')
+  signatures.set('extension', 'Identifier=com.yuutong.ai.WechatShare\nTeamIdentifier=OTHER12345')
   await assert.rejects(verifyMacWechatShareSignatures('extension', 'app', { runner }), /does not match/)
 })
 
 test('ad hoc signatures require matching bundle identities but do not invent a Team ID', async () => {
   const signatures = new Map([
-    ['app', 'Identifier=cn.longdao.longsilicon\nTeamIdentifier=not set'],
-    ['extension', 'Identifier=cn.longdao.longsilicon.WechatShare\nTeamIdentifier=not set'],
+    ['app', 'Identifier=com.yuutong.ai\nTeamIdentifier=not set'],
+    ['extension', 'Identifier=com.yuutong.ai.WechatShare\nTeamIdentifier=not set'],
   ])
   const runner = async (_command, args) => ({ stderr: signatures.get(args.at(-1)) ?? '' })
   assert.deepEqual(await verifyMacWechatShareSignatures('extension', 'app', { adhoc: true, runner }), {
-    teamIdentifier: null, extensionIdentifier: 'cn.longdao.longsilicon.WechatShare',
+    teamIdentifier: null, extensionIdentifier: 'com.yuutong.ai.WechatShare',
   })
   await assert.rejects(verifyMacWechatShareSignatures('extension', 'app', { runner }), /Unable to read/)
-  signatures.set('extension', 'Identifier=cn.longdao.longsilicon.WechatShare\nTeamIdentifier=OTHER12345')
+  signatures.set('extension', 'Identifier=com.yuutong.ai.WechatShare\nTeamIdentifier=OTHER12345')
   await assert.rejects(verifyMacWechatShareSignatures('extension', 'app', { adhoc: true, runner }), /does not match/)
 })

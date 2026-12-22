@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
-@objc(YuanjiAIWechatShareViewController)
+@objc(YutongWechatShareViewController)
 final class ShareViewController: NSViewController {
     private var started = false
 
@@ -38,7 +38,7 @@ final class ShareViewController: NSViewController {
             try data.write(to: destination, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
             let app = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            guard app.pathExtension == "app", let link = URL(string: "yuanji-wechat-share://receive/\(identifier)") else { throw ShareError.activationFailed }
+            guard app.pathExtension == "app", let link = URL(string: "yutong-wechat-share://receive/\(identifier)") else { throw ShareError.activationFailed }
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.addsToRecentItems = false
             delivered = await withCheckedContinuation { continuation in
@@ -57,7 +57,7 @@ final class ShareViewController: NSViewController {
         // Foundation's home directory may be redirected to the extension sandbox.
         guard let user = getpwuid(getuid()), let home = user.pointee.pw_dir else { throw ShareError.unavailable }
         let parent = URL(fileURLWithPath: String(cString: home), isDirectory: true)
-            .appendingPathComponent("Library/Application Support/YuanjiAI/WechatShare", isDirectory: true)
+            .appendingPathComponent("Library/Application Support/yutong/WechatShare", isDirectory: true)
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         let inbox = parent.appendingPathComponent("Inbox", isDirectory: true)
         if mkdir(inbox.path, 0o700) != 0 && errno != EEXIST { throw ShareError.unavailable }

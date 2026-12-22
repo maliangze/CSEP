@@ -5,6 +5,6 @@
   <key>com.apple.security.app-sandbox</key><true/>
   <key>com.apple.security.files.user-selected.read-only</key><true/>
   <key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
-  <array><string>/Library/Application Support/YuanjiAI/WechatShare/</string></array>
+  <array><string>/Library/Application Support/yutong/WechatShare/</string></array>
 </dict>
 </plist>

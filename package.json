@@ -1,5 +1,5 @@
 {
-  "name": "longsilicon",
+  "name": "yutong",
   "version": "0.5.24",
   "description": "宇彤枢云客户端",
   "type": "module",
@@ -167,10 +167,10 @@
     "undici": "6.20.1"
   },
   "build": {
-    "appId": "cn.longdao.longsilicon",
+    "appId": "com.yuutong.ai",
     "protocols": [
       {
-        "name": "SEP Skills Import",
+        "name": "宇彤枢云技能导入",
         "schemes": [
           "sep-import"
         ]
@@ -178,12 +178,12 @@
       {
         "name": "宇彤枢云微信分享",
         "schemes": [
-          "yuanji-wechat-share"
+          "yutong-wechat-share"
         ]
       }
     ],
     "productName": "宇彤枢云",
-    "copyright": "Copyright © 2026 龙道集团",
+    "copyright": "Copyright © 2026 宇彤智能科技",
     "directories": {
       "output": "dist"
     },
@@ -225,6 +225,7 @@
       ]
     },
     "nsis": {
+      "guid": "564beeab-e016-50a6-afd2-1d1260aba9ef",
       "installerIcon": "build/icon.ico",
       "include": "build/windows-wechat-share.nsh"
     },

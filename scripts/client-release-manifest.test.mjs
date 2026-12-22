@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClientRelease, parseClientRelease, readClientRelease } from './client-release-manifest.mjs'
 
-const feed = 'https://sep.longdaoec.com/sep-client/stable/'
+const feed = 'https://ai.yuutong.com/sep-client/stable/'
 const version = '1.2.3'
 const artifacts = ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64.exe'].map(suffix => {
   const name = `SEP-Client-${version}-${suffix}`
@@ -17,10 +17,16 @@ test('website catalog is generated from verified release artifacts, not previous
   const release = createClientRelease(plan)
   assert.equal(release.version, version)
   assert.equal(release.artifacts.length, 3)
+  for (const artifact of release.artifacts) {
+    assert.equal(artifact.url, `/sep-client/stable/${version}/${artifact.fileName}`)
+    assert.match(artifact.fileName, /^SEP-Client-[A-Za-z0-9._-]+\.(dmg|exe)$/)
+    assert.match(artifact.url, /^\/sep-client\/stable\/[A-Za-z0-9][A-Za-z0-9._+-]*\/SEP-Client-[A-Za-z0-9._-]+\.(dmg|exe)$/)
+  }
   assert.deepEqual(parseClientRelease(JSON.stringify(release), plan), release)
   assert.throws(() => createClientRelease({ ...plan, artifacts: artifacts.slice(1) }), /installer/)
   assert.throws(() => createClientRelease({ ...plan, version: '../bad' }), /version/)
   assert.throws(() => createClientRelease({ ...plan, feed: 'https://foreign.test/' }), /feed/)
+  assert.throws(() => createClientRelease({ ...plan, artifacts: artifacts.map(item => ({ ...item, url: item.url.replace('ai.yuutong.com', 'sep.longdaoec.com') })) }), /installer/)
 })
 
 test('rejects stale versions, duplicate platforms, foreign URLs, mismatched filenames and invalid JSON', () => {
@@ -29,6 +35,8 @@ test('rejects stale versions, duplicate platforms, foreign URLs, mismatched file
     value => { value.version = '1.2.2' },
     value => { value.artifacts[0].url = value.artifacts[0].url.replace('/1.2.3/', '/1.2.2/') },
     value => { value.artifacts[0].url = 'https://foreign.test/file.dmg' },
+    value => { value.artifacts[0].url = 'https://ai.yuutong.com' + value.artifacts[0].url },
+    value => { value.artifacts[0].url = '//sep.longdaoec.com' + value.artifacts[0].url },
     value => { value.artifacts[0].fileName = 'wrong.dmg' },
     value => { value.artifacts[1] = value.artifacts[0] },
     value => { value.artifacts.pop() },

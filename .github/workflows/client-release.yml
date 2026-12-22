@@ -1,10 +1,9 @@
-name: SEP Client Release
+name: Yutong Client Release
 
 on:
   push:
     tags:
-      - 'v*'
-      - 'client-v*'
+      - 'yutong-v*'
   workflow_dispatch:
     inputs:
       publish:
@@ -29,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: sep-client-stable-release
+  group: yutong-client-stable-release
   cancel-in-progress: false
 
 env:
@@ -75,9 +74,8 @@ jobs:
         if: github.event_name == 'push'
         shell: bash
         run: |
-          expected="v$(node -p "require('./package.json').version")"
-          normalized="${GITHUB_REF_NAME#client-}"
-          test "$normalized" = "$expected"
+          expected="yutong-v$(node -p "require('./package.json').version")"
+          test "$GITHUB_REF_NAME" = "$expected"
       - run: npm run typecheck
       - run: npm run test:packaging
       - run: npm run test:updates
@@ -86,20 +84,20 @@ jobs:
     needs: validate
     if: github.event_name == 'push' || inputs.publish == true
     runs-on: ubuntu-latest
-    environment: sep-download-production
+    environment: yutong-download-production
     steps:
       - uses: actions/checkout@v4
       - name: Check download server SSH access
         env:
           SEP_RELEASE_REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
-          SEP_UPLOAD_HOST: ${{ secrets.SEP_UPLOAD_HOST || '121.37.128.126' }}
-          SEP_UPLOAD_USER: ${{ secrets.SEP_UPLOAD_USER || 'root' }}
-          SEP_UPLOAD_ROOT: ${{ secrets.SEP_UPLOAD_ROOT || '/www/sep/downloads/sep-client/stable' }}
-          SEP_UPLOAD_SSH_KEY_BASE64: ${{ secrets.SEP_UPLOAD_SSH_KEY_BASE64 }}
-          SEP_UPLOAD_KNOWN_HOSTS: ${{ secrets.SEP_UPLOAD_KNOWN_HOSTS }}
-          SEP_UPLOAD_PORT: ${{ secrets.SEP_UPLOAD_PORT || '22' }}
+          SEP_UPLOAD_HOST: ${{ secrets.YUTONG_UPLOAD_HOST }}
+          SEP_UPLOAD_USER: ${{ secrets.YUTONG_UPLOAD_USER }}
+          SEP_UPLOAD_ROOT: ${{ secrets.YUTONG_UPLOAD_ROOT }}
+          SEP_UPLOAD_SSH_KEY_BASE64: ${{ secrets.YUTONG_UPLOAD_SSH_KEY_BASE64 }}
+          SEP_UPLOAD_KNOWN_HOSTS: ${{ secrets.YUTONG_UPLOAD_KNOWN_HOSTS }}
+          SEP_UPLOAD_PORT: ${{ secrets.YUTONG_UPLOAD_PORT || '22' }}
           SEP_RELEASE_TRANSFER: ${{ inputs.transfer || 'server-pull' }}
-          SEP_RELEASE_WORK_ROOT: ${{ vars.SEP_RELEASE_WORK_ROOT || '/www/sep/.sep-client-releases' }}
+          SEP_RELEASE_WORK_ROOT: ${{ vars.YUTONG_RELEASE_WORK_ROOT || '/data/sep/.yutong-client-releases' }}
         shell: bash
         run: |
           version="$(node -p "require('./package.json').version")"
@@ -178,8 +176,8 @@ jobs:
           product=$(node -p 'require("./package.json").build.productName')
           apps=(dist/local/stable/mac*/"$product.app")
           test "${#apps[@]}" = 1
-          extension="${apps[0]}/Contents/PlugIns/YuanjiAIWechatShare.appex"
-          test -x "$extension/Contents/MacOS/YuanjiAIWechatShare"
+          extension="${apps[0]}/Contents/PlugIns/YutongWechatShare.appex"
+          test -x "$extension/Contents/MacOS/YutongWechatShare"
           /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$extension/Contents/Info.plist" | grep -Fx 'com.apple.share-services'
           codesign --verify --strict "$extension"
       - name: Exercise signed bundled Python (macOS)
@@ -234,7 +232,7 @@ jobs:
           test ! -L "${paths[0]}/openmotion"
       - uses: actions/upload-artifact@v4
         with:
-          name: sep-client-mac-${{ matrix.arch }}
+          name: yutong-client-mac-${{ matrix.arch }}
           path: |
             dist/local/stable/*.dmg
             dist/local/stable/*.zip
@@ -332,7 +330,7 @@ jobs:
           if (Test-Path -LiteralPath "$resources/openmotion") { throw 'The Windows package must not include OpenMotion' }
       - uses: actions/upload-artifact@v4
         with:
-          name: sep-client-win
+          name: yutong-client-win
           path: |
             dist/local/stable/*.exe
             dist/local/stable/*.blockmap
@@ -357,7 +355,7 @@ jobs:
       && needs['build-mac'].result == 'success' && needs['build-win'].result == 'success'
     runs-on: ubuntu-latest
     environment:
-      name: ${{ (github.event_name == 'push' || inputs.publish == true) && 'sep-download-production' || 'sep-download-validation' }}
+      name: ${{ (github.event_name == 'push' || inputs.publish == true) && 'yutong-download-production' || 'yutong-download-validation' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -376,15 +374,15 @@ jobs:
       - run: npm ci
       - uses: actions/download-artifact@v4
         with:
-          name: sep-client-mac-arm64
+          name: yutong-client-mac-arm64
           path: release-mac-arm64
       - uses: actions/download-artifact@v4
         with:
-          name: sep-client-mac-x64
+          name: yutong-client-mac-x64
           path: release-mac-x64
       - uses: actions/download-artifact@v4
         with:
-          name: sep-client-win
+          name: yutong-client-win
           path: release-win
       - name: Merge platform artifacts
         shell: bash
@@ -403,7 +401,7 @@ jobs:
         if: github.event_name != 'push' && inputs.publish != true
         uses: actions/upload-artifact@v4
         with:
-          name: sep-client-release-${{ github.run_id }}
+          name: yutong-client-release-${{ github.run_id }}
           path: |
             release-source
             release-prepared
@@ -418,7 +416,7 @@ jobs:
         if: (github.event_name == 'push' || inputs.publish == true) && env.SEP_RELEASE_TRANSFER == 'server-pull'
         uses: actions/upload-artifact@v4
         with:
-          name: sep-client-server-pull-${{ github.run_id }}-${{ github.run_attempt }}
+          name: yutong-client-server-pull-${{ github.run_id }}-${{ github.run_attempt }}
           path: release-server-pull/
           compression-level: 0
           if-no-files-found: error
@@ -428,25 +426,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SEP_PULL_ARTIFACT_ID: ${{ steps.server-pull-artifact.outputs.artifact-id }}
-          SEP_UPLOAD_HOST: ${{ secrets.SEP_UPLOAD_HOST || '121.37.128.126' }}
-          SEP_UPLOAD_USER: ${{ secrets.SEP_UPLOAD_USER || 'root' }}
-          SEP_UPLOAD_ROOT: ${{ secrets.SEP_UPLOAD_ROOT || '/www/sep/downloads/sep-client/stable' }}
-          SEP_UPLOAD_SSH_KEY_BASE64: ${{ secrets.SEP_UPLOAD_SSH_KEY_BASE64 }}
-          SEP_UPLOAD_KNOWN_HOSTS: ${{ secrets.SEP_UPLOAD_KNOWN_HOSTS }}
-          SEP_UPLOAD_PORT: ${{ secrets.SEP_UPLOAD_PORT || '22' }}
-          SEP_RELEASE_WORK_ROOT: ${{ vars.SEP_RELEASE_WORK_ROOT || '/www/sep/.sep-client-releases' }}
+          SEP_UPLOAD_HOST: ${{ secrets.YUTONG_UPLOAD_HOST }}
+          SEP_UPLOAD_USER: ${{ secrets.YUTONG_UPLOAD_USER }}
+          SEP_UPLOAD_ROOT: ${{ secrets.YUTONG_UPLOAD_ROOT }}
+          SEP_UPLOAD_SSH_KEY_BASE64: ${{ secrets.YUTONG_UPLOAD_SSH_KEY_BASE64 }}
+          SEP_UPLOAD_KNOWN_HOSTS: ${{ secrets.YUTONG_UPLOAD_KNOWN_HOSTS }}
+          SEP_UPLOAD_PORT: ${{ secrets.YUTONG_UPLOAD_PORT || '22' }}
+          SEP_RELEASE_WORK_ROOT: ${{ vars.YUTONG_RELEASE_WORK_ROOT || '/data/sep/.yutong-client-releases' }}
         run: node scripts/server-pull-release.mjs --publish "$SEP_PULL_ARTIFACT_ID" release-server-pull
       - name: Upload client files and publish manifests last
         if: (github.event_name == 'push' || inputs.publish == true) && env.SEP_RELEASE_TRANSFER == 'ssh'
         env:
-          SEP_UPLOAD_HOST: ${{ secrets.SEP_UPLOAD_HOST || '121.37.128.126' }}
-          SEP_UPLOAD_USER: ${{ secrets.SEP_UPLOAD_USER || 'root' }}
-          SEP_UPLOAD_ROOT: ${{ secrets.SEP_UPLOAD_ROOT || '/www/sep/downloads/sep-client/stable' }}
-          SEP_UPLOAD_SSH_KEY_BASE64: ${{ secrets.SEP_UPLOAD_SSH_KEY_BASE64 }}
-          SEP_UPLOAD_KNOWN_HOSTS: ${{ secrets.SEP_UPLOAD_KNOWN_HOSTS }}
-          SEP_UPLOAD_PORT: ${{ secrets.SEP_UPLOAD_PORT || '22' }}
+          SEP_UPLOAD_HOST: ${{ secrets.YUTONG_UPLOAD_HOST }}
+          SEP_UPLOAD_USER: ${{ secrets.YUTONG_UPLOAD_USER }}
+          SEP_UPLOAD_ROOT: ${{ secrets.YUTONG_UPLOAD_ROOT }}
+          SEP_UPLOAD_SSH_KEY_BASE64: ${{ secrets.YUTONG_UPLOAD_SSH_KEY_BASE64 }}
+          SEP_UPLOAD_KNOWN_HOSTS: ${{ secrets.YUTONG_UPLOAD_KNOWN_HOSTS }}
+          SEP_UPLOAD_PORT: ${{ secrets.YUTONG_UPLOAD_PORT || '22' }}
           GITHUB_RUN_ID: ${{ github.run_id }}
         run: node scripts/upload-download-update.mjs release-source release-prepared stable
       - name: Verify the public update feed
         if: (github.event_name == 'push' || inputs.publish == true) && env.SEP_RELEASE_TRANSFER == 'ssh'
-        run: node scripts/test-update-feed.mjs https://sep.longdaoec.com/sep-client/stable/ --require-all-platforms --timeout-ms 120000
+        run: node scripts/test-update-feed.mjs https://ai.yuutong.com/sep-client/stable/ --require-all-platforms --timeout-ms 120000

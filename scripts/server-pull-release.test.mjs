@@ -16,14 +16,14 @@ import { prepareDownloadUpdate } from './prepare-download-update.mjs'
 const env = { GITHUB_RUN_ID: '1234', GITHUB_RUN_ATTEMPT: '2', GITHUB_SHA: 'a'.repeat(40), GITHUB_REPOSITORY: 'example/client' }
 
 test('artifact identity binds the exact run attempt and commit', () => {
-  assert.deepEqual(artifactIdentity(env), { runId: '1234', runAttempt: '2', commit: 'a'.repeat(40), artifactName: 'sep-client-server-pull-1234-2' })
+  assert.deepEqual(artifactIdentity(env), { runId: '1234', runAttempt: '2', commit: 'a'.repeat(40), artifactName: 'yutong-client-server-pull-1234-2' })
   for (const field of ['GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA']) {
     assert.throws(() => artifactIdentity({ ...env, [field]: '../bad' }), /identity/)
   }
 })
 
 test('metadata rejects expired artifacts, wrong commits, run IDs, names and missing checksums', () => {
-  const metadata = { id: 77, name: 'sep-client-server-pull-1234-2', expired: false, size_in_bytes: 100, digest: `sha256:${'b'.repeat(64)}`, workflow_run: { id: 1234, head_sha: env.GITHUB_SHA } }
+  const metadata = { id: 77, name: 'yutong-client-server-pull-1234-2', expired: false, size_in_bytes: 100, digest: `sha256:${'b'.repeat(64)}`, workflow_run: { id: 1234, head_sha: env.GITHUB_SHA } }
   assert.deepEqual(validateArtifactMetadata(metadata, '77', env), { artifactId: '77', archiveSize: 100, archiveSha256: 'b'.repeat(64) })
   for (const override of [{ id: 78 }, { name: 'other' }, { expired: true }, { size_in_bytes: 0 }, { size_in_bytes: 9 * 1024 ** 3 }, { digest: null }, { workflow_run: { id: 999, head_sha: env.GITHUB_SHA } }, { workflow_run: { id: 1234, head_sha: 'c'.repeat(40) } }]) {
     assert.throws(() => validateArtifactMetadata({ ...metadata, ...override }, '77', env), /artifact/)
@@ -50,7 +50,7 @@ test('bundle includes only verified installers, connectors and prepared manifest
     for (const file of [name, `${name}.blockmap`]) {
       const bytes = Buffer.from(`fixture:${file}`)
       await writeFile(join(source, file), bytes)
-      artifacts.push({ name: file, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), destination: `${version}/${file}`, url: `https://sep.longdaoec.com/sep-client/stable/${version}/${file}` })
+      artifacts.push({ name: file, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), destination: `${version}/${file}`, url: `https://ai.yuutong.com/sep-client/stable/${version}/${file}` })
       if (file === name) entries.push({ url: file, size: bytes.length, sha512: createHash('sha512').update(bytes).digest('base64') })
     }
   }
@@ -71,7 +71,7 @@ test('bundle includes only verified installers, connectors and prepared manifest
     await writeFile(join(source, manifestName), yaml.dump({ version, files }))
     await writeFile(join(prepared, manifestName), yaml.dump({ version, files: files.map(item => ({ ...item, url: `${version}/${item.url}` })), releaseNotes: '- A release note.' }))
   }
-  const plan = { schemaVersion: 1, mode: 'unsigned-download-update', version, channel: 'stable', feed: 'https://sep.longdaoec.com/sep-client/stable/', artifacts, connectorArtifacts: connectors, publishLast: ['latest.yml', 'latest-mac.yml', 'client-release.json'] }
+  const plan = { schemaVersion: 1, mode: 'unsigned-download-update', version, channel: 'stable', feed: 'https://ai.yuutong.com/sep-client/stable/', artifacts, connectorArtifacts: connectors, publishLast: ['latest.yml', 'latest-mac.yml', 'client-release.json'] }
   await writeFile(join(prepared, 'client-release.json'), JSON.stringify(createClientRelease(plan)))
   await writeFile(join(prepared, 'upload-plan.json'), JSON.stringify(plan))
   const result = await preparePullBundle({ source, prepared, output, env })
@@ -93,7 +93,11 @@ test('bundle includes only verified installers, connectors and prepared manifest
   assert.equal(rebuiltBundle.version, version)
   assert.equal(rebuiltBundle.releaseDirectory, `${version}-r1234-2`)
   assert.ok(rebuiltBundle.downloads.every(item => item.url.startsWith(`${version}-r1234-2/SEP-Client-${version}-`)))
-  assert.equal(JSON.parse(await readFile(join(rebuilt.output, 'client-release.json'), 'utf8')).version, version)
+  const rebuiltCatalog = JSON.parse(await readFile(join(rebuilt.output, 'client-release.json'), 'utf8'))
+  assert.equal(rebuiltCatalog.version, version)
+  assert.ok(rebuiltCatalog.artifacts.every(item => item.url === `/sep-client/stable/${version}-r1234-2/${item.fileName}`))
+  assert.ok(rebuiltCatalog.artifacts.every(item => rebuiltBundle.artifacts.some(artifact => artifact.name === item.fileName &&
+    artifact.url === new URL(item.url, rebuiltBundle.feed).href)))
   await assert.rejects(preparePullBundle({ source, prepared: rebuilt.output, output: `${output}-wrong-attempt`, env: { ...rebuildEnv, GITHUB_RUN_ATTEMPT: '3' } }), /release directory/)
   await writeFile(join(prepared, 'client-release.json'), JSON.stringify({ ...createClientRelease(plan), version: '1.2.2' }))
   await assert.rejects(preparePullBundle({ source, prepared, output: `${output}-stale`, env }), /catalog/)

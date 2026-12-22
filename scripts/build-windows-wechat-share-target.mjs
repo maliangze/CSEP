@@ -61,7 +61,7 @@ async function buildIconAssets(directory, env) {
   const script = String.raw`
     $ErrorActionPreference = 'Stop'
     Add-Type -AssemblyName System.Drawing
-    $source = [Drawing.Image]::FromFile($env:YUANJI_SHARE_ICON_SOURCE)
+    $source = [Drawing.Image]::FromFile($env:YUTONG_SHARE_ICON_SOURCE)
     try {
       foreach ($size in 44, 150, 50) {
         $name = if ($size -eq 50) { 'StoreLogo.png' } else { 'Square{0}x{0}Logo.png' -f $size }
@@ -72,7 +72,7 @@ async function buildIconAssets(directory, env) {
             $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
             $graphics.DrawImage($source, 0, 0, $size, $size)
           } finally { $graphics.Dispose() }
-          $bitmap.Save((Join-Path $env:YUANJI_SHARE_ASSETS $name), [Drawing.Imaging.ImageFormat]::Png)
+          $bitmap.Save((Join-Path $env:YUTONG_SHARE_ASSETS $name), [Drawing.Imaging.ImageFormat]::Png)
         } finally { $bitmap.Dispose() }
       }
     } finally { $source.Dispose() }
@@ -80,7 +80,7 @@ async function buildIconAssets(directory, env) {
   const powershell = join(env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
   const childEnv = Object.fromEntries(Object.entries(env).filter(([name]) => name.toLowerCase() !== 'psmodulepath'))
   await exec(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
-    env: { ...childEnv, YUANJI_SHARE_ICON_SOURCE: source, YUANJI_SHARE_ASSETS: assets }, windowsHide: true, timeout: 30_000,
+    env: { ...childEnv, YUTONG_SHARE_ICON_SOURCE: source, YUTONG_SHARE_ASSETS: assets }, windowsHide: true, timeout: 30_000,
   })
   for (const file of ['StoreLogo.png', 'Square44x44Logo.png', 'Square150x150Logo.png']) {
     const content = await readFile(join(assets, file))
@@ -108,7 +108,7 @@ export async function buildWindowsWechatShareTarget(work, { env = process.env, f
   const stage = join(work, 'stage')
   await mkdir(stage)
   await buildIconAssets(stage, env)
-  const executable = join(stage, 'YuanjiAI.ShareTarget.exe')
+  const executable = join(stage, 'Yutong.ShareTarget.exe')
   const compiler = join(framework, 'csc.exe')
   const references = [
     join(framework, 'WPF/WindowsBase.dll'),
@@ -122,7 +122,7 @@ export async function buildWindowsWechatShareTarget(work, { env = process.env, f
     ...references.map(path => `/reference:${path}`), join(targetSource, 'ShareTarget.cs'),
   ], { cwd: contractsDirectory, env, windowsHide: true, timeout: 120_000, maxBuffer: 4 * 1024 * 1024 })
   await copyFile(join(targetSource, 'AppxManifest.xml'), join(stage, 'AppxManifest.xml'))
-  const output = join(work, 'YuanjiAI.ShareTarget.unsigned.msix')
+  const output = join(work, 'Yutong.ShareTarget.unsigned.msix')
   await exec(join(tools, 'makeappx.exe'), ['pack', '/d', stage, '/p', output], {
     cwd: tools, env, windowsHide: true, timeout: 120_000, maxBuffer: 4 * 1024 * 1024,
   })

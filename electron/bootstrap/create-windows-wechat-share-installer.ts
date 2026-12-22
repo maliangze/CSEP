@@ -8,11 +8,12 @@ import type { WindowsWechatShareInstallerPort } from '../service/windows-wechat-
 import type { WindowsWechatShareStatus } from '../../src/shared/windows-wechat-share-contracts'
 import { prepareLocallySignedShare, shareDigest, sharePackageName, sharePublisher, ShareSigningDownloadError, type PreparedShare, type SharePowerShell } from './windows-wechat-share-local-signing'
 import { isStableWindowsShareCommand } from './windows-share-protocol-client'
+import * as identity from '../common/client-identity.json'
 
 const execFileAsync = promisify(execFile)
 const packageName = sharePackageName
 const publisher = sharePublisher
-const protocol = 'yuanji-wechat-share'
+const protocol = identity.wechatShareProtocol
 const getPackage = `$p = Get-AppxPackage -Name '${packageName}' -Publisher '${publisher}' | Where-Object { -not $_.IsResourcePackage }`
 const appxVersion = /^\d{1,5}(\.\d{1,5}){3}$/
 
@@ -41,16 +42,16 @@ export const runWindowsSharePowerShell: SharePowerShell = async (script, msix, e
   const executable = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const childEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'psmodulepath'))
   const { stdout } = await execFileAsync(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'; ${script}`], {
-    env: { ...childEnv, ...environment, YUANJI_WECHAT_SHARE_MSIX: msix }, windowsHide: true, timeout: 120_000, maxBuffer: 64 * 1024,
+    env: { ...childEnv, ...environment, YUTONG_WECHAT_SHARE_MSIX: msix }, windowsHide: true, timeout: 120_000, maxBuffer: 64 * 1024,
   })
   return stdout.trim()
 }
 
 export function createWindowsWechatShareInstaller(application: ProtocolClient, resourcesRoot: string, mode: InstallerMode, openPath: (path: string) => Promise<string>, runPowerShell = runWindowsSharePowerShell, prepareShare = prepareLocallySignedShare): WindowsWechatShareInstallerPort {
   const canManage = mode === 'manage' || mode === 'develop'
-  const msix = join(resourcesRoot, 'windows-share-target', 'YuanjiAI.ShareTarget.msix')
-  const certificate = join(resourcesRoot, 'windows-share-target', 'YuanjiAI.ShareTarget.cer')
-  const unsigned = join(resourcesRoot, 'windows-share-target', 'YuanjiAI.ShareTarget.unsigned.msix')
+  const msix = join(resourcesRoot, 'windows-share-target', 'Yutong.ShareTarget.msix')
+  const certificate = join(resourcesRoot, 'windows-share-target', 'Yutong.ShareTarget.cer')
+  const unsigned = join(resourcesRoot, 'windows-share-target', 'Yutong.ShareTarget.unsigned.msix')
   const checksum = join(resourcesRoot, 'windows-share-target', 'unsigned-sha256.txt')
   type Candidate = { version: string; local: boolean }
   let pending: PreparedShare | undefined
@@ -92,7 +93,7 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
     const bytes = await readFile(certificate)
     const cert = new X509Certificate(bytes)
     if (cert.ca || !cert.raw.equals(bytes)) return false
-    const signer = await run(`$c = (Get-AuthenticodeSignature -LiteralPath $env:YUANJI_WECHAT_SHARE_MSIX).SignerCertificate; if ($c -and $c.Subject -ceq '${publisher}') { $c.Thumbprint }`)
+    const signer = await run(`$c = (Get-AuthenticodeSignature -LiteralPath $env:YUTONG_WECHAT_SHARE_MSIX).SignerCertificate; if ($c -and $c.Subject -ceq '${publisher}') { $c.Thumbprint }`)
     return cert.fingerprint.replaceAll(':', '') === signer.toUpperCase()
   }
   const packageVersion = async () => {
@@ -101,8 +102,8 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
     return version
   }
   const userChoice = `Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\${protocol}\\UserChoice`
-  // Stable NSIS APP_GUID for cn.longdao.longsilicon. Do not match on executable name alone.
-  const stableInstallKey = 'Software\\9674c527-b151-55b6-923f-55e9ab4df769'
+  // Verify ownership using this product's NSIS record, not the executable name alone.
+  const stableInstallKey = 'Software\\' + identity.windowsInstallGuid
   const readProtocol = async (): Promise<'missing' | 'own' | 'stable' | 'foreign'> => {
     const registration = await run(`
       if ([Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('${userChoice}')) { 'override' }
@@ -114,7 +115,7 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
             $key = $hive.OpenSubKey('${stableInstallKey}')
             $directory = if ($key) { $key.GetValue('InstallLocation') }
             if ($directory -is [string] -and [IO.Path]::IsPathRooted($directory) -and
-                [IO.File]::Exists([IO.Path]::Combine($directory, '元机AI.exe'))) { $directory }
+                [IO.File]::Exists([IO.Path]::Combine($directory, '${identity.windowsExecutable}'))) { $directory }
           })
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
           @{ command = $command; locations = $locations } | ConvertTo-Json -Compress
@@ -201,11 +202,11 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
             installingShare = prepared
             report?.({ phase: 'checking-trust' })
             const trust = await runPowerShell(String.raw`
-              $thumbprint = $env:YUANJI_WECHAT_SHARE_THUMBPRINT
+              $thumbprint = $env:YUTONG_WECHAT_SHARE_THUMBPRINT
               if (Test-Path -LiteralPath ('Cert:\LocalMachine\TrustedPeople\' + $thumbprint)) { 'trusted' }
               elseif (Test-Path -LiteralPath ('Cert:\CurrentUser\TrustedPeople\' + $thumbprint)) { 'user-only' }
               else { 'missing' }
-            `, prepared.msix, { YUANJI_WECHAT_SHARE_THUMBPRINT: prepared.certificateFingerprint })
+            `, prepared.msix, { YUTONG_WECHAT_SHARE_THUMBPRINT: prepared.certificateFingerprint })
             if (pending !== prepared) return { ...localStatus(result('error', installed, version), true), message: '临时签名已失效，请重新启用微信分享。' }
             if (trust !== 'trusted') return trustStatus(version, trust === 'user-only' ? 'user-only' : 'missing')
             clearTimeout(pendingTimeout)
@@ -217,7 +218,7 @@ export function createWindowsWechatShareInstaller(application: ProtocolClient, r
             return blockedBeforeInstall
           }
           report?.({ phase: 'installing' })
-          await runPowerShell('Add-AppxPackage -Path $env:YUANJI_WECHAT_SHARE_MSIX', installPath)
+          await runPowerShell('Add-AppxPackage -Path $env:YUTONG_WECHAT_SHARE_MSIX', installPath)
           if (installingShare) await discard(installingShare)
           version = await packageVersion()
           installed = !!version

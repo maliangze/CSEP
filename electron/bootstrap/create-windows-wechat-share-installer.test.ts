@@ -16,7 +16,7 @@ async function fixture(t: TestContext, bundled = '1.10.0.0', mode: Parameters<ty
   })
   const dir = join(root, 'windows-share-target')
   await mkdir(dir)
-  const msix = join(dir, local ? 'YuanjiAI.ShareTarget.unsigned.msix' : 'YuanjiAI.ShareTarget.msix')
+  const msix = join(dir, local ? 'Yutong.ShareTarget.unsigned.msix' : 'Yutong.ShareTarget.msix')
   await writeFile(msix, 'fixture')
   if (local) await writeFile(join(dir, 'unsigned-sha256.txt'), shareDigest(Buffer.from('fixture')))
   await writeFile(join(dir, 'version.txt'), bundled)
@@ -31,7 +31,7 @@ async function fixture(t: TestContext, bundled = '1.10.0.0', mode: Parameters<ty
     if (script.includes('TrustedPeople')) {
       assert.ok(script.includes('Cert:\\LocalMachine\\TrustedPeople\\'))
       assert.match(script, /Cert:\\CurrentUser\\TrustedPeople/)
-      assert.equal(environment?.YUANJI_WECHAT_SHARE_THUMBPRINT, 'A'.repeat(40))
+      assert.equal(environment?.YUTONG_WECHAT_SHARE_THUMBPRINT, 'A'.repeat(40))
       return state.trusted ? 'trusted' : state.userTrusted ? 'user-only' : 'missing'
     }
     if (script.includes('UserChoice')) {
@@ -103,8 +103,8 @@ test('an unconfigured desktop dev build reports installed packages without takin
 test('desktop development defers to the registered stable installation without changing its component or protocol', async t => {
   const { installer, state } = await fixture(t, '1.10.0.0', 'develop', true)
   state.protocol = 'stable'
-  state.stableInstall = 'D:\\Programs\\longsilicon'
-  state.command = '"D:\\Programs\\longsilicon\\元机AI.exe" "--user-data-dir=D:\\元机AI\\本地数据" "%1"'
+  state.stableInstall = 'D:\\Programs\\yutong'
+  state.command = '"D:\\Programs\\yutong\\宇彤枢云.exe" "--user-data-dir=D:\\元机AI\\本地数据" "%1"'
   for (const version of ['', '1.0.0.0']) {
     state.installed = version
     const status = await installer.inspect()
@@ -122,8 +122,8 @@ test('desktop development defers to the registered stable installation without c
 test('desktop development blocks unrelated handlers and can manage its own registration', async t => {
   const { installer, state } = await fixture(t, '1.10.0.0', 'develop')
   state.installed = '1.10.0.0'
-  state.stableInstall = 'D:\\Programs\\longsilicon'
-  state.command = '"D:\\Other\\元机AI.exe" "%1"'
+  state.stableInstall = 'D:\\Programs\\yutong'
+  state.command = '"D:\\Other\\宇彤枢云.exe" "%1"'
   for (const protocol of ['foreign', 'override']) {
     state.protocol = protocol
     assert.equal((await installer.inspect()).status, 'conflict')

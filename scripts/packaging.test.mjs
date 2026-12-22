@@ -36,7 +36,7 @@ test('release assembles once and gates production access and upload for each run
   assert.deepEqual(job.needs, ['validate', 'preflight', 'build-mac', 'build-win'])
   const steps = job.steps
   assert.deepEqual(steps.filter(step => step.uses === 'actions/download-artifact@v4').map(step => [step.with.name, step.with.path]), [
-    ['sep-client-mac-arm64', 'release-mac-arm64'], ['sep-client-mac-x64', 'release-mac-x64'], ['sep-client-win', 'release-win'],
+    ['yutong-client-mac-arm64', 'release-mac-arm64'], ['yutong-client-mac-x64', 'release-mac-x64'], ['yutong-client-win', 'release-win'],
   ])
   const mergeIndex = steps.findIndex(step => step.run === 'node scripts/merge-mac-update-manifests.mjs release-mac-arm64/latest-mac.yml release-mac-x64/latest-mac.yml release-source/latest-mac.yml')
   const uploadIndex = steps.findIndex(step => step.name === 'Upload client files and publish manifests last')
@@ -49,7 +49,7 @@ test('release assembles once and gates production access and upload for each run
     assert.equal(steps[index].if, undefined)
   }
   assert.equal(steps[uploadIndex].run, 'node scripts/upload-download-update.mjs release-source release-prepared stable')
-  const archive = steps.find(step => step.with?.name === 'sep-client-release-${{ github.run_id }}')
+  const archive = steps.find(step => step.with?.name === 'yutong-client-release-${{ github.run_id }}')
   const pullArchive = steps.find(step => step.id === 'server-pull-artifact')
   const pull = steps.find(step => step.name === 'Download and publish from the server')
   const publicCheck = steps.find(step => step.name === 'Verify the public update feed')
@@ -58,7 +58,7 @@ test('release assembles once and gates production access and upload for each run
   assert.equal(pullArchive.with['compression-level'], 0)
   assert.equal(pullArchive.with['retention-days'], 3)
   assert.equal(pullArchive.with.path, 'release-server-pull/')
-  assert.equal(pullArchive.with.name, 'sep-client-server-pull-${{ github.run_id }}-${{ github.run_attempt }}')
+  assert.equal(pullArchive.with.name, 'yutong-client-server-pull-${{ github.run_id }}-${{ github.run_attempt }}')
   assert.ok(steps.indexOf(pullArchive) < steps.indexOf(pull))
   assert.equal(pull.env.GH_TOKEN, '${{ github.token }}')
   assert.equal(pull.env.SEP_PULL_ARTIFACT_ID, '${{ steps.server-pull-artifact.outputs.artifact-id }}')
@@ -74,7 +74,7 @@ test('release assembles once and gates production access and upload for each run
       needs: Object.fromEntries(job.needs.map(name => [name, { result: name === 'preflight' ? preflight : 'success' }])) }
     const evaluate = value => runInNewContext(value.replace(/^\$\{\{\s*|\s*\}\}$/g, ''), context, { timeout: 1000 })
     assert.equal(evaluate(job.if), true)
-    assert.equal(evaluate(job.environment.name), expected ? 'sep-download-production' : 'sep-download-validation')
+    assert.equal(evaluate(job.environment.name), expected ? 'yutong-download-production' : 'yutong-download-validation')
     assert.equal(evaluate(steps[uploadIndex].if), expected && transfer === 'ssh')
     assert.equal(evaluate(publicCheck.if), expected && transfer === 'ssh')
     assert.equal(evaluate(pullArchive.if), expected && transfer !== 'ssh')
@@ -166,7 +166,7 @@ test('Windows install shell allows Node children to extract the pinned DingTalk 
 test('release workflow allows 120 seconds per public artifact verification', () => {
   const workflow = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
   const step = workflow.jobs.publish.steps.find(step => step.name === 'Verify the public update feed')
-  assert.equal(step.run, 'node scripts/test-update-feed.mjs https://sep.longdaoec.com/sep-client/stable/ --require-all-platforms --timeout-ms 120000')
+  assert.equal(step.run, 'node scripts/test-update-feed.mjs https://ai.yuutong.com/sep-client/stable/ --require-all-platforms --timeout-ms 120000')
 })
 
 test('release workflow builds macOS architectures in parallel without rebuilding the other architecture', () => {
@@ -197,7 +197,7 @@ test('release workflow builds macOS architectures in parallel without rebuilding
   const install = job.steps.find(step => step.run?.startsWith('npm install --no-save'))
   assert.equal(install.run, 'npm install --no-save --package-lock=false --ignore-scripts --force sherpa-onnx-darwin-${{ matrix.arch }}@1.13.8')
   const upload = job.steps.find(step => step.uses === 'actions/upload-artifact@v4')
-  assert.equal(upload.with.name, 'sep-client-mac-${{ matrix.arch }}')
+  assert.equal(upload.with.name, 'yutong-client-mac-${{ matrix.arch }}')
 })
 
 test('macOS release tests native Python and the retained WASI runtime from the package before upload', () => {
@@ -313,22 +313,30 @@ test('macOS packaging declares microphone purpose and signed audio input access'
 test('local and signed installers preserve both local import protocols', () => {
   const build = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).build
   assert.deepEqual(build.protocols, [
-    { name: 'SEP Skills Import', schemes: ['sep-import'] },
-    { name: '宇彤枢云微信分享', schemes: ['yuanji-wechat-share'] },
+    { name: '宇彤枢云技能导入', schemes: ['sep-import'] },
+    { name: '宇彤枢云微信分享', schemes: ['yutong-wechat-share'] },
   ])
   assert.deepEqual(createBuilderConfig(build, 'stable').protocols, build.protocols)
   const signed = createBuilderConfig(build, 'stable', { signed: true, platform: 'darwin', env: { SEP_MAC_TEAM_ID: 'ABCDE12345', APPLE_KEYCHAIN_PROFILE: 'test-profile' } })
   assert.deepEqual(signed.protocols, build.protocols)
 })
 
-test('packaging uses the app display name in both share menus without changing the app identity', () => {
+test('package, installer and share extensions agree on Yutong identity', () => {
   const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+  const identity = JSON.parse(readFileSync(resolve(root, 'electron/common/client-identity.json'), 'utf8'))
+  const lock = JSON.parse(readFileSync(resolve(root, 'package-lock.json'), 'utf8'))
   const name = pkg.build.productName
   assert.equal(name, '宇彤枢云')
-  assert.equal(pkg.name, 'longsilicon')
-  assert.equal(pkg.build.appId, 'cn.longdao.longsilicon')
+  assert.equal(pkg.name, identity.name)
+  assert.equal(lock.packages[''].name, identity.name)
+  assert.equal(pkg.build.appId, identity.appId)
+  assert.equal(pkg.build.nsis.guid, identity.windowsInstallGuid)
+  assert.notEqual(pkg.build.nsis.guid, '9674c527-b151-55b6-923f-55e9ab4df769')
+  assert.equal(identity.windowsExecutable, name + '.exe')
+  assert.deepEqual(pkg.build.protocols.flatMap(item => item.schemes), [identity.skillImportProtocol, identity.wechatShareProtocol])
   const macShare = readFileSync(resolve(root, 'scripts/mac-wechat-share/Info.plist'), 'utf8')
   assert.ok(macShare.includes(`<key>CFBundleDisplayName</key><string>${name}</string>`))
+  assert.ok(macShare.includes(`<key>CFBundleIdentifier</key><string>${identity.appId}.WechatShare</string>`))
   const windowsShare = readFileSync(resolve(root, 'scripts/windows-share-target/AppxManifest.xml'), 'utf8')
   assert.ok(windowsShare.includes(`<uap:ShareTarget Description="${name}">`))
 })
@@ -371,7 +379,7 @@ function fixture() {
   const dir = mkdtempSync(resolve(tmpdir(), 'sep-packaging-test-'))
   for (const folder of ['scripts', 'config', 'electron/common', 'dist']) mkdirSync(resolve(dir, folder), { recursive: true })
   for (const file of ['generate-runtime-config.mjs', 'generate-builder-config.mjs', 'release-signing.mjs', 'generate-checksums.mjs', 'generate-release-notes.mjs']) cpSync(resolve(root, 'scripts', file), resolve(dir, 'scripts', file))
-  for (const channel of ['beta', 'stable']) cpSync(resolve(root, 'config', 'release.' + channel + '.json'), resolve(dir, 'config', 'release.' + channel + '.json'))
+  cpSync(resolve(root, 'config/release.stable.json'), resolve(dir, 'config/release.stable.json'))
   cpSync(resolve(root, 'package.json'), resolve(dir, 'package.json'))
   return dir
 }
@@ -467,7 +475,7 @@ test('stable builder config preserves packaging settings and passes the installe
     assert.equal(run(dir, 'generate-builder-config.mjs', [channel]).status, 0)
     const path = resolve(dir, `.release/electron-builder.${channel}.json`)
     const config = JSON.parse(readFileSync(path, 'utf8'))
-    assert.deepEqual(config.publish, [{ provider: 'generic', url: `https://sep.longdaoec.com/sep-client/${channel}/`, channel: 'latest' }])
+    assert.deepEqual(config.publish, [{ provider: 'generic', url: `https://ai.yuutong.com/sep-client/${channel}/`, channel: 'latest' }])
     assert.equal(config.directories.output, `dist/local/${channel}`)
     assert.equal(config.detectUpdateChannel, false)
     assert.equal(config.generateUpdatesFilesForAllChannels, false)

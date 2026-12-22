@@ -8,12 +8,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { shellQuote, withSshContext } from './upload-download-update.mjs'
 import { readClientRelease, rebuildReleaseDirectory, RELEASE_POINTER_NAMES } from './client-release-manifest.mjs'
 
-const FEED = 'https://sep.longdaoec.com/sep-client/stable/'
+const FEED = 'https://ai.yuutong.com/sep-client/stable/'
 const MANIFESTS = ['latest.yml', 'latest-mac.yml']
 
 export function artifactIdentity(env) {
   assert(/^[1-9]\d*$/.test(env.GITHUB_RUN_ID ?? '') && /^[1-9]\d*$/.test(env.GITHUB_RUN_ATTEMPT ?? '') && /^[a-f0-9]{40}$/.test(env.GITHUB_SHA ?? ''), 'invalid GitHub release identity')
-  return { runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT, commit: env.GITHUB_SHA, artifactName: `sep-client-server-pull-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}` }
+  return { runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT, commit: env.GITHUB_SHA, artifactName: `yutong-client-server-pull-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}` }
 }
 
 export function validateArtifactMetadata(metadata, id, env) {
@@ -145,7 +145,7 @@ export async function publishByServerPull(id, bundle, env = process.env, { api =
   for (const [key, value] of Object.entries(identity)) assert.equal(plan[key], value, 'local bundle identity mismatch')
   assert.equal(plan.releaseDirectory, rebuildReleaseDirectory(plan.version, env), 'invalid release directory for this run')
   const request = { ...identity, ...archive, version: plan.version, ...(plan.releaseDirectory ? { releaseDirectory: plan.releaseDirectory } : {}),
-    planSha256: (await fileRecord(join(bundle, 'server-pull-plan.json'))).sha256, workRoot: env.SEP_RELEASE_WORK_ROOT || '/www/sep/.sep-client-releases' }
+    planSha256: (await fileRecord(join(bundle, 'server-pull-plan.json'))).sha256, workRoot: env.SEP_RELEASE_WORK_ROOT || '/data/sep/.yutong-client-releases' }
   return ssh(env, async context => {
     let ready = false
     for (let attempt = 1; attempt <= 4; attempt += 1) {
@@ -176,7 +176,7 @@ export async function main(args = process.argv.slice(2), env = process.env) {
     const releaseDirectory = rebuildReleaseDirectory(args[1], env)
     return withSshContext(env, context => runRemote(context, { mode: 'preflight', version: args[1],
       ...(releaseDirectory ? { ...artifactIdentity(env), releaseDirectory } : {}),
-      workRoot: env.SEP_RELEASE_WORK_ROOT || '/www/sep/.sep-client-releases' }, { timeoutMs: 120000 }))
+      workRoot: env.SEP_RELEASE_WORK_ROOT || '/data/sep/.yutong-client-releases' }, { timeoutMs: 120000 }))
   }
   if (args[0] === '--publish' && args.length === 3) return publishByServerPull(args[1], args[2], env)
   throw new Error('usage: server-pull-release.mjs --prepare <source> <prepared> <bundle> | --preflight <version> | --publish <artifact-id> <bundle>')

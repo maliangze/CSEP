@@ -74,8 +74,8 @@ test('prepares versioned root manifests and a non-approved upload plan without c
   assert.equal(catalog.version, version)
   assert.deepEqual(catalog.artifacts.map(item => item.platform), ['macos-arm64', 'macos-x64', 'windows-x64'])
   for (const artifact of catalog.artifacts) {
-    assert.equal(artifact.url, `https://sep.longdaoec.com/sep-client/stable/${version}/${artifact.fileName}`)
-    assert.ok(plan.artifacts.some(item => item.name === artifact.fileName && item.url === artifact.url))
+    assert.equal(artifact.url, `/sep-client/stable/${version}/${artifact.fileName}`)
+    assert.ok(plan.artifacts.some(item => item.name === artifact.fileName && item.url === new URL(artifact.url, plan.feed).href))
     assert.ok(artifact.minimumOsVersion && artifact.architecture && artifact.label)
   }
   for (const name of names) await assert.rejects(readFile(join(output, name)), error => error.code === 'ENOENT')
