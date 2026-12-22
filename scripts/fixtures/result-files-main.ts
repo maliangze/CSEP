@@ -72,8 +72,10 @@ void app.whenReady().then(async () => {
   ]
   await Promise.all(files.map(file => writeFile(join(workspace, file.path), file.bytes)))
   const localVideoPath = 'local-edit.mp4'
+  const damagedVideoPath = 'damaged-edit.mp4'
   const localVideoFixture = process.env.SEP_RESULT_TEST_LOCAL_VIDEO
   await writeFile(join(workspace, localVideoPath), localVideoFixture ? await readFile(localVideoFixture) : files[1]!.bytes)
+  await writeFile(join(workspace, damagedVideoPath), 'Invalid video fixture')
   const stepFixture = process.env.SEP_RESULT_TEST_STEP
   const stepName = stepFixture && process.env.SEP_RESULT_TEST_CADGEN ? basename(stepFixture) : 'enclosure.step'
   if (stepFixture) await writeFile(join(workspace, stepName), await readFile(stepFixture))
@@ -126,7 +128,7 @@ void app.whenReady().then(async () => {
     if (taskId === 'conversation-cad-test' && stepFixture) return { ...task, id: taskId, files: [stepName],
       workType: { state: 'resolved', kind: 'conversation' } }
     if (['conversation-local-video-test', 'conversation-test', 'conversation-attachments-test'].includes(taskId)) return { ...task, id: taskId,
-      files: taskId === 'conversation-local-video-test' ? [localVideoPath] : [], workType: { state: 'resolved', kind: 'conversation' } }
+      files: taskId === 'conversation-local-video-test' ? [localVideoPath, damagedVideoPath] : [], workType: { state: 'resolved', kind: 'conversation' } }
     return task
   }, new MediaStore(root), new VideoStore(root, undefined, generatedMedia), undefined, (scope, request) => attachments.resolveMediaPreview(scope, request))
   const service = new ResultFileService({
@@ -158,7 +160,11 @@ void app.whenReady().then(async () => {
     catch { return { success: false, error: { message: 'Result file unavailable' } } }
   })
   invoke('preview', service.preview.bind(service))
-  invoke('release', service.release.bind(service))
+  const releasedPreviews: string[] = []
+  invoke('release', async (input: Parameters<typeof service.release>[0]) => {
+    await service.release(input)
+    releasedPreviews.push(input.url)
+  })
   invoke('cad-preview-tool', service.cadPreviewTool.bind(service))
   invoke('attachment-image', async (input: import('../../src/shared/attachment-contracts').AttachmentPreviewRequest) => 'taskId' in input
     ? attachments.previewTaskAttachment(input.taskId, input.attachmentId, input.sha256)
@@ -184,7 +190,7 @@ void app.whenReady().then(async () => {
     else throw new Error('Unexpected fixture action')
   })
   const blockedRequests: string[] = []
-  ipcMain.handle('result-test:state', () => ({ revealed, revealCalls, openCalls, requests, blockedRequests, imagePath: conversation.imagePath, videoPath: conversation.videoPath }))
+  ipcMain.handle('result-test:state', () => ({ revealed, revealCalls, openCalls, requests, blockedRequests, releasedPreviews, imagePath: conversation.imagePath, videoPath: conversation.videoPath }))
   ipcMain.handle('result-test:images', (_event, taskId: string) => ({ success: true, data: taskId === 'conversation-test' ? conversation.images
     : taskId === 'conversation-replay-image' ? conversation.replayImages
       : { capabilities: null, unavailableReason: null, assets: [], selectedReferenceIds: [], jobs: [], archived: false } }))
