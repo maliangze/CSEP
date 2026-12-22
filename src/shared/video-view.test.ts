@@ -117,8 +117,8 @@ test('saved videos remain accessible without any output specification notices', 
     const view: VideoTaskView = { mock: false, runtime: { ...runtime, executionMode: 'real' }, jobs: [{ ...saved, ...patch }] }
     const full = panel({ view })
     assert.match(full, /实际生成：4\.041667 秒/)
-    assert.match(full, /预览视频成果 1/)
-    assert.match(full, /导出视频成果 1/)
+    assert.match(full, /预览视频成果1/)
+    assert.match(full, /导出视频成果1/)
     assert.match(full, /实付 ¥28\.800000/)
     const compact = panel({ view, presentation: 'results' })
     assert.match(compact, /视频成果1\.mp4/)
@@ -146,6 +146,23 @@ test('real terminal billing stays visible and resumable while preserving measure
   assert.doesNotMatch(panel({ view: { ...view, jobs: [{ ...view.jobs[0], billingStatus: 'SETTLED', trackingStatus: 'STOPPED' }] } }), /恢复跟踪/)
 })
 function jobs(value: VideoJobView): string { return panel({ view: { mock: true, runtime, jobs: [value] } }) }
+
+test('six requests with the same output ID have distinct stable names in results and conversation', async () => {
+  const { savedConversationVideos } = await import(new URL('../features/enterprise/conversation-results.ts', import.meta.url).href)
+  const requests = Array.from({ length: 6 }, (_, index) => job({
+    jobId: 'request-' + index, createdAt: index + 1, generationStatus: 'SUCCEEDED', saveStatus: 'SAVED', outputs: [output],
+  }))
+  const view = { mock: true, runtime, jobs: [...requests].reverse() }
+  const html = panel({ view, presentation: 'results' })
+  const names = requests.map((_, index) => `视频成果${index + 1}.mp4`)
+  const conversationNames = () => savedConversationVideos('task-1', view).map((item: { file: { name: string } }) => item.file.name)
+  assert.deepEqual(conversationNames(), names)
+  assert.deepEqual(Array.from(html.matchAll(/class="result-file-name" title="([^"]+)"/g), match => match[1]), names)
+  assert.match(html, /MP4 视频 · 5秒 · 1280×720/)
+  assert.equal(savedVideoOutputCount(view.jobs), 6)
+  view.jobs[5] = job({ jobId: 'request-0', createdAt: 1, generationStatus: 'FAILED' })
+  assert.deepEqual(conversationNames(), names.slice(1))
+})
 function options(html: string, label: string): string[] {
   const select = html.match(new RegExp(`<select aria-label="${label}"[^>]*>(.*?)</select>`))
   assert.ok(select, label)
@@ -207,8 +224,8 @@ test('unavailable runtimes retain saved results while disabling creation', () =>
   const unavailable: VideoRuntime = { protocolVersion: 1, executionAvailable: false, defaultProfileId: null, tools: [], profiles: [] }
   const html = panel({ view: { mock: true, runtime: unavailable, jobs: [job({ generationStatus: 'SUCCEEDED', saveStatus: 'SAVED', outputs: [output] })] } })
   assert.doesNotMatch(html, /<form|<select|<textarea|type="submit"/)
-  assert.match(html, /预览视频成果 1/)
-  assert.match(html, /导出视频成果 1/)
+  assert.match(html, /预览视频成果1/)
+  assert.match(html, /导出视频成果1/)
   assert.doesNotMatch(html, /从系统选择视频参考图|type="radio"/)
 })
 
@@ -476,8 +493,8 @@ test('terminal, not-submitted and unknown generation states do not offer invalid
 
 test('saved videos expose local preview and native export actions without eager media loading', () => {
   const html = jobs(job({ generationStatus: 'SUCCEEDED', saveStatus: 'SAVED', trackingStatus: 'STOPPED', outputs: [output] }))
-  assert.match(html, /预览视频成果 1/)
-  assert.match(html, /导出视频成果 1/)
+  assert.match(html, /预览视频成果1/)
+  assert.match(html, /导出视频成果1/)
   assert.doesNotMatch(html, /<video|<source|<iframe|<img|(?:src|href|poster)=|恢复跟踪|重新保存/)
   for (const saveStatus of ['PENDING', 'SAVING', 'SAVE_FAILED', 'MISSING'] as const) {
     const unavailable = jobs(job({ generationStatus: 'PARTIAL_SUCCEEDED', saveStatus, outputs: [output] }))
@@ -500,8 +517,8 @@ test('video summaries preserve saved outputs while reporting generation or track
 test('saved videos remain available while billing is reconciling and show query timing', () => {
   const lastQueriedAt = Date.parse('2026-10-23T12:34:56Z')
   const html = panel({ view: { mock: false, runtime: { ...runtime, executionMode: 'real' }, jobs: [job({ generationStatus: 'SUCCEEDED', saveStatus: 'SAVED', trackingStatus: 'STOPPED', billingStatus: 'RECONCILING', outputs: [output], lastQueriedAt, providerWaitMs: 2100, downloadMs: 320 })] } })
-  assert.match(html, /预览视频成果 1/)
-  assert.match(html, /导出视频成果 1/)
+  assert.match(html, /预览视频成果1/)
+  assert.match(html, /导出视频成果1/)
   assert.ok(html.includes(`最近查询：${new Date(lastQueriedAt).toLocaleTimeString('zh-CN', { hour12: false })}`))
   assert.match(html, /供应商等待：2\.1 秒/)
   assert.match(html, /下载保存：320 ms/)
@@ -513,9 +530,9 @@ test('partial local saves allow only verified saved outputs to preview and expor
   const html = jobs(partial)
   assert.match(html, /部分生成成功/)
   assert.match(html, /本地保存失败/)
-  assert.match(html, /预览视频成果 1/)
-  assert.match(html, /导出视频成果 1/)
-  assert.doesNotMatch(html, /预览视频成果 2|导出视频成果 2/)
+  assert.match(html, /预览视频成果1-1/)
+  assert.match(html, /导出视频成果1-1/)
+  assert.doesNotMatch(html, /预览视频成果1-2|导出视频成果1-2/)
   assert.match(html, /重新保存/)
   assert.doesNotMatch(html, /<video|<source|(?:src|href)=/)
 })
@@ -523,16 +540,16 @@ test('partial local saves allow only verified saved outputs to preview and expor
 test('explicit saved-output IDs override aggregate SAVED including an empty list', () => {
   const saved = job({ generationStatus: 'SUCCEEDED', saveStatus: 'SAVED', outputs: [output, { ...output, outputId: 'output-2' }] })
   const partial = jobs({ ...saved, savedOutputIds: ['output-2'] } as VideoJobView)
-  assert.doesNotMatch(partial, /预览视频成果 1|导出视频成果 1/)
-  assert.match(partial, /预览视频成果 2/)
-  assert.match(partial, /导出视频成果 2/)
+  assert.doesNotMatch(partial, /预览视频成果1-1|导出视频成果1-1/)
+  assert.match(partial, /预览视频成果1-2/)
+  assert.match(partial, /导出视频成果1-2/)
   const none = jobs({ ...saved, savedOutputIds: [] } as VideoJobView)
   assert.doesNotMatch(none, /预览视频成果|导出视频成果/)
   assert.match(none, /尚未确认保存到本地/)
   const older = jobs(saved)
   for (const index of [1, 2]) {
-    assert.ok(older.includes(`预览视频成果 ${index}`))
-    assert.ok(older.includes(`导出视频成果 ${index}`))
+    assert.ok(older.includes(`预览视频成果1-${index}`))
+    assert.ok(older.includes(`导出视频成果1-${index}`))
   }
 })
 
@@ -553,8 +570,8 @@ test('expired original downloads cannot offer recovery but saved local files rem
   const missing = jobs(job({ generationStatus: 'SUCCEEDED', trackingStatus: 'STOPPED', saveStatus: 'MISSING', outputs: [expired] }))
   assert.doesNotMatch(missing, />重新保存<|>恢复跟踪</)
   const saved = jobs(job({ generationStatus: 'SUCCEEDED', trackingStatus: 'STOPPED', saveStatus: 'SAVED', outputs: [expired] }))
-  assert.match(saved, /预览视频成果 1/)
-  assert.match(saved, /导出视频成果 1/)
+  assert.match(saved, /预览视频成果1/)
+  assert.match(saved, /导出视频成果1/)
 })
 
 test('saved unexpired outputs cannot authorize retry of an expired missing output', () => {
@@ -563,16 +580,16 @@ test('saved unexpired outputs cannot authorize retry of an expired missing outpu
   }), savedOutputIds: ['output-2'] }
   const html = jobs(partial)
   assert.doesNotMatch(html, />恢复跟踪<|>重新保存</)
-  assert.match(html, /预览视频成果 2|导出视频成果 2/)
-  assert.doesNotMatch(html, /预览视频成果 1|导出视频成果 1/)
+  assert.match(html, /预览视频成果1-2|导出视频成果1-2/)
+  assert.doesNotMatch(html, /预览视频成果1-1|导出视频成果1-1/)
   const expiredSaved = jobs({ ...partial, outputs: partial.outputs.map(item => ({ ...item, expiresAt: '2000-01-01T00:00:00.000Z' })) })
-  assert.match(expiredSaved, /预览视频成果 2|导出视频成果 2/)
+  assert.match(expiredSaved, /预览视频成果1-2|导出视频成果1-2/)
 })
 
 test('authoritative canDownload false suppresses retry without hiding already saved local outputs', () => {
   const saved = { ...job({ generationStatus: 'SUCCEEDED', trackingStatus: 'STOPPED', saveStatus: 'SAVED', outputs: [output] }), canDownload: false } as VideoJobView & { canDownload: boolean }
   const html = jobs(saved)
-  assert.match(html, /预览视频成果 1|导出视频成果 1/)
+  assert.match(html, /预览视频成果1|导出视频成果1/)
   assert.doesNotMatch(html, /重新保存|恢复跟踪/)
 })
 

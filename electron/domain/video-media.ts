@@ -137,7 +137,7 @@ export function assertVideoJobUpdate(previous: LocalVideoJob, next: LocalVideoJo
 export interface VideoStorePort {
   createJob(scope: VideoScope, job: LocalVideoJob): Promise<void>
   getJob(scope: VideoScope, taskId: string, jobId: string): Promise<LocalVideoJob | null>
-  listJobs(scope: VideoScope): Promise<LocalVideoJob[]>
+  listJobs(scope: VideoScope, taskId?: string): Promise<LocalVideoJob[]>
   updateJob(scope: VideoScope, taskId: string, jobId: string, update: (job: LocalVideoJob) => LocalVideoJob): Promise<LocalVideoJob>
   getAsset(scope: VideoScope, taskId: string, jobId: string, outputId: string): Promise<VideoAssetState | null>
   repairCorruptOutput(scope: VideoScope, taskId: string, jobId: string, outputId: string, signal: AbortSignal): Promise<VideoAssetState>

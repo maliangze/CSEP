@@ -15,6 +15,18 @@ const job = (jobId: string, runId: string, assets: MediaAssetView[]): MediaJobVi
 })
 
 describe('conversation image grouping', () => {
+  it('preserves submission and receipt positions through partial saving and retry', () => {
+    const first = asset('first', 'b')
+    const second = { ...asset('second', 'b'), mime: 'image/jpeg' as const }
+    const request = { ...job('b', 'run', [second]), outputIds: ['first', 'second'] }
+    const view: MediaTaskView = { capabilities: null, unavailableReason: null, selectedReferenceIds: [], archived: false,
+      assets: [second], jobs: [request, job('a', 'previous', [])] }
+    assert.deepEqual(savedConversationImages('task-a', view).map(item => item.file.name), ['图片成果2-2.jpg'])
+    request.assets.push(first)
+    const names = savedConversationImages('task-a', view).map(item => item.file.name)
+    assert.deepEqual(names.sort(), ['图片成果2-1.png', '图片成果2-2.jpg'])
+  })
+
   it('groups only saved output images by run and removes duplicated task assets', () => {
     const saved = asset('asset-a', 'job-a')
     const pending = asset('asset-pending', 'job-a', 'SAVING')
