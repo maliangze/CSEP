@@ -58,7 +58,7 @@ export interface TaskExecutionPort {
     recovery?: { mode?: SessionRecoveryMode; confirmed?: boolean; inputSnapshot?: InputSnapshotRef; attachmentRefs?: import('../../src/shared/attachment-contracts').AttachmentRef[]; knowledge?: KnowledgeSelection; runId?: string; signal?: AbortSignal;
       scheduleDraftAction?: import('../../src/shared/scheduled-creation').ConversationScheduleDraftAction },
   ): Promise<void>
-  switchConversationEmployee(taskId: string, subscriptionId: string): Promise<void>
+  switchConversationEmployee(taskId: string, subscriptionId: string, authorization?: { owner: TaskOwnerScope; subscriptionId: string; modelId: string }): Promise<void>
   pauseTask(taskId: string): Promise<void>
   cancelTask(taskId: string, reason?: string): Promise<void>
   stopArrangement(taskId: string, reason?: string): Promise<void>

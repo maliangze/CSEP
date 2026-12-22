@@ -173,9 +173,10 @@ for (const initialGeneral of [false, true]) test(`a handoff from ${initialGenera
     } as unknown as ConversationServiceDependencies)
     const beforeHandoff = authorizations.length
     await service.switchEmployee(task.id, initialGeneral ? 'selected' : { kind: 'general', modelId: 'general-model' })
-    assert.deepEqual(authorizations.slice(beforeHandoff), [initialGeneral ? 'employee' : 'general', initialGeneral ? 'employee' : 'general'])
+    assert.deepEqual(authorizations.slice(beforeHandoff), [initialGeneral ? 'employee' : 'general'])
     await runtime.continueConversation(task.id, 'second question')
     await settle()
+    assert.deepEqual(authorizations.slice(beforeHandoff + 1), [initialGeneral ? 'employee' : 'general'])
     await runtime.stopAll()
     runtime = createRuntime()
     await runtime.continueConversation(task.id, 'third question')

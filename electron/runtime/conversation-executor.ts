@@ -32,6 +32,7 @@ import { bindDesktopWechatTools, type WechatOutboundPort } from './wechat-outbou
 import { scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
 import { describeScheduledDataRange } from '../../src/shared/scheduled-data-range'
 import type { TaskOwnerScope } from '../data/scope-path'
+import { isTaskExecutionStatus } from '../domain/task-state-machine'
 import { prepareConversationAttachments } from './conversation-attachments'
 import { bindConversationMediaPath } from './conversation-media-path'
 import { bindConversationNativeFixture } from './conversation-native-fixture'
@@ -194,24 +195,36 @@ export class ConversationExecutor {
     await this.continueAs(taskId, prompt, undefined, recovery)
   }
 
-  async switchEmployee(taskId: string, subscriptionId: string): Promise<void> {
+  async switchEmployee(taskId: string, subscriptionId: string, authorization?: { owner: TaskOwnerScope; subscriptionId: string; modelId: string }): Promise<void> {
     const scope = this.options.taskManager.getCurrentUserScope()
     const task = await this.options.taskManager.getTask(taskId)
     if (!task) throw new Error('Task not found.')
-    if (task.wechatOrigin) throw new AppError('INVALID_STATE')
+    if (task.wechatOrigin || task.activeRunId || isTaskExecutionStatus(task.status)) throw new AppError('INVALID_STATE')
     const arrangement = scope && this.options.workPlanStore ? await this.options.workPlanStore.get(scope, taskId) : null
     const general = arrangement?.mode === 'conversation' && arrangement.conversation?.kind === 'general'
     const modelId = general ? arrangement.conversation!.modelId : arrangement?.conversation?.participants.find(item => item.subscriptionId === subscriptionId)?.modelId
-    const employee = general
-      ? modelId ? await this.options.authorizeModel?.(modelId, subscriptionId) : null
-      : await this.options.authorizeEmployee(subscriptionId, modelId)
-    if (!employee) {
-      throw new Error('The selected employee is no longer available.')
+    // ConversationService has already authorized this employee in the same handoff.
+    if (authorization && (!scope || authorization.owner.memberId !== scope.memberId || authorization.owner.enterpriseId !== scope.enterpriseId || authorization.subscriptionId !== subscriptionId ||
+      (arrangement?.conversation && (arrangement.conversation.activeSubscriptionId !== subscriptionId || modelId !== authorization.modelId)))) {
+      throw new AppError('INVALID_STATE')
     }
+    const employee = authorization ?? (general
+      ? modelId ? await this.options.authorizeModel?.(modelId, subscriptionId) : null
+      : await this.options.authorizeEmployee(subscriptionId, modelId))
+    if (!employee) throw new Error('The selected employee is no longer available.')
     const current = this.options.taskManager.getCurrentUserScope()
     if (!scope || current?.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new Error('Conversation scope changed.')
+    const resetStartedAt = Date.now()
+    try {
+      await this.conversationAdapter(scope, taskId).reset()
+    } finally {
+      const elapsedMs = Date.now() - resetStartedAt
+      if (elapsedMs >= 1000) log.warn('slow conversation employee session reset', { taskId, elapsedMs })
+      else log.info('conversation employee session reset finished', { taskId, elapsedMs })
+    }
+    const afterReset = this.options.taskManager.getCurrentUserScope()
+    if (afterReset?.memberId !== scope.memberId || afterReset.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
     await this.options.taskManager.setTaskEmployee(taskId, employee.subscriptionId)
-    if (scope) await this.conversationAdapter(scope, taskId).reset()
   }
 
   async execute(
