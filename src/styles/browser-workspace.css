@@ -9,6 +9,15 @@
   color: var(--ent-ink);
 }
 .ent-browser-workspace.ent-browser-expanded { flex: 1 1 0; width: 100%; }
+.ent-browser-workspace.ent-run-login {
+  position: fixed;
+  inset: 38px 0 0 auto;
+  width: min(100%, max(54%, 620px));
+  z-index: 100;
+  box-shadow: -6px 0 24px rgb(0 0 0 / 12%);
+}
+.ent-run-login .ent-browser-handoff { flex-wrap: wrap; }
+.ent-run-login .ent-browser-header strong { overflow-wrap: anywhere; }
 .ent-wk-detail > .ent-wk-detail-main[hidden] { display: none; }
 .ent-browser-divider {
   position: relative;

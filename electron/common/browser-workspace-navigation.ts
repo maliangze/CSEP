@@ -1,19 +1,15 @@
 import { getDomain } from 'tldts'
 import { browserWorkspaceUrl } from '../../src/shared/browser-workspace'
 
-/** Approval covers same-origin normalization and the registrable domain's www alias. */
+/** Approval covers HTTPS redirects within the same registrable domain. */
 export function browserWorkspaceAllowsRedirect(from: string, to: string): boolean {
   const source = browserWorkspaceUrl(from)
   const destination = browserWorkspaceUrl(to)
   if (!source || !destination) return false
-  if (source.origin === destination.origin) return true
-  if (source.protocol !== 'https:' || destination.protocol !== 'https:' || source.port !== destination.port) return false
-  const domain = getDomain(source.hostname, { allowPrivateDomains: true })
-  return !!domain && getDomain(destination.hostname, { allowPrivateDomains: true }) === domain &&
-    [domain, `www.${domain}`].includes(source.hostname) && [domain, `www.${domain}`].includes(destination.hostname)
+  return source.origin === destination.origin || sameLoginSite(from, to)
 }
 
-/** Only for a user-reviewed landing page. Background redirects stay origin-bound. */
+/** Private hosting suffixes keep independent tenants separate. */
 export function sameLoginSite(from: string, to: string): boolean {
   const source = browserWorkspaceUrl(from)
   const target = browserWorkspaceUrl(to)

@@ -94,6 +94,26 @@ test('conditions require a successful business query and a typed value, never a 
   assert.equal(await tools.issue(true), undefined)
 })
 
+test('reports the underlying navigation HTTP error when a scheduled query produced no evidence', async () => {
+  const owner = { enterpriseId: 'enterprise', memberId: 'member' }
+  const run = { id: 'occurrence', definitionId: 'definition', taskId: 'task', revision: 1, status: 'running',
+    plan: { deliverables: [] }, operations: [] } as unknown as ScheduledOccurrence
+  const data = { definitions: [], occurrences: [run] }
+  const operations = new ScheduledOperations({
+    async read() { return data },
+    async update(_scope: typeof owner, mutate: (value: typeof data) => unknown) { return mutate(data) },
+  } as unknown as ScheduledRepository, () => owner).bind(owner,
+    { definitionId: run.definitionId, occurrenceId: run.id }, run.taskId, `${run.id}:1`)
+  await operations.recordBlocked?.('mcp__playwright__browser_navigate', 'not-attempted', 404)
+  assert.match(scheduledOperationIssue(run)?.message ?? '', /HTTP 404/)
+  assert.match(scheduledCompletionIssue(run)?.message ?? '', /HTTP 404/)
+  assert.equal(scheduledOperationIssue(run, true), undefined)
+  await operations.recordBlocked?.('mcp__playwright__browser_navigate', 'website-authentication-required')
+  assert.equal(scheduledOperationIssue(run)?.code, 'SCHEDULED_WEBSITE_AUTH_REQUIRED')
+  run.operations!.push({ key: 'a'.repeat(64), tool: 'mail', status: 'unknown' })
+  assert.equal(scheduledOperationIssue(run)?.code, 'SCHEDULED_OPERATION_UNKNOWN')
+})
+
 test('a submitted attachment must match the approved snapshot and is not confirmed delivery', () => {
   const run = { plan: { deliverables: [{ id: 'report' }], completionRequirements: [
     { kind: 'action', id: 'send', tool: 'mail', action: 'send', target: 'user', attachment: { deliverableId: 'report' } },

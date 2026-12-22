@@ -234,6 +234,7 @@ export class ConversationExecutor {
     let runCreated = false
     let runCreationAttempted = false
     let diagnosticPhase: DiagnosticPhase = 'conversation-setup'
+    let finishBrowserTurn: ((completed?: boolean) => void) | undefined
     const modelEvidence = queued.conversation && this.options.workDiagnostics ? trackModelFailureEvidence(
       this.options.createModelTrace?.({ taskId, runId, title: task.title, phase: '对话执行' }),
     ) : undefined
@@ -608,10 +609,11 @@ export class ConversationExecutor {
               const targets = input.browserSources?.length ? input.browserSources :
                 browserWorkspaceSourceUrls(input.goal).filter(isScheduledWebsiteSource).map(url =>
                   classifyBrowserNavigation({ url }) === 'routine' ? url : new URL(url).origin + '/')
-              return prepareScheduledWebsite(browser, targets, () => this.options.approvals.requestDecision({
+              return prepareScheduledWebsite(browser, targets, source => this.options.approvals.requestDecision({
                 taskId, runId, subscriptionId: queued.subscriptionId, toolName: 'mcp__playwright__browser_set_mode',
-                input: { operation: 'manual-handoff', embedded: true, scheduleLogin: true },
-              }, undefined, mediaSignal), mediaSignal)
+                input: { operation: 'manual-handoff', embedded: true, scheduleLogin: true, autoDetect: !!browser.waitForHandoff },
+              }, browser.waitForHandoff ? { signal: mediaSignal, waitForCompletion: signal => browser.waitForHandoff!(signal, source) }
+                : undefined, mediaSignal), mediaSignal)
             }
             return true
           },
@@ -699,6 +701,7 @@ export class ConversationExecutor {
           runId,
           taskTitle: task.title,
           tracePhase: '对话执行',
+          conversationProgress: interactiveConversation && !wechat,
           subscriptionId: queued.subscriptionId,
           modelId: employee.modelId,
           vision: employee.vision,
@@ -926,6 +929,8 @@ export class ConversationExecutor {
         return
       }
       diagnosticPhase = 'model-execution'
+      finishBrowserTurn = scope && interactiveConversation && !wechat
+        ? this.options.browserWorkspace?.beginConversationTurn?.(scope, taskId) : undefined
       if (scheduleDraftTurn && conversationSchedule) {
         const receipt = await conversationSchedule()
         if (receipt.status === 'needs_context') {
@@ -949,7 +954,7 @@ export class ConversationExecutor {
       await this.collectConversationArtifacts(taskId, runId, workspaceDir, artifactDirectory, startedAt, scope)
       artifactsScanned = true
       if (!this.options.workers.isCurrent(active)) return
-      await this.finalize(active, queued, scope, runCreated, undefined, false, sharedWechatScheduleReply(wechatReceipt))
+      await this.finalize(active, queued, scope, runCreated, undefined, false, sharedWechatScheduleReply(wechatReceipt), finishBrowserTurn)
     } catch (error) {
       const failedAt = Date.now()
       const diagnostics = this.options.workDiagnostics
@@ -1008,6 +1013,7 @@ export class ConversationExecutor {
       if (wechat || queued.scriptSummary) queued.signal?.removeEventListener('abort', onExternalAbort)
       knowledgeCancellation.abort()
       await cleanupRun(taskId, runId, [
+        ['browser-control', () => finishBrowserTurn?.(false)],
         ['video', () => this.options.video?.finishRun?.(taskId, runId)],
         ['events', () => this.options.events.forgetRun(runId)],
         ['worker', () => worker?.dispose()],
@@ -1326,6 +1332,7 @@ export class ConversationExecutor {
     failure?: unknown,
     diagnosticAvailable = false,
     validatedReply?: string,
+    finishBrowserTurn?: () => void,
   ): Promise<void> {
     let outcome: TaskRunOutcome = active.control === 'cancel'
       ? 'cancelled'
@@ -1462,6 +1469,9 @@ export class ConversationExecutor {
             ? TaskStatus.FAILED
             : TaskStatus.COMPLETED
       await this.options.taskManager.settleTaskRun(active.taskId, active.runId, nextStatus, queued.scriptSummary ? undefined : error)
+      if (outcome === 'completed' && finishBrowserTurn) {
+        await cleanupRun(active.taskId, active.runId, [['browser-turn', finishBrowserTurn]])
+      }
       if (!queued.scriptSummary && outcome === 'failed' && active.control === 'none' && scope) {
         this.options.onFailure?.(runtimeFailureEvent({ taskId: active.taskId, runId: active.runId, subscriptionId: active.subscriptionId, owner: scope }, new Error(error)))
       }

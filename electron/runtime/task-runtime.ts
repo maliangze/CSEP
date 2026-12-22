@@ -1417,10 +1417,7 @@ export class TaskRuntime {
       }
     }
 
-    if (persistedEvent.type === 'text_delta') {
-      const data = event.data as { text?: unknown }
-      if (typeof data.text === 'string') this.events.appendResponse(persistedEvent.runId, data.text)
-    }
+    this.events.applyResponseEvent(persistedEvent)
 
     if (event.type === 'approval_requested' || event.type === 'approval_resolved') {
       const node = this.nodeParticipations.get(event.runId)

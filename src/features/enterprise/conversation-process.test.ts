@@ -161,20 +161,28 @@ test('shows live admission cooldown and turns it into history when the retry end
   assert.equal(buildConversationTranscript([start, end], 'run')[0]?.entries[0]?.text, '当前成员的模型请求并发已满（4/4），当时计划等待 11 分 50 秒后自动重试')
 })
 
-test('conversation process and every thinking block start folded, with tool names and states visible after expansion', () => {
+test('conversation process and argument previews start folded, with public progress and tool states on one timeline', () => {
   const events: TaskExecutionEvent[] = [
-    { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 1, type: 'thinking_delta', occurredAt: 1, data: { text: '先检查资料' } },
-    { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 2, type: 'tool_execution_start', occurredAt: 2, data: { toolId: 'read', toolName: 'read' } },
+    { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 1, type: 'model_commentary', occurredAt: 1, data: { text: '先检查资料' } },
+    { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 2, type: 'tool_execution_start', occurredAt: 2, data: { toolId: 'read', toolName: 'read', input: { path: 'sample.txt' } } },
     { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 3, type: 'tool_execution_end', occurredAt: 3, data: { toolId: 'read', toolName: 'read', success: true } },
   ]
   const html = renderToStaticMarkup(React.createElement(ConversationProcessView, { entries: buildConversationTranscript(events)[0]!.entries, active: false, loading: false, error: null, onReload() {} }))
   assert.match(html, /<details[^>]+aria-label="工作过程"/)
   assert.doesNotMatch(html, /<details[^>]+open/)
   assert.match(html, /先检查资料/)
-  assert.match(html, /思考过程/)
+  assert.match(html, /1 次工具操作 · 1 条模型进度/)
+  assert.match(html, /调用参数/)
+  assert.match(html, /sample\.txt/)
+  assert.ok(html.indexOf('先检查资料') < html.indexOf('读取文件'))
   assert.match(html, /读取文件/)
   assert.match(html, /已完成/)
   assert.match(html, />read</)
+  const activeHtml = renderToStaticMarkup(React.createElement(ConversationProcessView, {
+    entries: buildConversationTranscript(events)[0]!.entries, active: true, loading: false, error: null, onReload() {},
+  }))
+  assert.match(activeHtml.split('</summary>', 1)[0]!, /ent-spin/)
+  assert.match(activeHtml, /进行中 · 1 次工具操作 · 1 条模型进度/)
 })
 
 test('an unfinished historical tool is marked interrupted instead of running forever', () => {
@@ -190,8 +198,8 @@ function renderMessages(messages: WorkMessage[], preparing: boolean, activeRunId
       messages, activeRunId, isActive: !!activeRunId } as WorkItem,
     employees: [], preparing, loading: false, error: null, onReload() {},
     runs: buildConversationTranscript([
-      { taskId: 'task', runId: 'run-a', subscriptionId: 'employee', sequence: 1, type: 'thinking_delta', occurredAt: 1, data: { text: '第一轮思考' } },
-      { taskId: 'task', runId: 'run-b', subscriptionId: 'employee', sequence: 1, type: 'thinking_delta', occurredAt: 2, data: { text: '第二轮思考' } },
+      { taskId: 'task', runId: 'run-a', subscriptionId: 'employee', sequence: 1, type: 'model_commentary', occurredAt: 1, data: { text: '第一轮思考' } },
+      { taskId: 'task', runId: 'run-b', subscriptionId: 'employee', sequence: 1, type: 'model_commentary', occurredAt: 2, data: { text: '第二轮思考' } },
     ]),
   }))
 }

@@ -1,4 +1,4 @@
-import { browserWorkspaceDisplayUrl, browserWorkspaceState, scheduleLoginPrefix, type BrowserWorkspaceCommand, type BrowserWorkspaceHostCommand,
+import { browserWorkspaceDisplayUrl, browserWorkspaceState, draftBrowserPrefix, runLoginPrefix, scheduleLoginPrefix, type BrowserWorkspaceCommand, type BrowserWorkspaceHostCommand,
   type BrowserWorkspaceState, type BrowserWorkspaceViewport } from '../../src/shared/browser-workspace'
 import { redactText } from '../common/redact'
 import type { BrowserWorkspaceOwner } from '../domain/browser-workspace'
@@ -20,6 +20,7 @@ interface Authorization {
 interface ViewportBinding extends Authorization {
   taskId: string
   token: string
+  seq: number
 }
 
 function sameOwner(expected: BrowserWorkspaceOwner, current: BrowserWorkspaceOwner | null): boolean {
@@ -34,6 +35,7 @@ export class BrowserWorkspaceService {
   private pendingViewport?: ViewportBinding
   private activeViewport?: ViewportBinding
   private suspendedGeneration?: number
+  private commandSeq = 0
 
   constructor(
     private readonly host: BrowserWorkspaceHost,
@@ -48,8 +50,12 @@ export class BrowserWorkspaceService {
     const generation = this.currentGeneration()
     if (!owner || generation === this.suspendedGeneration || !originCurrent()) throw appError('AUTH_REQUIRED')
     const authorization = { owner, generation, originCurrent }
+    const seq = ++this.commandSeq
+    if (taskId.startsWith(runLoginPrefix)) {
+      if (!['state', 'attach', 'cancelRunLogin', 'confirmHandoff', 'select', 'reload'].includes(command.action)) throw appError('INVALID_ARGUMENT')
+    } else if (command.action === 'cancelRunLogin') throw appError('INVALID_ARGUMENT')
     if (command.action === 'attach') {
-      const binding = { ...authorization, taskId, token: command.token }
+      const binding = { ...authorization, taskId, token: command.token, seq }
       this.pendingViewport = binding
       try {
         await this.authorizeTask(authorization, taskId)
@@ -66,8 +72,8 @@ export class BrowserWorkspaceService {
     await this.authorizeTask(authorization, taskId)
     if (!this.isCurrent(authorization)) throw appError('AUTH_REQUIRED')
     if (command.action === 'openLogin' || command.action === 'releaseLogin') {
-      if (!taskId.startsWith(scheduleLoginPrefix)) throw appError('INVALID_ARGUMENT')
-      if (command.action === 'releaseLogin') this.revokeTask(owner, taskId)
+      if (!taskId.startsWith(scheduleLoginPrefix) && !(taskId.startsWith(draftBrowserPrefix) && command.action === 'releaseLogin')) throw appError('INVALID_ARGUMENT')
+      if (command.action === 'releaseLogin') this.revokeTask(owner, taskId, seq)
     }
     return this.projectState(this.host.command(owner, { taskId, command }))
   }
@@ -91,8 +97,9 @@ export class BrowserWorkspaceService {
     this.detachViewport()
   }
 
-  revokeTask(owner: BrowserWorkspaceOwner, taskId: string): void {
-    const match = (binding?: ViewportBinding) => binding?.taskId === taskId && sameOwner(owner, binding.owner)
+  revokeTask(owner: BrowserWorkspaceOwner, taskId: string, beforeSeq?: number): void {
+    const match = (binding?: ViewportBinding) => binding?.taskId === taskId && sameOwner(owner, binding.owner) &&
+      (beforeSeq === undefined || binding.seq < beforeSeq)
     if (match(this.pendingViewport)) this.pendingViewport = undefined
     if (match(this.activeViewport)) this.detachViewport()
   }
@@ -109,6 +116,9 @@ export class BrowserWorkspaceService {
   }
 
   private async authorizeTask(authorization: Authorization, taskId: string): Promise<void> {
+    // The owner-scoped host only exposes a run while the login handoff is active.
+    if (taskId.startsWith(runLoginPrefix)) return
+    if (taskId.startsWith(draftBrowserPrefix) && /^[a-f0-9-]{36}$/.test(taskId.slice(draftBrowserPrefix.length))) return
     if (taskId.startsWith(scheduleLoginPrefix)) {
       if (!await this.ownsSchedule?.(taskId.slice(scheduleLoginPrefix.length))) throw appError('NOT_FOUND')
       return

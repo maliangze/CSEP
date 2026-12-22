@@ -81,8 +81,9 @@ export function pythonFixtureTool(defineTool: PiDefineTool, execute: NativeExecu
   })
 }
 
-export function pythonTool(defineTool: PiDefineTool, config: PiAgentSessionConfig, executable: string, execute: ConversationScriptExecution = runPython, skillAlias?: SkillDirectoryAlias) {
-  return scriptFileTool(defineTool, config, executable, execute, RUN_PYTHON_TOOL, skillAlias)
+export function pythonTool(defineTool: PiDefineTool, config: PiAgentSessionConfig, executable: string, execute: ConversationScriptExecution = runPython, skillAlias?: SkillDirectoryAlias,
+  tableInputs?: ReadonlyMap<string, Buffer>) {
+  return scriptFileTool(defineTool, config, executable, execute, RUN_PYTHON_TOOL, skillAlias, tableInputs)
 }
 
 export function powerShellToolAllowed(config: PiAgentSessionConfig): boolean {
@@ -98,7 +99,7 @@ export function powerShellTool(defineTool: PiDefineTool, config: PiAgentSessionC
 }
 
 function scriptFileTool(defineTool: PiDefineTool, config: PiAgentSessionConfig, executable: string, execute: ConversationScriptExecution,
-  toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL, skillAlias?: SkillDirectoryAlias) {
+  toolName: typeof RUN_PYTHON_TOOL | typeof RUN_POWERSHELL_TOOL, skillAlias?: SkillDirectoryAlias, tableInputs?: ReadonlyMap<string, Buffer>) {
   const isPython = toolName === RUN_PYTHON_TOOL
   const isWasi = isPython && execute === runPython
   const language = isPython ? 'Python' : 'PowerShell'
@@ -230,6 +231,13 @@ function scriptFileTool(defineTool: PiDefineTool, config: PiAgentSessionConfig, 
           directories.set(dir.name, await prepareScriptInputDirectory(dir.path, policy!, skillAlias, !config.disableSkills))
         }
         for (const file of inputs) {
+          if (file.path.startsWith('@browser-table/')) {
+            const bytes = isPython && tableInputs?.get(file.path)
+            if (!bytes || bytes.length > remaining || file.mode === 'office-compat') throw denied()
+            files.set(file.name, Buffer.from(bytes))
+            remaining -= bytes.length
+            continue
+          }
           const activePolicy = policy!
           let path = managedFilePath(file.path, activePolicy)
           if (!path && isManagedReadException(file.path, activePolicy)) {

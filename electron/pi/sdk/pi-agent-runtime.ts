@@ -14,7 +14,7 @@ export interface PiAgentEvent {
 
 export interface PiAgentSession {
   getContextUsage?(): import('../../../src/shared/context-usage').ContextUsage | null
-  setDiagnostics?(config: Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace'>): void
+  setDiagnostics?(config: PiSessionDiagnostics): void
   setRequestPurpose?(purpose: string): void
   readonly sessionId: string
   readonly sessionFile: string | null
@@ -41,7 +41,11 @@ export interface McpServerConfig {
   timeoutMs?: number
 }
 
+export type PiSessionDiagnostics = Pick<PiAgentSessionConfig, 'runId' | 'taskTitle' | 'tracePhase' | 'nodeTitle' | 'modelTrace' | 'timing' | 'conversationProgress'>
+
 export interface PiAgentSessionConfig {
+  timing?: { taskId: string; modelRequests: number; modelMs: number; validationMs: number; validations: number;
+    browserCalls: number; connectMs: number; connections: number; reuses: number; actionMs: number; downloadMs: number; publishMs: number; steps: number }
   /** Host-owned, conversation-scoped browser; never supplied through IPC. */
   browserOwner?: import('./pi-browser-owner').SharedBrowserOwner
   connectorBinding?: import('../../domain/connectors').ConnectorBinding
@@ -50,6 +54,8 @@ export interface PiAgentSessionConfig {
   modelTrace?: import('../../domain/model-trace').ModelTraceRecorder
   taskTitle?: string
   tracePhase?: string
+  /** Enable the public progress timeline for interactive desktop conversations. */
+  conversationProgress?: boolean
   nodeTitle?: string
   runId: string
   modelId: string
@@ -105,6 +111,7 @@ export interface PiAgentSessionConfig {
   /** Host-owned, resolved delivery paths for this scheduled node only. */
   scheduledTextDeliverables?: readonly import('../../domain/arrangement-delivery').ScheduledTextDeliverable[]
   scheduledConnectorDeliverables?: readonly { id: string; path: string }[]
+  scheduledBrowserPaths?: readonly string[]
   registerWrittenFile?: (path: string, external?: import('../../../src/shared/result-files').ExternalResultReceipt) => Promise<void>
   registerCloudDocument?: (document: import('../../../src/shared/cloud-document-result').CloudDocumentResult, signal?: AbortSignal) => Promise<void>
   /** Host publisher only. Never expose either callback as a model tool. */

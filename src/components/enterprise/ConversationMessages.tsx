@@ -3,7 +3,7 @@ import { CreationProgress } from './scheduled/CreationProgress'
 import { ArrowRight, CalendarClock, Clock, FileText, LoaderCircle, MessageCircle, Paperclip, RotateCcw, X } from 'lucide-react'
 import type { SiliconEmployee, WorkItem, WorkMessage } from '../../features/enterprise/types'
 import { useArrangementTranscript } from '../../features/enterprise/use-arrangement-transcript'
-import { buildConversationReplies, buildConversationTranscript, type ConversationRunTranscript } from '../../features/enterprise/conversation-transcript'
+import { buildConversationReplies, buildConversationTranscript, selectConversationTranscriptEvent, type ConversationRunTranscript } from '../../features/enterprise/conversation-transcript'
 import { ConversationProcessView } from './ConversationProcess'
 import { DiagnosticExport } from './DiagnosticExport'
 import type { ElectronAPI } from '../../shared/ipc'
@@ -43,7 +43,7 @@ export const ConversationMessages = React.memo(function ConversationMessages(pro
 })
 
 function ConversationMessagesContent({ work, employees, scopeKey, preparing, mediaState: media, onOpenSchedule, onScheduleAction, scheduleActionDisabled, openScriptPanel }: Props) {
-  const transcript = useArrangementTranscript(work.id, scopeKey)
+  const transcript = useArrangementTranscript(work.id, scopeKey, selectConversationTranscriptEvent)
   const activeRunId = work.isActive ? work.activeRunId : null
   const runs = useMemo(() => buildConversationTranscript(transcript.events, activeRunId), [transcript.events, activeRunId])
   return <><ConversationMessagesView work={work} employees={employees} preparing={preparing} runs={runs} media={media.results} onOpenSchedule={onOpenSchedule}
@@ -64,6 +64,9 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
   const today = new Date(useLocalDayStart())
   const items = buildConversationReplies(work, preparing)
   const results = groupConversationResults(work, items, media)
+  const documents = useMemo(() => work.workDir && work.deliverables?.length
+    ? { taskId: work.id, root: work.workDir, files: work.deliverables } : undefined,
+  [work.id, work.workDir, work.deliverables])
   const byRun = new Map(runs.map(run => [run.runId, run]))
   const latestDrafts = new Map<string, number>()
   for (const [index, item] of items.entries()) {
@@ -130,7 +133,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
       </div> : null}
       {item.messages.filter(message => message.content.trim()).map(message => work.fromWechat
         ? <p key={message.id} className="ent-wechat-message">{message.content}</p>
-        : <MessageContent key={message.id} content={message.content} hideCadViewerLinks localResultPaths={localResultPaths} />)}
+        : <MessageContent key={message.id} content={message.content} documents={documents} hideCadViewerLinks localResultPaths={localResultPaths} />)}
       <ConversationResultCards taskId={work.id} results={replyResults} />
       {!item.active && item.runId && run?.diagnosticAvailable && onExportDiagnostic ?
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}

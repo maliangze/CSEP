@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { captureWechatWorkspace } from '../data/wechat-workspace'
 import type { ScheduledSnapshot, EmployeeWorkPlan, ModelScheduledInput } from '../../src/shared/scheduled-tasks'
-import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
+import { defaultScheduledPermissions, scheduledWebsiteSources } from '../../src/shared/scheduled-tasks'
+import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
 import { scheduleInterpretationSchema, scheduledCreationSchema, type ScheduledCreationInterpreterInput, type ScheduledCreationRequest, type ScheduleInterpretation } from '../../src/shared/scheduled-creation'
 import { scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
@@ -99,6 +100,39 @@ test('homepage creation plans and enables without confirmation, then repeated re
     assert.equal(h.plans, 1)
     assert.equal(h.data.definitions.length, 1)
   } finally { h.stop() }
+})
+
+test('separates an adjacent order instruction and repairs only matching legacy sources on replay', async () => {
+  const h = harness()
+  const url = 'https://one.example.com/orders'
+  const suffix = '中拉取对应的订单信息'
+  const goal = `访问 ${url}，拉取对应的订单信息。`
+  try {
+    const result = await h.creation.submitConversation({ ...request, message: `Researcher 每天在${url}${suffix}` }, {
+      signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00:00Z'),
+      conversationId: 'chat', approve: async () => true, candidate: { ...interpretation, task: { ...interpretation.task, goal } },
+    })
+    assert.equal(result.status, 'created')
+    const input = h.data.definitions[0].input
+    assert.deepEqual(input.browserSources, [url])
+    const old = new URL(url + suffix).href
+    const legacy = { ...input, goal, browserSources: [old] }
+    assert.deepEqual(scheduledWebsiteSources(legacy), [url])
+    assert.deepEqual(legacy.browserSources, [old])
+    for (const target of ['https://evil.example.org/orders', url + '/new', url + '?next=other', '无网址']) {
+      assert.deepEqual(scheduledWebsiteSources({ ...legacy, goal: target }), [old])
+    }
+    assert.deepEqual(scheduledWebsiteSources({ ...legacy, browserSources: [] }), [])
+  } finally { h.stop() }
+})
+
+test('preserves Chinese routes, explicit URL literals, query values and encoded text', () => {
+  const root = 'https://one.example.com/'
+  for (const path of ['订单中心/订单详情', '高中查询成绩', 'search?q=中拉取对应的订单信息', 'orders' + encodeURIComponent('中拉取订单')]) {
+    assert.deepEqual(browserWorkspaceSourceUrls(root + path), [new URL(root + path).href])
+  }
+  const literal = root + 'orders中拉取订单'
+  assert.deepEqual(browserWorkspaceSourceUrls(`“${literal}”`), [new URL(literal).href])
 })
 
 test('keeps reviewed website sources across contextual creation rounds', async () => {

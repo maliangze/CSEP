@@ -314,6 +314,7 @@ export interface WorkPlan {
     wechatIntent?: import('../../src/shared/scheduled-wechat-delivery').ScheduledWechatIntent
     execution?: 'general' | 'empty-text'; requestedGoal?: string; connectorRevision?: string | null
     browserSources?: string[]
+    manualWebsiteLogin?: true
     connectorCatalog?: import('../../src/shared/scheduled-tasks').ScheduledConnectorCatalog; localOnly?: true
     fullFileAccess?: true; publicationDirectory?: string; goalPublicationIdentity?: string
     outputRequirements?: import('../../src/shared/scheduled-output-requirements').ScheduledOutputRequirement[]

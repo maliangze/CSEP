@@ -66,7 +66,13 @@ export function scheduledCompletionIssue(run: ScheduledOccurrence, execution?: E
     const textOnly = run.plan.kind === 'arrangement' && !!run.plan.source && run.plan.nodes.length > 0 &&
       run.plan.nodes.every(node => node.textResultOnly === true && node.deliverables?.length === 0 && !node.mediaRequirements?.length)
     // The callers check the accepted node result separately. A text contract never satisfies an external requirement.
-    if (!successes.length && (!textOnly || actions.length)) return missing('未找到已成功执行的业务操作或查询。')
+    if (!successes.length && (!textOnly || actions.length)) {
+      const status = run.operations?.find(item => item.tool === 'mcp__playwright__browser_navigate' &&
+        item.status === 'not-executed' && item.browserHttpStatus)?.browserHttpStatus
+      if (status) return missing(status === 404 ? '网页访问失败（HTTP 404），未找到目标页面，请核对任务网址。'
+        : `网页访问失败（HTTP ${status}），请检查目标网站和访问权限。`)
+      return missing('未找到已成功执行的业务操作或查询。')
+    }
     for (const item of actions) {
       const match = successes.find(operation => !used.has(operation.key) && (!item.tool || operation.tool === item.tool) &&
         (!item.action || (operation.delivery?.action ?? operation.dingTalkAction) === item.action) &&
