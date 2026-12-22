@@ -47,5 +47,6 @@ embedding, not the final Dock appearance. Check Finder and Dock on a real Mac
 when one is available; compare a current macOS release and an older one if
 possible. A Windows artwork preview is not a native macOS screenshot.
 
-The DMG volume icon remains `build/icon.icns`. That is a separate icon from the
-installed application; it is not the source used by Finder or Dock for the app.
+The DMG volume icon uses the same branded `build/desktop-icon.icns` as the app's
+fallback. `dmg.icon` applies only to the mounted volume; it does not control the
+application's layered icon in Finder or Dock.

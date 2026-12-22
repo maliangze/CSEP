@@ -118,7 +118,7 @@ export async function buildWindowsWechatShareTarget(work, { env = process.env, f
   ]
   await exec(compiler, [
     '/nologo', '/utf8output', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
-    `/out:${executable}`, `/win32icon:${join(root, 'build/icon.ico')}`,
+    `/out:${executable}`, `/win32icon:${join(root, 'build/desktop-icon.ico')}`,
     ...references.map(path => `/reference:${path}`), join(targetSource, 'ShareTarget.cs'),
   ], { cwd: contractsDirectory, env, windowsHide: true, timeout: 120_000, maxBuffer: 4 * 1024 * 1024 })
   await copyFile(join(targetSource, 'AppxManifest.xml'), join(stage, 'AppxManifest.xml'))

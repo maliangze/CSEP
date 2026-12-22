@@ -180,8 +180,15 @@ test('release chooses Xcode 26 and runs the icon hook before signing', async () 
   const hook = await readFile(join(root, pkg.build.afterPack), 'utf8')
   assert.match(hook, /afterMacIconPack\(context\)/)
   assert.ok(pkg.scripts['test:packaging'].includes('scripts/mac-icon.test.mjs'))
+})
+
+test('installers and application icon fallbacks use the branded desktop artwork', async () => {
+  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
   assert.equal(pkg.build.mac.icon, 'build/desktop-icon.icns')
+  assert.equal(pkg.build.dmg.icon, pkg.build.mac.icon)
   assert.equal(pkg.build.win.icon, 'build/desktop-icon.ico')
+  assert.equal(pkg.build.nsis.installerIcon, pkg.build.win.icon)
+  assert.equal(pkg.build.nsis.installerHeaderIcon, pkg.build.win.icon)
 })
 
 test('Apple compiler accepts the real source on a Mac build host', { skip: process.platform !== 'darwin' }, async t => {

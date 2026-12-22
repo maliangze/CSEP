@@ -144,6 +144,12 @@ test('the packaging hook and the Windows release check both include the share ta
   assert.ok(pack >= 0 && pack < verify && verify < upload)
 })
 
+test('the Windows share receiver embeds the same ICO as the main executable', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  const compiler = await readFile(new URL('./build-windows-wechat-share-target.mjs', import.meta.url), 'utf8')
+  assert.ok(compiler.includes("`/win32icon:${join(root, '" + pkg.build.win.icon + "')}`"))
+})
+
 test('Electron Builder stages the real Windows receiver without an MSIX override', {
   skip: process.platform !== 'win32' || process.arch !== 'x64' || process.env.CSEP_TEST_WINDOWS_SHARE_BUILDER !== '1',
 }, async t => {

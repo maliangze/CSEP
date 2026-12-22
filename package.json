@@ -211,7 +211,7 @@
       ]
     },
     "dmg": {
-      "icon": "build/icon.icns"
+      "icon": "build/desktop-icon.icns"
     },
     "win": {
       "icon": "build/desktop-icon.ico",
@@ -226,7 +226,8 @@
     },
     "nsis": {
       "guid": "564beeab-e016-50a6-afd2-1d1260aba9ef",
-      "installerIcon": "build/icon.ico",
+      "installerIcon": "build/desktop-icon.ico",
+      "installerHeaderIcon": "build/desktop-icon.ico",
       "include": "build/windows-wechat-share.nsh"
     },
     "linux": {
