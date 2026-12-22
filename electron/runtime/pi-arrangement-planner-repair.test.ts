@@ -6,6 +6,7 @@ import { PiTaskWorker } from '../pi/sdk/pi-task-worker'
 import type { PiAgentSessionConfig } from '../pi/sdk/pi-agent-runtime'
 import type { ArrangementDraft } from '../domain/arrangement-plan'
 import type { ArrangementPlannerEmployee } from '../domain/arrangement-planner'
+import { scheduledPlanningContext } from '../domain/scheduled-planning'
 
 const draft: ArrangementDraft = {
   id: 'draft', schemaVersion: 1, revision: 1, owner: { memberId: 'm', enterpriseId: 'e' },
@@ -127,7 +128,8 @@ describe('JSON planning validation repair requests', () => {
       const h = harness([{ text: 'not JSON' }, { text: '{' }, { text: valid }], index => {
         if (index > 0) t.mock.timers.tick(60_000)
       })
-      await assert.rejects(h.planner.plan({ planningId: 'p', draft, employees, scheduledDelivery, onProgress() {} }),
+      await assert.rejects(h.planner.plan({ planningId: 'p', draft, employees,
+        scheduledContext: scheduledDelivery ? scheduledPlanningContext({ timezone: 'Asia/Shanghai' }) : undefined, onProgress() {} }),
         { code: 'PLANNING_FAILED', details: { correctionStop: 'correction-timeout' } })
       assert.equal(h.prompts.length, 3)
       assert.ok(h.aborts > 0)

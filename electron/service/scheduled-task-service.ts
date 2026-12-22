@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { connectorNames } from '../../src/shared/connectors'
 import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
 import { sameLoginSite } from '../common/browser-workspace-navigation'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledConnectorCatalog, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
@@ -20,7 +21,7 @@ import { createWorkScheduleSchema, editWorkScheduleSchema, type CreateWorkSchedu
 import { sourceFingerprint } from '../domain/scheduled-work-source'
 import type { ScheduledWorkSource } from './scheduled-work-source'
 import { parseScheduledAssessment } from '../domain/scheduled-assessment'
-import { missingScheduledConnectors } from '../domain/scheduled-connector-intent'
+import { missingScheduledConnectors, scheduledConnectorDependencies } from '../domain/scheduled-connector-intent'
 import { ownsScheduledDefinition } from '../../src/shared/scheduled-creation'
 import { manualExecutionConfigRestriction, manualRetryRestriction, scheduledRetryMessages, scheduledRunNowRestriction, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
 import { applyScheduledOutputRequirementsSchema, supportsScheduledOutputRequirement, type ApplyScheduledOutputRequirements, type ScheduledFollowup } from '../../src/shared/scheduled-output-requirements'
@@ -63,11 +64,6 @@ function retainOutputRequirements(item: ScheduledDefinition, plan: ScheduledDefi
   item.outputRequirementsRevision = (item.outputRequirementsRevision ?? 0) + 1
 }
 
-function assertConnectorAuthorization(goal: string, plan: NonNullable<ScheduledDefinition['plan']>, catalog: ScheduledConnectorCatalog): void {
-  const missing = missingScheduledConnectors(goal, plan, catalog)
-  if (missing.length) throw new AppError('INVALID_STATE', { message: `工作计划需要以下连接器，但本机未保存对应授权：${missing.join('、')}。请连接后重新确认，或修改工作计划。` })
-}
-
 function confirmedWechatIntent(goal: string, plan: NonNullable<ScheduledDefinition['plan']>): ScheduledDefinition['wechatIntent'] {
   const { intent, ambiguous } = previewScheduledWechatIntent(goal)
   if (ambiguous) throw wechatPlanningError('无法确定要发到绑定微信的内容，请在工作目标中补充正文或具体文件。')
@@ -100,6 +96,7 @@ export interface ScheduledServiceOptions {
   nativeScriptsForNewDefinitions?: boolean
   connectorRevision?(scope: TaskOwnerScope): Promise<string | null>
   connectorSnapshot?(scope: TaskOwnerScope, workspaceDir: string): Promise<{ revision: string | null; catalog: ScheduledConnectorCatalog }>
+  isolatedDevelopmentProfile?: boolean
   now?: () => number
 }
 export class ScheduledTaskService {
@@ -400,16 +397,26 @@ export class ScheduledTaskService {
     if (raw.requiredFiles?.length && !deliveryCount) throw new AppError('PLANNING_FAILED', { message: '执行计划遗漏了用户明确要求的文件，请重新生成。' })
     const mismatch = scheduledClientImageMismatch(raw.clientImages, result)
     if (mismatch) throw new AppError('PLANNING_FAILED', { message: mismatch, details: { stage: 'client-images' } })
+    const { assessmentItems: candidate, ...plan } = result
+    let assessmentItems: typeof candidate
     try {
-      const { assessmentItems: candidate, ...plan } = result
-      const assessmentItems = parseScheduledAssessment(candidate, raw.goal, result.kind === 'arrangement'
+      assessmentItems = parseScheduledAssessment(candidate, raw.goal, result.kind === 'arrangement'
         ? result.nodes : [{ id: 'employee-work', deliverables: result.deliverables }])
-      return { ...plan, ...(assessmentItems ? { assessmentItems } : {}) }
     } catch {
       // Advisory planning metadata must never prevent an otherwise valid plan.
-      const { assessmentItems: _discarded, ...plan } = result
-      return plan
     }
+    const work = { ...plan, ...(assessmentItems ? { assessmentItems } : {}) }
+    const requiredConnectors = scheduledConnectorDependencies(raw.goal, work)
+    return requiredConnectors.length ? { ...work, requiredConnectors } : work
+  }
+  private assertConnectorAuthorization(input: ScheduleInput, plan: NonNullable<ScheduledDefinition['plan']>, catalog: ScheduledConnectorCatalog): void {
+    const missing = missingScheduledConnectors(input.goal, plan, catalog)
+    if (!missing.length) return
+    const names = missing.map(id => connectorNames[id]).join('、')
+    const profile = this.options.isolatedDevelopmentProfile ? '开发版与安装版的授权相互独立。' : ''
+    const expired = (input.recurrence?.frequency ?? 'once') === 'once' && input.scheduledAt <= this.now()
+    const retry = expired ? '单次任务的时间已过，请改到未来时间后再确认。' : '连接后请返回任务重新确认。'
+    throw new AppError('INVALID_STATE', { message: `当前账号在此客户端没有可用的${names}授权。${profile}请在本窗口的「连接器」中连接${names}。${retry}`, details: { stage: 'connector-authorization' } })
   }
   async confirm(id: string, revision: number, guard?: () => void): Promise<ScheduledDefinition> {
     return this.enable(id, revision, undefined, guard)
@@ -451,7 +458,7 @@ export class ScheduledTaskService {
     const plan = source.view(template, request.taskId, requestKey)
     const wechatIntent = confirmedWechatIntent(input.goal, plan)
     const connectorSnapshot = await this.options.connectorSnapshot?.(scope, input.workDir)
-    if (connectorSnapshot) assertConnectorAuthorization(input.goal, plan, connectorSnapshot.catalog)
+    if (connectorSnapshot) this.assertConnectorAuthorization(input, plan, connectorSnapshot.catalog)
     const connectorRevision = connectorSnapshot?.revision ?? null
     const created = await this.options.repository.update(scope, data => {
       guard()
@@ -513,7 +520,7 @@ export class ScheduledTaskService {
       throw new AppError('INVALID_STATE', { message: '微信定时任务仅支持本地文件工作，不启用包含外部操作或媒体生成的计划。' })
     }
     const connectorSnapshot = snapshot.input.localWorkspaceIdentity ? undefined : await this.options.connectorSnapshot?.(scope, snapshot.input.workDir)
-    if (snapshot.plan && connectorSnapshot) assertConnectorAuthorization(snapshot.input.goal, snapshot.plan, connectorSnapshot.catalog)
+    if (snapshot.plan && connectorSnapshot) this.assertConnectorAuthorization(snapshot.input, snapshot.plan, connectorSnapshot.catalog)
     const connectorRevision = snapshot.input.localWorkspaceIdentity ? null : connectorSnapshot?.revision ?? null
     this.assertScope(scope, generation)
     creation?.guard?.()

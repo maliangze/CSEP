@@ -8,7 +8,10 @@ import { createHash } from 'node:crypto'
 import type { ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { ConnectorStore } from '../data/connector-store'
 import { DingTalkWorkspaceStore } from '../data/dingtalk-workspace-store'
-import type { ScheduledRepository } from '../data/scheduled-task-store'
+import { ScheduledTaskStore, type ScheduledRepository } from '../data/scheduled-task-store'
+import { connectorIdSchema, type ConnectorId } from '../../src/shared/connectors'
+import { ScheduledTaskService } from '../service/scheduled-task-service'
+import { ConnectorRegistry } from './connector-registry'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { ConnectorCommandResult, ConnectorRuntimePort } from '../domain/connectors'
 import { addLogSink, type LogRecord } from '../common/logger'
@@ -107,6 +110,59 @@ async function fixture(removeDirectory?: ConstructorParameters<typeof DingTalkWo
     set readonlyStatus(value: ConnectorCommandResult) { readonlyStatus = value }, set loginFailure(value: ConnectorCommandResult | undefined) { loginFailure = value },
     set authenticationFailed(value: boolean) { authenticationFailed = value }, set submissionUncertain(value: boolean) { submissionUncertain = value } }
 }
+
+test('scheduled DingTalk uses only the current profile and rechecks its saved authorization on the same plan', async t => {
+  const installed = await fixture()
+  const development = await fixture()
+  for (const profile of [installed, development]) t.after(async () => {
+    profile.runtime.cancel()
+    await rm(profile.root, { recursive: true, force: true })
+  })
+  await installed.runtime.connect(owner)
+  await installed.finish()
+  assert.ok(await installed.runtime.localAuthorization(owner))
+  const managed = new ManagedConnector(development.runtime, { ensure: async () => {} }, () => owner)
+  const registry = new ConnectorRegistry(Object.fromEntries(connectorIdSchema.options.map(id => [id, async (): Promise<ConnectorRuntimePort> => {
+    if (id === 'dingtalk') return managed
+    throw new Error('unavailable in test')
+  }])) as Record<ConnectorId, () => Promise<ConnectorRuntimePort>>)
+  let now = 1000
+  let plans = 0
+  const service = new ScheduledTaskService({ scope: { currentScope: () => owner }, repository: new ScheduledTaskStore(development.root),
+    isolatedDevelopmentProfile: true, now: () => now, employee: async () => ({ name: 'Test' }), planner: async () => assert.fail(),
+    connectorSnapshot: (scope, dir) => registry.scheduledCatalog(scope, dir),
+    arrangementPlanner: async () => {
+      plans++
+      return { status: 'ready', kind: 'arrangement', title: '发送消息', intentAnalysis: null, requiredConnectors: ['dingtalk'], nodes: [{
+        id: 'send', subscriptionId: 'sub', modelId: 'model', title: '发送', objective: '发送消息', instruction: '通过钉钉发送并核验。',
+        expectedOutput: '发送状态', dependsOn: [], deliverables: [], requiresUserConfirmation: false, skillIds: [],
+      }] }
+    },
+    runner: { async prepare() { assert.fail() }, async launch() { assert.fail() }, async inspect() { return { state: 'missing' } }, async cancel() {} },
+  })
+  t.after(() => { service.stop(); registry.cancel() })
+  const input = { mode: 'auto', name: '测试', goal: '在指定时间通过钉钉向用户发送消息。', subscriptionId: 'sub', modelId: 'model',
+    workDir: development.root, scheduledAt: 2000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } } as const
+  const created = await service.create('profile-check', input)
+  const planned = await service.plan(created.id, created.revision)
+  const confirm = () => service.confirm(planned.id, planned.revision)
+  await assert.rejects(confirm(), { code: 'INVALID_STATE', message: /开发版与安装版的授权相互独立.*「连接器」中连接钉钉.*返回任务重新确认/ })
+  assert.equal(development.loginCount, 0)
+  now = 2001
+  await assert.rejects(confirm(), { code: 'INVALID_STATE', message: /钉钉授权.*时间已过.*未来时间/ })
+  assert.equal((await service.list()).definitions[0]?.enabled, false)
+  await development.runtime.connect(owner)
+  await development.finish()
+  await assert.rejects(confirm(), { code: 'INVALID_ARGUMENT', message: /计划时间已过/ })
+  const edited = await service.edit(planned.id, planned.revision, { ...input, scheduledAt: 3000 })
+  const enabled = await service.confirm(edited.id, edited.revision)
+  assert.equal(enabled.nextRunAt, 3000)
+  assert.equal(plans, 1)
+  const entry = enabled.connectorCatalog?.connectors.find(item => item.id === 'dingtalk')
+  assert.equal(entry?.revision, (await development.store.read(owner))?.revision)
+  assert.notEqual(entry?.revision, (await installed.store.read(owner))?.revision)
+  assert.ok(entry?.tools.some(tool => tool.name === 'dingtalk_execute'))
+})
 
 test('DWS authorization failures retain the failing step through the managed connector without leaking diagnostics', async t => {
   const hidden = 'private-diagnostic-fixture'

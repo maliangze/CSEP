@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import {
-  scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionResultSchema, scheduledAssessmentItemsSchema,
+  scheduledIssueSchema as issue, requiredConnectorsSchema, scheduleInputSchema, scheduledActionResultSchema, scheduledAssessmentItemsSchema,
   scheduledCompletionRequirementsSchema, scheduledContentEvidenceSchema, scheduledManualRetrySchema, scheduledOperationSchema,
   scheduledQueryEvidenceSchema, scheduledWorkSourceSchema, type ScheduledDefinition, type ScheduledSnapshot,
 } from '../../shared/scheduled-tasks'
@@ -21,6 +21,7 @@ const deliverables = z.array(z.object({
   }).optional(),
 })).max(32)
 const planAssessment = {
+  requiredConnectors: requiredConnectorsSchema.optional(),
   assessmentItems: scheduledAssessmentItemsSchema,
   completionRequirements: scheduledCompletionRequirementsSchema.optional(),
 }
