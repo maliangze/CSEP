@@ -1219,6 +1219,16 @@ test('scheduled preflight rejects missing authorization results before creating 
     plan, status: 'preparing', firstEligibleAt: 2000, startDeadline: 5000, startedAt: null, finishedAt: null, nextRetryAt: null,
     error: null, attempts: [], stopReason: null }
 
+  for (const goal of ['先确认收件人，再通过钉钉发送通知。', '用钉钉给测试收件人发一条消息。',
+    '在钉钉上，向测试收件人发送消息。', '用钉钉给测试收件人发个消息。', '钉钉私聊测试收件人，发送“测试”。',
+    '给测试收件人发送钉钉私聊消息。', '在钉钉上向测试收件人发送消息。']) {
+    await assert.rejects(runner.prepare({ ...occurrence, input: { ...occurrence.input, goal } }),
+      { reason: 'authorization-changed' })
+  }
+  await assert.rejects(runner.prepare({ ...occurrence, plan: { ...plan, requiredConnectors: ['dingtalk'] } }),
+    { reason: 'authorization-changed' })
+  await assert.rejects(runner.prepare({ ...occurrence, input: { ...occurrence.input, goal: '请在本地写一篇关于在钉钉上发送消息的教程，不实际操作。' } }),
+    { code: 'EMPLOYEE_UNAVAILABLE' })
   await assert.rejects(runner.prepare(occurrence), { code: 'EMPLOYEE_UNAVAILABLE' })
   assert.equal(await tasks.getTask(occurrence.taskId), null)
 

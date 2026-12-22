@@ -1,7 +1,8 @@
 import type { WorkPlan, ArrangementNode } from '../domain/arrangement-plan'
 import type { FinalDeliveryFile } from '../domain/arrangement-delivery'
 import type { EmployeeRuntimeConfig } from './run-types'
-import { hasScheduledImageContract, scheduledOccurrenceRule } from '../domain/scheduled-task'
+import { hasScheduledImageContract } from '../domain/scheduled-task'
+import { scheduledOccurrenceRule } from '../domain/scheduled-planning'
 
 export interface NodePromptDependency {
   node: ArrangementNode

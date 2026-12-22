@@ -119,6 +119,7 @@ import type { PdfPageRuntime } from '../runtime/pdf-page-runtime'
 import { randomUUID } from 'node:crypto'
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { ScheduledTaskService } from '../service/scheduled-task-service'
+import { scheduledPlanningContext } from '../domain/scheduled-planning'
 import { scheduleLoginPrefix } from '../../src/shared/browser-workspace'
 import { ScheduledCreationService } from '../service/scheduled-creation-service'
 import { ScheduledTaskRunner } from '../service/scheduled-task-runner'
@@ -854,7 +855,7 @@ class BackendRuntime {
     const arrangeScheduledWork = async (input: import('../../src/shared/scheduled-tasks').ScheduleInput, signal: AbortSignal, report?: import('../../src/shared/scheduled-creation').ReportCorrection): Promise<ArrangementWorkPlan | { status: 'blocked'; reasons: string[] }> => {
       const scope = this.currentScope()
       if (!scope) throw new AppError('AUTH_REQUIRED')
-      const authorized = await this.employees.refresh()
+      const authorized = (await this.employees.refresh()).filter(employee => employee.allowedModels.length > 0)
       if (!authorized.length) return { status: 'blocked', reasons: ['当前没有已授权的员工可用于自动编排。'] }
       const accessToken = await this.authSession.getValidAccessToken()
       const catalog = await Promise.all(authorized.map(async employee => {
@@ -876,7 +877,7 @@ class BackendRuntime {
       }
       const planner = await this.arrangementPlanner.get()
       const generated = await planner.plan({ planningId: randomUUID(), modelId: input.modelId, plannerModelId: input.modelId,
-        draft, employees: catalog, plannerEmployees: catalog, signal, scheduledDelivery: true, onProgress: () => undefined, onCorrection: report })
+        draft, employees: catalog, plannerEmployees: catalog, signal, scheduledContext: scheduledPlanningContext(input), onProgress: () => undefined, onCorrection: report })
       if (generated.unresolvedSteps?.length || !generated.nodes.length) return {
         status: 'blocked', reasons: generated.unresolvedSteps?.map(step => step.reason) ?? ['规划没有生成可执行工作步骤。'],
       }
@@ -890,6 +891,7 @@ class BackendRuntime {
         nodes: generated.nodes.map(node => ({ ...node, deliverables: node.deliverables ?? [], requiresUserConfirmation: node.requiresUserConfirmation ?? false })),
         ...(generated.assessmentItems ? { assessmentItems: generated.assessmentItems } : {}),
         ...(generated.completionRequirements ? { completionRequirements: generated.completionRequirements } : {}),
+        ...(generated.requiredConnectors ? { requiredConnectors: generated.requiredConnectors } : {}),
         intentAnalysis: generated.intentAnalysis ?? null }
     }
     this.scheduledOperations = new ScheduledOperations(scheduledStorage, () => this.currentScope())
@@ -901,6 +903,7 @@ class BackendRuntime {
       conversationFollowup: async taskId => (await this.taskManager.getTask(taskId))?.scheduledFollowup,
       nativeScriptsForNewDefinitions: packagedNativeScripts()?.scheduled === true,
       connectorSnapshot: (scope, workspaceDir) => this.connectors.scheduledCatalog(scope, workspaceDir),
+      isolatedDevelopmentProfile: !app.isPackaged && basename(userDataDir) === 'CSEP-Native-Development',
       repository: scheduledStorage, scope: this, employee: validateScheduledEmployee, planner: employeePlanner, source: scheduledWorkSource,
       arrangementPlanner: arrangeScheduledWork, authorizeModel: authorizeScheduledModel,
       timeInterpreter: async (input, signal) => {

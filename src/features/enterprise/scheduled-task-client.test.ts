@@ -21,6 +21,13 @@ const definition: ScheduledDefinition = {
   input: { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000, timezone: 'UTC', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } },
 }
 
+test('scheduled plans retain declared connectors but reject unsupported identifiers', () => {
+  const plan = { status: 'ready', objective: 'Send', instruction: 'Send', expectedOutput: 'Receipt', deliverables: [] }
+  const parse = (requiredConnectors: string[]) => scheduledDefinitionSchema.parse({ ...definition, plan: { ...plan, requiredConnectors } })
+  assert.deepEqual(parse(['dingtalk']).plan?.requiredConnectors, ['dingtalk'])
+  assert.throws(() => parse(['not-a-connector']))
+})
+
 test('refresh removes definitions missing from the persisted list', async () => {
   let definitions = [definition]
   const client = new ScheduledTaskClient(async () => ({ success: true, data: { ...snapshot, definitions } }))

@@ -41,6 +41,7 @@ const contractFields = new Set([
   'nodes', 'title', 'instruction', 'expectedOutput', 'stepId', 'subscriptionId', 'modelId', 'dependsOn',
   'intentAnalysis', 'summary', 'steps', 'requiredCapabilities', 'requiredCapabilityIds', 'unresolvedSteps',
   'candidateMatches', 'employeeId', 'rationale', 'reason', 'inputRefs', 'attachment', 'attachmentId', 'sha256', 'purpose',
+  'reasonCode', 'gaps', 'missing', 'requiredConnectors',
   'specRevision', 'requiredSpec', 'proposedSpec', 'parameterSources', 'decisionRef', 'generationMethod', 'width', 'height', 'size', 'quality',
 ])
 

@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
+import { buildEmployeePlanningPrompt } from './scheduled-task'
+import { scheduledTriggerPlanningRules } from './scheduled-planning'
 import { occurrenceId, parseEmployeePlan, classifyScheduledError, employeePlanSchemaForGoal, hasScheduledImageContract, latestScheduledOccurrence, nextWakeAt, nextScheduledAt, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledCreateOnlyRule, scheduledDeliveryPlanningRules, scheduledFullFileAccessRule, scheduledWorkspaceGoal } from './scheduled-task'
 import type { ArrangementNode } from './arrangement-plan'
 import { scheduledExecutionBlocker, scheduledGoalDestination } from './scheduled-task'
@@ -8,6 +10,20 @@ import { scheduledIssueSchema, scheduleInputSchema } from '../../src/shared/sche
 test('a planned instant has one stable occurrence independent of definition revisions', () => {
   assert.equal(occurrenceId('task-a', 1000), occurrenceId('task-a', 1000))
   assert.notEqual(occurrenceId('task-a', 1000), occurrenceId('task-a', 1001))
+})
+
+test('single-employee and general prompts share the trigger rules and preserve business dates across rescheduling', () => {
+  const goal = '在指定时间读取昨天的数据，向钉钉测试群发送统计结果。'
+  for (const mode of ['employee', 'general'] as const) {
+    const input = scheduleInputSchema.parse({ name: 'Report', goal, mode, ...(mode === 'employee' ? { subscriptionId: 'sub' } : {}),
+      modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000, timezone: 'Asia/Shanghai',
+      permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } })
+    const prompt = buildEmployeePlanningPrompt(input, { name: 'Analyst' })
+    assert.ok(prompt.includes(scheduledTriggerPlanningRules))
+    assert.ok(prompt.includes(JSON.stringify(goal)))
+    assert.match(prompt, /"scheduledContext":\{"managedBy":"client","triggerConfigured":true,"timezone":"Asia\/Shanghai"/)
+    assert.equal(buildEmployeePlanningPrompt({ ...input, scheduledAt: 3000, recurrence: { frequency: 'daily', interval: 1 } }, { name: 'Analyst' }), prompt)
+  }
 })
 
 test('Windows path preflight distinguishes explicit file access from literal text and relative destinations', () => {

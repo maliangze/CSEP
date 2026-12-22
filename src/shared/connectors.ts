@@ -62,5 +62,20 @@ export const wangdiantongCredentialsSchema = z.object({
 }).strict()
 export type WangdiantongCredentials = z.infer<typeof wangdiantongCredentialsSchema>
 export const WANGDIANTONG_NAME = '旺店通旗舰版 ERP'
+export const connectorNames: Record<ConnectorId, string> = {
+  dingtalk: '钉钉',
+  feishu: '飞书',
+  wecom: '企业微信',
+  douyin: '抖音',
+  tmeet: '腾讯会议',
+  qqmail: 'QQ 邮箱',
+  'mail-assistant': '邮件助手',
+  kdocs: '金山文档',
+  github: 'GitHub',
+  yutong: '宇彤云 OS',
+  wangdiantong: WANGDIANTONG_NAME,
+  'cad-toolbox': 'CAD 建模工具箱',
+  database: '数据库',
+}
 export const WANGDIANTONG_CREDENTIALS_INVALID = '请输入环境、卖家账号、AppKey 和 secret:salt 格式的 AppSecret。'
 export type ConnectorCredentials = MailAssistantCredentials | GitHubCredentials | DatabaseCredentials | YutongCredentials | WangdiantongCredentials

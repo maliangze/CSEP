@@ -7,7 +7,8 @@ import type { EmployeeWorkPlan, RecurrenceRule, ScheduleInput, ScheduledClientIm
 import { cronPreview, latestCronTime } from '../../src/shared/cron-schedule'
 import { hasScheduledFullFileAccess, scheduledAssessmentItemsSchema, scheduledGeneralUnavailable, scheduledWorkSourceSchema } from '../../src/shared/scheduled-tasks'
 import { ScheduledConnectorError } from './connectors'
-import { scheduledCompletionRequirementsSchema } from '../../src/shared/scheduled-tasks'
+import { requiredConnectorsSchema, scheduledCompletionRequirementsSchema } from '../../src/shared/scheduled-tasks'
+import { scheduledPlanningContext, scheduledTriggerPlanningRules } from './scheduled-planning'
 
 export const scheduledCompletionPlanningRule = `顶层 completionRequirements 用于声明业务查询和外部操作的执行条件。纯本地任务（含脚本运行、文字和文件处理）省略此字段，不要制造文件或虚构外部操作。每项 id 唯一。查询项结构为 {kind:"query",id,tool,action?}，tool 填真实业务查询工具名，命令工具的 action 填准确子命令（例如 aitable record query）。操作项结构为 {kind:"action",id,tool,action,target,attachment?,when?}，每个接收目标单独一项，保留用户指定的对象。发送本次文件时 attachment={nodeId?,deliverableId} 必须引用已有交付物。条件操作必须填写 when={queryId,path,operator,value}，queryId 引用查询项，path 为实际查询 JSON 中字段的路径数组（数组下标用字符串），operator 只能为 eq/ne/lt/lte/gt/gte，value 为标量；例如库存低于 100 则发送，填写 path:["stock"],operator:"lt",value:100。宿主在提交前依据真实查询数据核对条件、工具、动作和目标。不能精确描述条件或目标时保留失败说明，不将未知条件改成无条件操作。此字段不授予工具或发送权限。按实际执行情况汇报，不能虚构查询或发送结果。`
 
@@ -16,6 +17,7 @@ export const employeePlanSchema = z.object({
   instruction: z.string().trim().min(1).max(16000), expectedOutput: z.string().trim().min(1).max(4000),
   deliverables: scheduledNodeWorkContractSchema.shape.deliverables,
   mediaRequirements: scheduledNodeWorkContractSchema.shape.mediaRequirements,
+  requiredConnectors: requiredConnectorsSchema.optional(),
   assessmentItems: scheduledAssessmentItemsSchema,
   completionRequirements: scheduledCompletionRequirementsSchema.optional(),
 }).strict().refine(plan => new Set(plan.deliverables.map(file => file.path.toLowerCase())).size === plan.deliverables.length
@@ -93,6 +95,7 @@ export function scheduledClientImagePlanningRule(expected: ScheduledClientImages
 const arrangementWorkPlanSchema = z.object({
   status: z.literal('ready'), kind: z.literal('arrangement'), title: z.string().trim().min(1).max(160),
   source: scheduledWorkSourceSchema.optional(),
+  requiredConnectors: requiredConnectorsSchema.optional(),
   assessmentItems: scheduledAssessmentItemsSchema,
   completionRequirements: scheduledCompletionRequirementsSchema.optional(),
   nodes: z.array(z.object({
@@ -259,14 +262,10 @@ function requestsWindowsSchedulePathAccess(text: string): boolean {
   return false
 }
 
-export const scheduledOccurrenceRule = `每次定时触发是一次独立业务执行。同一轮内已经提交成功或提交结果不明的操作不得重复提交（包括本轮中断后恢复）。除非用户原始任务要求明确规定跨轮比较、去重、增量处理或历史业务时间条件，否则不要在计划或执行中增加上轮发送记录、首次启用时间等前置条件，不因缺少历史记录或过去轮次发送结果不明而停止本轮操作。计划自行增加的这类条件以用户原始要求为准。保留用户明确指定的业务条件；必要条件无法确认时如实报告。`
-
 export const scheduledDeliveryPlanningRules = (fullFileAccess = false) => [
-  scheduledOccurrenceRule,
   '钉钉多维表格 aitable record create、update、delete 的 target 使用已知的 base-id/table-id（两个 ID 用 / 连接）。不要猜测 ID。',
   '每个节点都保留 deliverables 字段。无需产出文件的查询、发送、更新等任务返回 "deliverables": []。在 instruction 中明确必要操作、条件和核验方式，expectedOutput 写实际预期结果。不得编造占位文件；明确要求的文件、媒体和下游所需文件不能省略。',
   '把工作内容里的相对数据日期与调度时间分开。相对数据日期原样保留，不得用创建日、首次执行日或规划时钟换算成具体日期。客户端提供本轮已计算的数据范围时，工作指令和验收要求必须使用该范围；固定日期照原样保留。',
-  '创建时只规划用户要求的工作，不判断未来的外部连接、账号授权、工具可用性或业务对象能否唯一匹配。把这些检查安排在实际执行时；届时条件不满足就报告未执行及原因，不猜选对象，不扩大权限，不把未执行当作完成。保留用户要求的读表、发送、更新等实际操作，不因尚未核验而省略或改成拟稿。',
   fullFileAccess ? scheduledFullFileAccessRule : scheduledCreateOnlyRule,
   'deliverables 只列用户实际要求产出的文件。向微信或其他渠道发送文件是执行动作；报告发送状态或核对回执写在 instruction 和验收要求中。除非用户明确要求另存为文件，否则不要新增发送结果、操作日志或回执文件。需要发送一份文件时，按用户指定的文件或格式规划，不让额外交付物造成匹配歧义。',
   '按工作目标指定的位置交付时不覆盖同名文件；计划只需在独立工作目录内生成完整新成果。',
@@ -574,12 +573,12 @@ ${general ? '不指定员工，不加载员工技能，不拆多员工节点。'
 ${JSON.stringify(employeeMediaPlanExample())}
 每张图的需求 ID 与交付物 ID 一致，只生产一张。图片 requiredSpec 只填写允许的结构化规格：count=1、outputFormat="image/png"，以及用户明确要求的 width、height、aspectRatio、size 或 quality；示例不是默认值。风格、构图和参考图使用限制写入 instruction，不要在 requiredSpec 中添加 style、referencePolicy 或其他字段。用户要求获准参考图时，交付物和需求的 operation 都填 edit，仅使用运行时已绑定且获准的参考图；缺失或歧义时报告未执行，不能改成文生图或猜测资产。path 仅供客户端保存，模型不可用写文件工具代替。执行指令要求使用对应 requirementId 提交，提交状态未知不得重试。
 ${scheduledCompletionPlanningRule}
+${scheduledTriggerPlanningRules}
 需要文件时必须实际生成可用文件，不得仅提供聊天正文。交付路径必须相对于本次运行的独立工作目录，不得包含绝对路径或 ..。交付物 ID、路径不得重复。
 ${scheduledDeliveryPlanningRules(hasScheduledFullFileAccess(input.permissions))}
 ${input.clientImages ? scheduledClientImagePlanningRule(input.clientImages) : ''}
-用户明确要求发送消息时，必须把在工作节点内实际调用已连接业务工具发送纳入 instruction；保留原收件人、渠道和正文，不要把发送改写为拟稿、文件交付或任务完成后的独立操作。
 优先使用用户要求的格式，未指定时根据目标选择适用格式。不得要求每次执行重新规划。在 instruction 中引用客户端提供的本轮数据范围或日期基准和任务时区，不要将数据日期绑定到原计划时间；用户明确要求按实际启动时间确定的事项除外。
 ${general ? '不得依赖员工技能、扩大权限或绕过审批。' : 'instruction 必须要求读取员工当前装配的相关 SKILL.md 并按其执行；不得绑定技能版本、扩大职责或绕过审批。'}不明确的非必要信息可以说明合理假设；运行时缺少必要输入则如实记录，不继续依赖该输入的操作。
 ${general ? '' : `员工资料：${JSON.stringify(employee)}`}
-任务需求：${JSON.stringify({ goal: input.goal, timezone: input.timezone })}`
+任务需求：${JSON.stringify({ goal: input.goal, scheduledContext: scheduledPlanningContext(input) })}`
 }

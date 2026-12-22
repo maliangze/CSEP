@@ -15,6 +15,7 @@ import { PiTaskWorker, type PiTaskWorkerOptions } from '../pi/sdk/pi-task-worker
 import { PiCodingAgentAdapter } from '../pi/sdk/pi-coding-agent-adapter'
 import type { TaskWorkerPort } from './run-types'
 import { PiArrangementPlanner } from './pi-arrangement-planner'
+import { scheduledPlanningContext, scheduledTriggerPlanningRules } from '../domain/scheduled-planning'
 
 const employees: ArrangementPlannerEmployee[] = [
   {
@@ -593,10 +594,13 @@ describe('submit_plan with the installed SDK and a local simulated gateway', () 
     assert.match(system, /五个顶层字段必须返回.*其他顶层字段仅在本系统提示的补充协议明确允许时/)
     assert.match(system, /【定时编排补充协议】\n在五个必填顶层字段之外，按下方执行条件规则填写或省略 completionRequirements/)
     assert.match(system, /纯本地任务.*省略此字段/)
+    assert.ok(system.includes(scheduledTriggerPlanningRules))
+    assert.match(request.messages[1]!.content, /"scheduledContext": \{\s*"managedBy": "client",\s*"triggerConfigured": true,\s*"timezone": "Asia\/Shanghai",\s*"executionPhase": "after-trigger"/)
+    assert.doesNotMatch(request.messages[1]!.content, /"scheduledAt"|"recurrence"/)
     assert.doesNotMatch(system, /顶层只能返回上述五个字段|所有顶层字段都必须返回/)
   }
 
-  async function run(replies: Reply[], mode: 'default' | 'restricted' | 'scheduled' | 'probe' | 'packaged' | 'probe-scheduled' | 'disabled' = 'default') {
+  async function run(replies: Reply[], mode: 'default' | 'restricted' | 'scheduled' | 'probe' | 'packaged' | 'probe-scheduled' | 'disabled' = 'default', goal = draft.goal) {
     const root = await mkdtemp(join(tmpdir(), 'submit-plan-'))
     const requests: Request[] = []
     const corrections: number[] = []
@@ -647,8 +651,9 @@ describe('submit_plan with the installed SDK and a local simulated gateway', () 
     })
     try {
       const probeSubmission = ['probe', 'packaged', 'probe-scheduled'].includes(mode)
-      const result = await planner.plan({ planningId: 'test-submission', draft: { ...draft, probeSubmission }, employees, modelId: 'model-research',
-        scheduledDelivery: mode === 'scheduled' || mode === 'probe-scheduled', onProgress: event => progress.push(event), onCorrection: attempt => corrections.push(attempt) })
+      const result = await planner.plan({ planningId: 'test-submission', draft: { ...draft, goal, probeSubmission }, employees, modelId: 'model-research',
+        scheduledContext: mode === 'scheduled' || mode === 'probe-scheduled' ? scheduledPlanningContext({ timezone: 'Asia/Shanghai' }) : undefined,
+        onProgress: event => progress.push(event), onCorrection: attempt => corrections.push(attempt) })
       return { requests, corrections, diagnostics, progress, result, error: undefined }
     } catch (error) { return { requests, corrections, diagnostics, progress, result: undefined, error } }
     finally {
@@ -669,6 +674,7 @@ describe('submit_plan with the installed SDK and a local simulated gateway', () 
     assert.equal(result?.nodes[0]?.instruction, instruction)
     assert.deepEqual(requests[0]?.tools?.map(tool => tool.function.name), ['submit_plan'])
     assert.equal(requests[0]?.tools?.[0]?.function.parameters.properties.completionRequirements, undefined)
+    assert.equal(requests[0]?.tools?.[0]?.function.parameters.properties.requiredConnectors, undefined)
     assert.equal(requests[0]?.response_format, undefined)
     const system = requests[0]!.messages[0]!.content
     assert.match(system, /submit_plan/)
@@ -753,10 +759,21 @@ describe('submit_plan with the installed SDK and a local simulated gateway', () 
     assert.deepEqual(diagnostics, [])
     assert.deepEqual(requests[0]?.tools?.map(tool => tool.function.name), ['submit_plan'])
     const properties = requests[0]?.tools?.[0]?.function.parameters.properties
-    assert.ok(properties?.assessmentItems && properties.completionRequirements)
+    assert.ok(properties?.assessmentItems && properties.completionRequirements && properties.requiredConnectors)
     assertScheduledProtocol(requests[0]!)
     assert.deepEqual(result?.completionRequirements, scheduled.completionRequirements)
     assert.deepEqual(result?.assessmentItems, scheduled.assessmentItems)
+  })
+
+  it('repairs unknown connector IDs in both scheduled submission modes', async () => {
+    const invalid = JSON.stringify({ ...plan, requiredConnectors: ['unknown-connector'] })
+    for (const replies of [[{ args: invalid }, { args: valid }], [{ reject: 'tools' }, { body: invalid }, { body: valid }]]) {
+      const answer = await run(replies, 'scheduled')
+      assert.ifError(answer.error)
+      assert.deepEqual(answer.corrections, [1])
+      assert.match(answer.requests.at(-1)!.messages.at(-1)!.content, /requiredConnectors/)
+      assert.equal(answer.result?.requiredConnectors, undefined)
+    }
   })
 
   it('repairs invalid scheduled query references before accepting a submission', async () => {
@@ -791,6 +808,162 @@ describe('submit_plan with the installed SDK and a local simulated gateway', () 
     assert.deepEqual(corrections, [1])
     assert.match(requests[2]!.messages.at(-1)!.content, /completionRequirements[\s\S]*系统补充协议中适用的顶层字段/)
     assert.deepEqual(result?.completionRequirements, scheduled.completionRequirements)
+  })
+
+  const blocked = (reasonCode?: string, evidence: Record<string, unknown> = {}) => JSON.stringify({ ...plan, nodes: [], unresolvedSteps: [
+    { stepId: 'step', reasonCode, reason: '本步骤暂未安排', requiredCapabilities: [], ...evidence },
+  ] })
+  const inputGap = { kind: 'business-input', source: 'market report', missing: '目标市场范围' }
+  const skillGap = { kind: 'professional-capability', source: 'market report', missing: '专业市场分析' }
+  const missingInputArgs = blocked('BUSINESS_INPUT_MISSING', { gaps: [inputGap] })
+
+  for (const [reasonCode, channel, fallback] of [
+    ['MISSING_TRIGGER_TIME', '钉钉', false],
+    ['SCHEDULER_CAPABILITY_REQUIRED', '飞书', false],
+    ['EXTERNAL_AUTH_UNVERIFIED', '企业微信', true],
+  ] as const) it(`repairs ${reasonCode} without replacing a ${channel} send with a draft`, async () => {
+    const goal = `在指定时间通过${channel}向测试收件人发送“测试”，核验发送结果。`
+    const instruction = `确认收件人无歧义，通过${channel}向测试收件人实际发送“测试”，核验并报告结果；结果不明确时不重复发送。`
+    const ready = JSON.stringify({ ...plan, nodes: [{ ...task, instruction, expectedOutput: '实际发送状态' }] })
+    const replies = fallback ? [{ reject: 'tools' }, { body: blocked(reasonCode) }, { body: ready }]
+      : [{ args: blocked(reasonCode) }, { args: ready }]
+    const { error, result, requests, corrections } = await run(replies, 'scheduled', goal)
+    assert.ifError(error)
+    for (const request of requests) assertScheduledProtocol(request)
+    assert.deepEqual(corrections, [1])
+    assert.equal(requests.length, replies.length)
+    assert.match(requests.at(-1)!.messages.at(-1)!.content, /unresolvedSteps\[0\]\.reasonCode/)
+    assert.equal(result?.nodes[0]?.instruction, instruction)
+    assert.deepEqual(result?.nodes[0]?.deliverables, [])
+    assert.equal(result?.unresolvedSteps, undefined)
+  })
+
+  for (const [code, fallback] of [['EMPLOYEE_CAPABILITY_MISSING', false], ['BUSINESS_INPUT_MISSING', true]] as const) {
+    it(`rechecks a compound scheduling refusal labelled ${code}`, async () => {
+      const goal = '在指定时间通过钉钉向测试收件人发送“测试”并核验。'
+      const refusal = JSON.stringify({ ...plan, nodes: [], unresolvedSteps: [{ stepId: 'step', reasonCode: code,
+        reason: '没有明确具备在指定时间执行并核验发送结果的员工；同时用户未提供具体发送时间。', requiredCapabilities: [] }] })
+      const corrected = JSON.stringify({ ...plan, nodes: [{ ...task, instruction: '通过钉钉向测试收件人发送“测试”并核验。' }] })
+      const answer = await run(fallback ? [{ reject: 'tools' }, { body: refusal }, { body: corrected }]
+        : [{ args: refusal }, { args: corrected }], 'scheduled', goal)
+      assert.ifError(answer.error)
+      assert.deepEqual(answer.corrections, [1])
+      assert.match(answer.requests.at(-1)!.messages.at(-1)!.content, /gaps/)
+      assert.equal(answer.result?.nodes.length, 1)
+    })
+  }
+
+  it('preserves real business and employee blockers, including after a correction', async () => {
+    const missingInput = await run([{ args: missingInputArgs }], 'scheduled')
+    const missingSkill = await run([{ args: blocked('MISSING_TRIGGER_TIME') }, { args: blocked('EMPLOYEE_CAPABILITY_MISSING',
+      { gaps: [skillGap], requiredCapabilities: [skillGap.missing] }) }], 'scheduled')
+    for (const [answer, corrections, requiredCapabilities] of [[missingInput, [], []], [missingSkill, [1], [skillGap.missing]]] as const) {
+      assert.ifError(answer.error)
+      assert.deepEqual(answer.corrections, corrections)
+      assert.deepEqual(answer.result?.nodes, [])
+      assert.deepEqual(answer.result?.unresolvedSteps, [{ stepId: 'step', reason: '本步骤暂未安排', requiredCapabilities }])
+    }
+  })
+
+  it('rechecks every gap against the goal, required capabilities and active employee catalog', async () => {
+    for (const invalid of [
+      blocked('BUSINESS_INPUT_MISSING', { gaps: [inputGap, { ...inputGap, kind: 'client-trigger' }] }),
+      blocked('BUSINESS_INPUT_MISSING', { gaps: [{ ...inputGap, source: 'not in this goal' }] }),
+      blocked('EMPLOYEE_CAPABILITY_MISSING', { gaps: [skillGap] }),
+      blocked('EMPLOYEE_CAPABILITY_MISSING', { gaps: [{ ...skillGap, kind: 'external-access' }], requiredCapabilities: [skillGap.missing] }),
+      blocked('NO_AUTHORIZED_EMPLOYEE'),
+    ]) {
+      const answer = await run([{ args: invalid }, { args: missingInputArgs }], 'scheduled')
+      assert.ifError(answer.error)
+      assert.deepEqual(answer.corrections, [1])
+      assert.equal(answer.result?.unresolvedSteps?.length, 1)
+    }
+  })
+
+  for (const fallback of [false, true]) for (const capability of [false, true]) {
+    it(`repairs a relabelled trigger ${capability ? 'skill' : 'time'} in ${fallback ? 'JSON' : 'submit_plan'}`, async () => {
+      const goal = '在指定时间通过钉钉向测试收件人发送“测试”并核验。'
+      const source = '在指定时间'
+      const invalid = capability ? blocked('EMPLOYEE_CAPABILITY_MISSING', { requiredCapabilities: ['定时触发'],
+        gaps: [{ kind: 'professional-capability', source, missing: '定时触发' }] })
+        : blocked('BUSINESS_INPUT_MISSING', { gaps: [{ kind: 'business-input', source, missing: '具体发送时间' }] })
+      const instruction = '通过钉钉向测试收件人发送“测试”并核验。'
+      const ready = JSON.stringify({ ...plan, nodes: [{ ...task, instruction }] })
+      const answer = await run(fallback ? [{ reject: 'tools' }, { body: invalid }, { body: ready }]
+        : [{ args: invalid }, { args: ready }], 'scheduled', goal)
+      assert.ifError(answer.error)
+      assert.deepEqual(answer.corrections, [1])
+      assert.equal(answer.result?.nodes[0]?.instruction, instruction)
+      assert.equal(answer.result?.unresolvedSteps, undefined)
+    })
+  }
+
+  for (const fallback of [false, true]) it(`checks scheduling facts independently of the excerpt in ${fallback ? 'JSON' : 'submit_plan'}`, async () => {
+    const action = '通过钉钉向用户测试收件人发送消息'
+    const goal = `在指定时间${action}，消息内容逐字为：测试。发送后核验结果并报告实际状态；如需登录或验证，按可用流程处理。`
+    for (const [source, missing, skill] of [[action, '具体发送时间', false], [action, '定时触发', true],
+      [`在指定时间${action}`, '具体的发送时分', false]] as const) {
+      const invalid = blocked(skill ? 'EMPLOYEE_CAPABILITY_MISSING' : 'BUSINESS_INPUT_MISSING', {
+        requiredCapabilities: skill ? [missing] : [], gaps: [{ kind: skill ? 'professional-capability' : 'business-input', source, missing }],
+      })
+      const ready = JSON.stringify({ ...plan, requiredConnectors: ['dingtalk'], nodes: [{ ...task, instruction: `${action}并核验。` }] })
+      const answer = await run(fallback ? [{ reject: 'tools' }, { body: invalid }, { body: ready }]
+        : [{ args: invalid }, { args: ready }], 'scheduled', goal)
+      assert.ifError(answer.error)
+      assert.deepEqual(answer.corrections, [1], missing)
+      assert.deepEqual(answer.result?.requiredConnectors, ['dingtalk'])
+      assert.equal(answer.result?.unresolvedSteps, undefined)
+    }
+  })
+
+  it('repairs only the trigger in mixed evidence and keeps the missing business date', async () => {
+    const goal = '在指定时间发送会议邀请。'
+    const meeting = { kind: 'business-input', source: '会议邀请', missing: '会议开始时间' }
+    const trigger = { kind: 'business-input', source: goal, missing: '具体发送时间' }
+    const answer = await run([{ args: blocked('BUSINESS_INPUT_MISSING', { gaps: [meeting, trigger] }) },
+      { args: blocked('BUSINESS_INPUT_MISSING', { gaps: [meeting] }) }], 'scheduled', goal)
+    assert.ifError(answer.error)
+    assert.deepEqual(answer.corrections, [1])
+    assert.equal(answer.result?.unresolvedSteps?.length, 1)
+    assert.deepEqual(answer.result?.nodes, [])
+  })
+
+  it('keeps business dates and professional work distinct from the trigger even in the same excerpt', async () => {
+    for (const [source, missing, capability] of [
+      ['统计指定时间范围内的订单', '订单起止日期', false],
+      ['在指定时间发送会议邀请', '会议开始时间', false],
+      ['查明历史邮件的具体发送时间', '具体发送时间', false],
+      ['在指定时间完成法语同声传译', '法语同声传译', true],
+      ['设计设备的定时触发电路', '定时触发电路设计', true],
+    ] as const) {
+      const gap = { kind: capability ? 'professional-capability' : 'business-input', source, missing }
+      const refusal = blocked(capability ? 'EMPLOYEE_CAPABILITY_MISSING' : 'BUSINESS_INPUT_MISSING',
+        { gaps: [gap], requiredCapabilities: capability ? [missing] : [] })
+      const answer = await run([{ args: refusal }], 'scheduled', source)
+      assert.ifError(answer.error)
+      assert.deepEqual(answer.corrections, [], source)
+      assert.equal(answer.result?.unresolvedSteps?.length, 1, source)
+    }
+  })
+
+  it('fails closed on repeated scheduled misclassification without accepting an incomplete plan', async () => {
+    const answer = await run([{ args: blocked('MISSING_TRIGGER_TIME') }, { args: blocked('MISSING_TRIGGER_TIME') }], 'scheduled')
+    assert.equal(answer.result, undefined)
+    assert.ok(answer.error instanceof AppError && answer.error.details?.correctionStop === 'repeated-error')
+    assert.equal(answer.requests.length, 2)
+  })
+
+  it('requires a valid reason code only for scheduled blockers', async () => {
+    const ordinary = await run([{ args: blocked() }])
+    assert.ifError(ordinary.error)
+    assert.deepEqual(ordinary.corrections, [])
+    assert.doesNotMatch(ordinary.requests[0]!.messages[1]!.content, /scheduledContext/)
+    for (const invalid of [blocked(), blocked('unknown')]) {
+      const timed = await run([{ args: invalid }, { args: missingInputArgs }], 'scheduled')
+      assert.ifError(timed.error)
+      assert.deepEqual(timed.corrections, [1])
+      assert.equal(timed.result?.unresolvedSteps?.length, 1)
+    }
   })
 
   it('falls back once on an explicit tools rejection, but not on unrelated bad requests', async () => {

@@ -227,10 +227,10 @@ test('a general report borrows model authorization and enables without binding a
   } finally { h.stop() }
 })
 
-test('conversation enables a scheduled report and send without verifying the external connection', async () => {
+test('conversation plans a scheduled report and send before checking authorization on enable', async () => {
   const h = harness()
   const goal = '读取钉钉 AI 表格「销售1」，生成统计文档，再发给胡锐。'
-  const workPlan = { ...plan, instruction: `${goal} 执行时检查连接和权限，唯一匹配表格和收件人后再操作；条件不满足则记录未执行。` }
+  const workPlan: EmployeeWorkPlan = { ...plan, requiredConnectors: ['dingtalk'], instruction: `${goal} 执行时检查连接和权限，唯一匹配表格和收件人后再操作；条件不满足则记录未执行。` }
   const candidate: ScheduleInterpretation = { ...interpretation, task: { ...interpretation.task, goal,
     deliverables: ['销售1统计文档', '发给胡锐并记录发送结果'], execution: { mode: 'general', subscriptionId: null } } }
   let confirmations = 0, corrections = 0
@@ -239,7 +239,7 @@ test('conversation enables a scheduled report and send without verifying the ext
       async run() {
         assert.equal(options.context.disableTools, true)
         assert.ok(options.context.fixedSystemPrompt?.includes(goal))
-        assert.match(options.context.fixedSystemPrompt ?? '', /把这些检查安排在实际执行时/)
+        assert.match(options.context.fixedSystemPrompt ?? '', /启用或实际执行时核验外部连接器的授权/)
         const correction = await options.onResponseSettled?.({ text: JSON.stringify({ status: 'blocked', reasons: ['当前未提供已连接且获授权的钉钉业务工具。'] }), stopReason: 'stop' })
         assert.match(correction?.continueWith ?? '', /permission, tool availability and target checks in the execution instructions/)
         corrections++
@@ -254,13 +254,14 @@ test('conversation enables a scheduled report and send without verifying the ext
       candidate, conversationId: 'chat', receivedAt: Date.parse('2026-10-21T08:00Z'), signal,
       approve: async input => { confirmations++; assert.ok(input.goal.includes(goal)); return true },
     })
-    assert.equal(receipt.status, 'created')
+    assert.equal(receipt.status, 'failed')
+    assert.match('message' in receipt ? receipt.message : '', /当前账号在此客户端没有可用的钉钉授权/)
     assert.equal(confirmations, 1)
     assert.equal(corrections, 1)
     assert.equal(h.interpretations, 0)
     assert.equal(h.launches, 0)
-    assert.equal(h.data.definitions[0].enabled, true)
-    assert.equal(h.data.definitions[0].connectorRevision, null)
+    assert.equal(h.data.definitions[0].enabled, false)
+    assert.equal(h.data.definitions[0].connectorRevision, undefined)
     assert.deepEqual(h.data.definitions[0].plan, workPlan)
   } finally { h.stop() }
 })
@@ -1094,11 +1095,13 @@ for (const mode of ['general', 'employee'] as const) {
     const h = harness()
     const waiting = checkpoint()
     const execution = mode === 'general' ? { mode, subscriptionId: null } : { mode, subscriptionId: 'sub' }
-    h.setInterpret(async () => ({ ...interpretation, task: { ...interpretation.task, execution, goal: '发送钉钉消息', deliverables: [] } }))
+    const goal = '汇总本地统计数据'
+    const workPlan: EmployeeWorkPlan = { status: 'ready', objective: '本地统计', instruction: goal, expectedOutput: '统计摘要', deliverables: [] }
+    h.setInterpret(async () => ({ ...interpretation, task: { ...interpretation.task, execution, goal, deliverables: [] } }))
     const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
       createWorker: options => ({ async run() {
         await waiting.pause()
-        const text = JSON.stringify({ status: 'ready', objective: '通知', instruction: '发送钉钉消息', expectedOutput: '发送回执', deliverables: [] })
+        const text = JSON.stringify(workPlan)
         assert.equal(await options.onResponseSettled?.({ text, stopReason: 'stop' }), undefined)
       }, async abort() {}, async dispose() {} }),
     })
@@ -1110,8 +1113,8 @@ for (const mode of ['general', 'employee'] as const) {
       waiting.release()
       assert.equal((await pending).stage, 'completed')
       assert.equal(h.plans, 1)
-      assert.equal(h.data.definitions[0].input.goal, '发送钉钉消息')
-      assert.deepEqual(h.data.definitions[0].plan, { status: 'ready', objective: '通知', instruction: '发送钉钉消息', expectedOutput: '发送回执', deliverables: [] })
+      assert.equal(h.data.definitions[0].input.goal, goal)
+      assert.deepEqual(h.data.definitions[0].plan, workPlan)
     } finally { waiting.release(); h.stop() }
   })
 }

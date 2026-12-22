@@ -289,7 +289,9 @@ export const scheduledContentEvidenceSchema = z.array(z.object({
   nodeRunId: sourceId, sha256: sourceHash, count: z.number().int().nonnegative(),
 }).strict()).max(16).optional().catch(undefined)
 export type ScheduledContentEvidence = NonNullable<z.infer<typeof scheduledContentEvidenceSchema>>[number]
+export const requiredConnectorsSchema = z.array(connectorIdSchema).max(connectorIdSchema.options.length)
 export interface EmployeeWorkPlan {
+  requiredConnectors?: ConnectorId[]
   completionRequirements?: ScheduledCompletionRequirement[]
   status: 'ready'
   kind?: 'employee'
@@ -301,6 +303,7 @@ export interface EmployeeWorkPlan {
   assessmentItems?: ScheduledAssessmentItem[]
 }
 export interface ArrangementWorkPlan {
+  requiredConnectors?: ConnectorId[]
   completionRequirements?: ScheduledCompletionRequirement[]
   status: 'ready'
   kind: 'arrangement'

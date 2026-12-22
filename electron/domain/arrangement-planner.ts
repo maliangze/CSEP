@@ -3,12 +3,13 @@ import { planningContractFailure, planningFailure, planningFieldFailure, type Pl
 import { arrangementMediaKindForFormat, arrangementNodeWorkContractSchema, scheduledNodeWorkContractSchema, validateArrangementDraft, type ArrangementCandidateMatch, type ArrangementDraft, type ArrangementIntentAnalysis, type ArrangementNode, type ArrangementUnresolvedStep } from './arrangement-plan'
 import { normalizePlannerMediaContract } from './arrangement-planner-media'
 import type { ArrangementMediaTools } from './arrangement-media-availability'
-import type { ScheduledAssessmentItem } from '../../src/shared/scheduled-tasks'
-import { scheduledCompletionRequirementsSchema, type ScheduledCompletionRequirement } from '../../src/shared/scheduled-tasks'
+import type { ConnectorId } from '../../src/shared/connectors'
+import { requiredConnectorsSchema, scheduledCompletionRequirementsSchema, type ScheduledAssessmentItem, type ScheduledCompletionRequirement } from '../../src/shared/scheduled-tasks'
 import { parseScheduledAssessment } from './scheduled-assessment'
 import { ModelOutputJsonError, parseModelOutputJson } from '../common/model-output-json'
 import { AppError } from '../errors/app-error'
 import { validatePlanSubmission } from './plan-submission'
+import { validateScheduledPlanningBlockReason, type ScheduledPlanningContext } from './scheduled-planning'
 
 export interface ArrangementPlannerCapability {
   id: string
@@ -74,6 +75,7 @@ export interface ArrangementPlanningResult {
   unresolvedSteps?: ArrangementUnresolvedStep[]
   candidateMatches?: ArrangementCandidateMatch[]
   assessmentItems?: ScheduledAssessmentItem[]
+  requiredConnectors?: ConnectorId[]
   completionRequirements?: ScheduledCompletionRequirement[]
 }
 
@@ -98,7 +100,7 @@ export interface ArrangementPlannerPort {
   plan(input: {
     planningId: string
     planningStage?: ArrangementPlanningStage
-    scheduledDelivery?: boolean
+    scheduledContext?: ScheduledPlanningContext
     modelId?: string
     draft: ArrangementPlannerDraft
     employees: readonly ArrangementPlannerEmployee[]
@@ -160,7 +162,10 @@ export function parseArrangementPlannerOutput(
   }
   const employeeById = new Map(employees.map(employee => [employee.subscriptionId, employee]))
   const intentAnalysis = parseIntentAnalysis(record.intentAnalysis)
-  const unresolvedSteps = parseUnresolvedSteps(record.unresolvedSteps)
+  const unresolvedSteps = parseUnresolvedSteps(record.unresolvedSteps, scheduledDelivery ? {
+    goal: draft.goal,
+    hasEmployees: employees.some(employee => employee.status === 'ACTIVE' && employee.canExecute !== false && employee.allowedModels.length > 0),
+  } : undefined)
   const candidateMatches = parseCandidateMatches(record.candidateMatches, employees, intentAnalysis, unresolvedSteps)
   if (record.nodes.length === 0 && unresolvedSteps.length === 0) throw planningFieldFailure('output-validation', 'empty-plan', ['nodes'], '不能返回空计划；生成可执行节点，或将必要但未解决的工作保留在 unresolvedSteps。')
   const nodes = record.nodes.map((candidate, index) => {
@@ -252,6 +257,9 @@ export function parseArrangementPlannerOutput(
   onPhase?.('dag-validation')
   try { validateArrangementDraft(planned, scheduledDelivery) } catch (error) { throw planningFailure('dag-validation', 'invalid-draft', error) }
   const assessmentItems = scheduledDelivery ? parseScheduledAssessment(record.assessmentItems, draft.goal, nodes) : undefined
+  const connectors = requiredConnectorsSchema.optional().safeParse(scheduledDelivery ? record.requiredConnectors : undefined)
+  if (!connectors.success) throw planningFieldFailure('output-validation', 'invalid-required-connectors', ['requiredConnectors'],
+    'requiredConnectors 只填写系统支持的连接器 ID 数组，纯本地任务省略。')
   let completionRequirements: ScheduledCompletionRequirement[] | undefined
   if (scheduledDelivery && record.completionRequirements !== undefined) {
     const parsed = scheduledCompletionRequirementsSchema.safeParse(record.completionRequirements)
@@ -265,6 +273,7 @@ export function parseArrangementPlannerOutput(
     ...(unresolvedSteps.length ? { unresolvedSteps: structuredClone(unresolvedSteps) } : {}),
     ...(candidateMatches.length ? { candidateMatches: structuredClone(candidateMatches) } : {}),
     ...(assessmentItems ? { assessmentItems } : {}),
+    ...(connectors.data?.length ? { requiredConnectors: connectors.data } : {}),
     ...(completionRequirements ? { completionRequirements } : {}),
   }
 }
@@ -303,7 +312,7 @@ function parseIntentAnalysis(value: unknown): ArrangementIntentAnalysis | undefi
   return { summary: record.summary.trim(), steps }
 }
 
-function parseUnresolvedSteps(value: unknown): ArrangementUnresolvedStep[] {
+function parseUnresolvedSteps(value: unknown, scheduled?: { goal: string; hasEmployees: boolean }): ArrangementUnresolvedStep[] {
   if (value === undefined) return []
   if (!Array.isArray(value)) throw planningFieldFailure('output-validation', 'invalid-unresolved-steps', ['unresolvedSteps'], 'unresolvedSteps 必须是对象数组，没有未解决工作时返回 []。')
   return value.map((candidate, index) => {
@@ -312,8 +321,10 @@ function parseUnresolvedSteps(value: unknown): ArrangementUnresolvedStep[] {
     const stepId = stringField(item.stepId)
     const reason = stringField(item.reason)
     if (!stepId || !reason) throw planningFieldFailure('output-validation', 'invalid-unresolved-step', ['unresolvedSteps', index, !stepId ? 'stepId' : 'reason'], 'stepId 和 reason 必须为非空字符串，指向实际步骤并说明未解决原因。')
+    const requiredCapabilities = stringArray(item.requiredCapabilities)
+    if (scheduled) validateScheduledPlanningBlockReason(item, index, scheduled, requiredCapabilities)
     const requiredCapabilityIds = stringArray(item.requiredCapabilityIds)
-    return { stepId, reason, requiredCapabilities: stringArray(item.requiredCapabilities), ...(requiredCapabilityIds.length ? { requiredCapabilityIds } : {}) }
+    return { stepId, reason, requiredCapabilities, ...(requiredCapabilityIds.length ? { requiredCapabilityIds } : {}) }
   })
 }
 

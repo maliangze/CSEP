@@ -5,6 +5,7 @@ import { planningCorrectionIssues, planningErrorFields, planningFieldFailure, ty
 import { planSubmissionEnabled } from '../common/runtime-config'
 import { AppError } from '../errors/app-error'
 import { scheduledDeliveryPlanningRules, scheduledCompletionPlanningRule } from '../domain/scheduled-task'
+import { scheduledArrangementBlockRules, scheduledTriggerPlanningRules } from '../domain/scheduled-planning'
 import type { TaskExecutionEvent } from '../../src/shared/types'
 import {
   parseArrangementPlannerOutput,
@@ -201,9 +202,10 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
       const plannerModelId = selectedModelId ?? plannerEmployee.allowedModels[0] ?? ''
       context.modelId = plannerModelId
       context.subscriptionId = plannerEmployee.subscriptionId
-      const planningData = buildArrangementPlannerInput(draft, employees, input.planningStage ?? input.diagnosticContext?.employeeScope ?? 'authorized')
+      const { scheduledContext } = input
+      const planningData = { ...buildArrangementPlannerInput(draft, employees, stage), ...(scheduledContext ? { scheduledContext } : {}) }
       let submit = draft.mode === 'auto' && planSubmissionEnabled(this.options.gatewayUrl, plannerModelId)
-      const probe = submit && !input.scheduledDelivery && this.options.development === true && draft.probeSubmission === true
+      const probe = submit && !scheduledContext && this.options.development === true && draft.probeSubmission === true
       const prompt = buildArrangementPlannerUserPrompt(planningData, submit)
       let submission: PlanSubmission | undefined
       let unsupported = false
@@ -257,7 +259,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
           validateSettledResponse(response, submit)
           const raw = submit ? submittedPlan(current) : response.text
           if (submit) context.submissionLength = raw.length
-          plannedResult = parseArrangementPlannerOutput(raw, draft, employees, nextPhase, input.scheduledDelivery, submit)
+          plannedResult = parseArrangementPlannerOutput(raw, draft, employees, nextPhase, !!scheduledContext, submit)
           reportProbe('草稿校验通过', current)
         } catch (error) {
           reportProbe('草稿校验失败', current)
@@ -284,7 +286,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
           nextPhase('provider-request', { promptLength: continueWith.length })
           return { continueWith }
         }
-      }, trace, draft.goal, stageTitle, undefined, input.scheduledDelivery ? { fullFileAccess: draft.permissions.preset === 'full-local' } : undefined,
+      }, trace, draft.goal, stageTitle, undefined, scheduledContext ? { fullFileAccess: draft.permissions.preset === 'full-local' } : undefined,
       submit ? result => {
         if (result.kind === 'unsupported') unsupported = true
         else submission = result
@@ -437,7 +439,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
         if (systemRules) return systemRules
         const rules = onPlanSubmission ? arrangementPlannerRules(true) : transformArrangementPlannerSystemPrompt(prompt)
         return scheduledDelivery
-          ? `${rules}\n\n【定时编排补充协议】\n在五个必填顶层字段之外，按下方执行条件规则填写或省略 completionRequirements。\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledCompletionPlanningRule}`
+          ? `${rules}\n\n【定时编排补充协议】\n在五个必填顶层字段之外，按下方执行条件规则填写或省略 completionRequirements。\n与通用编排规则有冲突时，以下定时规则优先。\n${scheduledTriggerPlanningRules}\n${scheduledArrangementBlockRules}\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledCompletionPlanningRule}`
           : rules
       },
       toolPolicy: {
