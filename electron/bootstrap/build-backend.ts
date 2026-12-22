@@ -595,6 +595,7 @@ class BackendRuntime {
       onFailure: (taskId, entry, error, scope, subscriptionId) => this.renderer.taskEvent(runtimeFailureEvent({ taskId, runId: entry.runId, subscriptionId, owner: scope }, error)),
     })
     this.tasks = new TaskService({ ...shared, taskRunStore: this.taskRunStore, workPlans: this.workPlans, creationGate,
+      conversationDrafts: arrangementDrafts,
       rerunScheduledRun: (runId, requestId, inputStrategy) => this.scheduledTasks.rerunScheduledRun(runId, requestId, inputStrategy),
       arrangementDiscussion: {
         store: new ArrangementDiscussionStore(userDataDir),

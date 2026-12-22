@@ -389,18 +389,20 @@ export class EmployeeAuthorizer {
   }
 
   /** Full preparation is only for run admission; the queue carries the prepared skills. */
-  async authorize(subscriptionId: string, modelId?: string): Promise<EmployeeRuntimeConfig | null> {
+  async authorize(subscriptionId: string, model?: string | { preferredModelId: string }): Promise<EmployeeRuntimeConfig | null> {
     const current = await this.readRuntime(subscriptionId)
     if (!current?.scope.isCurrent()) return null
     const { scope, accessToken, instance, employeeId, manifest } = current
-    const employee = resolveEmployeeRuntime([instance], subscriptionId, this.gatewayUrl, modelId)
-    if (!employee) return null
     // Runtime may still advertise retired models that the current directory excludes.
-    const selectedModel = manifest
-      ? modelId ?? ([manifest.runtime.modelId, ...manifest.runtime.allowedModels].find(candidate =>
-        manifest.runtime.allowedModels.includes(candidate) && instance.allowedModels.includes(candidate)))
-      : employee.modelId
-    if (!selectedModel || (manifest && !manifest.runtime.allowedModels.includes(selectedModel)) || !instance.allowedModels.includes(selectedModel)) return null
+    const allowedModels = manifest
+      ? manifest.runtime.allowedModels.filter(modelId => instance.allowedModels.includes(modelId))
+      : instance.allowedModels
+    const preferredModelId = typeof model === 'object' ? model.preferredModelId : undefined
+    const selectedModel = typeof model === 'string' ? model :
+      [preferredModelId, manifest?.runtime.modelId].find(modelId => modelId && allowedModels.includes(modelId)) ?? allowedModels[0]
+    if (!selectedModel || !allowedModels.includes(selectedModel)) return null
+    const employee = resolveEmployeeRuntime([instance], subscriptionId, this.gatewayUrl, selectedModel)
+    if (!employee) return null
     const modelDetails = await this.readModelDetails(selectedModel, accessToken)
     if (!scope.isCurrent()) return null
     const skillArtifactProtocolVersion = manifest?.runtime.skillArtifactProtocolVersion
@@ -482,7 +484,6 @@ export class EmployeeAuthorizer {
     }
     return {
       ...employee,
-      modelId: selectedModel,
       ...modelDetails,
       additionalSkillPaths: [...prepared.skillPaths],
       systemPrompt: manifest.runtime.systemPrompt,

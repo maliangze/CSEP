@@ -1287,6 +1287,26 @@ describe('C1 employee runtime preparation', () => {
     assert.equal(skills.prepared(), 0)
   })
 
+  it('keeps a handoff model only when both the runtime and subscription allow it', async () => {
+    const manifest = runtimeManifest()
+    manifest.runtime.allowedModels = ['preferred', 'shared', 'runtime-only']
+    manifest.runtime.skills = []
+    const directory = new EmployeeDirectory(async () => [{ ...subscription('sub-a'), allowedModels: ['preferred', 'shared', 'directory-only'] }])
+    let prepared = 0
+    const skills: SkillProvisioner = {
+      async prepare() { prepared++; return { skillPaths: [], skills: [] } },
+      invalidate() {},
+    }
+    const authorizer = new EmployeeAuthorizer(session, directory, skills, GATEWAY, { async getRuntime() { return manifest } })
+    for (const [preferredModelId, expected] of [['shared', 'shared'], ['runtime-only', 'preferred'], ['directory-only', 'preferred']] as const) {
+      const result = await authorizer.authorize('sub-a', { preferredModelId })
+      assert.equal(result?.modelId, expected)
+      assert.equal(result?.runtimeSnapshot?.modelId, expected)
+    }
+    assert.equal(await authorizer.authorize('sub-a', 'directory-only'), null)
+    assert.equal(prepared, 3)
+  })
+
   for (const preferred of ['retired', 'unavailable']) {
     it(`selects a shared default when runtime default ${preferred} is not in the current directory`, async () => {
       const manifest = runtimeManifest()

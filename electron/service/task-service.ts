@@ -11,7 +11,8 @@ import type { ClientTask, ClientTaskMessage, ClientTaskStats, RerunTaskOutcome, 
 import { TaskScopeError, type TaskOwnerScope } from '../data/scope-path'
 import type { TaskMetadata, TaskMetadataStore } from '../data/task-metadata-store'
 import type { TaskRunRecord, TaskRunStore } from '../data/task-run-store'
-import { projectTaskMessages } from '../data/task-messages'
+import type { ArrangementDraftStorePort } from '../data/arrangement-draft-store'
+import { projectTaskMessages, taskRunReplyAuthor } from '../data/task-messages'
 import type { TaskManager } from '../runtime/task-manager'
 import type { SessionRecoveryMode } from '../runtime/run-types'
 import { AppError } from '../errors/app-error'
@@ -24,7 +25,7 @@ import { TaskCreationGate } from './task-creation-gate'
 import { WriteChain } from '../data/write-chain'
 import type { AttachmentInputPort } from '../domain/attachment-input'
 import { resolveWorkType } from './work-type'
-import { effectivePermissionPolicy } from '../domain/arrangement-plan'
+import { effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
 import { DEFAULT_WECHAT_PERMISSION } from '../../src/shared/wechat-connector'
 import type { WechatWorkspaceLocation } from '../domain/wechat-inbox'
 import type { AttachmentRef, InputSnapshotRef } from '../../src/shared/attachment-contracts'
@@ -70,6 +71,7 @@ export interface TaskServiceDependencies {
   taskRunStore: TaskRunStore
   taskMetadataStore: TaskMetadataStore
   workPlans?: WorkPlanStorePort
+  conversationDrafts?: Pick<ArrangementDraftStorePort, 'get'>
   creationGate?: TaskCreationGate
   employees: EmployeeAuthorizer
   /** 惰性取运行时：它必须在异步边界之后才能加载（Electron 33 / undici 边界）。 */
@@ -681,6 +683,7 @@ export class TaskService {
       return projectTaskMessages({
         listRuns: id => this.deps.taskRunStore.list(scope, id),
         getTimeline: (id, runId) => this.deps.taskRunStore.events.getTimeline(scope, id, runId),
+        legacyGeneralRuns: runs => this.legacyGeneralRuns(scope, taskId, runs),
       }, taskId, task.prompt, attachments && workPlans && !task.scheduledOrigin ? {
         createdAt: task.createdAt,
         loadAttachments: async () => {
@@ -691,6 +694,44 @@ export class TaskService {
         },
       } : undefined)
     })
+  }
+
+  async preserveConversationReplyAuthors(scope: TaskOwnerScope, plan: WorkPlan): Promise<void> {
+    this.assertScope(scope)
+    const runs = (await this.deps.taskRunStore.list(scope, plan.id)).sort((a, b) => a.startedAt - b.startedAt)
+    const legacy = runs.filter(run => !run.replyAuthor)
+    if (!legacy.length) return
+    const generalRuns = await this.legacyGeneralRuns(scope, plan.id, runs, plan)
+    for (const run of legacy) {
+      this.assertScope(scope)
+      const author = taskRunReplyAuthor(run, generalRuns)
+      if (author) await this.deps.taskRunStore.setReplyAuthorIfMissing(scope, plan.id, run.id, author)
+    }
+  }
+
+  private async legacyGeneralRuns(scope: TaskOwnerScope, taskId: string, runs: readonly TaskRunRecord[],
+    plan?: WorkPlan | null): Promise<ReadonlySet<string>> {
+    const generalRuns = new Set<string>()
+    plan ??= await this.deps.workPlans?.get(scope, taskId, { readOnly: true })
+    if (plan?.mode !== 'conversation' || !plan.conversation) return generalRuns
+    const metadata = await this.deps.taskMetadataStore?.load(scope, taskId)
+    if (plan.conversation.kind === 'general' && metadata?.kind === 'conversation' && !metadata.participantSubscriptionIds.length) {
+      return new Set(runs.map(run => run.id))
+    }
+    const draft = await this.deps.conversationDrafts?.get(scope, plan.sourceDraftId)
+    if (draft?.confirmedWorkPlanId !== taskId || draft.mode !== 'conversation' || draft.conversation?.kind !== 'general') return generalRuns
+
+    // The confirmed draft records the first responder. Later runs that used a subscription
+    // never selected for employee mode also belong to the general assistant.
+    if (runs[0]) generalRuns.add(runs[0].id)
+    if (metadata?.kind === 'conversation') {
+      const participants = new Set(metadata.participantSubscriptionIds)
+      if (plan.conversation.kind !== 'general') {
+        for (const participant of plan.conversation.participants) participants.add(participant.subscriptionId)
+      }
+      for (const run of runs) if (!participants.has(run.subscriptionId)) generalRuns.add(run.id)
+    }
+    return generalRuns
   }
 
   async listRuns(taskId: string): Promise<TaskRunRecord[]> {

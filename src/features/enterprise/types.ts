@@ -147,7 +147,7 @@ export interface WorkMessage {
   id: string;
   role: 'user' | 'employee' | 'system';
   runId?: string;
-  /** 说话的员工，system 与 user 为空。 */
+  /** 本轮回复员工，用户消息可携带此字段以显示尚无正文的回复。 */
   employeeId?: string;
   employeeName?: string;
   content: string;

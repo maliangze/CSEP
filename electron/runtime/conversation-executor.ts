@@ -287,6 +287,9 @@ export class ConversationExecutor {
         taskId, runId, subscriptionId: queued.subscriptionId, modelId: employee.modelId,
         runtimeKey: `${queued.subscriptionId}:${employee.modelId}`, workspaceDir: task.workDir ?? this.options.workspaceRoot(),
         prompt: queued.scriptSummary ? '' : queued.prompt, executionKind: 'conversation', startedAt,
+        ...(queued.conversation && { replyAuthor: general ? { kind: 'general' } : {
+          kind: 'employee', subscriptionId: queued.subscriptionId, name: employee.employeeProfile?.name,
+        } }),
         ...(queued.scriptSummary && { inputKind: 'script-summary' }),
         ...(queued.knowledge ? { knowledge: queued.knowledge } : {}),
         ...(attachmentMetadata ? { attachmentMetadata } : {}),

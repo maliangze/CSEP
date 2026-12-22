@@ -7,13 +7,20 @@
  * 首个 run 的提示可能没落在 run 记录里（早期数据），
  * 用任务本身的 prompt 兜底。
  */
-import type { ClientTaskMessage, TaskExecutionEvent } from '../../src/shared/types'
+import type { ClientTaskMessage, ConversationReplyAuthor, TaskExecutionEvent } from '../../src/shared/types'
 import type { TaskRunRecord } from './task-run-store'
 import { finalResponseFromEvents } from '../../src/shared/run-response'
 
 export interface TaskMessageSources {
   listRuns(taskId: string): Promise<TaskRunRecord[]>
   getTimeline(taskId: string, runId: string): Promise<TaskExecutionEvent[]>
+  legacyGeneralRuns?(runs: readonly TaskRunRecord[]): Promise<ReadonlySet<string>>
+}
+
+export function taskRunReplyAuthor(run: TaskRunRecord, legacyGeneral?: ReadonlySet<string>): ConversationReplyAuthor | undefined {
+  if (run.replyAuthor) return run.replyAuthor
+  if (legacyGeneral?.has(run.id)) return { kind: 'general' }
+  if (run.subscriptionId) return { kind: 'employee', subscriptionId: run.subscriptionId }
 }
 
 export async function projectTaskMessages(
@@ -27,14 +34,17 @@ export async function projectTaskMessages(
     const attachments = await initialInput.loadAttachments()
     return attachments.length ? [{ id: `${taskId}-goal`, role: 'user', content: initialPrompt, createdAt: initialInput.createdAt, attachments }] : []
   }
+  const legacyGeneral = runs.some(run => !run.replyAuthor) ? await sources.legacyGeneralRuns?.(runs) : undefined
   const messages: ClientTaskMessage[] = []
   for (const [index, run] of runs.entries()) {
+    const replyAuthor = taskRunReplyAuthor(run, legacyGeneral)
     if (run.inputKind !== 'script-summary') {
       const prompt = run.prompt ?? (index === 0 ? initialPrompt : '')
       const attachments = run.attachmentMetadata?.length ? run.attachmentMetadata
         : index === 0 && prompt === initialPrompt ? await initialInput?.loadAttachments() : undefined
       if (prompt.trim() || attachments?.length) {
         messages.push({ id: `${run.id}-user`, role: 'user', content: prompt, createdAt: run.startedAt, runId: run.id,
+          ...(replyAuthor ? { replyAuthor } : {}),
           ...(attachments?.length ? { attachments: structuredClone(attachments) } : {}) })
       }
     }
@@ -46,6 +56,7 @@ export async function projectTaskMessages(
         content,
         createdAt: run.endedAt ?? run.startedAt,
         runId: run.id,
+        ...(replyAuthor ? { replyAuthor } : {}),
       })
     }
   }

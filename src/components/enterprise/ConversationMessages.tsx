@@ -96,8 +96,8 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
       </div>
     }
     const first = item.messages[0]
-    const employeeId = first?.employeeId || work.currentEmployeeId
-    const employeeName = first?.employeeName || work.currentEmployeeName
+    const employeeId = first?.employeeId ?? item.input?.employeeId ?? (item.active ? work.currentEmployeeId : undefined)
+    const employeeName = first?.employeeName ?? item.input?.employeeName ?? (item.active ? work.currentEmployeeName : '助手')
     const run = item.runId ? byRun.get(item.runId) : undefined
     const entries = run?.entries ?? []
     const hasContent = item.messages.some(message => message.content.trim())

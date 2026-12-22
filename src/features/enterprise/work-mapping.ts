@@ -311,7 +311,7 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
     ...(kind === 'conversation' && task.cloudDocuments ? { cloudDocuments: task.cloudDocuments } : {}),
     arrangementExecution: kind === 'flow' ? effectiveExecution : undefined,
     timeline: buildTimeline(task, kind, currentEmployeeName),
-    messages: buildMessages(task, taskGoal, messages, streamingText, currentEmployeeId, currentEmployeeName, streamingRunId),
+    messages: buildMessages(task, taskGoal, messages, streamingText, currentEmployeeId, currentEmployeeName, nameOf, streamingRunId),
     activities: status === 'completed' || status === 'failed' || status === 'paused'
       ? activities.map(activity => activity.state === 'running' || activity.state === 'waiting-retry' ? {
         ...activity, ...(activity.retry ? { text: formatRuntimeRetryMessage({ ...activity.retry, historical: true }) } : {}),
@@ -371,14 +371,21 @@ function buildMessages(
   streamingText: string | undefined,
   employeeId: string,
   employeeName: string,
+  nameOf: (id: string) => string,
   streamingRunId?: string,
 ): WorkMessage[] {
+  const replyIdentity = (message: ClientTaskMessage) => {
+    const author = message.replyAuthor;
+    if (task.wechatOrigin) return message.role === 'assistant' ? { employeeName } : {};
+    if (!author) return {};
+    if (author.kind === 'general') return { employeeId: GENERAL_ASSISTANT_ID, employeeName: nameOf(GENERAL_ASSISTANT_ID) };
+    return { employeeId: author.subscriptionId, employeeName: author.name || nameOf(author.subscriptionId) };
+  };
   const source: WorkMessage[] = messages?.length
     ? messages.filter(message => !(streamingText && message.role === 'assistant' && message.runId === streamingRunId)).map(message => ({
         id: message.id,
         role: message.role === 'user' ? 'user' : 'employee',
-        employeeId: message.role === 'user' ? undefined : employeeId,
-        employeeName: message.role === 'user' ? undefined : employeeName,
+        ...replyIdentity(message),
         content: message.role === 'user'
           ? conversationDisplayText(message.content.includes(META_MARKER)
             ? decodeWorkMeta(message.content)?.goal ?? readableGoal(message.content) : message.content, !!message.attachments?.length)
@@ -390,7 +397,10 @@ function buildMessages(
     : taskGoal.trim() ? [{ id: `${task.id}-goal`, role: 'user', content: decodeWorkMeta(task.prompt)?.goal ?? taskGoal, createdAt: task.createdAt }] : [];
 
   if (streamingText) {
-    source.push({ id: `${task.id}-streaming`, role: 'employee', employeeId, employeeName, content: streamingText, createdAt: Date.now(), runId: streamingRunId });
+    const stored = streamingRunId ? messages?.find(message => message.runId === streamingRunId && message.replyAuthor) : undefined;
+    const speaker = stored ? replyIdentity(stored)
+      : streamingRunId === task.activeRunId ? { employeeId, employeeName } : {};
+    source.push({ id: `${task.id}-streaming`, role: 'employee', ...speaker, content: streamingText, createdAt: Date.now(), runId: streamingRunId });
   }
   if (task.error) {
     source.push({ id: `${task.id}-error`, role: 'system', content: `工作中断：${task.error}`, createdAt: task.completedAt ?? Date.now() });
