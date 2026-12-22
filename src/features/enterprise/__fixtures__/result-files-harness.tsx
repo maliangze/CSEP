@@ -40,7 +40,9 @@ export function ResultFilesHarness() {
     workType: { state: 'resolved', kind: 'conversation' }, deliverables: [], arrangementExecution: undefined,
     ...(cloud ? { cloudDocuments: [{ provider: 'kdocs' as const, fileId: 'pdf-1', name: '测试文档.pdf', url: 'https://kdocs.cn/l/Pdf1' }] } : {}),
     ...(localVideo ? {
-      deliverables: [{ id: 'conversation-local-video-test-file-0', name: 'local-edit.mp4', format: 'mp4', path: 'local-edit.mp4', note: '' }],
+      deliverables: ['local-edit.mp4', 'damaged-edit.mp4'].map((name, index) => ({
+        id: `conversation-local-video-test-file-${index}`, name, format: 'mp4', path: name, note: '',
+      })),
       messages: [{ id: 'local-video-reply', role: 'employee', runId: 'local-video-run', content: '本地剪辑已保存。', createdAt: 2 }],
       conversationFileDeliveries: [{ runId: 'local-video-run', callId: 'local-video-call', fileIndexes: [0] }],
     } : {}),

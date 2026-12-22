@@ -23,6 +23,7 @@ import * as cloudDocumentResult from '../../shared/cloud-document-result';
 import { ArrangementMediaPanel, savedArrangementImages } from '../../components/workspace/ArrangementMediaPanel';
 import { DocumentPreviewButton } from '../../components/workspace/DocumentPreviewButton';
 import { ResultFileOpenMenu } from '../../components/workspace/ResultFileOpenMenu';
+import { ResultFileVideoDetails } from '../../components/workspace/ResultFileVideoDetails';
 import { supportsDocumentPreview } from '../../shared/document-preview';
 import { SaveWordCopyButton } from '../../components/workspace/SaveWordCopyButton';
 import { useResultFilePreview } from '../../features/enterprise/use-result-file-preview';
@@ -52,7 +53,7 @@ const cardSource = ts.transpileModule(readFileSync(cardFilename, 'utf8'), { comp
 const cardModule = { exports: {} };
 const cardDependencies: Record<string, unknown> = { react: React, 'react/jsx-runtime': jsxRuntime, 'lucide-react': icons,
   '../../features/enterprise/use-result-file-preview': { useResultFilePreview }, './DocumentPreviewButton': { DocumentPreviewButton },
-  './ResultFileOpenMenu': { ResultFileOpenMenu }, '../../shared/document-preview': { supportsDocumentPreview },
+  './ResultFileOpenMenu': { ResultFileOpenMenu }, './ResultFileVideoDetails': { ResultFileVideoDetails }, '../../shared/document-preview': { supportsDocumentPreview },
   './SaveWordCopyButton': { SaveWordCopyButton }, '../ContentCopyMenu': contentCopy,
   '../feedback/FeedbackProvider': { useFeedback },
   './file-menu-actions': fileMenuActions,
@@ -624,7 +625,7 @@ describe('WorkDetailPage media entry', () => {
     const conversationCard = conversationPage.find(element => element.type === ResultFileCard);
     assert.equal(conversationCard.props.taskId, work.id);
     assert.equal(conversationCard.props.file, conversationFile);
-    assert.equal(conversationCard.props.conversation, true);
+    assert.deepEqual(resultFileRequest(work.id, conversationCard.props.file), { taskId: work.id, fileId: conversationFile.id });
     conversationPage.unmount();
 
     const arrangementFile = { id: 'node-a:report', name: 'report.docx', path: 'C:\\work\\report.docx', note: '', nodeId: 'node-a', deliverableId: 'report' };
@@ -632,7 +633,7 @@ describe('WorkDetailPage media entry', () => {
     const arrangementCard = arrangementPage.find(element => element.type === ResultFileCard);
     assert.equal(arrangementCard.props.taskId, work.id);
     assert.equal(arrangementCard.props.file, arrangementFile);
-    assert.equal(arrangementCard.props.conversation, false);
+    assert.deepEqual(resultFileRequest(work.id, arrangementCard.props.file), { taskId: work.id, nodeId: 'node-a', deliverableId: 'report' });
     arrangementPage.unmount();
   });
 
