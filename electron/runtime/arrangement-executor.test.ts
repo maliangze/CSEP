@@ -241,6 +241,7 @@ describe('TaskRuntime arrangement integration', () => {
     await manager.setCurrentUser(scope.memberId, scope.enterpriseId)
     const task = await manager.createTask('media arrangement', 'work', undefined, employee.subscriptionId)
     const arrangement = twoNodePlan(task.id)
+    arrangement.nodes[1].subscriptionId = 'employee-b'
     const prepared: Array<Parameters<MediaRunPort['prepareRun']>[0]> = []
     const started: string[] = []
     let waiting = false
@@ -251,7 +252,8 @@ describe('TaskRuntime arrangement integration', () => {
       taskManager: manager, workPlanStore: new MemoryPlanStore(arrangement), arrangementCheckpointStore: new MemoryCheckpointStore(),
       getRefreshToken: () => 'refresh-token', onAuthenticationRequired: () => {}, onEvent: () => {}, onApprovalRequest: () => {},
       resolveEmployee: () => employee,
-      authorizeEmployee: async (subscriptionId, modelId) => ({ ...employee, subscriptionId, modelId: modelId ?? employee.modelId, vision: false, systemPrompt: `Instructions for ${modelId}` }),
+      authorizeEmployee: async (subscriptionId, modelId) => ({ ...employee, subscriptionId, modelId: modelId ?? employee.modelId, vision: false,
+        employeeProfile: { name: subscriptionId === 'employee-b' ? '制图专家' : '调研专家' }, systemPrompt: `Instructions for ${modelId}` }),
       media: {
         async prepareRun(input) { prepared.push(input); return host },
         async waitForRun(taskId, runId) { assert.equal(taskId, task.id); if (runId === prepared[0]?.runId) { waiting = true; await delivery } },
@@ -259,6 +261,9 @@ describe('TaskRuntime arrangement integration', () => {
       },
       createWorker: options => {
         assert.equal(options.context.systemPrompt, `Instructions for ${options.context.modelId}`)
+        const name = options.context.modelId === 'node-model-b' ? '制图专家' : '调研专家'
+        assert.ok(options.context.fixedSystemPrompt?.includes(`当前角色："元机AI的硅基员工「${name}」"`))
+        assert.ok(options.context.fixedSystemPrompt?.includes(`当前模型名称："${options.context.modelId}"`))
         assert.equal(options.context.vision, false)
         assert.equal(options.context.mediaTools, host)
         return { async run() {

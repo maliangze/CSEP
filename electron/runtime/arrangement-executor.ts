@@ -48,6 +48,7 @@ import type { EmployeeRuntimeConfig, TaskWorkerPort } from './run-types'
 import type { PiTaskWorkerOptions } from '../pi/sdk/pi-task-worker'
 import { translatePiNativeSystemPrompt } from '../pi/sdk/pi-native-system-prompt'
 import { buildArrangementNodeSystemPrompt, scheduledExecutionPrompt } from './arrangement-node-prompts'
+import { buildAssistantIdentityPrompt } from './assistant-identity-prompt'
 import { advanceModelRequestProgress, type ModelRequestKind, type ModelRequestProgress } from '../domain/model-request-progress'
 import { ScheduledImageAuthorizationError, type MediaRunPort, type MediaHostTools } from '../domain/media-tools'
 import type { VideoRunPort, VideoHostTools } from '../domain/video-tools'
@@ -954,6 +955,7 @@ export class ArrangementExecutor {
       const browserSources = plan.scheduledOrigin?.browserSources ?? []
       const browserWorkspace = nodeTools && this.options.scope && !localOnly
         ? this.options.browserWorkspace?.scheduledAgent?.(this.options.scope, nodeRunId, browserSources) : undefined
+      const identityPrompt = buildAssistantIdentityPrompt(plan.scheduledOrigin?.execution === 'general' ? 'general' : 'employee', employee, node.modelId)
       worker = this.options.createWorker({
         context: {
           taskId, runId: nodeRunId, subscriptionId: node.subscriptionId, modelId: node.modelId,
@@ -1000,11 +1002,11 @@ export class ArrangementExecutor {
             useNativeSystemPrompt: true,
             modelRequestAwareness: false,
             transformSystemPrompt: translatePiNativeSystemPrompt,
-             fixedSystemPrompt: buildArrangementNodeSystemPrompt(plan, executionNode, dependencies, employee, knowledgeContext) +
+            fixedSystemPrompt: identityPrompt + '\n\n' + buildArrangementNodeSystemPrompt(plan, executionNode, dependencies, employee, knowledgeContext) +
                 scheduledOutputRequirementsPrompt(outputRequirements) + scheduledTextDeliveryPrompt +
               (scheduledConnectorDeliverables.length ? '\n如用旺店通 report 生成计划中的 Excel，传入对应的 deliverableId，不传文件名；以工具返回路径提交。' : '') +
               (mediaSession ? `\n【已授权媒体输入与原任务】\n${mediaSession.inputPrompt}\n媒体最终文件由主进程根据 mediaDeliverables 自动保存，勿自行写入或覆盖计划中的媒体路径。不要等待或轮询媒体任务；恢复时使用原任务，不重新生成。` : ''),
-          } : { systemPrompt: employee.systemPrompt }),
+          } : { systemPrompt: employee.systemPrompt, fixedSystemPrompt: identityPrompt }),
           mediaTools: mediaEvidence ? mediaEvidence.wrap(mediaTools) : mediaTools,
           videoTools: mediaEvidence ? mediaEvidence.wrap(videoTools) : videoTools, toolPolicy,
           ...(attachmentInputs?.images.length ? { inputImages: attachmentInputs.images.map(image => ({ data: Buffer.from(image.bytes).toString('base64'), mimeType: image.mediaType })) } : {}),

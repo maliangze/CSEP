@@ -120,18 +120,22 @@ describe('general assistant model authorization', () => {
     await pending
   })
 
-  it('carries catalog vision capability for both general and employee runs', async () => {
+  it('carries the catalog display name and vision capability for both general and employee runs', async () => {
     let vision: boolean | null = false
     const authorizer = new EmployeeAuthorizer(session, new EmployeeDirectory(async () => [subscription('sub-a', 'model')]), fakeSkills(), GATEWAY, undefined, {
       async list(token) {
         assert.equal(token, 'access-token')
-        return [{ modelId: 'model', displayName: 'model', billingMultiplier: null, discountLabel: null, isFree: null, vision }]
+        return [{ modelId: 'model', displayName: 'Model name', billingMultiplier: null, discountLabel: null, isFree: null, vision }]
       },
     })
     for (const capability of [false, true, null] as const) {
       vision = capability
-      assert.equal((await authorizer.authorizeModel('model'))?.vision, capability)
-      assert.equal((await authorizer.authorize('sub-a'))?.vision, capability)
+      const general = await authorizer.authorizeModel('model')
+      const employee = await authorizer.authorize('sub-a')
+      assert.equal(general?.vision, capability)
+      assert.equal(employee?.vision, capability)
+      assert.equal(general?.modelDisplayName, 'Model name')
+      assert.equal(employee?.modelDisplayName, 'Model name')
     }
   })
 

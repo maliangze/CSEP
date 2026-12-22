@@ -121,13 +121,14 @@ for (const toGeneral of [false, true]) test(`authorization, account changes, act
   }
 })
 
-for (const initialGeneral of [false, true]) test(`a handoff from ${initialGeneral ? 'general' : 'employee'} keeps history and the selected mode after restart`, async () => {
+for (const [initialGeneral, nextGeneral] of [[true, false], [false, true], [false, false]] as const) test(`a handoff from ${initialGeneral ? 'general' : 'employee'} to ${nextGeneral ? 'general' : 'employee'} keeps history and the selected identity after restart`, async () => {
   const root = await mkdtemp(join(tmpdir(), 'sep-conversation-employee-'))
   const owner = { memberId: 'member', enterpriseId: 'enterprise' }
   const manager = new TaskManager(root), runs = new TaskRunStore(root), plans = new WorkPlanStore(root), metadata = new TaskMetadataStore(root)
   const contexts: PiTaskWorkerOptions['context'][] = []
   const authorizations: string[] = []
-  const authorize = async (subscriptionId: string, modelId = 'employee-model') => ({ subscriptionId, modelId, gatewayUrl: 'http://unused', systemPrompt: 'Selected employee instructions' })
+  const authorize = async (subscriptionId: string, modelId = 'employee-model') => ({ subscriptionId, modelId, gatewayUrl: 'http://unused', systemPrompt: 'Selected employee instructions',
+    employeeProfile: { name: subscriptionId === 'selected' ? '数据分析专家' : '文档专家' } })
   const authorizeEmployee = async (subscriptionId: string, modelId?: string) => { authorizations.push('employee'); return authorize(subscriptionId, modelId) }
   const authorizeModel = async (modelId: string) => { authorizations.push('general'); return { subscriptionId: 'carrier', modelId, gatewayUrl: 'http://unused' } }
   const createRuntime = () => new TaskRuntime({
@@ -172,24 +173,30 @@ for (const initialGeneral of [false, true]) test(`a handoff from ${initialGenera
       workPlans: plans, taskMetadataStore: metadata, employees: { authorize: authorizeEmployee, authorizeModel }, execution: async () => runtime,
     } as unknown as ConversationServiceDependencies)
     const beforeHandoff = authorizations.length
-    await service.switchEmployee(task.id, initialGeneral ? 'selected' : { kind: 'general', modelId: 'general-model' })
-    assert.deepEqual(authorizations.slice(beforeHandoff), [initialGeneral ? 'employee' : 'general', initialGeneral ? 'employee' : 'general'])
+    await service.switchEmployee(task.id, nextGeneral ? { kind: 'general', modelId: 'general-model' } : 'selected')
+    const nextKind = nextGeneral ? 'general' : 'employee'
+    assert.deepEqual(authorizations.slice(beforeHandoff), [nextKind, nextKind])
     await runtime.continueConversation(task.id, 'second question')
     await settle()
     await runtime.stopAll()
     runtime = createRuntime()
     await runtime.continueConversation(task.id, 'third question')
     await settle()
-    assert.deepEqual(contexts.map(context => context.subscriptionId), initialGeneral ? ['carrier', 'selected', 'selected'] : ['carrier', 'carrier', 'carrier'])
-    assert.deepEqual(contexts.map(context => context.modelId), initialGeneral ? ['general-model', 'employee-model', 'employee-model'] : ['employee-model', 'general-model', 'general-model'])
+    const nextSubscriptionId = nextGeneral ? 'carrier' : 'selected'
+    const nextModelId = nextGeneral ? 'general-model' : 'employee-model'
+    assert.deepEqual(contexts.map(context => context.subscriptionId), ['carrier', nextSubscriptionId, nextSubscriptionId])
+    assert.deepEqual(contexts.map(context => context.modelId), [initialGeneral ? 'general-model' : 'employee-model', nextModelId, nextModelId])
     assert.equal(contexts[0].useNativeSystemPrompt, initialGeneral ? true : undefined)
+    assert.ok(contexts[0].fixedSystemPrompt?.includes(initialGeneral ? '当前角色："元机AI的通用助手"' : '当前角色："元机AI的硅基员工「文档专家」"'))
     for (const context of contexts.slice(1)) {
-      assert.equal(context.systemPrompt, initialGeneral ? 'Selected employee instructions' : undefined)
-      assert.equal(context.useNativeSystemPrompt, initialGeneral ? undefined : true)
+      assert.equal(context.systemPrompt, nextGeneral ? undefined : 'Selected employee instructions')
+      assert.equal(context.useNativeSystemPrompt, nextGeneral ? true : undefined)
+      assert.ok(context.fixedSystemPrompt?.includes(nextGeneral ? '当前角色："元机AI的通用助手"' : '当前角色："元机AI的硅基员工「数据分析专家」"'))
+      assert.doesNotMatch(context.fixedSystemPrompt ?? '', /文档专家/)
     }
     assert.equal(contexts[1].resumeSessionFile, join(contexts[0].sessionDir, 'session.jsonl'))
     assert.equal(contexts[2].resumeSessionFile, contexts[1].resumeSessionFile)
-    assert.equal((await plans.get(owner, task.id))?.conversation?.kind, initialGeneral ? 'employee' : 'general')
+    assert.equal((await plans.get(owner, task.id))?.conversation?.kind, nextKind)
     const history = await new ConversationContextStore(runs.getTaskDir(owner, task.id)).listMessages()
     assert.deepEqual(history.filter(message => message.role === 'user').map(message => message.content), ['first question', 'second question', 'third question'])
     assert.deepEqual(history.filter(message => message.role === 'assistant').map(message => message.content), ['Reply 1', 'Reply 2', 'Reply 3'])
