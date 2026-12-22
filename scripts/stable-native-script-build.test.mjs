@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { test } from 'node:test'
-import { afterStandardScriptPack, stableBuildEnvironment, verifyStandardScriptPack } from './stable-native-script-build.mjs'
+import { afterStandardScriptPack, checkWindowsInstall, releaseDigest, stableBuildEnvironment, verifyStandardScriptPack } from './stable-native-script-build.mjs'
 
 test('stable Windows builds clear candidate-only state before injecting the standard stage', () => {
   const env = stableBuildEnvironment({
@@ -73,6 +73,18 @@ test('standard afterPack copies pinned resources and afterSign re-verifies the p
   assert.equal(await readFile(join(resources, 'native-chat-sandbox/csep-script-broker.exe'), 'utf8'), files['csep-script-broker.exe'])
   await verifyStandardScriptPack(context, env)
 
+  const receipt = {
+    version: pkg.version,
+    pins,
+    executable: await releaseDigest(join(appOutDir, `${pkg.build.productName}.exe`)),
+    asar: await releaseDigest(join(resources, 'app.asar')),
+  }
+  assert.deepEqual(await checkWindowsInstall(appOutDir, pkg, receipt), { resourcesPath: resources, imagePins: pins })
+  for (const change of [{ version: 'stale' }, { pins: { ...pins, version: 1 } }, { executable: 'stale' }, { asar: 'stale' }]) {
+    await assert.rejects(checkWindowsInstall(appOutDir, pkg, { ...receipt, ...change }), /does not match|digest mismatch/)
+  }
+
   await writeFile(join(resources, 'native-chat-sandbox/csep-script-broker.exe'), 'changed')
   await assert.rejects(verifyStandardScriptPack(context, env), /hash mismatch/)
+  await assert.rejects(checkWindowsInstall(appOutDir, pkg, receipt), /hash mismatch/)
 })

@@ -1,6 +1,8 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { createRequire } from 'node:module'
-import { lstat, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -49,6 +51,43 @@ export async function verifyStandardScriptPack(context, env = process.env) {
   if (input) await verifyStandardProbePackage(input.resources, input.pins, input.pkg)
 }
 
+export async function releaseDigest(file) {
+  const stat = await lstat(file)
+  if (!stat.isFile() || stat.nlink !== 1 || !stat.size) throw new Error('Expected a regular release file.')
+  const digest = createHash('sha256')
+  for await (const chunk of createReadStream(file)) digest.update(chunk)
+  return digest.digest('hex')
+}
+
+export async function checkWindowsInstall(app, pkg, receipt) {
+  if (!isAbsolute(app) || await realpath(app) !== app || receipt.version !== pkg.version || receipt.pins?.version !== 3) {
+    throw new Error('Windows installation or release receipt does not match this build.')
+  }
+  const resources = join(app, 'resources')
+  if (await releaseDigest(join(app, `${pkg.build.productName}.exe`)) !== receipt.executable ||
+      await releaseDigest(join(resources, 'app.asar')) !== receipt.asar) throw new Error('Installed application digest mismatch.')
+  const pins = parseCandidatePins(receipt.pins)
+  await verifyStandardProbePackage(resources, pins, pkg)
+  return { resourcesPath: resources, imagePins: pins }
+}
+
+// The receipt is CI evidence, not a manifest trusted by the installed application.
+async function recordWindowsBuild(stage, output) {
+  if (!isAbsolute(output)) throw new Error('Expected an absolute receipt path.')
+  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+  const dist = join(root, 'dist/local/stable')
+  const app = await realpath(join(dist, 'win-unpacked'))
+  const receipt = {
+    version: pkg.version,
+    installer: await releaseDigest(join(dist, `SEP-Client-${pkg.version}-win-x64.exe`)),
+    executable: await releaseDigest(join(app, `${pkg.build.productName}.exe`)),
+    asar: await releaseDigest(join(app, 'resources/app.asar')),
+    pins: parseCandidatePins(JSON.parse(await readFile(join(stage, 'native-chat-sandbox.images.json'), 'utf8'))),
+  }
+  await checkWindowsInstall(app, pkg, receipt)
+  await writeFile(output, JSON.stringify(receipt), { flag: 'wx' })
+}
+
 async function buildStable(mode, args) {
   if (mode !== 'win' && mode !== 'native') throw new Error('Expected the win or native stable packaging mode.')
   const windows = process.platform === 'win32'
@@ -65,6 +104,9 @@ async function buildStable(mode, args) {
     const options = { cwd: root, env: buildEnv, stdio: 'inherit', windowsHide: true }
     execFileSync(process.execPath, [electronVite, 'build'], options)
     execFileSync(process.execPath, [electronBuilder, ...args], options)
+    if (mode === 'win' && process.env.SEP_WINDOWS_BUILD_RECEIPT) {
+      await recordWindowsBuild(stage, process.env.SEP_WINDOWS_BUILD_RECEIPT)
+    }
   } finally {
     if (buildRoot && await realpath(buildRoot) === buildRoot && dirname(buildRoot) === temporary) {
       await rm(buildRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 })

@@ -11,7 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-15-intel]
+        include:
+          - { runner: macos-26, arch: arm64 }
+          - { runner: macos-15-intel, arch: x64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     steps:
@@ -22,8 +24,12 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - name: Verify the pinned interpreter and real sandbox permissions
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
+          test "$(node -p 'process.arch')" = "$TARGET_ARCH"
           export SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES="$RUNNER_TEMP/mac-native-python"
           mkdir -p "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES"
           node scripts/mac-native-python-assets.mjs "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES"
-          npx --no-install tsx --test electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts
+          node scripts/check-mac-native-python-results.mjs

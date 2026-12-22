@@ -12,6 +12,7 @@ import { Arch, DebugLogger } from 'builder-util'
 import { normalizeOptions } from 'electron-builder/out/builder.js'
 import { computeArchToTargetNamesMap } from 'app-builder-lib/out/targets/targetFactory.js'
 import { createBuilderConfig } from './generate-builder-config.mjs'
+import { checkMacNativePythonResults } from './check-mac-native-python-results.mjs'
 import { afterMacNativePythonPack, verifyMacNativePythonPack } from './mac-native-python-assets.mjs'
 import signAdhoc from './mac-adhoc-sign.cjs'
 
@@ -33,7 +34,7 @@ test('release assembles once and gates production access and upload for each run
   const workflow = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
   assert.equal(workflow.jobs.assemble, undefined)
   const job = workflow.jobs.publish
-  assert.deepEqual(job.needs, ['validate', 'preflight', 'build-mac', 'build-win'])
+  assert.deepEqual(job.needs, ['validate', 'preflight', 'build-mac', 'build-win', 'verify-win-native'])
   const steps = job.steps
   assert.deepEqual(steps.filter(step => step.uses === 'actions/download-artifact@v4').map(step => [step.with.name, step.with.path]), [
     ['sep-client-mac-arm64', 'release-mac-arm64'], ['sep-client-mac-x64', 'release-mac-x64'], ['sep-client-win', 'release-win'],
@@ -70,10 +71,16 @@ test('release assembles once and gates production access and upload for each run
     ['workflow_dispatch', true, true, 'success', 'ssh'], ['workflow_dispatch', false, false, 'skipped', 'server-pull'],
   ]) {
     const context = { github: { event_name: event }, inputs: { publish, transfer }, always: () => true,
-      env: { SEP_RELEASE_TRANSFER: transfer || 'server-pull' },
+      env: { SEP_RELEASE_TRANSFER: transfer || 'server-pull' }, vars: { SEP_WINDOWS_NATIVE_DESKTOP: 'enabled' },
       needs: Object.fromEntries(job.needs.map(name => [name, { result: name === 'preflight' ? preflight : 'success' }])) }
     const evaluate = value => runInNewContext(value.replace(/^\$\{\{\s*|\s*\}\}$/g, ''), context, { timeout: 1000 })
     assert.equal(evaluate(job.if), true)
+    context.needs['verify-win-native'].result = 'skipped'
+    assert.equal(evaluate(job.if), false)
+    context.vars.SEP_WINDOWS_NATIVE_DESKTOP = ''
+    assert.equal(evaluate(job.if), true)
+    context.vars.SEP_WINDOWS_NATIVE_DESKTOP = 'enabled'
+    context.needs['verify-win-native'].result = 'success'
     assert.equal(evaluate(job.environment.name), expected ? 'sep-download-production' : 'sep-download-validation')
     assert.equal(evaluate(steps[uploadIndex].if), expected && transfer === 'ssh')
     assert.equal(evaluate(publicCheck.if), expected && transfer === 'ssh')
@@ -211,7 +218,16 @@ test('macOS release tests native Python and the retained WASI runtime from the p
   assert.match(steps[wasi].run, /python-runtime-packaging\.mjs --smoke/)
   assert.match(steps[native].run, /SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES[^\n]*\/\$\{paths\[0\]\}/)
   assert.match(steps[native].run, /test -f [^\n]*mac-native-python\.tar\.gz/)
-  assert.match(steps[native].run, /mac-python-broker\.test\.ts/)
+  assert.match(steps[native].run, /check-mac-native-python-results\.mjs/)
+})
+
+test('macOS native Python CI requires both real sandbox cases to pass', () => {
+  const delivery = 'ok 1 - native macOS Python can deliver a staged result but cannot access host data, network or child processes'
+  const timeout = 'ok 2 - native macOS Python is stopped on timeout and never publishes partial output'
+  assert.doesNotThrow(() => checkMacNativePythonResults([delivery, timeout].join('\n')))
+  for (const result of ['', timeout + ' # SKIP', timeout + ' # TODO', 'not ' + timeout, timeout + '\n' + timeout]) {
+    assert.throws(() => checkMacNativePythonResults([delivery, result].join('\n')), /Expected one passing/)
+  }
 })
 
 test('macOS arm64 and x64 package probes require the native archive without any opt-in', async t => {
