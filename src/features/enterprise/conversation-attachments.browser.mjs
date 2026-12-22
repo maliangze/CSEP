@@ -257,7 +257,7 @@ test('Windows shares preview locally, cancel safely and update only the existing
   } finally { await page.close() }
 })
 
-test('all attachment composers show a file-only drop hint across the editor and toolbar', async () => {
+test('attachment composers support file drops and preserve conversation drafts across employee changes', async () => {
   const page = await browser.newPage()
   const errors = []
   page.setDefaultTimeout(7000)
@@ -268,6 +268,8 @@ test('all attachment composers show a file-only drop hint across the editor and 
       let listener
       let items = []
       window.fixtureRewrites = []
+      window.fixtureSubmissions = []
+      window.fixtureAttachmentCalls = []
       window.fixturePasteFolder = () => window.fixturePasteBinding.onFolderPaste?.('folder-paste')
       window.completeFixtureImport = (composerId, source, name) => {
         const event = { composerId, sessionId: 'drop-session', operationId: name, source }
@@ -279,15 +281,18 @@ test('all attachment composers show a file-only drop hint across the editor and 
       }
       window.electronAPI = {
         platform: 'win32',
-        beginAttachmentImport: async ({ target }) => ({ success: true, data: { target, sessionId: 'drop-session', status: 'open', attachments: [] } }),
+        beginAttachmentImport: async ({ target }) => {
+          window.fixtureAttachmentCalls.push('begin')
+          return { success: true, data: { target, sessionId: 'drop-session', status: 'open', attachments: [] } }
+        },
         bindAttachmentPaste: input => { window.fixturePasteBinding = input; return () => {} },
         previewAttachmentFolder: async () => { throw new Error('Unexpected folder preview') },
         importAttachmentFolder: async () => { throw new Error('Unexpected folder import') },
         selectAttachments: async () => {
-          items = [{ attachmentId: 'picked-video', displayName: 'picked.mp4', sha256: 'a'.repeat(64), byteLength: 7, mediaType: 'video/mp4', extractionStatus: 'not-required' }]
+          items = [...items, { attachmentId: 'picked-video', displayName: 'picked.mp4', sha256: 'a'.repeat(64), byteLength: 7, mediaType: 'video/mp4', extractionStatus: 'not-required' }]
           return { success: true, data: items }
         },
-        cancelAttachmentImport: async () => ({ success: true }),
+        cancelAttachmentImport: async () => { window.fixtureAttachmentCalls.push('cancel'); return { success: true } },
         onAttachmentPaste: callback => { listener = callback; return () => { listener = undefined } },
         listAttachments: async () => ({ success: true, data: items }),
         removeAttachment: async ({ attachmentId }) => { items = items.filter(item => item.attachmentId !== attachmentId); return { success: true } },
@@ -316,7 +321,10 @@ test('all attachment composers show a file-only drop hint across the editor and 
       import { createHomeDraft } from '/features/enterprise/home-draft.ts';
       import { defaultRunSettings } from '/features/enterprise/run-settings.ts';
       const params = new URL(location.href).searchParams;
-      const employees = [];
+      const employees = params.has('employee-switch') ? [
+        { id: 'a', name: '员工甲', roleName: '', intro: '', allowedModels: ['test-model'] },
+        { id: 'b', name: '员工乙', roleName: '', intro: '', allowedModels: ['test-model'] },
+      ] : [];
       const busy = params.has('busy');
       const demo = params.has('demo');
       const shared = { employees, busy, settings: defaultRunSettings(), models: [], onSettingsChange() {}, onChooseFolder() {} };
@@ -325,6 +333,7 @@ test('all attachment composers show a file-only drop hint across the editor and 
         onRewrite: async input => { window.fixtureRewrites.push(input); throw new Error('生成失败'); } };
       function Composer() {
         const [value, onChange] = React.useState('');
+        const [employeeId, setEmployeeId] = React.useState(employees[0]?.id ?? '');
         if (params.has('skill')) return React.createElement(ModelCatalogProvider, { models: [{ modelId: 'test-model', displayName: 'test-model' }] },
           React.createElement('div', { className: 'skill-detail' }, React.createElement(SkillRewriteComposer, skill)));
         if (params.has('home')) return React.createElement('div', { className: 'sep-home' }, React.createElement(HomeAssistantCard, { employees, busy, demo, draft: createHomeDraft(), onSubmit() {}, onCreate() {}, onManageConnectors() {} }));
@@ -332,6 +341,13 @@ test('all attachment composers show a file-only drop hint across the editor and 
         if (params.has('manual')) return React.createElement(ManualArrange, { ...shared, seed: { steps: [{ id: 'step', employeeId: '', title: '', input: '', output: '', dependsOn: [] }] }, onSave() {}, onStart() {} });
         if (params.has('existing')) return React.createElement(WorkConversation, { work: { id: 'work', status: 'completed', title: '工作', goal: '', kind: 'conversation', currentEmployeeId: 'employee', currentEmployeeName: '员工', messages: [] }, workspace: { employees, myEmployees: [], busy, attachmentScopeKey: 'fixture' } });
         if (params.has('legacy')) return React.createElement(WorkspaceComposer, { ...shared, mode: params.has('workflow') ? 'workflow' : 'conversation', draft: { employeeId: '', modelId: '', skillIds: [], workspace: { path: '', displayName: '', accessMode: 'read-write' } }, skills: [], workflows: [], onDraftChange() {}, onConversationSubmit() {}, onWorkflowSubmit() {} });
+        if (params.has('employee-switch')) return React.createElement(ChatArrange, { ...shared,
+          settings: { ...shared.settings, modelId: 'test-model' }, models: ['test-model'], attachmentBindingKey: 'fixture', employeeId, onEmployeeChange: setEmployeeId,
+          onStart: (recipient, text, attachments, session) => {
+            window.fixtureSubmissions.push({ recipient, text, names: attachments.map(item => item.displayName), sessionId: session?.sessionId });
+            return true;
+          },
+        });
         return React.createElement(ChatArrange, { ...shared, employeeId: '', onEmployeeChange() {}, onStart() {} });
       }
       ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(FeedbackProvider, null,
@@ -428,6 +444,38 @@ test('all attachment composers show a file-only drop hint across the editor and 
         assert.equal(await stepAttachment('pasted.txt').isChecked(), true)
       }
     }
+    await page.setViewportSize({ width: 920, height: 660 })
+    await page.goto(new URL('?employee-switch', base).href)
+    await page.locator('[data-attachment-drop-zone]:not([data-attachment-drop-disabled])').waitFor()
+    const editor = zone.locator('textarea')
+    const add = zone.getByRole('button', { name: '添加文件或连接器' })
+    const mention = zone.getByRole('button', { name: '引用文件' })
+    const picker = zone.getByRole('button', { name: '员工甲' })
+    await editor.fill('分析 ')
+    await zone.evaluate(element => window.completeFixtureImport(element.getAttribute('data-attachment-drop-zone'), 'drop', 'report.txt'))
+    await zone.getByRole('button', { name: '移除 report.txt' }).waitFor()
+    await mention.click()
+    await page.getByRole('option', { name: 'report.txt' }).click()
+    const draftText = await editor.inputValue()
+    const reference = zone.getByRole('button', { name: '解除引用 report.txt' })
+    await reference.waitFor()
+    await picker.click()
+    await page.getByRole('dialog', { name: '选择员工' }).getByRole('option', { name: '员工乙' }).click()
+    await zone.getByRole('button', { name: '员工乙' }).waitFor()
+    assert.equal(await add.isEnabled(), true)
+    assert.equal(await mention.isEnabled(), true)
+    assert.equal(await editor.inputValue(), draftText)
+    assert.equal(await reference.isVisible(), true)
+    await add.click()
+    await page.getByRole('menuitem', { name: '添加文件', exact: true }).click()
+    await zone.getByRole('button', { name: '移除 picked.mp4' }).waitFor()
+    assert.equal(await reference.isVisible(), true)
+    assert.deepEqual(await page.evaluate(() => window.fixtureAttachmentCalls), ['begin'])
+    assert.deepEqual(await page.evaluate(() => window.fixtureSubmissions), [])
+    await zone.getByRole('button', { name: '开始工作', exact: true }).click()
+    assert.deepEqual(await page.evaluate(() => window.fixtureSubmissions), [{
+      recipient: 'b', text: draftText.trimEnd(), names: ['report.txt', 'picked.mp4'], sessionId: 'drop-session',
+    }])
     for (const query of ['?home&demo', '?busy']) {
       await page.goto(new URL(query, base).href)
       await page.locator('[data-attachment-drop-disabled]').waitFor()
