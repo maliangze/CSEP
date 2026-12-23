@@ -621,8 +621,8 @@ export class TaskRuntime {
     return this.startingRuns.has(taskId) || !!this.workers.active(taskId) || this.admission.runIdsFor(taskId).length > 0
   }
 
-  async switchConversationEmployee(taskId: string, subscriptionId: string): Promise<void> {
-    return this.conversationExecutor.switchEmployee(taskId, subscriptionId)
+  async switchConversationEmployee(taskId: string, subscriptionId: string, authorization?: { owner: import('../data/scope-path').TaskOwnerScope; subscriptionId: string; modelId: string }): Promise<void> {
+    return this.conversationExecutor.switchEmployee(taskId, subscriptionId, authorization)
   }
 
   async retryTask(taskId: string, options: { conversation?: boolean; nodeId?: string; inputReply?: ArrangementInputReply; signal?: AbortSignal } = {}): Promise<void> {
