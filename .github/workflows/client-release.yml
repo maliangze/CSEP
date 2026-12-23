@@ -143,13 +143,17 @@ jobs:
           key: electron-downloads-v2-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-${{ hashFiles('package-lock.json') }}
           restore-keys: |
             electron-downloads-v2-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-
-      - run: npm ci
+      - run: npm ci --include=optional
+      - name: Verify locked macOS speech runtime
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: >-
+          node --input-type=module -e "import { verifySpeechNative } from './scripts/speech-assets.mjs';
+          await verifySpeechNative('node_modules', 'darwin', process.env.TARGET_ARCH)"
       - name: Verify layered Mac icon source
         run: node --test scripts/mac-icon.test.mjs
       - name: Exercise static HTML preview in Electron (macOS)
         run: npm run test:html-preview:electron
-      - name: Install pinned target macOS speech runtime
-        run: npm install --no-save --package-lock=false --ignore-scripts --force sherpa-onnx-darwin-${{ matrix.arch }}@1.13.8
       - name: Cache pinned speech assets
         uses: actions/cache@v4
         with:
