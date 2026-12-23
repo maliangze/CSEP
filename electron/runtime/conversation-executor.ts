@@ -587,13 +587,13 @@ export class ConversationExecutor {
           for (const receipt of receipts) if (receipt?.status === 'created') ids.add(receipt.id)
           return ids
         },
-        approve: async (toolName, input) => claimScheduleApproval('management') && await confirm({ taskId, runId, subscriptionId: queued.subscriptionId,
+        approve: async (toolName, input) => isCurrentScheduleTurn() && claimScheduleApproval('management') && (!wechat || await confirm({ taskId, runId, subscriptionId: queued.subscriptionId,
           toolName, registeredTool: true, input: { ...input, title: redactText(input.title),
             ...(input.newTitle === undefined ? {} : { newTitle: redactText(input.newTitle) }),
             ...(input.newGoal === undefined ? {} : { newGoal: redactText(input.newGoal, Infinity) }),
-            ...(input.delivery === undefined ? {} : { delivery: redactText(input.delivery, Infinity) }) } }),
-        approveAction: async (toolName, input) => claimScheduleApproval('management') &&
-          await confirm({ taskId, runId, subscriptionId: queued.subscriptionId, toolName, registeredTool: true, input }),
+            ...(input.delivery === undefined ? {} : { delivery: redactText(input.delivery, Infinity) }) } })),
+        approveAction: async (toolName, input) => isCurrentScheduleTurn() && claimScheduleApproval('management') &&
+          (!wechat || await confirm({ taskId, runId, subscriptionId: queued.subscriptionId, toolName, registeredTool: true, input })),
       }) : undefined
       const currentBrowserUrl = scope && interactiveConversation && !wechat
         ? browserWorkspaceDisplayUrl(this.options.browserWorkspace?.agent(scope, taskId).current()?.url ?? '') : ''
