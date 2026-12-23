@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { LoginPage } from './pages/LoginPage';
 import { ClientAppPage } from './pages/ClientAppPage';
 import { ToolApprovalDialog } from './components/ToolApprovalDialog';
-import { REVISE_CONVERSATION_SCHEDULE_TIME } from './shared/scheduled-creation';
 import { InlineFileApprovals, isInlineFileApproval } from './components/enterprise/InlineFileApproval';
 import type { RememberedAccount, ToolAuthorizationRequest } from './shared/types';
 import { useWorkspaceEmployees } from './features/enterprise/use-workspace-employees';
@@ -149,6 +148,5 @@ function AppContent() {
 function Approval({ request, onResolve }: { request: ToolAuthorizationRequest; onResolve: (id: string, approved: boolean, reason?: string) => void }) {
   const approve = useCallback(() => onResolve(request.requestId, true), [request.requestId, onResolve]);
   const deny = useCallback((reason?: string) => onResolve(request.requestId, false, reason), [request.requestId, onResolve]);
-  const reviseScheduleTime = useCallback(() => onResolve(request.requestId, false, REVISE_CONVERSATION_SCHEDULE_TIME), [request.requestId, onResolve]);
-  return <ToolApprovalDialog request={request} onApprove={approve} onDeny={deny} onReviseScheduleTime={reviseScheduleTime} />;
+  return <ToolApprovalDialog request={request} onApprove={approve} onDeny={deny} />;
 }
