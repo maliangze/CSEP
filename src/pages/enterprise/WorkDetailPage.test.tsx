@@ -235,24 +235,10 @@ it('keeps script jobs in the process panel without a status strip above the conv
   assert.match(html, /aria-label="工作过程"[^>]*>.*aria-label="后台脚本任务".*Python · 待核实/);
 });
 
-it('returns directly to a new conversation regardless of work type or navigation history', () => {
-  for (const canGoBack of [true, false]) {
-    for (const kind of ['conversation', 'flow'] as const) {
-      const replacements: unknown[] = [];
-      const mounted = mountDetail({ ...work, kind, workType: { state: 'resolved', kind: kind === 'flow' ? 'arrangement' : 'conversation' } }, {
-        canGoBack,
-        replaceRoute: route => { replacements.push(route); },
-        goBack: () => assert.fail('must not revisit navigation history'),
-        navigate: () => assert.fail('must not append navigation history'),
-        stopWork: async () => assert.fail('must not stop the work'),
-        deleteWork: async () => assert.fail('must not delete the work'),
-      });
-      try {
-        const button = mounted.find(element => element.type === 'button' && element.props.className === 'ent-wk-back');
-        (button.props.onClick as () => void)();
-        assert.deepEqual(replacements, [{ name: 'arrange', mode: 'chat' }]);
-      } finally { mounted.unmount(); }
-    }
+it('omits the redundant top back button in the work detail header', () => {
+  for (const kind of ['conversation', 'flow'] as const) {
+    const html = renderDetail({ ...work, kind, workType: { state: 'resolved', kind: kind === 'flow' ? 'arrangement' : 'conversation' } });
+    assert.doesNotMatch(html, /class="ent-wk-back"/);
   }
 });
 

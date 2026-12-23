@@ -1,7 +1,7 @@
 /** 会话显示对话，编排显示实时节点消息；结果和工作信息按需查看。 */
 
 import {
-  AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Cloud, Copy, ExternalLink, FileOutput, History, Inbox, Info, LoaderCircle, MessageCircle,
+  AlertTriangle, CheckCircle2, ChevronDown, Cloud, Copy, ExternalLink, FileOutput, History, Inbox, Info, LoaderCircle, MessageCircle,
   PanelRight, RotateCcw, Sparkles, StopCircle, Trash2, X, XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -194,16 +194,6 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
 
   return (
     <div className="ent-page ent-wk">
-      {/* 固定返回新对话，替换当前路由以免把详情再次加入历史。 */}
-      <button
-        type="button"
-        className="ent-wk-back"
-        onClick={() => workspace.replaceRoute({ name: 'arrange', mode: 'chat' })}
-      >
-        <ArrowLeft size={18} aria-hidden />
-        返回
-      </button>
-
       <div className="ent-wk-head">
         <WorkStatusIcon work={headingStatus === work.status ? work : { ...work, status: headingStatus }} />
         <WorkTypeTag workType={work.workType} />

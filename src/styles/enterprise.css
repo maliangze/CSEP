@@ -1137,8 +1137,6 @@
  * 进度圆环 ↔ 完成面板）—— 两套页面各写一遍的话，改一处就要改两处。
  */
 .ent-wk { display: flex; flex-direction: column; gap: 14px; }
-.ent-wk-back { display: inline-flex; align-self: flex-start; align-items: center; gap: 5px; padding: 0; border: 0; background: none; color: var(--ent-ink-3); font-size: var(--ent-fs-ui); cursor: pointer; transition: color var(--ent-ease); }
-.ent-wk-back:hover { color: var(--ent-brand-ink); }
 .ent-wk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .ent-wk-head h1 { margin: 0; min-width: 0; font-size: var(--ent-fs-display); font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
 .ent-wk-head-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; margin-left: auto; }
@@ -1624,7 +1622,7 @@
   .ent-figure, .ent-desk, .ent-desk-track i, .ent-wall-arrow,
   .ent-arrangebar-card, .ent-arrangebar-site, .ent-arrangebar-clear,
   .ent-drawer-tabs button, .ent-worktile, .ent-worktile > svg:last-child, .ent-wk-files li,
-  .ent-bar > span > i, .ent-wk-back, .ent-wk-copy,
+  .ent-bar > span > i, .ent-wk-copy,
   .ent-wk-tabs button, .ent-wk-more > button > svg, .ent-wk-more-fold,
   .ent-node, .ent-node-del, .ent-node-port, .ent-edge-line, .ent-edge-cut,
   .ent-ask, .ent-ask-who, .ent-ask-stop, .ent-ask-send,

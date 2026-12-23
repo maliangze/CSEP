@@ -3,10 +3,7 @@
 .ent-shell.ent-work-shell .ent-scroll.ent-scroll-work { flex: 1 1 0; min-height: 0; overflow: hidden; }
 .ent-work-hub .ent-page.ent-wk { position: relative; display: flex; flex: 1; flex-direction: column; gap: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; overflow: hidden; animation: none; }
 .ent-work-main > .ent-page.ent-wk { flex: 1 1 0; height: 0; max-height: 100%; }
-.ent-work-hub .ent-wk-back { flex-shrink: 0; align-self: flex-start; min-height: 36px; margin: 8px 20px 0; padding: 0 10px; gap: 8px; border-radius: 6px; font-size: 14px; font-weight: 500; line-height: 20px; }
-.ent-work-hub .ent-wk-back:hover { color: var(--ent-brand-ink); background: var(--ent-brand-softer); }
-.ent-work-hub .ent-wk-back:focus-visible { outline: 2px solid var(--ent-brand-ink); outline-offset: 2px; }
-.ent-work-hub .ent-wk-head { display: flex; flex: 0 0 auto; flex-wrap: nowrap; gap: 8px; min-height: 54px; padding: 8px 20px; border-bottom: 1px solid var(--ent-line); }
+.ent-work-hub .ent-wk-head { display: flex; flex: 0 0 auto; flex-wrap: nowrap; gap: 8px; min-height: 57px; padding: 8px 20px; border-bottom: 1px solid var(--ent-line); }
 .ent-work-hub .ent-wk-head h1 { flex: 1; min-width: 0; overflow: hidden; font-size: 15px; line-height: 1.5; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .ent-work-hub .ent-wk-head-actions { gap: 4px; }
 .ent-work-hub .ent-wk-head-actions .ent-btn { padding-inline: 8px; font-size: 11px; }
@@ -129,7 +126,6 @@
 .ent-work-hub .ent-wk-media-alert { flex-shrink: 0; margin: 8px 20px 0; padding: 8px 12px; border-radius: 6px; color: var(--ent-danger); background: var(--ent-danger-bg); font-size: 12px; }
 @media (max-width: 1180px) {
   .ent-work-hub .ent-wk-head { padding-inline: 16px; }
-  .ent-work-hub .ent-wk-back { margin-left: 16px; }
   .ent-work-hub .ent-chat-panel .ent-drawer-head { padding-inline: 16px; }
   .ent-work-hub .ent-chat-panel .ent-conversation-body { padding-inline: 16px; }
   .ent-work-hub .ent-chat-panel .ent-conversation-foot { padding: 10px 16px 14px; }

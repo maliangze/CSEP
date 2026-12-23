@@ -16,7 +16,7 @@ beforeEach(() => { previousReact = Reflect.get(globalThis, 'React'); Reflect.set
 afterEach(() => { if (previousReact === undefined) Reflect.deleteProperty(globalThis, 'React'); else Reflect.set(globalThis, 'React', previousReact) })
 
 function props(): Parameters<typeof WorkListPane>[0] {
-  return { works: [work], records: [work], pagination: { listRef: React.createRef(), page: 1, pageSize: 5, pageSizeChoice: 'auto', onPageSizeChange: () => {}, pageCount: 1, total: 1, onPageChange: () => {} }, selectedWorkId: 'a', filters: resetWorkRecordFilters(), onFilters: () => {}, onSelect: () => {}, onCreate: () => {}, onClose: () => {}, onRetryTypes: () => {}, menuWorkId: null, onWorkMenu: () => {} }
+  return { works: [work], records: [work], pagination: { listRef: React.createRef(), page: 1, pageSize: 5, pageSizeChoice: 'auto', onPageSizeChange: () => {}, pageCount: 1, total: 1, onPageChange: () => {} }, selectedWorkId: 'a', filters: resetWorkRecordFilters(), filtersOpen: false, onToggleFilters: () => {}, onFilters: () => {}, onSelect: () => {}, onCreate: () => {}, onClose: () => {}, onRetryTypes: () => {}, menuWorkId: null, onWorkMenu: () => {} }
 }
 
 test('work rows use one named button with semantic status and unknown-type icons', () => {
@@ -123,4 +123,37 @@ test('right-click, keyboard and ellipsis open actions for their own row without 
   const pinned = renderToStaticMarkup(React.createElement(WorkListPane, { ...current, records: [{ ...work, pinnedAt: 1 }] }))
   assert.match(pinned, /role="img" aria-label="已置顶"/)
   assert.doesNotMatch(pinned, /归档/)
+})
+
+test('filter drawer defaults collapsed beside the create button, toggles open, and indicates active filters', () => {
+  const collapsedHtml = renderToStaticMarkup(React.createElement(WorkListPane, props()))
+  assert.match(collapsedHtml, /aria-label="展开筛选" aria-expanded="false" aria-controls="ent-work-filters-panel" class="ent-work-icon ent-work-filter-toggle"/)
+  assert.match(collapsedHtml, /id="ent-work-filters-panel" class="ent-work-filters-panel" aria-hidden="true"/)
+  assert.match(collapsedHtml, /class="bucket-all"[^>]*tabindex="-1"/)
+  assert.ok(collapsedHtml.indexOf('ent-work-filter-toggle') < collapsedHtml.indexOf('ent-work-icon create'))
+
+  const activeCollapsedHtml = renderToStaticMarkup(React.createElement(WorkListPane, {
+    ...props(),
+    filters: { bucket: 'mine', workType: 'arrangement', search: '' },
+    filtersOpen: false,
+  }))
+  assert.match(activeCollapsedHtml, /aria-label="展开筛选（已选：待处理、编排）" aria-expanded="false" aria-controls="ent-work-filters-panel" class="ent-work-icon ent-work-filter-toggle has-active-filter"/)
+
+  const expandedHtml = renderToStaticMarkup(React.createElement(WorkListPane, { ...props(), filtersOpen: true }))
+  assert.match(expandedHtml, /aria-label="收起筛选" aria-expanded="true" aria-controls="ent-work-filters-panel"/)
+  assert.match(expandedHtml, /id="ent-work-filters-panel" class="ent-work-filters-panel is-open" aria-hidden="false"/)
+  const bucketAllStart = expandedHtml.indexOf('class="bucket-all"')
+  const bucketAllTag = expandedHtml.slice(bucketAllStart, expandedHtml.indexOf('>', bucketAllStart))
+  assert.doesNotMatch(bucketAllTag, /tabindex="-1"/)
+
+  let toggled = 0
+  const elements: React.ReactElement<Record<string, unknown>>[] = []
+  const visit = (node: React.ReactNode): void => React.Children.forEach(node, child => {
+    if (React.isValidElement<Record<string, unknown>>(child)) { elements.push(child); visit(child.props.children as React.ReactNode) }
+  })
+  visit(WorkListPane({ ...props(), onToggleFilters: () => { toggled += 1 } }))
+  const toggleButton = elements.find(element => element.type === 'button' && String(element.props.className).includes('ent-work-filter-toggle'))
+  assert.ok(toggleButton)
+  ;(toggleButton.props.onClick as () => void)()
+  assert.equal(toggled, 1)
 })
