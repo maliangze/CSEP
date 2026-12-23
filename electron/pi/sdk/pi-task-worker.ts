@@ -29,7 +29,10 @@ export interface PiTaskWorkerContext {
   taskId: string
   runId: string
   subscriptionId: string
+  enterpriseId?: string
   modelId: string
+  gatewayProtocol?: PiAgentSessionConfig['gatewayProtocol']
+  gatewayProtocols?: PiAgentSessionConfig['gatewayProtocols']
   vision?: boolean | null
   gatewayUrl: string
   workspaceDir: string
@@ -196,7 +199,10 @@ export class PiTaskWorker {
         conversationProgress: this.context.conversationProgress,
         nodeTitle: this.context.nodeTitle,
         runId: this.context.runId,
+        enterpriseId: this.context.enterpriseId ?? this.context.subscriptionId,
         modelId: this.context.modelId,
+        gatewayProtocol: this.context.gatewayProtocol,
+        gatewayProtocols: this.context.gatewayProtocols,
         connectorBinding: await this.context.resolveConnectorBinding?.(),
         scheduledConnectorCatalog: this.context.scheduledConnectorCatalog,
         resolveConnectorBindingFor: this.context.resolveConnectorBindingFor,

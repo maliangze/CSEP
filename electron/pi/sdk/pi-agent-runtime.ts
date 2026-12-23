@@ -59,6 +59,11 @@ export interface PiAgentSessionConfig {
   nodeTitle?: string
   runId: string
   modelId: string
+  /** Optional enterprise scope for verified gateway protocol caching. */
+  enterpriseId?: string
+  /** Optional explicit protocol(s) supplied by SEP server metadata (Tier 1 priority). */
+  gatewayProtocol?: import('../../common/gateway-protocol-config').GatewayProtocol
+  gatewayProtocols?: readonly import('../../common/gateway-protocol-config').GatewayProtocol[]
   vision?: boolean | null
   /** This tool-free prompt expects a JSON object; the adapter still requires verified gateway/model support. */
   jsonObjectResponse?: boolean

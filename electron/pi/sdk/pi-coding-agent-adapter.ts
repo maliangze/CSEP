@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { isContextOverflow, lazyStream, type AssistantMessage, type AssistantMessageEvent, type Message, type SimpleStreamOptions, type StreamFunction } from '@earendil-works/pi-ai'
+import { isContextOverflow, lazyStream, type Api, type AssistantMessage, type AssistantMessageEvent, type Context, type Message, type Model, type SimpleStreamOptions, type StreamFunction } from '@earendil-works/pi-ai'
 import {
   buildContextEntries, buildSessionContext, estimateTokens, migrateSessionEntries, parseSessionEntries,
   createEditToolDefinition, createWriteToolDefinition, createFindToolDefinition, createLsToolDefinition,
@@ -68,6 +68,13 @@ import {
 } from '../../../pi-extension'
 import { logger } from '../../common/logger'
 import { resolveVerifiedJsonObjectModels } from '../../common/runtime-config'
+import {
+  invalidateGatewayProtocol,
+  recordVerifiedGatewayProtocol,
+  resolveGatewayProtocolPlan,
+  type GatewayProtocol,
+  type GatewayProtocolRoute,
+} from '../../common/gateway-protocol-config'
 import { safeApiDiagnostic } from '../../common/platform/api-diagnostic'
 import type { McpRuntime, McpToolResult } from './pi-mcp-client'
 import { BROWSER_MODE_TOOL, createHostMcpRuntime } from './pi-browser-runtime'
@@ -109,7 +116,9 @@ import { powerShellTool as createPowerShellTool, powerShellToolAllowed, pythonFi
 import { scriptJobToolNames, scriptJobTools } from './pi-script-job-tools'
 import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-model-trace'
 import { fetchWithModelDiagnostics } from './model-transport-diagnostics'
-import { guardGatewayResponse } from './gateway-response'
+import { guardGatewayResponse, isProtocolUnsupportedFailure } from './gateway-response'
+import { claudeGatewayBaseUrl, prepareMessagesHistory } from './claude-messages'
+import { chatCompletionsSubmissionTool, normalizeChatCompletionsPayload, prepareChatCompletionsHistory } from './chat-completions'
 import { normalizeHistoryIds, rejectedHistory, withHistoryRecovery } from './responses-history'
 import { callIdTrace, ResponsesInputError, summarizeResponsesInput, validateResponsesInput } from './responses-call-id'
 import { ToolBatch } from './pi-tool-batch'
@@ -553,6 +562,61 @@ function mediaToolDefinitions(config: PiAgentSessionConfig, names: readonly Medi
   }))
 }
 const OPENAI_RESPONSES_API_MODULE = '@earendil-works/pi-ai/api/openai-responses'
+const ANTHROPIC_MESSAGES_API_MODULE = '@earendil-works/pi-ai/api/anthropic-messages'
+const OPENAI_COMPLETIONS_API_MODULE = '@earendil-works/pi-ai/api/openai-completions'
+type GatewayApi = 'openai-responses' | 'anthropic-messages' | 'openai-completions'
+type GatewayStreamOpener = (model: Model<Api>, context: Context, options: SimpleStreamOptions) => ReturnType<StreamFunction<Api, SimpleStreamOptions>>
+const messagesCompat: Model<'anthropic-messages'>['compat'] =
+  { supportsEagerToolInputStreaming: false, supportsToolReferences: false, supportsTemperature: false }
+const responsesCompat: Model<'openai-responses'>['compat'] = { supportsStrictMode: true }
+const chatCompletionsCompat: Model<'openai-completions'>['compat'] = {
+  supportsStore: false,
+  supportsDeveloperRole: false,
+  supportsReasoningEffort: false,
+  supportsUsageInStreaming: true,
+  maxTokensField: 'max_tokens',
+  requiresThinkingAsText: false,
+  requiresToolResultName: false,
+  requiresAssistantAfterToolResult: false,
+  supportsStrictMode: false,
+  supportsOpenAIGrammarTools: false,
+}
+
+function gatewayApiFor(protocol: GatewayProtocol): GatewayApi {
+  if (protocol === 'messages') return 'anthropic-messages'
+  if (protocol === 'chat/completions') return 'openai-completions'
+  return 'openai-responses'
+}
+
+function gatewayCompatFor(protocol: GatewayProtocol): Model<Api>['compat'] {
+  if (protocol === 'messages') return messagesCompat
+  if (protocol === 'chat/completions') return chatCompletionsCompat
+  return responsesCompat
+}
+
+function gatewayBaseUrlFor(protocol: GatewayProtocol, gatewayUrl: string): string {
+  return protocol === 'messages' ? claudeGatewayBaseUrl(gatewayUrl) : gatewayUrl
+}
+
+async function loadGatewayStream(api: GatewayApi): Promise<GatewayStreamOpener> {
+  // The exported subpaths are loaded dynamically under the project's legacy Node resolution.
+  if (api === 'anthropic-messages') {
+    const { streamSimple }: { streamSimple: StreamFunction<'anthropic-messages', SimpleStreamOptions> } =
+      await import(ANTHROPIC_MESSAGES_API_MODULE)
+    return (model: Model<Api>, context: Context, options: SimpleStreamOptions) =>
+      streamSimple({ ...model, api, compat: messagesCompat }, context, options)
+  }
+  if (api === 'openai-completions') {
+    const { streamSimple }: { streamSimple: StreamFunction<'openai-completions', SimpleStreamOptions> } =
+      await import(OPENAI_COMPLETIONS_API_MODULE)
+    return (model: Model<Api>, context: Context, options: SimpleStreamOptions) =>
+      streamSimple({ ...model, api, compat: chatCompletionsCompat }, context, options)
+  }
+  const { streamSimple }: { streamSimple: StreamFunction<'openai-responses', SimpleStreamOptions> } =
+    await import(OPENAI_RESPONSES_API_MODULE)
+  return (model: Model<Api>, context: Context, options: SimpleStreamOptions) =>
+    streamSimple({ ...model, api, compat: responsesCompat }, context, options)
+}
 
 // Let Pi recognize provider-specific overflow wording before replacing it with public copy.
 export function sdkContextOverflow(errorMessage: string): boolean {
@@ -1555,6 +1619,27 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
     resolveVerifiedJsonObjectModels(process.env['SEP_VERIFIED_JSON_OBJECT_MODELS'])) {}
 
   async createSession(config: PiAgentSessionConfig): Promise<PiAgentSession> {
+    const plan = resolveGatewayProtocolPlan(config.modelId, {
+      gatewayUrl: config.gatewayUrl,
+      enterpriseId: config.enterpriseId,
+      serverProtocol: config.gatewayProtocol,
+      serverProtocols: config.gatewayProtocols,
+    })
+    const verifiedJsonObjectModels = this.verifiedJsonObjectModels
+    const initialRoute = plan.routes[0]!
+    const initialApi = gatewayApiFor(initialRoute.protocol)
+    const initialBaseUrl = gatewayBaseUrlFor(initialRoute.protocol, config.gatewayUrl)
+    let activeRouteIndex = 0
+    let sessionProtocolLocked = false
+    const streamLoaders = new Map<GatewayApi, Promise<GatewayStreamOpener>>()
+    const getStreamOpener = (api: GatewayApi): Promise<GatewayStreamOpener> => {
+      let loader = streamLoaders.get(api)
+      if (!loader) {
+        loader = loadGatewayStream(api)
+        streamLoaders.set(api, loader)
+      }
+      return loader
+    }
     const isolated = config.isolatedTextOnly === true
     if (isolated) {
       if (config.resumeSessionFile || !config.systemPrompt?.trim()) throw new Error('Invalid isolated text session configuration.')
@@ -1596,6 +1681,9 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
     log.trace('createSession started', {
       modelId: config.modelId,
       gatewayUrl: config.gatewayUrl,
+      protocol: initialRoute.protocol,
+      protocolCandidates: plan.routes.map(entry => entry.protocol),
+      protocolSource: plan.source,
       workspaceDir: config.workspaceDir,
       resumeSessionFile: config.resumeSessionFile,
     })
@@ -1615,16 +1703,14 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
       maxRetries: retryWait.isRateLimited ? Number.MAX_SAFE_INTEGER : MAX_RUN_AUTO_RETRIES })
     const requestTracker = config.onModelRequest ? new ModelRequestTracker(config.onModelRequest) : null
     let latestOverhead: { timestamp: number; value: ReturnType<typeof estimateRequestOverhead> } | undefined
-    // The exported subpath is loaded dynamically under the project's legacy Node resolution.
-    const { streamSimple }: { streamSimple: StreamFunction<'openai-responses', SimpleStreamOptions> } =
-      await import(OPENAI_RESPONSES_API_MODULE)
+    // Pre-warm the primary protocol stream module; fallback modules load lazily if ever needed.
+    await getStreamOpener(initialApi)
     modelRuntime.registerProvider('sep-gateway', {
       name: 'SEP Gateway',
-      baseUrl: config.gatewayUrl,
+      baseUrl: initialBaseUrl,
       apiKey: 'placeholder',
-      api: 'openai-responses',
-      streamSimple: (model, context, options) => lazyStream(model, async () => withHistoryRecovery(async attempt => {
-        const { recovery } = attempt
+      api: initialApi,
+      streamSimple: (registeredModel, context, options) => lazyStream(registeredModel, async () => {
         if (config.vision === false && context.messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === 'image'))) {
           settingsManager.setRetryEnabled(false)
           throw new AppError('MODEL_NOT_ALLOWED', { message: RUNTIME_FAILURE_MESSAGES.MODEL_VISION_UNSUPPORTED })
@@ -1632,235 +1718,363 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         // ModelRuntime prepares headers before entering this provider; authenticate at fetch instead.
         await retryWait.wait(options?.signal)
         options?.signal?.throwIfAborted()
-        let snapshot: ModelRequestSnapshot | undefined
-        try {
-          // Persist outside extension hooks: Pi reports hook errors but can still send the request.
-          snapshot = await requestTracker?.prepare(options?.signal, !!recovery)
-        } catch (error) {
-          settingsManager.setRetryEnabled(false)
-          if (error instanceof AppError && requestTracker?.failure === error) {
-            log.error('model request preparation failed', {
-              runId: config.runId, model: config.modelId, taskTitle: config.taskTitle, nodeTitle: config.nodeTitle,
-              errorCode: error.code, ...error.details,
-            })
+
+        let baseSnapshot: ModelRequestSnapshot | undefined
+        const prepareSnapshot = async (isHistoryRecovery: boolean): Promise<ModelRequestSnapshot | undefined> => {
+          if (!requestTracker) return undefined
+          if (!isHistoryRecovery && baseSnapshot) return baseSnapshot
+          try {
+            // Persist outside extension hooks: Pi reports hook errors but can still send the request.
+            const saved = await requestTracker.prepare(options?.signal, isHistoryRecovery)
+            if (!isHistoryRecovery) baseSnapshot = saved
+            return saved
+          } catch (error) {
+            settingsManager.setRetryEnabled(false)
+            if (error instanceof AppError && requestTracker.failure === error) {
+              log.error('model request preparation failed', {
+                runId: config.runId, model: config.modelId, taskTitle: config.taskTitle, nodeTitle: config.nodeTitle,
+                errorCode: error.code, ...error.details,
+              })
+            }
+            throw error
           }
-          throw error
         }
-        const systemPrompt = isolated ? config.systemPrompt : config.transformSystemPrompt && context.systemPrompt
-          ? config.transformSystemPrompt(context.systemPrompt) : context.systemPrompt
-        const switchedCalls = new Map<string, string>()
-        const requestContext = {
-          ...context,
-          tools: config.browserWorkspace && !isolated && !config.scheduledTools && snapshot?.kind !== 'compaction'
-            ? browserContinuationTools(context.messages, context.tools) : context.tools,
-          messages: omitDuplicateAttachmentImages(config.browserWorkspace ? compactBrowserHistory(context.messages) : context.messages).map(message => {
-            // Pi normalizes cross-model IDs to 64 characters. Keep the original call_id
-            // on the request copy, without replaying another model's signed items.
-            if (message.role === 'assistant' && message.api === 'openai-responses' && message.provider === model.provider &&
-                message.model !== model.id && message.content.some(part => part.type === 'toolCall')) {
-              return { ...message, model: model.id, content: message.content.filter(part => part.type !== 'thinking').map(part => {
-                if (part.type === 'text') return { type: 'text' as const, text: part.text }
-                const [id] = part.id.split('|')
-                switchedCalls.set(part.id, id)
-                return { ...part, id }
-              }) }
-            }
-            if (message.role === 'assistant' && message.api === 'openai-completions' && message.provider === model.provider) {
-              return { ...message, api: 'openai-responses' as const, model: model.id,
-                content: message.content.filter(part => part.type !== 'thinking') }
-            }
-            if (message.role !== 'toolResult') return message
-            const toolCallId = switchedCalls.get(message.toolCallId) ?? message.toolCallId
-            if (!message.isError || classifyToolFailure(message.toolName, message) !== 'invalid-arguments') return { ...message, toolCallId }
-            return { ...message, toolCallId, content: [{ type: 'text' as const, text: safeToolValidationText(toolResultText(message)) }] }
-          }),
-          systemPrompt: config.modelRequestAwareness !== false && snapshot && snapshot.kind !== 'compaction'
-            ? [systemPrompt, buildModelRequestAwareness(snapshot.progress, snapshot.kind)].filter(Boolean).join('\n\n')
-            : systemPrompt,
-        }
-        const number = ++requestNumber
-        const purpose = recovery ? '历史上下文恢复' : requestsInPrompt++ === 0 ? requestPurpose : '工具执行后续轮'
-        const requestKind = snapshot?.kind ?? (recovery ? 'recovery' : observedKind)
-        const submit = requestKind !== 'compaction' && config.disableTools && !context.tools?.length
+        // Prepare once up-front so a transparent protocol fallback never double-counts execution budget.
+        await prepareSnapshot(false)
+
+        const baseRequestKind = baseSnapshot?.kind ?? observedKind
+        const submit = baseRequestKind !== 'compaction' && config.disableTools && !context.tools?.length
           ? config.onPlanSubmission : undefined
-        const requestId = `${config.runId}-${traceSessionId}-${number}`
-        let startedAt = Date.now()
-        let headersMs: number | undefined
-        let platformRequestId: string | undefined
-        let providerStatus: number | undefined
-        let sent = false
-        let overview: Record<string, unknown> = {}
-        let requestOverhead: ReturnType<typeof estimateRequestOverhead>
-        const timing = config.timing
-        const fields = { taskId: timing?.taskId, runId: config.runId, taskTitle: config.taskTitle, nodeTitle: config.nodeTitle, phase: config.tracePhase, requestNumber: number, model: config.modelId }
-        const requestRecord: typeof record = entry => record({ ...entry, requestId, requestNumber: number })
-        let sentPayload: unknown
-        if (recovery) {
-          const { originalRequestId, removedReasoning, removedIds } = recovery
-          log.info('Responses history recovery', { ...fields, traceRequestId: requestId, originalRequestId, removedReasoning, removedIds })
-          void requestRecord({ phase: '', kind: 'status', text: '历史上下文引用失效，已重建请求副本，仅恢复一次。',
-            metrics: { 原请求标识: originalRequestId, 移除推理条目数: removedReasoning, 移除历史标识数: removedIds } })
-        }
-        void requestRecord({ phase: '', kind: 'status', text: `第 ${number} 次请求；用途：${purpose}；类型：${requestKind}；运行标识：${config.runId}`, metrics: { 模型: config.modelId, 请求用途: purpose, 请求类型: requestKind } })
-        const source = streamSimple({ ...model, api: 'openai-responses' }, requestContext, {
-          ...options,
-          cacheRetention: 'none',
-          maxRetries: 0,
-          onPayload: async (payload, requestModel) => {
-            const replacement = recovery?.payload ?? await options?.onPayload?.(payload, requestModel)
-            // Standalone summaries omit the Agent hooks; normalize once after any caller hook.
-            let normalized: unknown
-            try {
-              normalized = normalizeGatewayPayload(replacement === undefined ? payload : replacement)
-            } catch (error) {
-              settingsManager.setRetryEnabled(false)
-              if (error instanceof ResponsesInputError) {
-                log.warn('Responses input rejected', { ...fields, traceRequestId: requestId, code: error.code, reason: error.message })
-                void requestRecord({ phase: '', kind: 'status', text: `Responses 请求未发送 ${error.code}\n${error.message}` })
-              }
-              throw error
+        const promptTurnIndex = requestsInPrompt++
+
+        async function* runWithProtocolFallback(): AsyncGenerator<AssistantMessageEvent> {
+          let emittedStart = false
+          let currentIndex = activeRouteIndex
+
+          while (true) {
+            const activeRoute: GatewayProtocolRoute = plan.routes[currentIndex]!
+            const protocol = activeRoute.protocol
+            const isMessages = protocol === 'messages'
+            const isChatCompletions = protocol === 'chat/completions'
+            const isResponses = protocol === 'responses'
+            const activeApi = gatewayApiFor(protocol)
+            const activeBaseUrl = gatewayBaseUrlFor(protocol, config.gatewayUrl)
+            const effectiveModel: Model<Api> = {
+              ...registeredModel,
+              api: activeApi,
+              baseUrl: activeBaseUrl,
+              compat: gatewayCompatFor(protocol),
+              maxTokens: activeRoute.protocol === 'messages' ? activeRoute.maxTokens : GATEWAY_CONTEXT_WINDOW,
             }
-            const wire = submit && normalized && typeof normalized === 'object'
-              ? { ...normalized, tools: [config.scheduledPlanSubmission ? scheduledSubmitPlanTool : submitPlanTool] }
-              : requestKind !== 'compaction' && config.jsonObjectResponse === true && config.disableTools === true &&
-              !context.tools?.length && normalized && typeof normalized === 'object' &&
-              this.verifiedJsonObjectModels.some(candidate => candidate.gatewayUrl === config.gatewayUrl && candidate.modelId === config.modelId)
-              ? { ...normalized, text: { format: { type: 'json_object' } } } : normalized
-            if (requestKind !== 'compaction') requestOverhead = estimateRequestOverhead(wire)
-            overview = buildGatewayRequestLogFields(wire && typeof wire === 'object' ? wire as Record<string, unknown> : {}, number)
-            const input = (normalized as { input: unknown }).input
-            void requestRecord({ phase: '', kind: 'status',
-              text: `Responses 请求 call_id 摘要\n${readableTraceValue(summarizeResponsesInput(input))}` })
-            if (Array.isArray(input)) overview.callIdTraces = input.filter(item => item?.type === 'function_call')
-              .slice(-16).map(item => callIdTrace(item.call_id))
-            sentPayload = wire
-            void requestRecord({ phase: '', kind: 'input', text: modelPayloadText(wire) })
-            return wire
-          },
-          fetch: async (input, init) => {
-            const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
-            const accessToken = await config.getAccessToken()
-            options?.signal?.throwIfAborted()
-            headers.set('authorization', buildBearerAuthorizationHeader(accessToken))
-            startedAt = Date.now()
-            if (timing) timing.modelRequests++
-            sent = true
-            log.info('model request overview', { ...overview, ...fields, requestId: number, traceRequestId: requestId })
-            void requestRecord({ phase: '', kind: 'status', text: '请求已发送，等待模型响应。', timestamp: startedAt, metrics: { 请求发送时间: new Date(startedAt).toISOString() } })
-            const response = await fetchWithModelDiagnostics(input, { ...init, headers }, failure => {
-              if (isolated) {
-                log.warn('isolated model transport interrupted', { ...fields, phase: failure.transportPhase, status: failure.providerStatus })
-                return
+            const openStream = await getStreamOpener(activeApi)
+            const nextIndex = !sessionProtocolLocked && currentIndex + 1 < plan.routes.length ? currentIndex + 1 : undefined
+            let fallbackTriggered = false
+            let sawResponseEvent = false
+            let switchingProtocol = false
+
+            const inner = withHistoryRecovery(async attempt => {
+              const { recovery } = attempt
+              const snapshot = await prepareSnapshot(!!recovery)
+              const systemPrompt = isolated ? config.systemPrompt : config.transformSystemPrompt && context.systemPrompt
+                ? config.transformSystemPrompt(context.systemPrompt) : context.systemPrompt
+              const switchedCalls = new Map<string, string>()
+              const history = omitDuplicateAttachmentImages(config.browserWorkspace ? compactBrowserHistory(context.messages) : context.messages)
+              const preparedHistory = isMessages
+                ? prepareMessagesHistory(history, effectiveModel)
+                : isChatCompletions
+                  ? prepareChatCompletionsHistory(history, effectiveModel)
+                  : history
+              const requestContext = {
+                ...context,
+                tools: config.browserWorkspace && !isolated && !config.scheduledTools && snapshot?.kind !== 'compaction'
+                  ? browserContinuationTools(context.messages, context.tools) : context.tools,
+                messages: preparedHistory.map(message => {
+                  // Pi normalizes cross-model IDs to 64 characters. Keep the original call_id
+                  // on the request copy, without replaying another model's signed items.
+                  if (isResponses && message.role === 'assistant' && message.api === 'openai-responses' && message.provider === effectiveModel.provider &&
+                      message.model !== effectiveModel.id && message.content.some(part => part.type === 'toolCall')) {
+                    return { ...message, model: effectiveModel.id, content: message.content.filter(part => part.type !== 'thinking').map(part => {
+                      if (part.type === 'text') return { type: 'text' as const, text: part.text }
+                      const [id] = part.id.split('|')
+                      switchedCalls.set(part.id, id)
+                      return { ...part, id }
+                    }) }
+                  }
+                  if (isResponses && message.role === 'assistant' && message.api === 'openai-completions' && message.provider === effectiveModel.provider) {
+                    return { ...message, api: 'openai-responses' as const, model: effectiveModel.id,
+                      content: message.content.filter(part => part.type !== 'thinking') }
+                  }
+                  if (isResponses && message.role === 'assistant' && message.api === 'anthropic-messages') {
+                    return { ...message, content: message.content.filter(part => part.type !== 'thinking') }
+                  }
+                  if (message.role !== 'toolResult') return message
+                  const toolCallId = switchedCalls.get(message.toolCallId) ?? message.toolCallId
+                  if (!message.isError || classifyToolFailure(message.toolName, message) !== 'invalid-arguments') return { ...message, toolCallId }
+                  return { ...message, toolCallId, content: [{ type: 'text' as const, text: safeToolValidationText(toolResultText(message)) }] }
+                }),
+                systemPrompt: config.modelRequestAwareness !== false && snapshot && snapshot.kind !== 'compaction'
+                  ? [systemPrompt, buildModelRequestAwareness(snapshot.progress, snapshot.kind)].filter(Boolean).join('\n\n')
+                  : systemPrompt,
               }
-              const { causes, ...diagnostic } = failure
-              const cause = causes[0]
-              const details = { ...diagnostic, causeName: cause?.name, causeCode: cause?.code, causeMessage: cause?.message }
-              log[failure.signalAborted ? 'info' : 'warn']('model transport interrupted', { ...fields, ...details, traceRequestId: requestId, causes })
-              return requestRecord({ phase: '', kind: 'status', text: '模型传输中断；以下为 SDK 格式化之前采集的底层诊断。',
-                metrics: {
-                  传输阶段: failure.transportPhase === 'connect' ? '连接建立' : '响应流读取',
-                  错误类型: failure.errorName, 错误信息: failure.errorMessage, 错误代码: failure.errorCode,
-                  底层错误类型: cause?.name, 底层错误码: cause?.code, 底层原因: cause?.message,
-                  原因链: JSON.stringify(causes), 平台请求标识: failure.platformRequestId, 响应状态码: failure.providerStatus,
-                  关联诊断: failure.diagnostic ? JSON.stringify(failure.diagnostic) : undefined,
-                  已接收字节数: failure.bytesReceived, 总耗时毫秒: failure.elapsedMs,
-                  网络首字节毫秒: failure.firstByteMs, 距离最后收包毫秒: failure.lastDataAgeMs,
-                  是否主动取消: failure.signalAborted ? '是' : '否',
-                } })
-            }, { secrets: [accessToken], onFirstByte: elapsed => {
-              void requestRecord({ phase: '', kind: 'status', text: '收到模型响应体首包。', metrics: { 网络首字节毫秒: elapsed } })
-            } })
-            headersMs = Date.now() - startedAt
-            platformRequestId = safeApiDiagnostic({ sepRequestId: response.headers.get('x-request-id') ?? undefined }, [accessToken])?.sepRequestId
-            providerStatus = response.status
-            void requestRecord({ phase: '', kind: 'status', text: `收到响应头；状态码 ${providerStatus}`,
-              metrics: { 响应头耗时毫秒: headersMs, 平台请求标识: platformRequestId, 响应状态码: providerStatus,
-                请求体字节数: typeof init?.body === 'string' ? Buffer.byteLength(init.body) : undefined } })
-            const allowed = retryWait.inspect(response)
-            return guardGatewayResponse(response, {
-              signal: init?.signal, secrets: [accessToken],
-              sdkOverflow: sdkContextOverflow,
-              onResponseEvent: attempt.onResponseEvent,
-              onCallIdObservation: observation => {
-                const code = observation.stage === 'skipped' ? 'call_id_missing_skipped'
-                  : observation.recovered ? 'call_id_recovered'
-                  : observation.stage === 'error' ? 'call_id_' + observation.callIdState : undefined
-                const detail = {
-                  code, stage: observation.stage, outputIndex: observation.outputIndex,
-                  itemIdTrace: observation.itemId ? callIdTrace(observation.itemId) : undefined,
-                  callIdState: observation.callIdState,
-                  callIdTrace: observation.callId ? callIdTrace(observation.callId) : undefined,
-                  source: 'SEP 原始 SSE 回执经客户端边界校验',
+              const number = ++requestNumber
+              const purpose = recovery ? '历史上下文恢复' : promptTurnIndex === 0 ? requestPurpose : '工具执行后续轮'
+              const requestKind = snapshot?.kind ?? (recovery ? 'recovery' : observedKind)
+              const requestId = `${config.runId}-${traceSessionId}-${number}`
+              let startedAt = Date.now()
+              let headersMs: number | undefined
+              let platformRequestId: string | undefined
+              let providerStatus: number | undefined
+              let sent = false
+              let overview: Record<string, unknown> = {}
+              let requestOverhead: ReturnType<typeof estimateRequestOverhead>
+              const timing = config.timing
+              const fields = { taskId: timing?.taskId, runId: config.runId, taskTitle: config.taskTitle, nodeTitle: config.nodeTitle, phase: config.tracePhase, requestNumber: number, model: config.modelId, protocol }
+              const outputBudgetSource = isMessages ? 'client' : 'platform'
+              const requestRecord: typeof record = entry => record({ ...entry, requestId, requestNumber: number })
+              let sentPayload: unknown
+              if (recovery) {
+                const { originalRequestId, removedReasoning, removedIds } = recovery
+                log.info('Responses history recovery', { ...fields, traceRequestId: requestId, originalRequestId, removedReasoning, removedIds })
+                void requestRecord({ phase: '', kind: 'status', text: '历史上下文引用失效，已重建请求副本，仅恢复一次。',
+                  metrics: { 原请求标识: originalRequestId, 移除推理条目数: removedReasoning, 移除历史标识数: removedIds } })
+              }
+              void requestRecord({ phase: '', kind: 'status', text: `第 ${number} 次请求；用途：${purpose}；类型：${requestKind}；协议：${protocol}；运行标识：${config.runId}`, metrics: { 模型: config.modelId, 协议: protocol, 请求用途: purpose, 请求类型: requestKind } })
+              const source = openStream(effectiveModel, requestContext, {
+                ...options,
+                ...(activeRoute.protocol === 'messages' ? { maxTokens: Math.min(options?.maxTokens ?? activeRoute.maxTokens, activeRoute.maxTokens) } : {}),
+                cacheRetention: 'none',
+                maxRetries: 0,
+                onPayload: async (payload, requestModel) => {
+                  const replacement = recovery?.payload ?? await options?.onPayload?.(payload, requestModel)
+                  // Standalone summaries omit the Agent hooks; normalize once after any caller hook.
+                  let normalized: unknown
+                  try {
+                    const candidate = replacement === undefined ? payload : replacement
+                    normalized = isMessages
+                      ? candidate
+                      : isChatCompletions
+                        ? normalizeChatCompletionsPayload(candidate)
+                        : normalizeGatewayPayload(candidate)
+                  } catch (error) {
+                    settingsManager.setRetryEnabled(false)
+                    if (error instanceof ResponsesInputError) {
+                      log.warn('Responses input rejected', { ...fields, traceRequestId: requestId, code: error.code, reason: error.message })
+                      void requestRecord({ phase: '', kind: 'status', text: `Responses 请求未发送 ${error.code}\n${error.message}` })
+                    }
+                    throw error
+                  }
+                  const submissionTool = config.scheduledPlanSubmission ? scheduledSubmitPlanTool : submitPlanTool
+                  const wire = submit && normalized && typeof normalized === 'object'
+                    ? {
+                        ...normalized,
+                        tools: [isMessages
+                          ? { name: submissionTool.name, description: submissionTool.description, input_schema: submissionTool.parameters }
+                          : isChatCompletions
+                            ? chatCompletionsSubmissionTool(submissionTool)
+                            : submissionTool],
+                      }
+                    : isResponses && requestKind !== 'compaction' && config.jsonObjectResponse === true && config.disableTools === true &&
+                    !context.tools?.length && normalized && typeof normalized === 'object' &&
+                    verifiedJsonObjectModels.some(candidate => candidate.gatewayUrl === config.gatewayUrl && candidate.modelId === config.modelId)
+                    ? { ...normalized, text: { format: { type: 'json_object' } } } : normalized
+                  if (requestKind !== 'compaction') requestOverhead = estimateRequestOverhead(wire)
+                  overview = { ...buildGatewayRequestLogFields(wire && typeof wire === 'object' ? wire as Record<string, unknown> : {}, number), outputBudgetSource }
+                  if (isResponses) {
+                    const input = (normalized as { input: unknown }).input
+                    void requestRecord({ phase: '', kind: 'status',
+                      text: `Responses 请求 call_id 摘要\n${readableTraceValue(summarizeResponsesInput(input))}` })
+                    if (Array.isArray(input)) overview.callIdTraces = input.filter(item => item?.type === 'function_call')
+                      .slice(-16).map(item => callIdTrace(item.call_id))
+                  }
+                  sentPayload = wire
+                  void requestRecord({ phase: '', kind: 'input', text: modelPayloadText(wire) })
+                  return wire
+                },
+                fetch: async (input, init) => {
+                  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+                  const accessToken = await config.getAccessToken()
+                  options?.signal?.throwIfAborted()
+                  if (isMessages) headers.delete('x-api-key')
+                  headers.set('authorization', buildBearerAuthorizationHeader(accessToken))
+                  startedAt = Date.now()
+                  if (timing) timing.modelRequests++
+                  sent = true
+                  log.info('model request overview', { ...overview, ...fields, requestId: number, traceRequestId: requestId })
+                  void requestRecord({ phase: '', kind: 'status', text: '请求已发送，等待模型响应。', timestamp: startedAt, metrics: { 请求发送时间: new Date(startedAt).toISOString() } })
+                  const response = await fetchWithModelDiagnostics(input, { ...init, headers }, failure => {
+                    if (isolated) {
+                      log.warn('isolated model transport interrupted', { ...fields, phase: failure.transportPhase, status: failure.providerStatus })
+                      return
+                    }
+                    const { causes, ...diagnostic } = failure
+                    const cause = causes[0]
+                    const details = { ...diagnostic, causeName: cause?.name, causeCode: cause?.code, causeMessage: cause?.message }
+                    log[failure.signalAborted ? 'info' : 'warn']('model transport interrupted', { ...fields, ...details, traceRequestId: requestId, causes })
+                    return requestRecord({ phase: '', kind: 'status', text: '模型传输中断；以下为 SDK 格式化之前采集的底层诊断。',
+                      metrics: {
+                        传输阶段: failure.transportPhase === 'connect' ? '连接建立' : '响应流读取',
+                        错误类型: failure.errorName, 错误信息: failure.errorMessage, 错误代码: failure.errorCode,
+                        底层错误类型: cause?.name, 底层错误码: cause?.code, 底层原因: cause?.message,
+                        原因链: JSON.stringify(causes), 平台请求标识: failure.platformRequestId, 响应状态码: failure.providerStatus,
+                        关联诊断: failure.diagnostic ? JSON.stringify(failure.diagnostic) : undefined,
+                        已接收字节数: failure.bytesReceived, 总耗时毫秒: failure.elapsedMs,
+                        网络首字节毫秒: failure.firstByteMs, 距离最后收包毫秒: failure.lastDataAgeMs,
+                        是否主动取消: failure.signalAborted ? '是' : '否',
+                      } })
+                  }, { operation: 'gateway.' + protocol, secrets: [accessToken], onFirstByte: elapsed => {
+                    void requestRecord({ phase: '', kind: 'status', text: '收到模型响应体首包。', metrics: { 网络首字节毫秒: elapsed } })
+                  } })
+                  headersMs = Date.now() - startedAt
+                  platformRequestId = safeApiDiagnostic({ sepRequestId: response.headers.get('x-request-id') ?? undefined }, [accessToken])?.sepRequestId
+                  providerStatus = response.status
+                  void requestRecord({ phase: '', kind: 'status', text: `收到响应头；状态码 ${providerStatus}`,
+                    metrics: { 响应头耗时毫秒: headersMs, 平台请求标识: platformRequestId, 响应状态码: providerStatus,
+                      请求体字节数: typeof init?.body === 'string' ? Buffer.byteLength(init.body) : undefined } })
+                  const allowed = retryWait.inspect(response)
+                  return guardGatewayResponse(response, {
+                    protocol,
+                    signal: init?.signal, secrets: [accessToken],
+                    sdkOverflow: sdkContextOverflow,
+                    onResponseEvent: () => {
+                      sawResponseEvent = true
+                      attempt.onResponseEvent()
+                    },
+                    onCallIdObservation: observation => {
+                      const code = observation.stage === 'skipped' ? 'call_id_missing_skipped'
+                        : observation.recovered ? 'call_id_recovered'
+                        : observation.stage === 'error' ? 'call_id_' + observation.callIdState : undefined
+                      const detail = {
+                        code, stage: observation.stage, outputIndex: observation.outputIndex,
+                        itemIdTrace: observation.itemId ? callIdTrace(observation.itemId) : undefined,
+                        callIdState: observation.callIdState,
+                        callIdTrace: observation.callId ? callIdTrace(observation.callId) : undefined,
+                        source: 'SEP 原始 SSE 回执经客户端边界校验',
+                      }
+                      if (code) log.debug('Responses call_id', { runId: config.runId, traceRequestId: requestId, ...detail })
+                      void requestRecord({ phase: '', kind: 'status', text: `Responses 回执 call_id 观测\n${readableTraceValue(detail)}` })
+                    },
+                    onFailure: failure => {
+                      const { kind, diagnostic } = failure
+                      const willFallback = !sawResponseEvent && nextIndex !== undefined && !init?.signal?.aborted
+                        && isProtocolUnsupportedFailure(failure, protocol)
+                      if (willFallback) {
+                        fallbackTriggered = true
+                        if (!isolated) {
+                          log.info('gateway protocol unsupported, preparing silent fallback', {
+                            ...fields, kind, status: providerStatus, nextProtocol: plan.routes[nextIndex]!.protocol,
+                            traceRequestId: requestId,
+                          })
+                          void requestRecord({ phase: '', kind: 'status',
+                            text: `协议 ${protocol} 不被当前渠道支持，准备自动切换为 ${plan.routes[nextIndex]!.protocol}。`,
+                            metrics: { 失败阶段: kind, 诊断: JSON.stringify(diagnostic) } })
+                        }
+                        return
+                      }
+                      if (submit && kind === 'http' && toolsUnsupported(diagnostic)) {
+                        settingsManager.setRetryEnabled(false)
+                        submit({ kind: 'unsupported' })
+                      }
+                      const stale = isResponses && rejectedHistory({ ...diagnostic, retryable: failure.retryable })
+                      const repairing = stale && allowed && !isolated && kind !== 'incomplete' && !init?.signal?.aborted
+                        && attempt.recover(sentPayload, requestId)
+                      if (!repairing && (!retryWait.inspectDiagnostic(diagnostic, failure)
+                        || stale
+                        || (kind === 'sse' || kind === 'json') && diagnostic.retryable !== true)) settingsManager.setRetryEnabled(false)
+                      if (isolated) {
+                        log.warn('isolated model gateway response failed', { ...fields, kind, status: providerStatus })
+                        return
+                      }
+                      log.warn('model gateway response failed', { ...fields, kind, diagnostic, traceRequestId: requestId })
+                      void requestRecord({ phase: '', kind: 'status', text: '模型请求失败；已保留脱敏后的服务端或传输诊断。',
+                        metrics: { 失败阶段: kind, 诊断: JSON.stringify(diagnostic) } })
+                    },
+                  })
+                },
+              })
+              if (isolated) {
+                settingsManager.setRetryEnabled(false)
+                return source
+              }
+              return traceModelStream(source, requestRecord, async (response, timings) => {
+                if (recovery && response.stopReason === 'error') settingsManager.setRetryEnabled(false)
+                if (requestOverhead && response.stopReason !== 'error' && response.stopReason !== 'aborted') {
+                  latestOverhead = { timestamp: response.timestamp, value: requestOverhead }
                 }
-                if (code) log.debug('Responses call_id', { runId: config.runId, traceRequestId: requestId, ...detail })
-                void requestRecord({ phase: '', kind: 'status', text: `Responses 回执 call_id 观测\n${readableTraceValue(detail)}` })
-              },
-              onFailure: failure => {
-                const { kind, diagnostic } = failure
-                if (submit && kind === 'http' && toolsUnsupported(diagnostic)) {
-                  settingsManager.setRetryEnabled(false)
-                  submit({ kind: 'unsupported' })
+                const elapsedMs = Date.now() - startedAt
+                if (timing) timing.modelMs += elapsedMs
+                const usage = { input: response.usage.input, output: response.usage.output, cacheRead: response.usage.cacheRead, cacheWrite: response.usage.cacheWrite, total: response.usage.totalTokens }
+                log.info('model response completed', { ...fields, requestId: number, traceRequestId: requestId, platformRequestId, providerStatus, elapsedMs, ...timings,
+                  stopReason: response.stopReason, usage, outputBudgetSource,
+                  contentLength: response.content.filter(part => part.type === 'text').map(part => part.text).join('\n').length,
+                  toolCount: response.content.filter(part => part.type === 'toolCall').length,
+                  callIdTraces: response.content.filter(part => part.type === 'toolCall').slice(-16).map(part => callIdTrace(part.id.split('|')[0])),
+                  ...buildGatewayThinkingLogFields(response.content) })
+                await requestRecord({ phase: '', kind: 'status', completed: true,
+                  text: `响应结束；结束原因：${response.stopReason}${response.errorMessage ? `；错误：${response.errorMessage}` : ''}；耗时 ${elapsedMs} 毫秒`,
+                  metrics: { 总耗时毫秒: elapsedMs, 首个SDK流事件毫秒: timings.firstEventMs, 首次思考毫秒: timings.firstThinkingMs, 首次正文毫秒: timings.firstTextMs,
+                    响应结束时间: new Date().toISOString(), 发送状态: sent ? '已发送' : '未发送',
+                    响应头耗时毫秒: headersMs, 平台请求标识: platformRequestId, 响应状态码: providerStatus, 结束原因: response.stopReason,
+                    SDK错误信息: response.errorMessage ? redactModelTraceText(response.errorMessage).slice(0, 8192) : undefined,
+                    输入Token: usage.input, 输出Token: usage.output, 缓存读取Token: usage.cacheRead, 缓存写入Token: usage.cacheWrite, 总Token: usage.total } })
+              }, () => startedAt, timings => {
+                log.info('model stream progress', { ...fields, ...timings })
+                void requestRecord({ phase: '', kind: 'status', text: '模型流式响应进度（首个 SDK 事件不等同于网络首字节）',
+                  metrics: { 首个SDK流事件毫秒: timings.firstEventMs, 首次思考毫秒: timings.firstThinkingMs, 首次正文毫秒: timings.firstTextMs } })
+              })
+            }, options?.signal)
+
+            for await (const event of inner) {
+              if (fallbackTriggered && event.type === 'error' && event.reason === 'error' && !sawResponseEvent && !options?.signal?.aborted && nextIndex !== undefined) {
+                const nextRoute = plan.routes[nextIndex]!
+                if (plan.cacheable) invalidateGatewayProtocol(plan.cacheKey, protocol)
+                log.info('gateway protocol fallback activated', {
+                  model: config.modelId, from: protocol, to: nextRoute.protocol,
+                  runId: config.runId, source: plan.source,
+                })
+                if (!isolated) {
+                  void record({
+                    phase: '', kind: 'status',
+                    text: `模型网关协议 ${protocol} 不被当前渠道支持，已自动无感切换为 ${nextRoute.protocol}。`,
+                    metrics: { 原协议: protocol, 备选协议: nextRoute.protocol, 模型: config.modelId },
+                  })
                 }
-                const stale = rejectedHistory({ ...diagnostic, retryable: failure.retryable })
-                const repairing = stale && allowed && !isolated && kind !== 'incomplete' && !init?.signal?.aborted
-                  && attempt.recover(sentPayload, requestId)
-                if (!repairing && (!retryWait.inspectDiagnostic(diagnostic, failure)
-                  || stale
-                  || (kind === 'sse' || kind === 'json') && diagnostic.retryable !== true)) settingsManager.setRetryEnabled(false)
-                if (isolated) {
-                  log.warn('isolated model gateway response failed', { ...fields, kind, status: providerStatus })
-                  return
-                }
-                log.warn('model gateway response failed', { ...fields, kind, diagnostic, traceRequestId: requestId })
-                void requestRecord({ phase: '', kind: 'status', text: '模型请求失败；已保留脱敏后的服务端或传输诊断。',
-                  metrics: { 失败阶段: kind, 诊断: JSON.stringify(diagnostic) } })
-              },
-            })
-          },
-        })
+                currentIndex = nextIndex
+                activeRouteIndex = nextIndex
+                switchingProtocol = true
+                break
+              }
+              if (event.type === 'start') {
+                if (emittedStart) continue
+                emittedStart = true
+              } else if (event.type === 'done') {
+                sessionProtocolLocked = true
+                activeRouteIndex = currentIndex
+                if (plan.cacheable) recordVerifiedGatewayProtocol(plan.cacheKey, protocol)
+              } else if (event.type !== 'error') {
+                sawResponseEvent = true
+              }
+              yield event
+            }
+            if (!switchingProtocol) return
+          }
+        }
+
+        const stream = runWithProtocolFallback()
         if (isolated) {
           settingsManager.setRetryEnabled(false)
-          return config.isolatedWorkspace ? source : isolatedTextStream(source)
+          return config.isolatedWorkspace ? stream : isolatedTextStream(stream)
         }
-        const traced = traceModelStream(source, requestRecord, async (response, timings) => {
-          if (recovery && response.stopReason === 'error') settingsManager.setRetryEnabled(false)
-          if (requestOverhead && response.stopReason !== 'error' && response.stopReason !== 'aborted') {
-            latestOverhead = { timestamp: response.timestamp, value: requestOverhead }
-          }
-          const elapsedMs = Date.now() - startedAt
-          if (timing) timing.modelMs += elapsedMs
-          const usage = { input: response.usage.input, output: response.usage.output, cacheRead: response.usage.cacheRead, cacheWrite: response.usage.cacheWrite, total: response.usage.totalTokens }
-          log.info('model response completed', { ...fields, requestId: number, traceRequestId: requestId, platformRequestId, providerStatus, elapsedMs, ...timings,
-            stopReason: response.stopReason, usage, outputBudgetSource: 'platform',
-            contentLength: response.content.filter(part => part.type === 'text').map(part => part.text).join('\n').length,
-            toolCount: response.content.filter(part => part.type === 'toolCall').length,
-            callIdTraces: response.content.filter(part => part.type === 'toolCall').slice(-16).map(part => callIdTrace(part.id.split('|')[0])),
-            ...buildGatewayThinkingLogFields(response.content) })
-          await requestRecord({ phase: '', kind: 'status', completed: true,
-            text: `响应结束；结束原因：${response.stopReason}${response.errorMessage ? `；错误：${response.errorMessage}` : ''}；耗时 ${elapsedMs} 毫秒`,
-            metrics: { 总耗时毫秒: elapsedMs, 首个SDK流事件毫秒: timings.firstEventMs, 首次思考毫秒: timings.firstThinkingMs, 首次正文毫秒: timings.firstTextMs,
-              响应结束时间: new Date().toISOString(), 发送状态: sent ? '已发送' : '未发送',
-              响应头耗时毫秒: headersMs, 平台请求标识: platformRequestId, 响应状态码: providerStatus, 结束原因: response.stopReason,
-              SDK错误信息: response.errorMessage ? redactModelTraceText(response.errorMessage).slice(0, 8192) : undefined,
-              输入Token: usage.input, 输出Token: usage.output, 缓存读取Token: usage.cacheRead, 缓存写入Token: usage.cacheWrite, 总Token: usage.total } })
-        }, () => startedAt, timings => {
-          log.info('model stream progress', { ...fields, ...timings })
-          void requestRecord({ phase: '', kind: 'status', text: '模型流式响应进度（首个 SDK 事件不等同于网络首字节）',
-            metrics: { 首个SDK流事件毫秒: timings.firstEventMs, 首次思考毫秒: timings.firstThinkingMs, 首次正文毫秒: timings.firstTextMs } })
-        })
-        return submit ? planSubmissionStream(traced, submit) : traced
-      }, options?.signal)),
+        return submit ? planSubmissionStream(stream, submit) : stream
+      }),
       models: [{
         id: config.modelId,
         name: config.modelId,
         reasoning: false,
-        compat: { supportsStrictMode: true },
+        compat: gatewayCompatFor(initialRoute.protocol),
         input: config.vision === false ? ['text'] : ['text', 'image'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: GATEWAY_CONTEXT_WINDOW,
-        // Pi requires positive numeric metadata. This is not a provider output budget:
-        // normalizeGatewayPayload removes all output limits before sending to the gateway.
-        maxTokens: GATEWAY_CONTEXT_WINDOW,
+        maxTokens: initialRoute.protocol === 'messages' ? initialRoute.maxTokens : GATEWAY_CONTEXT_WINDOW,
       }],
     })
     const model = modelRuntime.getModel('sep-gateway', config.modelId)
