@@ -98,8 +98,10 @@ test(releaseArchive ? 'exports Chinese Markdown and GFM tables from the release 
     try {
       assert.equal(document.numPages, result.pages)
       const text = (await (await document.getPage(1)).getTextContent()).items.map(item => item.str ?? '').join(' ')
-      assert.match(text, /PDF 导出回归/)
-      assert.match(text, /收纳盒/)
+      // PDF.js may split the same text into different items depending on the platform fonts.
+      const compactText = text.replace(/\s+/g, '')
+      assert.match(compactText, /PDF导出回归/)
+      assert.match(compactText, /收纳盒/)
       assert.match(text, /29\.90/)
     } finally { await document.destroy() }
   } finally { await electron.close() }
