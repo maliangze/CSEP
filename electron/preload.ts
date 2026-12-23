@@ -37,6 +37,14 @@ ipcRenderer.on(EVENT_CHANNELS.WINDOW_CLOSE_REQUESTED, (_event, raw: unknown) => 
   for (const listener of windowCloseListeners) listener(request.data);
 });
 
+let bufferedNotificationTaskId: string | undefined;
+const taskNotificationOpenListeners = new Set<(taskId: string) => void>();
+ipcRenderer.on(EVENT_CHANNELS.TASK_NOTIFICATION_OPENED, (_event, raw: unknown) => {
+  if (typeof raw !== 'string' || !raw.trim()) return;
+  if (!taskNotificationOpenListeners.size) bufferedNotificationTaskId = raw;
+  for (const listener of taskNotificationOpenListeners) listener(raw);
+});
+
 type PasteTarget = Parameters<ElectronAPI['bindAttachmentPaste']>[0] & { folder?: { id: string; path: string } };
 type AttachmentTransferListener = Parameters<ElectronAPI['onAttachmentPaste']>[0];
 type AttachmentImportStatus = { status: 'started' | 'completed' | 'failed'; error?: string; skippedEmpty?: string[] };
@@ -410,6 +418,13 @@ const electronAPI = {
     const handler = (_event: IpcRendererEvent, tasks: ClientTask[]) => callback(tasks);
     ipcRenderer.on(EVENT_CHANNELS.TASK_LIST_UPDATED, handler);
     return () => ipcRenderer.removeListener(EVENT_CHANNELS.TASK_LIST_UPDATED, handler);
+  },
+  onTaskNotificationOpened: callback => {
+    taskNotificationOpenListeners.add(callback);
+    const taskId = bufferedNotificationTaskId;
+    bufferedNotificationTaskId = undefined;
+    if (taskId !== undefined) callback(taskId);
+    return () => { taskNotificationOpenListeners.delete(callback); };
   },
   onAuthenticationRequired: callback => {
     const handler = () => callback();

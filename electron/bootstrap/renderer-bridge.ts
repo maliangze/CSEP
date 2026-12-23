@@ -17,12 +17,24 @@ import type { ArrangementPlanningProgress, ClientTask, TaskExecutionEvent, ToolA
 import { EVENT_CHANNELS, type EventChannel } from '../controller/channels'
 import type { RendererPort } from '../runtime/task-notifier'
 
+export interface RendererBridgeTaskObserver {
+  taskUpdated?(task: ClientTask): void
+  taskListUpdated?(tasks: ClientTask[]): void
+  approvalRequest?(request: ToolAuthorizationRequest): void
+}
+
 export class RendererBridge implements RendererPort {
   wechatShareAvailable(): void { this.send(EVENT_CHANNELS.WECHAT_SHARE_AVAILABLE) }
   browserWorkspaceChanged(taskId: string): void { this.send(EVENT_CHANNELS.BROWSER_WORKSPACE_CHANGED, taskId) }
+  openTaskNotification(taskId: string): void { this.send(EVENT_CHANNELS.TASK_NOTIFICATION_OPENED, taskId) }
   private window: BrowserWindow | null = null
   private rendererDocument?: RendererDocument
   private stopWatchingExpansion: (() => void) | undefined
+  private taskObserver: RendererBridgeTaskObserver | null = null
+
+  setTaskObserver(observer: RendererBridgeTaskObserver | null): void {
+    this.taskObserver = observer
+  }
 
   /** 窗口创建后接上，关闭后传 null 断开。 */
   attach(window: BrowserWindow | null, rendererDocument?: RendererDocument): void {
@@ -113,10 +125,12 @@ export class RendererBridge implements RendererPort {
 
   taskUpdated(task: ClientTask): void {
     this.send(EVENT_CHANNELS.TASK_UPDATED, task)
+    this.taskObserver?.taskUpdated?.(task)
   }
 
   taskListUpdated(tasks: ClientTask[]): void {
     this.send(EVENT_CHANNELS.TASK_LIST_UPDATED, tasks)
+    this.taskObserver?.taskListUpdated?.(tasks)
   }
 
   scriptJobsChanged(): void { this.send(EVENT_CHANNELS.SCRIPT_JOBS_CHANGED, null) }
@@ -139,6 +153,7 @@ export class RendererBridge implements RendererPort {
 
   approvalRequest(request: ToolAuthorizationRequest): void {
     this.send(EVENT_CHANNELS.TOOL_APPROVAL_REQUEST, request)
+    this.taskObserver?.approvalRequest?.(request)
   }
 
   /** 认证失效：渲染进程的监听器不接参数，所以这里也不带载荷。 */

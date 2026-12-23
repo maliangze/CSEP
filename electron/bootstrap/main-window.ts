@@ -14,6 +14,8 @@ import { createRendererDocument, type RendererDocument } from '../common/rendere
 import { getWindowChromeConfig } from '../common/window-layout'
 import appIcon from '../../build/icon.png?asset'
 
+export const mainWindowIconPath = appIcon
+
 const log = logger.child('main-window')
 
 export interface MainWindowOptions {

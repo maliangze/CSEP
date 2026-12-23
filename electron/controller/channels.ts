@@ -253,6 +253,7 @@ export const EVENT_CHANNELS = {
   TOOL_APPROVAL_REQUEST: 'pi:tool-approval-request',
   TASK_UPDATED: 'task:updated',
   TASK_LIST_UPDATED: 'task:list-updated',
+  TASK_NOTIFICATION_OPENED: 'task:notification-opened',
   SCRIPT_JOBS_CHANGED: 'script-job:changed',
   ARRANGEMENT_PLANNING_EVENT: 'arrangement:planning-event',
   ARRANGEMENT_RECORD_CHANGED: 'arrangement:record-changed',

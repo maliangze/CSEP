@@ -571,6 +571,7 @@ export interface ElectronAPI {
   onToolApprovalRequest: (callback: (request: ToolAuthorizationRequest) => void) => () => void
   onTaskUpdated: (callback: (task: ClientTask) => void) => () => void
   onTaskListUpdated: (callback: (tasks: ClientTask[]) => void) => () => void
+  onTaskNotificationOpened: (callback: (taskId: string) => void) => () => void
   onAuthenticationRequired: (callback: () => void) => () => void
   onArrangementPlanningEvent: (callback: (event: ArrangementPlanningProgress) => void) => () => void
   sendToolApprovalResponse: (response: ToolApprovalResponse) => void

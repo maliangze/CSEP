@@ -9,10 +9,11 @@
  */
 import './common/undici-polyfill'; // Pi SDK 使用的网络兼容层，必须是第一个副作用 import。
 import { isIsolatedNativeCandidate } from './bootstrap/native-candidate-startup';
-import { app, dialog, powerMonitor, safeStorage } from 'electron';
+import { app, dialog, Notification, powerMonitor, safeStorage } from 'electron';
 import { createBackend } from './bootstrap/build-backend';
 import { createAppUpdater } from './bootstrap/create-app-updater';
-import { createMainWindow, mainRendererDocument } from './bootstrap/main-window';
+import { createMainWindow, mainRendererDocument, mainWindowIconPath } from './bootstrap/main-window';
+import { TaskDesktopNotifier } from './bootstrap/task-desktop-notifier';
 import { createSkillImport } from './bootstrap/create-skill-import';
 import { installSkillImportDeepLinks } from './bootstrap/skill-import-deep-link';
 import { resolveSkillImportInstances } from './common/runtime-config';
@@ -41,6 +42,10 @@ import {
 } from './errors/error-reporter';
 
 const log = logger.child('main');
+const DEFAULT_WINDOWS_APP_USER_MODEL_ID = 'cn.longdao.longsilicon';
+if (process.platform === 'win32' && !isIsolatedNativeCandidate) {
+  app.setAppUserModelId(app.isPackaged ? DEFAULT_WINDOWS_APP_USER_MODEL_ID : process.execPath);
+}
 registerResultFileScheme();
 
 /** main -> renderer 的唯一出口，同时持有当前窗口。 */
@@ -130,6 +135,27 @@ if (deepLinks.primary) app.whenReady().then(async () => {
       bridge.attach(window, rendererDocument);
       windowClose.attach(window);
     }
+    const taskDesktopNotifier = new TaskDesktopNotifier({
+      isSupported: () => Notification.isSupported(),
+      createNotification: payload => new Notification({
+        title: payload.title,
+        body: payload.body,
+        ...(payload.icon ? { icon: payload.icon } : {}),
+      }),
+      icon: mainWindowIconPath,
+      onOpenTask: taskId => {
+        const existed = Boolean(bridge.currentWindow());
+        if (!existed) openMainWindow(backend.speech, skillImport);
+        focusMainWindow();
+        const window = bridge.currentWindow();
+        if (!existed && window && !window.isDestroyed()) {
+          window.webContents.once('did-finish-load', () => bridge.openTaskNotification(taskId));
+        } else {
+          bridge.openTaskNotification(taskId);
+        }
+      },
+    });
+    bridge.setTaskObserver(taskDesktopNotifier);
     const uninstallResultFiles = installResultFileProtocol(backend.resultFiles);
     app.once('will-quit', uninstallResultFiles);
     registerRoutes({ ...createRequestContext(backend, () => bridge.currentWindow(), updater), rendererDocument, windowClose }, { routes, listeners });
@@ -138,6 +164,8 @@ if (deepLinks.primary) app.whenReady().then(async () => {
     };
     powerMonitor.on('resume', onSystemResume);
     app.once('before-quit', () => {
+      bridge.setTaskObserver(null);
+      taskDesktopNotifier.dispose();
       windowClose.beginShutdown();
       powerMonitor.removeListener('resume', onSystemResume);
       updater.dispose();

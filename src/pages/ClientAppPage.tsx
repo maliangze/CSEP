@@ -192,6 +192,14 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
     });
     return () => { active = false; off(); };
   }, [enterpriseId, navigate, route.name, userId]);
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api?.onTaskNotificationOpened) return;
+    return api.onTaskNotificationOpened(taskId => {
+      setSettingsOpen(false);
+      navigate({ name: 'work', workId: taskId });
+    });
+  }, [navigate]);
 
   const topBar = (
     <AppTopBar
