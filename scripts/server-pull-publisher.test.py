@@ -34,7 +34,7 @@ class PublisherTests(unittest.TestCase):
         artifacts, downloads, connectors, manifests = [], [], [], []
         for platform, extensions in [('win-x64', ['exe']), ('mac-arm64', ['dmg', 'zip']), ('mac-x64', ['dmg', 'zip'])]:
             for extension in extensions:
-                name = f'SEP-Client-1.2.3-{platform}.{extension}'
+                name = f'yutong-1.2.3-{platform}.{extension}'
                 for filename in [name, name + '.blockmap']:
                     data = filename.encode()
                     self.files['artifacts/' + filename] = data
@@ -47,7 +47,7 @@ class PublisherTests(unittest.TestCase):
                 name = f'{component}-1.0.0-{platform}-{digest}.zip'
                 self.files['connector-assets/' + name] = data
                 connectors.append(dict(name=name, size=len(data), sha256=digest))
-        catalog = dict(version='1.2.3', artifacts=[dict(platform=platform, label=label, fileName=f'SEP-Client-1.2.3-{suffix}', url=p.PUBLIC_PATH + f'1.2.3/SEP-Client-1.2.3-{suffix}', architecture=architecture, minimumOsVersion=minimum) for platform, suffix, label, architecture, minimum in [
+        catalog = dict(version='1.2.3', artifacts=[dict(platform=platform, label=label, fileName=f'yutong-1.2.3-{suffix}', url=p.PUBLIC_PATH + f'1.2.3/yutong-1.2.3-{suffix}', architecture=architecture, minimumOsVersion=minimum) for platform, suffix, label, architecture, minimum in [
             ('macos-arm64', 'mac-arm64.dmg', 'macOS · Apple 芯片', 'ARM64', 'macOS 12 或更高版本'),
             ('macos-x64', 'mac-x64.dmg', 'macOS · Intel 芯片', 'x64', 'macOS 12 或更高版本'),
             ('windows-x64', 'win-x64.exe', 'Windows · 64 位', 'x64', 'Windows 10 64 位或更高版本'),

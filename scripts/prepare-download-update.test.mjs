@@ -17,9 +17,9 @@ async function fixture(t, version = '1.2.3') {
   await writeFile(join(releaseNotesDir, `${version}.md`), '- Reference image updates.\n')
   await mkdir(source)
   const names = [
-    `SEP-Client-${version}-win-x64.exe`, `SEP-Client-${version}-win-x64.exe.blockmap`,
+    `yutong-${version}-win-x64.exe`, `yutong-${version}-win-x64.exe.blockmap`,
     ...['arm64', 'x64'].flatMap(arch => ['dmg', 'zip'].flatMap(ext => [
-      `SEP-Client-${version}-mac-${arch}.${ext}`, `SEP-Client-${version}-mac-${arch}.${ext}.blockmap`,
+      `yutong-${version}-mac-${arch}.${ext}`, `yutong-${version}-mac-${arch}.${ext}.blockmap`,
     ])),
   ]
   const files = new Map()
@@ -34,9 +34,9 @@ async function fixture(t, version = '1.2.3') {
     size: files.get(name).length,
     blockMapSize: files.get(`${name}.blockmap`)?.length ?? 0,
   })
-  const win = `SEP-Client-${version}-win-x64.exe`
-  const macArm = `SEP-Client-${version}-mac-arm64.zip`
-  const macX64 = `SEP-Client-${version}-mac-x64.zip`
+  const win = `yutong-${version}-win-x64.exe`
+  const macArm = `yutong-${version}-mac-arm64.zip`
+  const macX64 = `yutong-${version}-mac-x64.zip`
   await writeFile(join(source, 'latest.yml'), yaml.dump({
     version, files: [entry(win)], path: win, sha512: entry(win).sha512, releaseDate: '2026-10-27T00:00:00.000Z',
   }))
@@ -83,7 +83,7 @@ test('prepares versioned root manifests and a non-approved upload plan without c
 
 test('rejects a modified artifact before creating output', async t => {
   const { source, output, version, releaseNotesDir } = await fixture(t)
-  await writeFile(join(source, `SEP-Client-${version}-win-x64.exe`), 'changed bytes')
+  await writeFile(join(source, `yutong-${version}-win-x64.exe`), 'changed bytes')
   await assert.rejects(prepareDownloadUpdate({ source, output, channel: 'beta', releaseNotesDir }), /size mismatch|SHA512 hash mismatch/)
   await assert.rejects(readFile(output), error => error.code === 'ENOENT' || error.code === 'EISDIR')
 })
@@ -127,7 +127,7 @@ test('requires matching platform manifests and a fresh disjoint output directory
 
 test('rejects incomplete local packages and invalid CLI arguments', async t => {
   const { source, output, version, releaseNotesDir } = await fixture(t)
-  await unlink(join(source, `SEP-Client-${version}-mac-x64.dmg`))
+  await unlink(join(source, `yutong-${version}-mac-x64.dmg`))
   await assert.rejects(prepareDownloadUpdate({ source, output, channel: 'stable', releaseNotesDir }), /required local package artifact is missing/)
   assert.deepEqual(parseArguments(['dist/local/beta', 'beta', '.release/prepared']), {
     source: 'dist/local/beta', channel: 'beta', output: '.release/prepared',

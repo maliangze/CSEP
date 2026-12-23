@@ -25,8 +25,8 @@ async function fixture(t, { platform = 'darwin', channel = 'beta', version = VER
   const directory = join(root, 'dist', channel)
   await mkdir(join(directory, 'win-unpacked'), { recursive: true })
   const files = platform === 'darwin'
-    ? ['x64', 'arm64'].flatMap(arch => ['dmg', 'zip'].map(ext => join(directory, `SEP-Client-${version}-mac-${arch}.${ext}`)))
-    : [join(directory, `SEP-Client-${version}-win-x64.exe`), join(directory, 'win-unpacked', `${productName}.exe`)]
+    ? ['x64', 'arm64'].flatMap(arch => ['dmg', 'zip'].map(ext => join(directory, `yutong-${version}-mac-${arch}.${ext}`)))
+    : [join(directory, `yutong-${version}-win-x64.exe`), join(directory, 'win-unpacked', `${productName}.exe`)]
   for (const file of files) await writeFile(file, 'unchanged-build-output')
   const calls = []
   const temporaries = new Set()

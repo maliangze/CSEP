@@ -114,7 +114,7 @@ def validate_plan(plan, request):
     version = plan['version']
     target_directory = release_directory(plan)
     require(target_directory == release_directory(request), 'release directory mismatch')
-    expected = {f'SEP-Client-{version}-{platform}.{ext}{suffix}' for platform, extensions in [('win-x64', ['exe']), ('mac-arm64', ['dmg', 'zip']), ('mac-x64', ['dmg', 'zip'])] for ext in extensions for suffix in ['', '.blockmap']}
+    expected = {f'yutong-{version}-{platform}.{ext}{suffix}' for platform, extensions in [('win-x64', ['exe']), ('mac-arm64', ['dmg', 'zip']), ('mac-x64', ['dmg', 'zip'])] for ext in extensions for suffix in ['', '.blockmap']}
     artifacts = plan.get('artifacts', [])
     require(len(artifacts) == 10 and {item['name'] for item in artifacts} == expected, 'incomplete installer set')
     connectors = plan.get('connectorArtifacts', [])
@@ -266,7 +266,7 @@ def validate_client_release(data, plan):
         ('macos-x64', 'mac-x64.dmg', 'macOS · Intel 芯片', 'x64', 'macOS 12 或更高版本'),
         ('windows-x64', 'win-x64.exe', 'Windows · 64 位', 'x64', 'Windows 10 64 位或更高版本'),
     ]:
-        name = f'SEP-Client-{version}-{suffix}'
+        name = f'yutong-{version}-{suffix}'
         url = PUBLIC_PATH + target_directory + '/' + name
         require(any(item['name'] == name and item['url'] == PUBLIC_ORIGIN + url for item in plan['artifacts']), 'website installer differs from verified plan')
         expected.append(dict(platform=platform, label=label, fileName=name, url=url, architecture=architecture, minimumOsVersion=minimum))

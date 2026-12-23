@@ -44,7 +44,7 @@ test('bundle includes only verified installers, connectors and prepared manifest
   const source = join(root, 'source'), prepared = join(root, 'prepared'), output = join(root, 'bundle')
   await mkdir(source); await mkdir(prepared); await mkdir(join(source, 'connector-assets'))
   const version = '1.2.3'
-  const names = [`SEP-Client-${version}-win-x64.exe`, ...['arm64', 'x64'].flatMap(arch => ['dmg', 'zip'].map(ext => `SEP-Client-${version}-mac-${arch}.${ext}`))]
+  const names = [`yutong-${version}-win-x64.exe`, ...['arm64', 'x64'].flatMap(arch => ['dmg', 'zip'].map(ext => `yutong-${version}-mac-${arch}.${ext}`))]
   const entries = [], artifacts = []
   for (const name of names) {
     for (const file of [name, `${name}.blockmap`]) {
@@ -92,7 +92,7 @@ test('bundle includes only verified installers, connectors and prepared manifest
   const rebuiltBundle = await preparePullBundle({ source, prepared: rebuilt.output, output: `${output}-rebuild`, env: rebuildEnv })
   assert.equal(rebuiltBundle.version, version)
   assert.equal(rebuiltBundle.releaseDirectory, `${version}-r1234-2`)
-  assert.ok(rebuiltBundle.downloads.every(item => item.url.startsWith(`${version}-r1234-2/SEP-Client-${version}-`)))
+  assert.ok(rebuiltBundle.downloads.every(item => item.url.startsWith(`${version}-r1234-2/yutong-${version}-`)))
   const rebuiltCatalog = JSON.parse(await readFile(join(rebuilt.output, 'client-release.json'), 'utf8'))
   assert.equal(rebuiltCatalog.version, version)
   assert.ok(rebuiltCatalog.artifacts.every(item => item.url === `/sep-client/stable/${version}-r1234-2/${item.fileName}`))

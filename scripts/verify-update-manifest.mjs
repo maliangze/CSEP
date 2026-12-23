@@ -79,8 +79,8 @@ export function parseManifest(input, manifestName) {
     seen.add(file.url)
     validateSize(file.size, `${file.url}: size`)
     validateHash(file.sha512, `${file.url}: sha512`)
-    const artifact = /^SEP-Client-(.+)-(mac|win)-(arm64|x64)\.(zip|dmg|exe)$/.exec(basename(file.url))
-    requireValue(artifact && artifact[1] === manifest.version, `${file.url}: artifact name must match SEP-Client-${manifest.version}-\${os}-\${arch}.\${ext}`)
+    const artifact = /^(?:yutong|SEP-Client)-(.+)-(mac|win)-(arm64|x64)\.(zip|dmg|exe)$/.exec(basename(file.url))
+    requireValue(artifact && artifact[1] === manifest.version, `${file.url}: artifact name must match (yutong-|SEP-Client-)${manifest.version}-\${os}-\${arch}.\${ext}`)
     const [, , os, arch, ext] = artifact
     if (manifestName === 'latest-mac.yml') {
       requireValue(os === 'mac' && (ext === 'zip' || ext === 'dmg'), `${file.url}: mac manifest requires mac ZIP/DMG artifacts`)
@@ -118,7 +118,7 @@ export function validateManifestSet(manifests, { requireAllPlatforms = false } =
       for (const file of manifest.files) {
         const name = basename(file.url)
         for (const [platform, ext] of [['win-x64', 'exe'], ['mac-arm64', 'zip'], ['mac-x64', 'zip']]) {
-          if (name === `SEP-Client-${manifest.version}-${platform}.${ext}`) present.add(platform)
+          if ([`yutong-${manifest.version}-${platform}.${ext}`, `SEP-Client-${manifest.version}-${platform}.${ext}`].includes(name)) present.add(platform)
         }
       }
     }

@@ -24,8 +24,8 @@ async function fixture(t, { platform = 'darwin', channel = 'beta', version = VER
   await mkdir(directory, { recursive: true })
   await writeFile(join(root, 'package.json'), JSON.stringify({ version, build: { appId: 'cn.test.sep', productName: 'SEP' } }))
   const artifacts = platform === 'darwin'
-    ? ['x64', 'arm64'].flatMap(arch => ['dmg', 'zip'].map(ext => `SEP-Client-${version}-mac-${arch}.${ext}`))
-    : [`SEP-Client-${version}-win-x64.exe`]
+    ? ['x64', 'arm64'].flatMap(arch => ['dmg', 'zip'].map(ext => `yutong-${version}-mac-${arch}.${ext}`))
+    : [`yutong-${version}-win-x64.exe`]
   for (const name of artifacts) await writeFile(join(directory, name), `artifact:${name}`)
   if (platform === 'win32') {
     await mkdir(join(directory, 'win-unpacked'))
@@ -69,7 +69,7 @@ for (const platform of ['darwin', 'win32']) {
   for (const channel of ['beta', 'stable']) {
     test(`${platform}/${channel}: exact report schema, streaming digests and scoped verifier calls`, async t => {
       const f = await fixture(t, { platform, channel, version: channel === 'stable' ? '2.3.4' : VERSION })
-      await writeFile(join(f.directory, 'SEP-Client-1.0.0-win-x64.exe'), 'stale')
+      await writeFile(join(f.directory, 'yutong-1.0.0-win-x64.exe'), 'stale')
       await writeFile(join(f.directory, 'latest-linux.yml'), 'irrelevant')
       if (platform === 'darwin') await writeFile(join(f.directory, `${f.artifacts[0]}.blockmap`), 'optional blockmap')
       const result = await f.record()
@@ -116,7 +116,7 @@ test('mac records exactly the four packages and raw manifest when no sidecars ex
 for (const artifact of ['mac-x64.dmg', 'mac-x64.zip', 'mac-arm64.dmg', 'mac-arm64.zip', 'win-x64.exe']) {
   test(`never fall back to stale or other-channel packages when ${artifact} is absent`, async t => {
     const f = await fixture(t, { platform: artifact.startsWith('win') ? 'win32' : 'darwin' })
-    const name = `SEP-Client-${VERSION}-${artifact}`
+    const name = `yutong-${VERSION}-${artifact}`
     await rm(join(f.directory, name))
     await writeFile(join(f.directory, name.replace(VERSION, '1.0.0')), 'stale')
     const other = join(f.root, 'dist', 'stable')
@@ -200,7 +200,7 @@ for (const change of ['wrong version', 'missing arch', 'nested path', 'path trav
       await writeFile(join(f.directory, 'nested', entry.url), await readFile(join(f.directory, entry.url)))
       entry.url = `nested/${entry.url}`
     }
-    if (change === 'extra artifact') f.manifest.files.push({ ...f.manifest.files[0], url: `SEP-Client-${VERSION}-mac-ppc.zip` })
+    if (change === 'extra artifact') f.manifest.files.push({ ...f.manifest.files[0], url: `yutong-${VERSION}-mac-ppc.zip` })
     if (change === 'path traversal') f.manifest.files[0].url = `../${f.manifest.files[0].url}`
     if (change === 'wrong hash') f.manifest.files[0].sha512 = digest('different', 'sha512', 'base64')
     if (change === 'wrong size') f.manifest.files[0].size += 1

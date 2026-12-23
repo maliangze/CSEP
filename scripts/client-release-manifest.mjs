@@ -27,7 +27,7 @@ export function createClientRelease({ version, feed, artifacts, releaseDirectory
     throw new Error('Invalid website catalog release directory')
   }
   return { version, artifacts: platforms.map(([platform, suffix, label, architecture, minimumOsVersion]) => {
-    const fileName = `SEP-Client-${version}-${suffix}`
+    const fileName = `yutong-${version}-${suffix}`
     const installer = new URL(`${directory}/${fileName}`, feed)
     const matches = artifacts.filter(item => item.name === fileName)
     if (matches.length !== 1 || matches[0].destination !== `${directory}/${fileName}` || matches[0].url !== installer.href) throw new Error('Website catalog installer is missing or differs from verified plan')

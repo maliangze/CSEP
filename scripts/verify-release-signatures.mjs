@@ -306,8 +306,8 @@ export async function verifyReleaseSignatures(channel, { root = process.cwd(), p
   requireValue(typeof pkg.build.productName === 'string' && pkg.build.productName.trim().length > 0 && !hasControlCharacters(pkg.build.productName) && !/[<>:"/\\|?*]/.test(pkg.build.productName) && !pkg.build.productName.includes('[') && !pkg.build.productName.includes(']') && !/[. ]$/.test(pkg.build.productName), 'build.productName is invalid')
   const directory = resolve(root, 'dist', channel)
   const files = platform === 'darwin'
-    ? ['x64', 'arm64'].flatMap(arch => ['dmg', 'zip'].map(ext => join(directory, `SEP-Client-${pkg.version}-mac-${arch}.${ext}`)))
-    : [join(directory, `SEP-Client-${pkg.version}-win-x64.exe`), join(directory, 'win-unpacked', `${pkg.build.productName}.exe`)]
+    ? ['x64', 'arm64'].flatMap(arch => ['dmg', 'zip'].map(ext => join(directory, `yutong-${pkg.version}-mac-${arch}.${ext}`)))
+    : [join(directory, `yutong-${pkg.version}-win-x64.exe`), join(directory, 'win-unpacked', `${pkg.build.productName}.exe`)]
   // Require the whole host artifact set up front; no scanning or stale-version fallback.
   for (const file of files) await requireContained(directory, file)
   const run = (command, args, label, extraEnv) => commandResult(runner, env, command, args, label, extraEnv)

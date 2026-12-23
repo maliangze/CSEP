@@ -111,7 +111,7 @@ test('SSH uploader rejects missing, stale or mismatched metadata before accessin
   t.after(() => rm(prepared, { recursive: true, force: true }))
   const version = '1.2.3', feed = 'https://ai.yuutong.com/sep-client/stable/'
   const artifacts = ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64.exe'].map(suffix => {
-    const name = `SEP-Client-${version}-${suffix}`
+    const name = `yutong-${version}-${suffix}`
     return { name, destination: `${version}/${name}`, url: `${feed}${version}/${name}` }
   })
   const plan = { schemaVersion: 1, channel: 'stable', version, feed, artifacts, publishLast: RELEASE_POINTER_NAMES }
@@ -122,8 +122,8 @@ test('SSH uploader rejects missing, stale or mismatched metadata before accessin
   await writeFile(join(prepared, 'client-release.json'), JSON.stringify({ ...catalog, version: '1.2.2' }))
   await assert.rejects(run, /catalog differs/)
   await writeFile(join(prepared, 'client-release.json'), JSON.stringify(catalog))
-  const files = suffixes => suffixes.map(suffix => ({ url: `${version}/SEP-Client-${version}-${suffix}`, size: 1, sha512: Buffer.alloc(64).toString('base64') }))
+  const files = suffixes => suffixes.map(suffix => ({ url: `${version}/yutong-${version}-${suffix}`, size: 1, sha512: Buffer.alloc(64).toString('base64') }))
   await writeFile(join(prepared, 'latest.yml'), JSON.stringify({ version, files: files(['win-x64.exe']) }))
-  await writeFile(join(prepared, 'latest-mac.yml'), JSON.stringify({ version: '1.2.4', files: ['arm64', 'x64'].map(arch => ({ url: `1.2.4/SEP-Client-1.2.4-mac-${arch}.zip`, size: 1, sha512: Buffer.alloc(64).toString('base64') })) }))
+  await writeFile(join(prepared, 'latest-mac.yml'), JSON.stringify({ version: '1.2.4', files: ['arm64', 'x64'].map(arch => ({ url: `1.2.4/yutong-1.2.4-mac-${arch}.zip`, size: 1, sha512: Buffer.alloc(64).toString('base64') })) }))
   await assert.rejects(run, /versions must match/)
 })

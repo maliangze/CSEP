@@ -22,7 +22,7 @@ function contained(parent, child) {
 }
 
 function artifactNames(version) {
-  const prefix = `SEP-Client-${version}`
+  const prefix = `yutong-${version}`
   return [
     `${prefix}-win-x64.exe`, `${prefix}-win-x64.exe.blockmap`,
     ...['arm64', 'x64'].flatMap(arch => ['dmg', 'zip'].flatMap(extension => [
@@ -146,9 +146,9 @@ export async function prepareDownloadUpdate({ source, output, channel, releaseNo
     artifacts,
     connectorArtifacts: await connectorArtifactPlan(root),
     downloads: {
-      macArm64: new URL(`${directory}/SEP-Client-${version}-mac-arm64.dmg`, feed).href,
-      macX64: new URL(`${directory}/SEP-Client-${version}-mac-x64.dmg`, feed).href,
-      windowsX64: new URL(`${directory}/SEP-Client-${version}-win-x64.exe`, feed).href,
+      macArm64: new URL(`${directory}/yutong-${version}-mac-arm64.dmg`, feed).href,
+      macX64: new URL(`${directory}/yutong-${version}-mac-x64.dmg`, feed).href,
+      windowsX64: new URL(`${directory}/yutong-${version}-win-x64.exe`, feed).href,
     },
     publishLast: [...RELEASE_POINTER_NAMES],
     notice: 'Code signing, notarization, remote upload, installation, and release approval were not verified.',

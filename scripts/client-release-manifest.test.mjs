@@ -8,7 +8,7 @@ import { createClientRelease, parseClientRelease, readClientRelease } from './cl
 const feed = 'https://ai.yuutong.com/sep-client/stable/'
 const version = '1.2.3'
 const artifacts = ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64.exe'].map(suffix => {
-  const name = `SEP-Client-${version}-${suffix}`
+  const name = `yutong-${version}-${suffix}`
   return { name, destination: `${version}/${name}`, url: `${feed}${version}/${name}` }
 })
 const plan = { version, feed, artifacts }
@@ -19,8 +19,8 @@ test('website catalog is generated from verified release artifacts, not previous
   assert.equal(release.artifacts.length, 3)
   for (const artifact of release.artifacts) {
     assert.equal(artifact.url, `/sep-client/stable/${version}/${artifact.fileName}`)
-    assert.match(artifact.fileName, /^SEP-Client-[A-Za-z0-9._-]+\.(dmg|exe)$/)
-    assert.match(artifact.url, /^\/sep-client\/stable\/[A-Za-z0-9][A-Za-z0-9._+-]*\/SEP-Client-[A-Za-z0-9._-]+\.(dmg|exe)$/)
+    assert.match(artifact.fileName, /^yutong-[A-Za-z0-9._-]+\.(dmg|exe)$/)
+    assert.match(artifact.url, /^\/sep-client\/stable\/[A-Za-z0-9][A-Za-z0-9._+-]*\/yutong-[A-Za-z0-9._-]+\.(dmg|exe)$/)
   }
   assert.deepEqual(parseClientRelease(JSON.stringify(release), plan), release)
   assert.throws(() => createClientRelease({ ...plan, artifacts: artifacts.slice(1) }), /installer/)
