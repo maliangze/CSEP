@@ -138,6 +138,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     private readonly window: () => BrowserWindow | null,
     private readonly changed: (taskId: string) => void,
     testFixtureOrigin?: string,
+    private readonly onRunLoginChanged?: (taskId: string, active: boolean, site?: string) => void,
   ) {
     this.fixtureOrigin = validateBrowserFixtureOrigin(testFixtureOrigin)
   }
@@ -394,6 +395,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       work.handoff = true
       work.controlRevision++
       work.reveal = Math.abs(work.reveal) + 1
+      this.onRunLoginChanged?.(work.taskId, true, origin)
     }
     return new Promise<boolean>(resolve => {
       let checking = false
@@ -417,6 +419,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         if (this.presented?.key === workKey(work.owner, work.taskId)) this.presented = undefined
         this.update(work)
         this.changed(work.taskId)
+        this.onRunLoginChanged?.(work.taskId, false)
         resolve(success)
       }
       const siteAllowed = (tab: Tab, url: string) => {

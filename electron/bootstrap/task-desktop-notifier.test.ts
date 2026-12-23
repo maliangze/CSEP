@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { TaskStatus, type ClientTask, type ClientTaskStatus, type ToolAuthorizationRequest } from '../../src/shared/types'
 import {
+  shouldShowDesktopNotification,
   TaskDesktopNotifier,
   type DesktopNotificationHandle,
   type DesktopNotificationPayload,
+  type WindowForegroundState,
 } from './task-desktop-notifier'
 
 interface FakeNotification extends DesktopNotificationHandle {
@@ -14,14 +16,23 @@ interface FakeNotification extends DesktopNotificationHandle {
   emit(event: 'click' | 'close' | 'failed'): void
 }
 
-function createHarness(options: { supported?: boolean; platform?: NodeJS.Platform; icon?: string; throwOnCreate?: boolean } = {}) {
+function createHarness(options: {
+  supported?: boolean
+  shouldNotify?: () => boolean
+  platform?: NodeJS.Platform
+  icon?: string
+  throwOnCreate?: boolean
+} = {}) {
   const notifications: FakeNotification[] = []
   const openedTaskIds: string[] = []
+  let focusedCount = 0
   const notifier = new TaskDesktopNotifier({
     isSupported: () => options.supported ?? true,
+    ...(options.shouldNotify ? { shouldNotify: options.shouldNotify } : {}),
     icon: options.icon ?? 'C:/app/icon.png',
     platform: options.platform ?? 'win32',
     onOpenTask: taskId => { openedTaskIds.push(taskId) },
+    onFocusWindow: () => { focusedCount += 1 },
     createNotification: payload => {
       if (options.throwOnCreate) throw new Error('OS toast unavailable')
       const listeners = new Map<string, Array<() => void>>()
@@ -44,7 +55,7 @@ function createHarness(options: { supported?: boolean; platform?: NodeJS.Platfor
       return handle
     },
   })
-  return { notifier, notifications, openedTaskIds }
+  return { notifier, notifications, openedTaskIds, getFocusedCount: () => focusedCount }
 }
 
 function makeTask(id: string, status: ClientTaskStatus, overrides: Partial<ClientTask> = {}): ClientTask {
@@ -167,25 +178,60 @@ describe('TaskDesktopNotifier', () => {
     assert.doesNotMatch(notifications[3]!.payload.body, /secret-token-12345/)
   })
 
-  it('notifies on tool approval or browser handoff and replaces the toast upon completion', () => {
-    const { notifier, notifications } = createHarness()
-    notifier.taskListUpdated([makeTask('t-1', TaskStatus.RUNNING, { title: '网页数据采集' })])
+  it('notifies on browser login handoff and tool approval even when WAITING_APPROVAL arrives before approvalRequest', () => {
+    const { notifier, notifications, openedTaskIds } = createHarness()
+    notifier.taskListUpdated([
+      makeTask('t-1', TaskStatus.RUNNING, { title: '网页数据采集' }),
+      makeTask('t-2', TaskStatus.RUNNING, { title: '本地文件整理' }),
+    ])
 
-    notifier.approvalRequest(makeApproval('t-1', { input: { operation: 'manual-handoff' } }))
+    // Real runtime order: taskUpdated(WAITING_APPROVAL) runs before approvalRequest().
     notifier.taskUpdated(makeTask('t-1', TaskStatus.WAITING_APPROVAL, { title: '网页数据采集' }))
+    assert.equal(notifications.length, 0)
+    notifier.approvalRequest(makeApproval('t-1', { input: { operation: 'manual-handoff', embedded: true } }))
     assert.equal(notifications.length, 1)
-    assert.equal(notifications[0]!.payload.title, '任务等待确认')
-    assert.equal(notifications[0]!.payload.body, '网页数据采集\n浏览器等待登录或验证')
+    assert.equal(notifications[0]!.payload.title, '网页需要登录或验证')
+    assert.equal(notifications[0]!.payload.body, '网页数据采集\n请返回应用在浏览器中完成登录或验证')
+    notifications[0]!.emit('click')
+    assert.deepEqual(openedTaskIds, ['t-1'])
 
-    // Approving resumes execution silently.
-    notifier.taskUpdated(makeTask('t-1', TaskStatus.RUNNING, { title: '网页数据采集' }))
-    assert.equal(notifications.length, 1)
-
-    // Completing closes the earlier approval notification and posts completion.
-    notifier.taskUpdated(makeTask('t-1', TaskStatus.COMPLETED, { title: '网页数据采集' }))
+    // Ordinary tool approval uses the standard confirmation copy.
+    notifier.taskUpdated(makeTask('t-2', TaskStatus.WAITING_APPROVAL, { title: '本地文件整理' }))
+    notifier.approvalRequest(makeApproval('t-2', { toolName: 'bash', input: { command: 'rm -rf /secret' } }))
     assert.equal(notifications.length, 2)
-    assert.equal(notifications[0]!.closed, true)
-    assert.equal(notifications[1]!.payload.title, '任务已完成')
+    assert.equal(notifications[1]!.payload.title, '任务等待确认')
+    assert.equal(notifications[1]!.payload.body, '本地文件整理\n请返回确认操作后继续')
+
+    // Approving t-2 without clicking its toast resumes execution silently and closes the unclicked toast.
+    notifier.taskUpdated(makeTask('t-2', TaskStatus.RUNNING, { title: '本地文件整理' }))
+    assert.equal(notifications[1]!.closed, true)
+    assert.equal(notifications.length, 2)
+
+    // Completing t-1 posts completion.
+    notifier.taskUpdated(makeTask('t-1', TaskStatus.RUNNING, { title: '网页数据采集' }))
+    notifier.taskUpdated(makeTask('t-1', TaskStatus.COMPLETED, { title: '网页数据采集' }))
+    assert.equal(notifications.length, 3)
+    assert.equal(notifications[2]!.payload.title, '任务已完成')
+  })
+
+  it('notifies when a scheduled run requires website login and focuses the window on click', () => {
+    const { notifier, notifications, getFocusedCount } = createHarness()
+    notifier.taskListUpdated([makeTask('t-1', TaskStatus.RUNNING)])
+
+    notifier.browserLoginChanged('run-login-abc', true, 'https://erp.example.com/login?token=secret123')
+    assert.equal(notifications.length, 1)
+    assert.equal(notifications[0]!.payload.title, '网页需要登录或验证')
+    assert.equal(notifications[0]!.payload.body, 'erp.example.com\n定时任务需要完成网站登录或验证后继续')
+    assert.doesNotMatch(notifications[0]!.payload.body, /secret123/)
+
+    notifications[0]!.emit('click')
+    assert.equal(getFocusedCount(), 1)
+
+    // Completing an unclicked scheduled login prompt closes its active toast.
+    notifier.browserLoginChanged('run-login-def', true, 'https://portal.example.com')
+    assert.equal(notifications.length, 2)
+    notifier.browserLoginChanged('run-login-def', false)
+    assert.equal(notifications[1]!.closed, true)
   })
 
   it('omits explicit icon on macOS and stays silent when unsupported or throwing', () => {
@@ -221,6 +267,43 @@ describe('TaskDesktopNotifier', () => {
     notifier.taskListUpdated([makeTask('t-2', TaskStatus.RUNNING, { ownerId: 'user-2', ownerEnterpriseId: 'ent-2' })])
     notifier.dispose()
     notifier.taskUpdated(makeTask('t-2', TaskStatus.INTERRUPTED, { ownerId: 'user-2', ownerEnterpriseId: 'ent-2' }))
+    assert.equal(notifications.length, 1)
+  })
+
+  it('suppresses desktop notifications while the window is visible, unminimized, and focused', () => {
+    const windowState = (overrides: Partial<Record<'destroyed' | 'visible' | 'minimized' | 'focused', boolean>> = {}): WindowForegroundState => ({
+      isDestroyed: () => overrides.destroyed ?? false,
+      isVisible: () => overrides.visible ?? true,
+      isMinimized: () => overrides.minimized ?? false,
+      isFocused: () => overrides.focused ?? true,
+    })
+
+    assert.equal(shouldShowDesktopNotification(null), true)
+    assert.equal(shouldShowDesktopNotification(windowState({ destroyed: true })), true)
+    assert.equal(shouldShowDesktopNotification(windowState({ visible: false })), true)
+    assert.equal(shouldShowDesktopNotification(windowState({ minimized: true })), true)
+    assert.equal(shouldShowDesktopNotification(windowState({ focused: false })), true)
+    assert.equal(shouldShowDesktopNotification(windowState({ visible: true, minimized: false, focused: true })), false)
+
+    let allow = false
+    const { notifier, notifications } = createHarness({ shouldNotify: () => allow })
+    notifier.taskListUpdated([makeTask('t-1', TaskStatus.RUNNING, { title: '前台任务' })])
+    notifier.taskUpdated(makeTask('t-1', TaskStatus.COMPLETED, { title: '前台任务' }))
+    assert.equal(notifications.length, 0)
+
+    // Switch to background -> notify on waiting approval.
+    allow = true
+    notifier.taskUpdated(makeTask('t-1', TaskStatus.PENDING, { title: '后台任务' }))
+    notifier.taskUpdated(makeTask('t-1', TaskStatus.RUNNING, { title: '后台任务' }))
+    notifier.taskUpdated(makeTask('t-1', TaskStatus.WAITING_APPROVAL, { title: '后台任务' }))
+    notifier.approvalRequest(makeApproval('t-1', { input: { operation: 'manual-handoff' } }))
+    assert.equal(notifications.length, 1)
+
+    // Return to foreground and resume -> old approval toast closes and completion stays silent.
+    allow = false
+    notifier.taskUpdated(makeTask('t-1', TaskStatus.RUNNING, { title: '后台任务' }))
+    assert.equal(notifications[0]!.closed, true)
+    notifier.taskUpdated(makeTask('t-1', TaskStatus.COMPLETED, { title: '后台任务' }))
     assert.equal(notifications.length, 1)
   })
 })
