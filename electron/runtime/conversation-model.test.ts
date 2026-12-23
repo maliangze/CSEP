@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { endResponse, fixtureTranscript, writeResponseDelta } from '../../scripts/responses-test-fixture'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TaskRuntime } from './task-runtime'
@@ -10,37 +12,57 @@ import { WorkPlanStore } from '../data/work-plan-store'
 import { ConversationContextStore } from '../domain/conversation-context'
 import { effectivePermissionPolicy } from '../domain/arrangement-plan'
 import { ConversationService, type ConversationServiceDependencies } from '../service/conversation-service'
-import type { PiTaskWorkerOptions } from '../pi/sdk/pi-task-worker'
+import { PiTaskWorker, type PiTaskWorkerOptions } from '../pi/sdk/pi-task-worker'
 
 for (const general of [false, true]) {
-  test(`${general ? 'general' : 'employee'} conversation uses the changed model for follow-ups and after runtime restart`, async () => {
+  test(`${general ? 'general' : 'employee'} conversation sends the current identity and model on follow-ups and after restart`, { timeout: 30_000 }, async t => {
+    const requests: Array<ReturnType<typeof fixtureTranscript> & { model: string }> = []
+    const server = createServer((request, response) => {
+      let body = ''
+      request.setEncoding('utf8')
+      request.on('data', chunk => { body += String(chunk) })
+      request.on('end', () => {
+        const requestBody = JSON.parse(body) as Record<string, unknown>
+        assert.ok(typeof requestBody.model === 'string')
+        const input = { ...fixtureTranscript(requestBody), model: requestBody.model }
+        requests.push(input)
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        writeResponseDelta(response, { content: `Reply ${requests.length}` }, 'stop')
+        endResponse(response)
+      })
+    })
+    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+    t.after(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
     const root = await mkdtemp(join(tmpdir(), 'sep-conversation-model-'))
     const owner = { memberId: 'member', enterpriseId: 'enterprise' }
     const manager = new TaskManager(root), runs = new TaskRunStore(root), plans = new WorkPlanStore(root)
     const contexts: PiTaskWorkerOptions['context'][] = []
-    const authorize = async (subscriptionId: string, modelId = 'model-a') => ({ subscriptionId, modelId, gatewayUrl: 'http://unused' })
+    const authorize = async (subscriptionId: string, modelId = 'model-a') => ({
+      subscriptionId, modelId, gatewayUrl: `http://127.0.0.1:${address.port}/v1`,
+      modelDisplayName: modelId === 'model-a' ? '模型甲' : undefined,
+      employeeProfile: { name: '市场分析专家（数据版）' }, systemPrompt: '员工业务要求：参考市场数据。',
+    })
     const createRuntime = () => new TaskRuntime({
       taskManager: manager, taskRunStore: runs, workPlanStore: plans,
       resolveEmployee: subscriptionId => ({ subscriptionId, modelId: 'model-a', gatewayUrl: 'http://unused' }),
       authorizeEmployee: authorize, authorizeModel: modelId => authorize('employee', modelId),
       getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
-      createWorker: options => ({
-        async run() {
-          contexts.push(options.context)
-          await mkdir(options.context.sessionDir, { recursive: true })
-          const sessionFile = join(options.context.sessionDir, 'session.jsonl')
-          await writeFile(sessionFile, '{}\n')
-          await options.onSessionCreated?.({ sessionId: 'shared', sessionFile })
-          await options.onEvent({ taskId: options.context.taskId, runId: options.context.runId, subscriptionId: 'employee',
-            sequence: 0, occurredAt: Date.now(), type: 'text_delta', data: { text: `Reply ${contexts.length}` } })
-        }, async abort() {}, async dispose() {},
-      }),
+      createWorker: options => {
+        contexts.push(options.context)
+        return new PiTaskWorker({ ...options, createTokenManager: () => ({
+          async initialize() {}, async getValidToken() { return 'test-only' }, stop() {},
+        }) })
+      },
     })
     let runtime = createRuntime()
     try {
       await manager.initialize()
       await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
-      const task = await manager.createTask('model switch', 'first question', join(root, 'workspace'), 'employee')
+      const workspace = join(root, 'workspace')
+      await mkdir(workspace)
+      const task = await manager.createTask('model switch', 'first question', workspace, 'employee')
       await plans.save(owner, {
         schemaVersion: 1, id: task.id, owner, sourceDraftId: 'draft', sourceDraftRevision: 1,
         mode: 'conversation', title: task.title, goal: task.prompt, confirmedInputs: [], nodes: [],
@@ -50,8 +72,8 @@ for (const general of [false, true]) {
       })
       const settle = async () => {
         for (let i = 0; i < 200; i++) {
-          if ((await manager.getTask(task.id))?.activeRunId === null) return
-          await new Promise(resolve => setTimeout(resolve, 10))
+          if ((await manager.getTask(task.id))?.activeRunId === null && !runtime.hasConversationRun(task.id)) return
+          await new Promise(resolve => setTimeout(resolve, 50))
         }
         assert.fail('conversation did not settle')
       }
@@ -68,8 +90,19 @@ for (const general of [false, true]) {
       await runtime.continueConversation(task.id, 'third question')
       await settle()
       assert.deepEqual(contexts.map(context => context.modelId), ['model-a', 'model-b', 'model-b'])
-      assert.equal(contexts[1].resumeSessionFile, join(contexts[0].sessionDir, 'session.jsonl'))
+      assert.equal(contexts[0].resumeSessionFile, undefined)
+      assert.ok(contexts[1].resumeSessionFile?.startsWith(contexts[0].sessionDir))
       assert.equal(contexts[2].resumeSessionFile, contexts[1].resumeSessionFile)
+      assert.deepEqual(requests.map(request => request.model), ['model-a', 'model-b', 'model-b'])
+      for (const [index, request] of requests.entries()) {
+        const system = request.messages.find(message => message.role === 'system' || message.role === 'developer')?.content
+        assert.ok(typeof system === 'string')
+        const role = general ? '宇彤枢云的通用助手' : '宇彤枢云的硅基员工「市场分析专家（数据版）」'
+        assert.ok(system.includes(`当前角色："${role}"`))
+        assert.ok(system.includes(`当前模型名称："${index === 0 ? '模型甲' : 'model-b'}"`))
+        assert.equal(system.split('## 当前身份与模型').length, 2)
+        assert.equal(system.includes('员工业务要求：参考市场数据。'), !general)
+      }
       const records = await runs.list(owner, task.id)
       assert.deepEqual(records.map(record => record.modelId).sort(), ['model-a', 'model-b', 'model-b'])
       const history = await new ConversationContextStore(runs.getTaskDir(owner, task.id)).listMessages()
