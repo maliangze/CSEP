@@ -25,7 +25,7 @@ import { useFeedback } from '../../components/feedback/FeedbackProvider';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { usePlanningSession } from './auto-planning-scope';
 import { mergePlanningRecords } from './planning-records';
-import type { ArrangementDraftDocument, ArrangementPermissionPreset, ClientTask, ClientTaskMessage, EmployeeAvatarSource, EmployeeStatus, Subscription } from '../../shared/types';
+import type { ArrangementDraftDocument, ArrangementPermissionPreset, ArrangementPlanSnapshot, ClientTask, ClientTaskMessage, EmployeeAvatarSource, EmployeeStatus, Subscription } from '../../shared/types';
 import { summarizeScriptJobs } from '../../shared/script-jobs';
 import { useWorkScriptJobs } from './use-work-script-jobs';
 import {
@@ -55,6 +55,12 @@ import { TaskReadCache, mergeInitialTaskQuery, mergeTaskList, mergeTaskUpdate } 
 import type { AttachmentRef, AttachmentView, DraftAttachmentCandidate } from '../../shared/attachment-contracts';
 import type { KnowledgeSelection } from '../../shared/knowledge-selection';
 import type { ModelCatalogEntry } from '../../shared/model-catalog-contracts';
+
+interface ConversationConfigurationChange {
+  employee?: string;
+  model?: string;
+  tail: Promise<{ success: boolean; plan?: ArrangementPlanSnapshot }>;
+}
 
 /**
  * 谁被一项正在跑的工作占着 —— 处在其中的员工不算「空闲」。
@@ -220,6 +226,8 @@ export interface EnterpriseWorkspace extends SkillLibraryWorkspace {
   /** 是否有可返回的上一页，供顶栏决定是否显示返回按钮。 */
   canGoBack: boolean;
   busy: boolean;
+  pendingEmployeeId: (workId: string) => string | undefined;
+  isSwitchingModel: (workId: string) => boolean;
   /** 当前登录用户名，页面问候语与「你」的表达都用它。 */
   userName: string;
   /** 带入安排工作页的初始内容，使用后由页面自行清空。 */
@@ -301,6 +309,10 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     if (patch.view) saveEmployeeView(scopeKey, patch.view);
   }, [scopeKey]);
   const [busy, setBusy] = useState(false);
+  const configurationChangesInFlight = useRef(new Map<string, ConversationConfigurationChange>());
+  const [configurationChanges, setConfigurationChanges] = useState<ReadonlyMap<string, ConversationConfigurationChange>>(() => new Map());
+  const pendingEmployeeId = (workId: string) => configurationChanges.get(JSON.stringify([scopeKey, workId]))?.employee;
+  const isSwitchingModel = (workId: string) => !!configurationChanges.get(JSON.stringify([scopeKey, workId]))?.model;
   const [organizationData, setOrganizationData] = useState<EnterpriseOrganization | null>(null);
   const [organizationMembers, setOrganizationMembers] = useState<OrganizationCarbonEmployee[]>([]);
   const [organizationStatus, setOrganizationStatus] = useState<'loading' | 'ready' | 'empty' | 'error'>('loading');
@@ -882,12 +894,13 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   const { plans: conversationPlans } = arrangement;
   const sendMessage = useCallback(async (workId: string, text: string, attachments: AttachmentView[] = [], attachmentSessionId?: string, knowledge?: KnowledgeSelection, messageId: string = crypto.randomUUID(),
     scheduleDraftAction?: import('../../shared/scheduled-creation').ConversationScheduleDraftAction): Promise<boolean> => {
-    if (!hasConversationInput(text, attachments, attachmentSessionId)) return false;
+    const key = JSON.stringify([scopeKey, workId]);
+    if (configurationChangesInFlight.current.has(key) || !hasConversationInput(text, attachments, attachmentSessionId)) return false;
     const prompt = text.trim();
     const notice = captureFeedback();
     const api = window.electronAPI;
     const send = async (approveConversationFullFileAccess = false): Promise<boolean> => {
-      if (!notice.isCurrent()) return false;
+      if (!notice.isCurrent() || configurationChangesInFlight.current.has(key)) return false;
       const result = await api.continueTask({ taskId: workId, messageId, prompt, knowledge, ...(scheduleDraftAction ? { scheduleDraftAction } : {}),
         ...(approveConversationFullFileAccess ? { approveConversationFullFileAccess: true as const } : {}),
         ...(attachments.length ? { attachmentSessionId, attachmentRefs: attachments.map(item => ({ attachmentId: item.attachmentId, sha256: item.sha256 })) } : {}) });
@@ -926,32 +939,64 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   }, [conversationPlans, captureFeedback, feedback, scopeKey]);
 
   const acceptPlan = arrangement.acceptPlan;
+  const queueConfigurationChange = useCallback(async (workId: string, kind: 'employee' | 'model', target: string,
+    action: (plan?: ArrangementPlanSnapshot) => Promise<{ success: boolean; plan?: ArrangementPlanSnapshot; error?: { message: string } }>) => {
+    const key = JSON.stringify([scopeKey, workId]);
+    const pending = configurationChangesInFlight.current;
+    const previous = pending.get(key);
+    if (previous?.[kind]) return;
+    const notice = captureFeedback();
+    const operation = kind === 'employee' ? 'workSwitch' : 'workModel';
+    const tail = Promise.resolve().then(async () => {
+      try {
+        const preceding = await previous?.tail;
+        if (!notice.isCurrent()) return { success: false };
+        if (kind === 'model' && preceding && !preceding.success) {
+          notice.show('员工切换未成功，请为当前员工重新选择模型。', 'warning');
+          return { success: false };
+        }
+        const result = await action(preceding?.plan);
+        if (!notice.isCurrent()) return { success: false };
+        if (!result.success) throw responseError(result, operation);
+        if (result.plan) acceptPlan(result.plan);
+        if (kind === 'employee') setActiveEmployeeByWork(current => ({ ...current, [workId]: target }));
+        return { success: true, plan: result.plan ?? preceding?.plan };
+      } catch (error) {
+        notice.fail(error, operation);
+        return { success: false };
+      } finally {
+        const current = pending.get(key);
+        if (current) {
+          const remaining = { ...current, [kind]: undefined };
+          if (remaining.employee || remaining.model) pending.set(key, remaining);
+          else pending.delete(key);
+          setConfigurationChanges(new Map(pending));
+        }
+      }
+    });
+    pending.set(key, { ...previous, [kind]: target, tail });
+    setConfigurationChanges(new Map(pending));
+    await tail;
+  }, [scopeKey, captureFeedback, acceptPlan]);
+
   const switchEmployee = useCallback(async (workId: string, employeeId: string) => {
     const notice = captureFeedback();
     const general = employeeId === GENERAL_ASSISTANT_ID ? generalAssistant(myEmployees.filter(item => item.availability !== 'unavailable')) : undefined;
     if (!general && !myEmployees.some(item => item.id === employeeId)) { notice.show('所选员工当前不可用，请重新选择员工'); return; }
-    const conversation = arrangement.plans[workId]?.conversation;
-    const currentModel = conversation?.kind === 'general' ? conversation.modelId : conversation?.participants.find(item => item.subscriptionId === conversation.activeSubscriptionId)?.modelId;
-    const modelId = general?.allowedModels.find(model => model === currentModel) ?? general?.allowedModels[0];
-    if (general && !modelId) { notice.show('通用助手没有可用的模型授权，请更换员工或联系平台管理员配置模型。'); return; }
-    const ok = await run(async () => {
-      const result = await window.electronAPI.switchConversationEmployee(general
+    if (general && !general.allowedModels.length) { notice.show('通用助手没有可用的模型授权，请更换员工或联系平台管理员配置模型。'); return; }
+    await queueConfigurationChange(workId, 'employee', employeeId, precedingPlan => {
+      const conversation = (precedingPlan ?? arrangement.plans[workId])?.conversation;
+      const currentModel = conversation?.kind === 'general' ? conversation.modelId : conversation?.participants.find(item => item.subscriptionId === conversation.activeSubscriptionId)?.modelId;
+      const modelId = general?.allowedModels.find(model => model === currentModel) ?? general?.allowedModels[0];
+      return window.electronAPI.switchConversationEmployee(general
         ? { taskId: workId, kind: 'general', modelId: modelId! }
         : { taskId: workId, subscriptionId: employeeId });
-      if (result.success && result.plan && notice.isCurrent()) acceptPlan(result.plan);
-      return result;
-    }, 'workSwitch');
-    if (ok && notice.isCurrent()) setActiveEmployeeByWork(current => ({ ...current, [workId]: employeeId }));
-  }, [myEmployees, arrangement.plans, run, captureFeedback, acceptPlan]);
+    });
+  }, [myEmployees, arrangement.plans, captureFeedback, queueConfigurationChange]);
 
   const switchModel = useCallback(async (workId: string, modelId: string) => {
-    const notice = captureFeedback();
-    await run(async () => {
-      const result = await window.electronAPI.switchConversationModel({ taskId: workId, modelId });
-      if (result.success && result.plan && notice.isCurrent()) acceptPlan(result.plan);
-      return result;
-    }, 'workModel');
-  }, [acceptPlan, run, captureFeedback]);
+    await queueConfigurationChange(workId, 'model', modelId, () => window.electronAPI.switchConversationModel({ taskId: workId, modelId }));
+  }, [queueConfigurationChange]);
 
   const confirmStep = useCallback(async (workId: string) => {
     const work = works.find(item => item.id === workId);
@@ -1199,7 +1244,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     modelCatalogLoad: modelCatalogState.scopeKey === scopeKey
       ? { loading: modelCatalogState.loading, error: modelCatalogState.error, retry: () => { void refreshModelCatalog(); } }
       : { loading: true, error: null, retry: () => { void refreshModelCatalog(); } },
-    overview, employees, myEmployees, templates, savedFlows, works, unreviewedWorkIds, route, busy,
+    overview, employees, myEmployees, templates, savedFlows, works, unreviewedWorkIds, route, busy, pendingEmployeeId, isSwitchingModel,
     employeePageState, updateEmployeePageState,
     skillPageState, updateSkillPageState, registerSkillLeaveGuard,
     employeeBackgroundRoute: employeeBackgroundRoute(route, history),

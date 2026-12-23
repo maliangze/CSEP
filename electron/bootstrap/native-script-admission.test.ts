@@ -19,12 +19,11 @@ test('ordinary builds cannot enable native scripts through the inherited candida
   assert.equal(nativeScriptAdmission({ ...ordinary, candidateOptIn: '1' }), undefined)
 })
 
-test('background jobs can be opted into only on Windows x64 in development or an isolated native candidate', () => {
-  const input = { packaged: true, platform: 'win32', arch: 'x64', isolatedCandidate: true, candidateOptIn: '1', jobsOptIn: '1' }
+test('Windows x64 background jobs default to enabled in packaged and development builds', () => {
+  const input = { platform: 'win32', arch: 'x64' }
   assert.equal(windowsScriptJobsAdmitted(input), true)
-  assert.equal(windowsScriptJobsAdmitted({ ...input, packaged: false, isolatedCandidate: false, candidateOptIn: undefined }), true)
-  for (const rejected of [{ isolatedCandidate: false }, { candidateOptIn: undefined }, { jobsOptIn: undefined },
-    { jobsOptIn: '0' }, { arch: 'arm64' }, { platform: 'darwin' }]) {
+  assert.equal(windowsScriptJobsAdmitted({ ...input, jobsOptIn: '1' }), true)
+  for (const rejected of [{ jobsOptIn: '0' }, { arch: 'arm64' }, { platform: 'darwin' }, { platform: 'linux' }]) {
     assert.equal(windowsScriptJobsAdmitted({ ...input, ...rejected }), false)
   }
 })

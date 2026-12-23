@@ -18,6 +18,7 @@ import type { ConnectorRuntimePort } from '../domain/connectors'
 export function createConnectorRegistry(options: {
   userDataDir: string; encryption: ConnectorEncryption; packaged: boolean; resourcesPath: string
   request?: typeof fetch
+  wecomChannel?: import('../domain/wecom-channel').WecomChannelPort
   currentScope(): TaskOwnerScope | null
   open(url: string): Promise<void>
 }): ConnectorRegistryPort {
@@ -131,7 +132,7 @@ export function createConnectorRegistry(options: {
       return managed(new WecomWorkspaceRuntime({
         store: new WecomWorkspaceStore(userDataDir, new ConnectorStore(userDataDir, encryption, 'wecom')),
         binary: asset.binary,
-        currentScope, open,
+        currentScope, open, channel: options.wecomChannel,
       }), asset.dependency)
     },
     douyin: async () => {

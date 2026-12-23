@@ -8,6 +8,7 @@ import { imageCopyHandlers, useContentCopy, useImagePreviewCopy, type ContentMen
 import { useFeedback } from '../feedback/FeedbackProvider'
 import { DocumentPreviewButton } from './DocumentPreviewButton'
 import { ResultFileOpenMenu } from './ResultFileOpenMenu'
+import { ResultFileVideoDetails } from './ResultFileVideoDetails'
 import { SaveWordCopyButton } from './SaveWordCopyButton'
 import { useFileMenuCommands } from './file-menu-actions'
 
@@ -18,7 +19,6 @@ export interface ResultFileCardProps {
   taskId: string
   file: WorkDeliverable
   visible?: boolean
-  conversation?: boolean
   mediaRequest?: ResultFileRequest
   presentation?: 'card' | 'list'
   previewInConversation?: boolean
@@ -92,17 +92,17 @@ function InlineMedia({ request, name, version, cad, previewInConversation, showM
             ? <CadgenInlinePreview preview={preview} name={name} fallback={<StepPreview url={preview.url} name={name} />} />
             : <StepPreview url={preview.url} name={name} />}
         </Suspense>
-        : preview ? <ResultFileMedia preview={preview} name={name} onZoom={() => setZoomed(true)} onError={fail} onCopyMenu={showMenu} commands={commands} />
+        : preview ? <ResultFileMedia preview={preview} name={name} onZoom={() => setZoomed(true)} onError={() => fail()} onCopyMenu={showMenu} commands={commands} />
           : <div className="result-file-placeholder" role="status"><LoaderCircle size={20} className="animate-spin" /><span>正在读取媒体</span></div>}
     </div>
     {zoomed && preview?.kind === 'image' && !error ? <EnlargedImage key={preview.url} request={request} preview={preview} name={name} onClose={() => setZoomed(false)} onError={fail} /> : null}
   </>
 }
 
-export function ResultFileCard({ taskId, file, visible = true, conversation = false, mediaRequest, presentation = 'card', previewInConversation = false }: ResultFileCardProps) {
+export function ResultFileCard({ taskId, file, visible = true, mediaRequest, presentation = 'card', previewInConversation = false }: ResultFileCardProps) {
   const request = mediaRequest ?? resultFileRequest(taskId, file)
   const detectedKind = mediaKind(file)
-  const kind = !mediaRequest && isStepFile(file.name) ? 'cad' : conversation && !mediaRequest && detectedKind === 'video' ? null : detectedKind
+  const kind = !mediaRequest && isStepFile(file.name) ? 'cad' : detectedKind
   const list = presentation === 'list'
   const inlineCad = kind === 'cad' && previewInConversation && !list
   const [previewExpanded, setPreviewExpanded] = useState(false)
@@ -193,7 +193,12 @@ export function ResultFileCard({ taskId, file, visible = true, conversation = fa
     {!list && !inlineCad && inlineMedia}
     <div className={inlineCad ? 'result-file-footer result-file-cad-header' : 'result-file-footer'}>
       {list ? <span className="result-list-file-icon" data-kind={detectedKind ?? 'file'}><Icon size={17} aria-hidden /></span> : inlineCad ? <Box size={17} aria-hidden /> : !kind ? <FileText size={22} aria-hidden /> : null}
-      {list ? <div className="result-list-file-label"><strong className="result-file-name" title={file.name}>{file.name}</strong><small>{fileType}</small></div>
+      {list ? <div className="result-list-file-label">
+        <strong className="result-file-name" title={file.name}>{file.name}</strong>
+        {visible && kind === 'video' && !mediaRequest && request && 'fileId' in request
+          ? <ResultFileVideoDetails key={`${requestKey}:${file.previewVersion ?? file.path}`} fileType={fileType} request={request} />
+          : <small>{[fileType, mediaRequest && file.note].filter(Boolean).join(' · ')}</small>}
+      </div>
         : <strong className="result-file-name" title={file.name}>{file.name}</strong>}
       <div className="result-file-actions">
         {listMediaPreview && request ? <ResultFileOpenMenu key={requestKey} file={request} name={file.name} preview={() => setPreviewExpanded(true)}>

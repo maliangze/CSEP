@@ -23,6 +23,9 @@ import { createHash } from 'node:crypto'
 import type { ConversationQueueInput, ConversationQueueView } from '../../src/shared/conversation-queue'
 import type { WorkPlan } from '../domain/arrangement-plan'
 import type { WechatBindingService } from './wechat-binding-service'
+import { logger } from '../common/logger'
+
+const log = logger.child('conversation-service')
 
 export interface ConversationServiceDependencies {
   scope: ScopeSource
@@ -144,14 +147,35 @@ export class ConversationService {
    * 成功后再更新元数据里的参与者名单。
    */
   async switchEmployee(taskId: string, target: ConversationHandoffTarget): Promise<WorkPlan | undefined> {
+    const startedAt = Date.now()
     let updated: WorkPlan | undefined
-    const change = async () => { updated = await this.switchEmployeeNow(taskId, target) }
-    if (this.deps.queue) await this.deps.queue.whenIdle(taskId, change)
-    else await change()
-    return updated
+    let phase = 'queue'
+    let phaseStartedAt = startedAt
+    const durations: Record<string, number> = {}
+    const enterPhase = (next: string) => {
+      const now = Date.now()
+      durations[phase] = now - phaseStartedAt
+      phase = next
+      phaseStartedAt = now
+    }
+    let success = false
+    try {
+      const change = async () => { updated = await this.switchEmployeeNow(taskId, target, enterPhase) }
+      if (this.deps.queue) await this.deps.queue.whenIdle(taskId, change)
+      else await change()
+      success = true
+      return updated
+    } finally {
+      enterPhase('finished')
+      const elapsedMs = Date.now() - startedAt
+      const fields = { taskId, targetKind: typeof target === 'string' ? 'employee' : 'general', success, elapsedMs, durations }
+      if (elapsedMs >= 1000) log.warn('slow conversation employee switch', fields)
+      else log.info('conversation employee switch finished', fields)
+    }
   }
 
-  private async switchEmployeeNow(taskId: string, target: ConversationHandoffTarget): Promise<WorkPlan | undefined> {
+  private async switchEmployeeNow(taskId: string, target: ConversationHandoffTarget, enterPhase: (phase: string) => void): Promise<WorkPlan | undefined> {
+    enterPhase('read')
     const scope = requireScope(this.deps.scope)
     const assertScope = () => {
       const current = requireScope(this.deps.scope)
@@ -166,11 +190,15 @@ export class ConversationService {
     if (plan && plan.mode !== 'conversation') throw new AppError('INVALID_ARGUMENT')
     const toGeneral = typeof target !== 'string'
     if (toGeneral && !plan) throw new AppError('INVALID_STATE', { message: '未找到可修改的会话配置。' })
-    const general = plan?.conversation?.kind === 'general'
-    const participants = general ? [] : plan?.conversation?.participants ?? []
+    const current = plan?.conversation
+    const general = current?.kind === 'general'
+    const participants = general ? [] : current?.participants ?? []
+    const currentModelId = general ? current.modelId : participants.find(item => item.subscriptionId === task.subscriptionId)?.modelId
+    const savedModelId = participants.find(item => item.subscriptionId === target)?.modelId
+    enterPhase('authorize')
     const employee = typeof target !== 'string'
       ? await this.deps.employees.authorizeModel(target.modelId, task.subscriptionId ?? undefined)
-      : await this.deps.employees.authorize(target, participants.find(item => item.subscriptionId === target)?.modelId)
+      : await this.deps.employees.authorize(target, savedModelId ?? (currentModelId ? { preferredModelId: currentModelId } : undefined))
     assertScope()
     if (!employee) throw new AppError(toGeneral ? 'MODEL_NOT_ALLOWED' : 'INVALID_ARGUMENT')
     const subscriptionId = employee.subscriptionId
@@ -183,19 +211,25 @@ export class ConversationService {
       activeSubscriptionId: subscriptionId,
     }
     const updated = plan ? { ...plan, conversation } : undefined
+    if (plan) await this.deps.tasks.preserveConversationReplyAuthors(scope, plan)
+    assertScope()
+    enterPhase('savePlan')
     // Persist the execution mode before publishing the new employee; undo it if runtime rejects the switch.
     if (updated) await this.deps.workPlans!.save(scope, updated)
     try {
       assertScope()
+      enterPhase('loadRuntime')
       const execution = await this.deps.execution()
       assertScope()
-      await execution.switchConversationEmployee(taskId, subscriptionId)
+      enterPhase('runtimeSwitch')
+      await execution.switchConversationEmployee(taskId, subscriptionId, { owner: scope, subscriptionId, modelId: employee.modelId })
       assertScope()
     } catch (error) {
       if (updated && plan) await this.deps.workPlans!.save(scope, plan)
       throw error
     }
 
+    enterPhase('metadata')
     const metadata = await this.deps.taskMetadataStore.load(scope, taskId)
     assertScope()
     if (metadata?.kind !== 'conversation') return updated

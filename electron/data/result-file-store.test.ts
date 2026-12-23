@@ -250,6 +250,9 @@ test('streams persisted conversation image and video outputs with owner and inte
   const videoOutput = seeded.videos.jobs.find(job => job.jobId === 'video-job')?.outputs[0]
   assert.ok(videoOutput)
   const videoInput = { taskId: 'conversation-test', jobId: 'video-job', outputId: videoOutput.outputId }
+  // Both media histories include a failed request that sorts before the saved one.
+  assert.equal((await store.actionFile(scope, imageInput)).name, '图片成果2.png')
+  assert.equal((await store.actionFile(scope, videoInput)).name, '视频成果2.mp4')
   const imageFile = await store.open(scope, imageInput)
   assert.equal(imageFile.mime, 'image/png')
   assert.equal((await new Response(imageFile.stream(0, imageFile.size - 1, new AbortController().signal, () => undefined)).arrayBuffer()).byteLength, image.length)

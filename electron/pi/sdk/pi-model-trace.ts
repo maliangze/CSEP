@@ -8,10 +8,12 @@ const roles: Record<string, string> = { system: '系统消息', developer: '开�
 export function readableTraceValue(value: unknown): string {
   if (typeof value === 'string') return redactModelTraceText(value)
   return JSON.stringify(value, function (this: Record<string, unknown>, key, item: unknown) {
-    if (isSensitiveModelTraceKey(key) || key === 'encrypted_content' || key === 'thinkingSignature') return '[redacted]'
-    if (key === 'image_url' && typeof item === 'string' && item.startsWith('data:')) return '[image data omitted]'
-    if (key === 'arguments' && this.name === RUN_PYTHON_TOOL) return '[Python source omitted]'
-    if (key === 'data' && typeof item === 'string' && (this.type === 'image' || this.type === 'reasoning.encrypted' || typeof this.mimeType === 'string')) return `[binary data omitted: ${item.length} characters]`
+    if (isSensitiveModelTraceKey(key) || key === 'encrypted_content' || key === 'thinkingSignature' ||
+        (key === 'signature' && this.type === 'thinking')) return '[redacted]'
+    if ((key === 'image_url' || key === 'url') && typeof item === 'string' && /^data:/i.test(item.trimStart())) return '[image data omitted]'
+    if ((key === 'arguments' || key === 'input') && this.name === RUN_PYTHON_TOOL) return '[Python source omitted]'
+    if (key === 'data' && typeof item === 'string' && (['image', 'base64', 'redacted_thinking', 'reasoning.encrypted'].includes(String(this.type)) ||
+        typeof this.mimeType === 'string')) return `[binary data omitted: ${item.length} characters]`
     return typeof item === 'string' ? redactModelTraceText(item) : item
   }, 2) ?? String(value)
 }
@@ -47,7 +49,15 @@ export function modelPayloadText(payload: unknown): string {
     }
     const body = role === 'tool' && typeof metadata.tool_call_id === 'string' && pythonCalls.has(metadata.tool_call_id)
       ? '[Python output omitted]'
-      : Array.isArray(content) ? content.map(part => ['text', 'input_text', 'output_text'].includes(part?.type) ? readableTraceValue(part.text) : readableTraceValue(part)).join('\n\n') : readableTraceValue(content)
+      : Array.isArray(content) ? content.map(part => {
+        if (part?.type === 'tool_use' && typeof part.id === 'string' && typeof part.name === 'string') knownTools.set(part.id, part.name)
+        if (part?.type === 'tool_result') {
+          const name = knownTools.get(part.tool_use_id)
+          if (name === undefined) return '[Unattributed tool output omitted]'
+          if (name === RUN_PYTHON_TOOL) return '[Python output omitted]'
+        }
+        return ['text', 'input_text', 'output_text'].includes(part?.type) ? readableTraceValue(part.text) : readableTraceValue(part)
+      }).join('\n\n') : readableTraceValue(content)
     sections.push(`消息 ${index + 1} · ${roles[String(role)] ?? String(role)}\n${readableTraceValue(metadata)}\n\n${body}`)
   }
   if (Array.isArray(tools)) sections.push(`工具定义（${tools.length} 项）\n${readableTraceValue(tools)}`)

@@ -3,6 +3,7 @@ import { Download, Film, LoaderCircle, Play, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import type { ElectronAPI, IpcCommandResult } from '../../shared/ipc'
+import { orderedGenerations, videoResultName } from '../../shared/media-result-naming'
 import { mediaJobGenerationLabel, mediaJobSaveLabel, mediaTrackingLabels } from '../../shared/media-view'
 import { videoCanResumeQuery, videoJobBillingStatusSchema, type VideoJobView, type VideoTaskView } from '../../shared/video-host'
 import { videoBillingPending, videoOperationSchema, videoOutputErrorsSchema, videoOutputSchema, videoRuntimeSchema, videoSpecFailureSchema } from '../../shared/video-media'
@@ -92,7 +93,8 @@ export function videoTaskIssue(jobs: VideoJobView[], context: 'summary' | 'notic
 
 export function savedVideoOutputCount(jobs: VideoJobView[] | null, queryError = false): number | null {
   if (!jobs || queryError) return null
-  return new Set(jobs.flatMap(job => job.outputs.filter(output => videoOutputIsSaved(job, output.outputId)).map(output => output.outputId))).size
+  return new Set(jobs.flatMap(job => job.outputs.filter(output => videoOutputIsSaved(job, output.outputId))
+    .map(output => JSON.stringify([job.taskId, job.jobId, output.outputId])))).size
 }
 
 export function videoOutputIsSaved(job: VideoJobView & { savedOutputIds?: string[] }, outputId: string): boolean {
@@ -123,8 +125,10 @@ function VideoFeedback({ pending, exported }: { pending: Command | null; exporte
   return pending ? <p className="media-notice" role="status" aria-atomic="true"><LoaderCircle size={13} aria-hidden />正在处理视频操作</p> : null
 }
 
-function videoResultFile(job: VideoJobView, output: VideoJobView['outputs'][number], index: number): WorkDeliverable {
-  return { id: `${job.jobId}-${output.outputId}`, name: `视频成果${index + 1}.${output.mimeType.split('/')[1] || 'bin'}`, path: '', note: '', format: output.mimeType.split('/')[1], sourceArtifact: { kind: 'video', artifactId: output.outputId, sha256: output.sha256 } }
+function videoResultFile(job: VideoJobView, output: VideoJobView['outputs'][number], name: string): WorkDeliverable {
+  const note = [output.durationSeconds ? `${output.durationSeconds}秒` : '',
+    output.width && output.height ? `${output.width}×${output.height}` : ''].filter(Boolean).join(' · ')
+  return { id: `${job.jobId}-${output.outputId}`, name, path: '', note, format: output.mimeType.split('/')[1], sourceArtifact: { kind: 'video', artifactId: output.outputId, sha256: output.sha256 } }
 }
 
 
@@ -133,7 +137,8 @@ export function VideoJobList({ jobs, busy, onAction, onPreview, onExport, compac
   onPreview: (selection: OutputSelection) => void; onExport: (selection: OutputSelection) => void
   compact?: boolean
 }) {
-  return <div className="media-jobs video-jobs">{jobs.map(job => {
+  return <div className="media-jobs video-jobs">{jobs.map((job, jobIndex) => {
+    const names = job.outputs.map((output, index) => videoResultName(jobIndex, index, job.outputs.length, output.mimeType))
     const issue = job.rateLimitRetryAt !== undefined ? mediaIssueMessage(job, 'video') : videoTaskIssue([job])
     const billingRecovery = mediaFailureNeedsBillingQuery(job.submissionFailure ?? job.failure)
     const explicitlyRejected = job.generationStatus === 'FAILED' && job.trackingStatus === 'STOPPED' && isVideoSubmissionRejectionCode(job.error) && !billingRecovery
@@ -161,8 +166,8 @@ export function VideoJobList({ jobs, busy, onAction, onPreview, onExport, compac
         </div>}
         {job.outputs.map((output, index) => <div className="media-result-output" key={output.outputId}>
           {videoOutputIsSaved(job, output.outputId) && (['video/mp4', 'video/webm'].includes(output.mimeType)
-            ? <ResultFileCard taskId={job.taskId} file={videoResultFile(job, output, index)} presentation="list" mediaRequest={{ taskId: job.taskId, jobId: job.jobId, outputId: output.outputId }} />
-            : <div className="media-job-actions"><strong>视频成果 {index + 1}</strong><button type="button" className="media-command" disabled={busy} onClick={() => onExport({ jobId: job.jobId, outputId: output.outputId })}><Download size={13} />导出</button></div>)}
+            ? <ResultFileCard taskId={job.taskId} file={videoResultFile(job, output, names[index])} presentation="list" mediaRequest={{ taskId: job.taskId, jobId: job.jobId, outputId: output.outputId }} />
+            : <div className="media-job-actions"><strong>{names[index]}</strong><button type="button" className="media-command" disabled={busy} onClick={() => onExport({ jobId: job.jobId, outputId: output.outputId })}><Download size={13} />导出</button></div>)}
         </div>)}
       </article>
     }
@@ -186,11 +191,11 @@ export function VideoJobList({ jobs, busy, onAction, onPreview, onExport, compac
         {retry && <button type="button" className="media-command" disabled={busy} title="重新保存原结果，不重新生成" onClick={() => onAction(job, 'retry')}><Download size={13} />重新保存</button>}
       </div>
       {job.outputs.map((output, index) => <div className="video-output" key={output.outputId}>
-        <strong>视频成果 {index + 1}</strong>
+        <strong>{names[index]}</strong>
         <small>{output.width} × {output.height} · {output.durationSeconds} 秒 · {output.mimeType}</small>
         {videoOutputIsSaved(job, output.outputId) ? <div className="media-job-actions">
-          <button type="button" className="media-command" disabled={busy || !['video/mp4', 'video/webm'].includes(output.mimeType)} title={['video/mp4', 'video/webm'].includes(output.mimeType) ? undefined : '此格式支持导出原件后打开'} onClick={() => onPreview({ jobId: job.jobId, outputId: output.outputId })}><Play size={13} />预览视频成果 {index + 1}</button>
-          <button type="button" className="media-command" disabled={busy} onClick={() => onExport({ jobId: job.jobId, outputId: output.outputId })}><Download size={13} />导出视频成果 {index + 1}</button>
+          <button type="button" className="media-command" disabled={busy || !['video/mp4', 'video/webm'].includes(output.mimeType)} title={['video/mp4', 'video/webm'].includes(output.mimeType) ? undefined : '此格式支持导出原件后打开'} onClick={() => onPreview({ jobId: job.jobId, outputId: output.outputId })}><Play size={13} />预览{names[index]}</button>
+          <button type="button" className="media-command" disabled={busy} onClick={() => onExport({ jobId: job.jobId, outputId: output.outputId })}><Download size={13} />导出{names[index]}</button>
         </div> : <p className="media-notice">{job.fileStatus === 'expired' || output.expiresAt && Date.parse(output.expiresAt) <= Date.now()
           ? '此原结果已过期，无法重新下载。'
           : job.canDownload === false ? '此成果尚未保存到本地，平台当前不允许下载。'
@@ -214,7 +219,7 @@ export function VideoTaskContent({ taskId, view: value, busy, pending, exported,
     {presentation === 'full' && <h3><Film size={15} />视频成果{view.mock && <span className="video-mock-badge">Mock · 不收费</span>}</h3>}
     {presentation === 'full' && view.mock && <p className="media-notice">仅供 Mock 视频验证 · MOCK_NOT_CHARGED</p>}
     <VideoFeedback pending={pending} exported={exported} />
-    {view.jobs.length ? <VideoJobList jobs={view.jobs} busy={busy} onAction={onAction} onPreview={onPreview} onExport={onExport} compact={presentation === 'results'} /> : presentation === 'full' ? <p className="artifact-empty">尚无视频任务</p> : null}
+    {view.jobs.length ? <VideoJobList jobs={orderedGenerations(taskId, view.jobs)} busy={busy} onAction={onAction} onPreview={onPreview} onExport={onExport} compact={presentation === 'results'} /> : presentation === 'full' ? <p className="artifact-empty">尚无视频任务</p> : null}
   </section>
 }
 

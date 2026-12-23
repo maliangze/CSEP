@@ -195,19 +195,14 @@
 .ent-transcript-reply .ent-markdown { max-width: 100%; }
 .ent-transcript-reply .ent-markdown :is(h1, h2, h3) { font-size: 15px; line-height: 1.6; }
 .ent-transcript-reply .ent-markdown pre { max-width: 100%; overflow: auto; }
-.ent-transcript-operation { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0; color: var(--ent-ink-2); font-size: 12px; line-height: 1.6; }
-.ent-transcript-operation > svg { flex-shrink: 0; margin-top: 3px; }
-.ent-transcript-operation > span { flex: 1; min-width: 0; }
-.ent-transcript-operation code { display: block; color: var(--ent-ink-3); font-size: 11px; overflow-wrap: anywhere; }
-.ent-transcript-operation > small { flex-shrink: 0; color: var(--ent-ink-3); font-size: 11px; }
-.ent-script-call-elapsed { display: block; font-variant-numeric: tabular-nums; }
-.ent-transcript-operation.failed, .ent-transcript-failed { color: var(--ent-danger); }
+.ent-transcript-node-body > .ent-conversation-timeline { font-size: 12px; }
+.ent-transcript-message { margin-left: 27px; }
+.ent-transcript-failed { color: var(--ent-danger); }
 .ent-transcript-diagnostic { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 4px 0 8px; }
 .ent-transcript-diagnostic small { color: var(--ent-muted); overflow-wrap: anywhere; }
 .ent-transcript-diagnostic small[role='alert'] { color: var(--ent-danger); }
-.ent-transcript-completed, .ent-transcript-waiting { display: flex; align-items: center; gap: 8px; margin: 16px 0 8px; color: var(--ent-brand-ink); font-size: 12px; }
-.ent-transcript-waiting { color: var(--ent-ink-3); }
-.ent-transcript-collapsed { margin: 0 0 10px 27px; color: var(--ent-ink-3); font-size: 12px; }
+.ent-transcript-waiting { display: flex; align-items: center; gap: 8px; margin: 16px 0 8px; color: var(--ent-ink-3); font-size: 12px; }
+.ent-transcript-node-result { margin: 0 0 10px 27px; }
 .ent-transcript-latest { position: absolute; right: 24px; bottom: 16px; background: var(--ent-panel); box-shadow: var(--ent-shadow-lift); }
 .ent-transcript-stop, .ent-transcript-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 20px; font-size: 12px; }
 .ent-transcript-stop input { flex: 1; min-width: 140px; }

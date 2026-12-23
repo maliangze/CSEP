@@ -68,6 +68,7 @@ export const INVOKE_CHANNELS = {
   WINDOWS_WECHAT_SHARE_CANCEL_SIGNING: 'windows-wechat-share:cancel-signing',
   KNOWLEDGE_REQUEST: 'knowledge:request',
   CONNECTOR_STATE: 'connector:state',
+  WECOM_CHANNEL_CONFIGURE: 'connector:wecom-channel-configure',
   CONNECTOR_CONNECT: 'connector:connect',
   CONNECTOR_QQ_MAIL_CONNECT: 'connector:qq-mail-connect',
   CONNECTOR_MAIL_ASSISTANT_CONNECT: 'connector:mail-assistant-connect',
@@ -229,6 +230,7 @@ export const INVOKE_CHANNELS = {
   WINDOW_SET_THEME: 'window:set-theme',
   WINDOW_RENDER_FAILURE: 'window:render-failure',
   WINDOW_CLOSE: 'window:close-command',
+  WINDOW_PASTE_INTO_FOCUSED_EDITOR: 'window:paste-into-focused-editor',
 } as const
 
 /** renderer -> main，单向 `ipcRenderer.send` / `ipcMain.on`。 */

@@ -25,6 +25,7 @@ import type { ArrangementMediaLink } from '../domain/arrangement-media'
 import { bindConversationScriptBackend, windowsScriptBackends } from './conversation-script-runtime'
 import { powerShellTool, pythonTool } from '../pi/sdk/pi-coding-agent-adapter'
 import { DEFAULT_SCRIPT_JOB_TIMEOUT_MS } from './script-run-limits'
+import { assertPythonXlsx, mockPythonXlsx, pythonXlsxScript } from './python-xlsx-fixture'
 import type { PiTaskWorkerContext } from '../pi/sdk/pi-task-worker'
 import type { PiAgentSessionConfig } from '../pi/sdk/pi-agent-runtime'
 
@@ -90,15 +91,19 @@ describe('TaskRuntime arrangement integration', () => {
       if (mode === 'no-write') arrangement.permissions.allowedTools = ['read']
       const fixture = mode === 'workspace' ? process.env.CSEP_TEST_SCHEDULED_NATIVE_FIXTURE : undefined
       const longScripts = fixture ? process.env.CSEP_TEST_LONG_SCRIPTS : undefined
-      const realBackends = fixture && longScripts ? windowsScriptBackends({
+      const realBackends = fixture ? windowsScriptBackends({
         resourcesPath: join(fixture, 'resources'), systemRoot: process.env.SystemRoot, userDataDir: root,
         imagePins: JSON.parse(await readFile(process.env.CSEP_TEST_WINDOWS_SCRIPT_PINS ?? join(fixture, 'native-chat-sandbox.images.json'), 'utf8')) as unknown,
       }, manager, false).conversation : undefined
       const pythonOnly = longScripts === 'python'
       const expected = mode === 'workspace' || mode === 'reap-unknown' ? pythonOnly ? ['python'] : ['python', 'powershell']
         : mode === 'python-only' ? ['python'] : mode === 'powershell-only' ? ['powershell'] : []
-      if (realBackends) t.diagnostic(`Running ${pythonOnly ? 'Python' : 'both interpreters'} through the Windows broker for 125 seconds each.`)
+      if (realBackends) t.diagnostic(`Running ${pythonOnly ? 'Python' : 'both interpreters'} through the Windows broker${longScripts ? ' for 125 seconds each' : ''}.`)
       const downstream = mode === 'workspace'
+      const outputName = (engine: string) => engine === 'python' && downstream ? 'report.xlsx' : 'result.bin'
+      const outputPath = (engine: string) => engine === 'python' && downstream ? 'python.xlsx' : engine + '.bin'
+      const binary = Buffer.from([0, 255, 1])
+      let registeredWorkbook: Buffer | undefined
       if (downstream) arrangement.nodes.push({ ...arrangement.nodes[0], id: 'node-b', title: 'Check output', dependsOn: ['node-a'] })
       let downstreamCalls = 0
       const launches: string[] = []
@@ -111,7 +116,7 @@ describe('TaskRuntime arrangement integration', () => {
           assert.equal(access, 'staged')
           assert.equal(timeoutMs, mode === 'reap-unknown' ? undefined : DEFAULT_SCRIPT_JOB_TIMEOUT_MS)
           if (mode === 'reap-unknown') return { state: 'reap-unknown', error: new Error('Synthetic process stop failure') }
-          await writeFile(join(layout.outputs, 'result.bin'), Buffer.from([0, 255, 1]))
+          await writeFile(join(layout.outputs, outputName(engine)), downstream && engine === 'python' ? await mockPythonXlsx() : binary)
           return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
         }, name)
       let context: PiTaskWorkerContext | undefined
@@ -128,7 +133,9 @@ describe('TaskRuntime arrangement integration', () => {
           if (options.context.arrangementNodeId === 'node-b') {
             downstreamCalls++
             assert.deepEqual(collected, expected)
-            assert.deepEqual(await readFile(join(options.context.workspaceDir, 'python.bin')), Buffer.from([0, 255, 1]))
+            const bytes = await readFile(join(options.context.workspaceDir, outputPath('python')))
+            assert.deepEqual(bytes, registeredWorkbook)
+            await assertPythonXlsx(bytes)
             return
           }
           context = options.context
@@ -145,17 +152,19 @@ describe('TaskRuntime arrangement integration', () => {
               const config: PiAgentSessionConfig = { ...options.context, getAccessToken: async () => '', authorizeTool: async () => true }
               const tool = engine === 'python' ? pythonTool(config, '', execute) : powerShellTool(config, execute)
               const code = !realBackends ? 'fixture' : engine === 'python'
-                ? 'import time; from pathlib import Path; time.sleep(125); Path("outputs/result.bin").write_bytes(bytes([0, 255, 1]))'
-                : 'Start-Sleep -Seconds 125; [IO.File]::WriteAllBytes([IO.Path]::Combine($PWD.Path, "outputs", "result.bin"), [byte[]]@(0,255,1))'
+                ? (longScripts ? 'import time; time.sleep(125)\n' : '') + pythonXlsxScript
+                : (longScripts ? 'Start-Sleep -Seconds 125; ' : '') + '[IO.File]::WriteAllBytes([IO.Path]::Combine($PWD.Path, "outputs", "result.bin"), [byte[]]@(0,255,1))'
               const start = Date.now()
               const result = await tool.execute(engine, { purpose: 'Produce a synthetic result', code,
-                output: { name: 'result.bin', path: `${engine}.bin` } }, undefined, undefined, {} as never)
+                output: { name: outputName(engine), path: outputPath(engine) } }, undefined, undefined, {} as never)
               assert.equal(result.details.isError, false, JSON.stringify(result.content))
-              assert.deepEqual(await readFile(join(context.workspaceDir, `${engine}.bin`)), Buffer.from([0, 255, 1]))
+              const saved: Buffer = await readFile(join(context.workspaceDir, outputPath(engine)))
+              if (downstream && engine === 'python') registeredWorkbook = saved
+              else assert.deepEqual(saved, binary)
               if (realBackends) {
                 launches.push(engine)
-                assert.ok(Date.now() - start >= 125_000)
-                t.diagnostic(`${engine}: saved byte-for-byte output after ${Date.now() - start} ms.`)
+                if (longScripts) assert.ok(Date.now() - start >= 125_000)
+                t.diagnostic(`${engine}: saved ${outputPath(engine)} after ${Date.now() - start} ms.`)
               }
               collected.push(engine)
             }
@@ -164,7 +173,7 @@ describe('TaskRuntime arrangement integration', () => {
       })
       try {
         await runtime.executeTask(task.id)
-        await waitFor(async () => !(await manager.getTask(task.id))?.activeRunId, realBackends ? 310_000 : 10_000)
+        await waitFor(async () => !(await manager.getTask(task.id))?.activeRunId, realBackends ? 310_000 : downstream ? 60_000 : 10_000)
         const settled = await manager.getTask(task.id)
         assert.equal(settled?.status, mode === 'reap-unknown' ? TaskStatus.PAUSED : TaskStatus.COMPLETED, settled?.error ?? mode)
         assert.ok(context)
@@ -179,7 +188,7 @@ describe('TaskRuntime arrangement integration', () => {
     })
   }
 
-  for (const conversation of [true, false]) it(`persists and pushes snapshot skill labels during ${conversation ? 'conversation' : 'arrangement'} execution`, async () => {
+  for (const conversation of [true, false]) it(`persists and pushes file and skill labels during ${conversation ? 'conversation' : 'arrangement'} execution`, async () => {
     const userDataDir = await mkdtemp(join(tmpdir(), 'sep-run-skill-display-'))
     directories.push(userDataDir)
     const manager = new TaskManager(userDataDir)
@@ -220,6 +229,7 @@ describe('TaskRuntime arrangement integration', () => {
     const started = pushed.find(event => event.type === 'tool_execution_start')!
     assert.deepEqual((started.data as Record<string, unknown>).skillDetails,
       { name: 'Promotion design', description: 'Archived description' })
+    assert.deepEqual((started.data as Record<string, unknown>).toolDetail, { label: '读取 SKILL.md' })
     const persisted = await runStore.events.getTimeline(scope, task.id, started.runId)
     assert.deepEqual(persisted.find(event => event.type === 'tool_execution_start')?.data, started.data)
   })
@@ -500,6 +510,20 @@ describe('TaskRuntime arrangement integration', () => {
 })
 
 describe('arrangement node prompt media contract', () => {
+  it('uses the workspace goal for scheduled business rules without exposing the final publication path', () => {
+    const workPlan = plan('task-scheduled-history')
+    const node = { ...workPlan.nodes[0]!, instruction: '先核实上轮记录，再发送邮件' }
+    const ordinary = buildArrangementNodeSystemPrompt(workPlan, node, [], employee)
+    assert.doesNotMatch(ordinary, /本次定时执行规则/)
+    const scheduled = buildArrangementNodeSystemPrompt({ ...workPlan, goal: '每天发送邮件，报告保存到工作目录', scheduledOrigin: {
+      definitionId: 'def', occurrenceId: 'run', requestedGoal: '每天发送邮件，报告保存到 D:/PrivateReports',
+    } }, node, [], employee)
+    assert.match(scheduled, /每次定时触发是一次独立业务执行/)
+    assert.match(scheduled, /每天发送邮件，报告保存到工作目录/)
+    assert.doesNotMatch(scheduled, /PrivateReports/)
+    assert.match(scheduled, /保留用户明确指定的业务条件/)
+  })
+
   it('does not state a validation attempt limit in current or legacy structured prompts', () => {
     const base = plan('task-prompt-validation')
     const node = { ...base.nodes[0]!,
@@ -1453,7 +1477,46 @@ describe('TaskRuntime arrangement controls', () => {
           runId: options.context.runId, subscriptionId: options.context.subscriptionId, sequence: 0, occurredAt: Date.now(), type, data })
         if (options.context.modelId === 'node-model-a') {
           await emit('thinking_delta', { text: 'Considering available files' })
-          await emit('tool_execution_start', { toolId: 'read-1', toolName: 'read', input: { secret: 'must-not-be-forwarded' } })
+          await emit('tool_execution_start', { toolId: 'time-1', toolName: 'get_current_time', input: { timezone: 'Asia/Shanghai' } })
+          await emit('tool_execution_start', { toolId: 'read-1', toolName: 'read', toolSummary: '读取报表', input: { path: 'private-dir/report.xlsx', secret: 'must-not-be-forwarded' } })
+          await emit('tool_execution_start', { toolId: 'read-2', toolName: 'read', input: { path: 'C:\\private-dir\\测试.md' } })
+          await emit('tool_execution_start', { toolId: 'read-3', toolName: 'read', input: { path: 'private-dir/token=must-not-be-forwarded.txt' } })
+          await emit('tool_execution_start', { toolId: 'browse-1', toolName: 'mcp__playwright__browser_navigate',
+            toolSummary: '打开 https://example.test/private-path', input: { url: 'https://example.test/private-path?token=must-not-be-forwarded' } })
+          const searchTool = 'mcp__playwright__browser_navigate'
+          for (const [index, query] of ['华东仓库 12月22日入库量', '华东仓库 12月22日出库量'].entries()) {
+            await emit('tool_execution_start', { toolId: `search-${index}`, toolName: searchTool,
+              toolSummary: '查询仓库数据', input: { url: `https://cn.bing.com/search?q=${encodeURIComponent(query)}` } })
+          }
+          await emit('tool_execution_start', { toolId: 'search-private', toolName: searchTool,
+            input: { url: 'https://www.baidu.com/s?wd=token%3Dmust-not-be-forwarded' } })
+          await emit('tool_execution_start', { toolId: 'browse-query', toolName: searchTool,
+            input: { url: 'https://docs.example.test/search?q=private-filter' } })
+          await emit('tool_execution_start', { toolId: 'batch-1', toolName: 'mcp__playwright__browser_read_public_pages',
+            toolSummary: '查询仓库数据', input: { urls: ['https://data.example.test/private-path#private-fragment', 'https://stats.example.test/?token=must-not-be-forwarded'] } })
+          await emit('tool_execution_start', { toolId: 'batch-search', toolName: 'mcp__playwright__browser_read_public_pages',
+            input: { urls: ['https://cn.bing.com/search?q=December+2026+regional+warehouse+inventory+1%25+increase'] } })
+          await emit('tool_execution_start', { toolId: 'calc-1', toolName: 'run_python', toolSummary: '计算三笔金额的总额' })
+          await emit('tool_execution_start', { toolId: 'save-1', toolName: 'write', toolSummary: '保存汇总表',
+            input: { path: 'private-dir/report.md', content: 'must-not-be-forwarded' } })
+          await emit('tool_execution_start', { toolId: 'extension-1', toolName: 'mcp__warehouse__lookup',
+            toolSummary: '查询北区仓库库存', input: { warehouseId: 'private-warehouse-id' } })
+          const misleadingSummary = '给李四发送消息'
+          await emit('tool_execution_start', { toolId: 'contact-1', toolName: 'dingtalk_execute',
+            toolSummary: misleadingSummary, input: { args: ['contact', 'user', 'search', '--query=张三'] } })
+          await emit('message_end', { message: { role: 'toolResult', toolName: 'dingtalk_execute', toolCallId: 'contact-1', isError: false,
+            details: { serverName: 'dingtalk', toolName: 'dingtalk_execute', isError: false },
+            content: [{ type: 'text', text: JSON.stringify({ success: true, result: [{ name: '张三', openDingTalkId: 'private-recipient-id' }] }) }] } })
+          await emit('tool_execution_start', { toolId: 'schema-1', toolName: 'dingtalk_schema',
+            toolSummary: misleadingSummary, input: { path: 'chat +messages-send' } })
+          await emit('tool_execution_start', { toolId: 'send-1', toolName: 'dingtalk_execute',
+            toolSummary: misleadingSummary, input: { args: ['chat', '+messages-send', '--open-dingtalk-id', 'private-recipient-id', '--text', 'must-not-be-forwarded'] } })
+          await emit('tool_execution_end', { toolId: 'send-1', success: true, deliveryConfirmation: 'submitted', deliveryReference: 'not-for-transcript' })
+          await emit('tool_execution_start', { toolId: 'check-1', toolName: 'dingtalk_execute',
+            toolSummary: misleadingSummary, input: { args: ['chat', '+messages-query-send-status', '--open-task-id', 'not-for-transcript'] } })
+          await emit('tool_execution_end', { toolId: 'check-1', success: true, confirmedDeliveryReference: 'not-for-transcript' })
+          await emit('tool_execution_start', { toolId: 'send-2', toolName: 'dingtalk_execute',
+            toolSummary: misleadingSummary, input: { args: ['chat', '+messages-send', '--open-dingtalk-id', 'different-recipient-id', '--msg-type=file', '--file', 'private-dir/private-delivery.xlsx'] } })
           await emit('text_delta', { text: 'failed fragment' })
           await emit('turn_end', { message: { role: 'assistant', stopReason: 'error', content: [{ type: 'text', text: 'failed fragment' }] } })
           await emit('auto_retry_start', { error: '429 must-not-be-forwarded', diagnostic: 'must-not-be-forwarded' })
@@ -1472,12 +1535,35 @@ describe('TaskRuntime arrangement controls', () => {
     assert.match(prompts[1], /final answer/)
     assert.doesNotMatch(prompts[1], /failed fragment|checking files/)
     const progress = progressEvents.filter(event => event.type === 'arrangement_node_progress')
+    const toolEvents = progress.map(event => event.data as { eventType: string; toolId?: string; toolDetail?: { summary?: string; label?: string; target?: string; sendTo?: string }; confirmedToolId?: string; input?: unknown })
+    const starts = toolEvents.filter(data => data.eventType === 'tool_execution_start')
+    assert.deepEqual(starts.map(data => [data.toolId, data.toolDetail]), [
+      ['time-1', {}],
+      ['read-1', { label: '读取 report.xlsx' }], ['read-2', { label: '读取 测试.md' }],
+      ['read-3', { label: '读取文件' }], ['browse-1', { label: '打开网页 example.test' }],
+      ['search-0', { label: '搜索 华东仓库 12月22日入库量' }], ['search-1', { label: '搜索 华东仓库 12月22日出库量' }],
+      ['search-private', { label: '打开网页 www.baidu.com' }], ['browse-query', { label: '打开网页 docs.example.test' }],
+      ['batch-1', { label: '读取网页 data.example.test、读取网页 stats.example.test' }],
+      ['batch-search', { label: '搜索 December 2026 regional warehouse inventory 1% increase' }],
+      ['calc-1', { summary: '计算三笔金额的总额' }], ['save-1', { summary: '保存汇总表' }],
+      ['extension-1', { summary: '查询北区仓库库存' }],
+      ['contact-1', { label: '查找张三' }], ['schema-1', { label: '查看发送钉钉消息的参数' }],
+      ['send-1', { sendTo: 'person', target: '张三' }], ['check-1', { label: '查询钉钉消息的发送状态' }],
+      ['send-2', { sendTo: 'person', target: undefined, label: '发送文件' }],
+    ])
+    const inputs = new Map(starts.map(data => [data.toolId, data.input]))
+    assert.deepEqual(inputs.get('time-1'), { timezone: 'Asia/Shanghai' })
+    assert.deepEqual(inputs.get('browse-1'), { url: 'https://example.test' })
+    assert.deepEqual(inputs.get('save-1'), { path: '（已隐藏）', content: '（已隐藏）' })
+    assert.equal(inputs.get('extension-1'), undefined)
+    assert.equal(inputs.get('send-1'), undefined)
+    assert.equal(toolEvents.find(data => data.toolId === 'check-1' && data.eventType === 'tool_execution_end')?.confirmedToolId, 'send-1')
     assert.ok(progress.some(event => (event.data as { eventType: string }).eventType === 'thinking_delta'))
     assert.ok(progress.some(event => (event.data as { eventType: string }).eventType === 'turn_start'))
     const retries = progress.map(event => event.data as { eventType: string; error?: string }).filter(data => data.eventType === 'auto_retry_start')
     assert.deepEqual(retries.map(data => data.error), ['模型请求过于频繁，请稍后重试'])
     assert.ok(progress.every(event => event.runId === 'parent' && typeof (event.data as { nodeRunId: unknown }).nodeRunId === 'string'))
-    assert.doesNotMatch(JSON.stringify(progress), /must-not-be-forwarded|"message"/)
+    assert.doesNotMatch(JSON.stringify(progress), /must-not-be-forwarded|"message"|not-for-transcript|private-dir|private-path|private-fragment|private-filter|private-delivery\.xlsx|recipient-id|private-warehouse-id|李四/)
   })
 
   it('retries only the failed node and then schedules its dependents', async () => {

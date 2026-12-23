@@ -9,6 +9,32 @@ import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 const headers = { 'content-type': 'text/event-stream', 'x-request-id': 'sep-1', 'x-compute-request-id': 'compute-2',
   'x-upstream-request-id': 'upstream-3', 'x-sep-execution-id': 'execution-4' }
 
+it('protects the expired-session terminal message while retaining the gateway diagnostic', async () => {
+  const message = RUNTIME_FAILURE_MESSAGES.MODEL_SESSION_CONTEXT_EXPIRED
+  const error = { message: '会话上下文引用已失效，请开启新会话后重试', source: 'upstream',
+    type: 'invalid_request_error', upstream_status: 400, upstream_request_id: 'upstream-3', retryable: true }
+  for (const [status, sse] of [[502, false], [400, false], [404, false], [200, false], [200, true]] as const) {
+    const failures: GatewayResponseFailure[] = []
+    const body = sse ? { response: { error } } : { error }
+    const response = await guardGatewayResponse(new Response(sse
+      ? 'event: response.failed\ndata: ' + JSON.stringify(body) + '\n\n' : JSON.stringify(body), {
+      status, headers: { ...headers, 'content-type': sse ? 'text/event-stream' : 'application/json', 'retry-after': '305' },
+    }), { onFailure: failure => failures.push(failure) })
+    if (status === 200) await assert.rejects(response.text(), { message })
+    else assert.deepEqual(await response.json(), { error: { message } })
+    assert.equal(failures.length, 1)
+    const failure = failures[0]
+    assert.equal(failure.metadata.reasonCode, 'MODEL_SESSION_CONTEXT_EXPIRED')
+    assert.equal(failure.disallowsRetry, true)
+    assert.equal(failure.diagnostic.retryable, false)
+    assert.equal(failure.diagnostic.httpStatus, status)
+    assert.match(failure.diagnostic.message!, /会话上下文引用已失效/)
+    assert.match(JSON.stringify(failure.diagnostic.body), /upstream-3/)
+    assert.equal(failure.diagnostic.headers?.['x-request-id'], 'sep-1')
+    assert.equal(failure.diagnostic.headers?.['x-upstream-request-id'], 'upstream-3')
+  }
+})
+
 it('uses identical controlled errors for JSON and SSE, including nested retry denial', async () => {
   for (const [error, expected] of [
     [{ status: 413, message: 'maximum context length exceeded' }, 'MODEL_REQUEST_TOO_LARGE'],

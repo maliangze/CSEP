@@ -1,14 +1,150 @@
 import { createParser } from 'eventsource-parser'
-import { errorRecord, errorStatuses } from '../../common/error-envelope'
+import { errorEnvelope, errorRecord, errorStatuses, isSerializedError } from '../../common/error-envelope'
+import type { GatewayProtocol } from '../../common/gateway-protocol-config'
 import { readApiDiagnostic, safeApiDiagnostic } from '../../common/platform/api-diagnostic'
 import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
-import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
+import { RUNTIME_FAILURE_MESSAGES, type RuntimeFailureCode } from '../../../src/shared/runtime-feedback'
 import { gatewayDecision, gatewaySdkErrorBody, gatewaySdkStreamFailureMessage, type GatewayRetryMetadata } from '../../errors/gateway-response-error'
 import { ResponsesCallError, ResponsesCallStream, type ResponsesCallObservation } from './responses-call-id'
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024
 const errorEvents = new Set(['error', 'response.failed', 'response.error', 'response.cancelled', 'response.canceled'])
 const terminalEvents = new Set(['response.completed', 'response.incomplete', 'response.done'])
+
+const NON_FALLBACK_REASONS = new Set<RuntimeFailureCode>([
+  'AUTH_REQUIRED',
+  'MODEL_PROVIDER_AUTH_FAILED',
+  'MODEL_AUTH_RATE_LIMITED',
+  'MODEL_INSUFFICIENT_FUNDS',
+  'MODEL_QUOTA_EXCEEDED',
+  'MODEL_PAYMENT_REQUIRED',
+  'COMPUTE_BILL_OUTSTANDING',
+  'RATE_LIMITED',
+  'MODEL_CONCURRENCY_LIMIT',
+  'MODEL_REQUEST_TOO_LARGE',
+  'MODEL_CONTEXT_EXCEEDED',
+  'MODEL_TIMEOUT',
+  'MODEL_TOOL_SCHEMA_INCOMPATIBLE',
+  'MODEL_OUTPUT_SCHEMA_INVALID',
+])
+
+const EXPLICIT_PROTOCOL_UNSUPPORTED_CODES = new Set([
+  'gateway_protocol_unsupported',
+  'protocol_unsupported',
+  'unsupported_protocol',
+  'unsupported_endpoint',
+  'endpoint_not_supported',
+])
+
+const NON_PROTOCOL_PLATFORM_CODES = new Set([
+  'model_not_found',
+  'model_not_allowed',
+  'subscription_inactive',
+  'subscription_access_denied',
+  'subscription_not_found',
+  'employee_models_unavailable',
+  'insufficient_balance',
+  'invalid_parameter',
+  'model_output_limit_exceeded',
+  'model_request_too_large',
+  'member_access_denied',
+])
+
+const GENERIC_PROTOCOL_UNSUPPORTED_TEXT: readonly RegExp[] = [
+  /\bunsupported (?:api|endpoint|protocol)\b/i,
+  /\b(?:endpoint|route|path)\s+(?:is\s+)?(?:not found|not supported|not allowed|unsupported)\b/i,
+]
+
+const UPSTREAM_PROTOCOL_UNSUPPORTED_TEXT: Record<GatewayProtocol, readonly RegExp[]> = {
+  messages: [
+    /\bdoes not allow \/v1\/messages\b/i,
+    /\bdoes not support (?:the )?(?:messages api|\/v1\/messages)\b/i,
+    /\buse \/v1\/(?:chat\/completions|responses) instead\b/i,
+    /\bmessages (?:api|endpoint) (?:is )?(?:not supported|unsupported|disabled|not allowed)\b/i,
+    /\b(?:endpoint|route|path)\s+\/v1\/messages\s+(?:is\s+)?(?:not found|not supported|not allowed|unsupported)\b/i,
+    /不支持\s*(?:\/v1\/messages|messages)\s*(?:协议|接口|api|端点)?/i,
+  ],
+  responses: [
+    /\bdoes not allow \/v1\/responses\b/i,
+    /\bdoes not support (?:the )?(?:responses api|\/v1\/responses)\b/i,
+    /\buse \/v1\/(?:chat\/completions|messages) instead\b/i,
+    /\bresponses (?:api|endpoint) (?:is )?(?:not supported|unsupported|disabled|not allowed)\b/i,
+    /\b(?:endpoint|route|path)\s+\/v1\/responses\s+(?:is\s+)?(?:not found|not supported|not allowed|unsupported)\b/i,
+    /不支持\s*(?:\/v1\/responses|responses)\s*(?:协议|接口|api|端点)?/i,
+  ],
+  'chat/completions': [
+    /\bdoes not allow \/v1\/chat\/completions\b/i,
+    /\bdoes not support (?:the )?(?:chat[ _-]?completions api|\/v1\/chat\/completions)\b/i,
+    /\buse \/v1\/(?:messages|responses) instead\b/i,
+    /\b(?:chat\/completions|chat completions) (?:api|endpoint) (?:is )?(?:not supported|unsupported|disabled|not allowed)\b/i,
+    /\b(?:endpoint|route|path)\s+\/v1\/chat\/completions\s+(?:is\s+)?(?:not found|not supported|not allowed|unsupported)\b/i,
+    /不支持\s*(?:\/v1\/chat\/completions|chat[ /]?completions)\s*(?:协议|接口|api|端点)?/i,
+  ],
+}
+
+const DISQUALIFYING_ERROR_TEXT = /\b(?:api[ _-]?key|insufficient (?:funds|balance|quota)|rate limit|context (?:length|window)|maximum context|model[_ ]not[_ ]found|model [^\n]{1,120}? does not exist|invalid_api_key)\b|余额不足|额度不足|模型不存在/i
+
+/**
+ * Conservative gate for silent pre-first-byte protocol fallback.
+ * Never triggers on auth, billing, rate-limit, context overflow, schema, or ordinary business errors.
+ */
+export function isProtocolUnsupportedFailure(
+  failure: Pick<GatewayResponseFailure, 'kind' | 'diagnostic' | 'metadata'>,
+  protocol: GatewayProtocol,
+): boolean {
+  if (failure.kind !== 'http') return false
+  if (failure.metadata.reasonCode && NON_FALLBACK_REASONS.has(failure.metadata.reasonCode)) return false
+
+  const { diagnostic } = failure
+  const httpStatus = diagnostic.httpStatus ?? 0
+  if (httpStatus === 401 || httpStatus === 402 || httpStatus === 408 || httpStatus === 413 || httpStatus === 429 || httpStatus === 504) {
+    return false
+  }
+
+  const codes = new Set<string>()
+  const messages: string[] = []
+  for (const item of errorEnvelope(diagnostic)) {
+    if (typeof item.code === 'string' && item.code.trim()) codes.add(item.code.trim().toLowerCase())
+    if (typeof item.type === 'string' && item.type.trim()) codes.add(item.type.trim().toLowerCase())
+    if (typeof item.message === 'string') {
+      const trimmed = item.message.trim()
+      // Serialized envelopes are traversed structurally; skip raw strings to avoid matching echoed request text.
+      if (trimmed && !isSerializedError(trimmed)) messages.push(trimmed)
+    }
+  }
+
+  const combinedText = messages.join('\n')
+  if (DISQUALIFYING_ERROR_TEXT.test(combinedText)) return false
+
+  for (const code of codes) {
+    if (EXPLICIT_PROTOCOL_UNSUPPORTED_CODES.has(code)) return true
+  }
+
+  const headerSource = diagnostic.headers?.['x-sep-error-source']?.trim().toLowerCase()
+  const source = diagnostic.source ?? (headerSource === 'upstream' || headerSource === 'platform' ? headerSource : undefined)
+
+  // Platform rejection: only allow fallback on 404/405 (e.g. older SEP without /messages or /responses route).
+  if (source !== 'upstream') {
+    if (httpStatus !== 404 && httpStatus !== 405) return false
+    for (const code of codes) {
+      if (NON_PROTOCOL_PLATFORM_CODES.has(code)) return false
+    }
+    return true
+  }
+
+  // Upstream rejection: explicit 404/405/501 (not model_not_found) or explicit protocol-unsupported text.
+  const effectiveStatus = diagnostic.computeStatus ?? httpStatus
+  if ((effectiveStatus === 404 || effectiveStatus === 405 || effectiveStatus === 501)
+      && !codes.has('model_not_found') && !codes.has('not_found_error')) {
+    return true
+  }
+  if (![400, 403, 404, 405, 422, 501, 502].includes(httpStatus)
+      && ![400, 403, 404, 405, 422, 501].includes(effectiveStatus)) {
+    return false
+  }
+  return UPSTREAM_PROTOCOL_UNSUPPORTED_TEXT[protocol].some(pattern => pattern.test(combinedText))
+    || GENERIC_PROTOCOL_UNSUPPORTED_TEXT.some(pattern => pattern.test(combinedText))
+}
 
 // eventsource-parser bounds buffered characters. SEP limits raw UTF-8 bytes per
 // frame, including the SSE fields and delimiters, even for a single read.
@@ -61,6 +197,7 @@ function jsonFailureEvidence(diagnostic: ApiDiagnostic): ApiDiagnostic | undefin
 
 /** Keep gateway evidence before the SDK flattens errors, and never forward a failed stream's DONE. */
 export async function guardGatewayResponse(response: Response, options: {
+  protocol?: GatewayProtocol
   secrets?: readonly string[]
   signal?: AbortSignal | null
   sdkOverflow: (message: string) => boolean
@@ -68,6 +205,8 @@ export async function guardGatewayResponse(response: Response, options: {
   onResponseEvent?: () => void
   onCallIdObservation?: (observation: ResponsesCallObservation) => void
 }): Promise<Response> {
+  const protocol = options.protocol ?? 'responses'
+  const operation = 'gateway.' + protocol
   const report = (kind: GatewayResponseFailure['kind'], diagnostic: ApiDiagnostic, evidence = diagnostic) => {
     const retryable = diagnostic.retryable
     const decision = gatewayDecision(evidence, options.sdkOverflow)
@@ -91,7 +230,7 @@ export async function guardGatewayResponse(response: Response, options: {
     return new Error(prefix + gatewaySdkStreamFailureMessage(decision))
   }
   if (!response.ok) {
-    const diagnostic = await readApiDiagnostic(response, 'gateway.responses', { secrets: options.secrets, signal: options.signal ?? undefined })
+    const diagnostic = await readApiDiagnostic(response, operation, { secrets: options.secrets, signal: options.signal ?? undefined })
     const decision = report('http', diagnostic)
     const { request } = decision
     const headers = new Headers(response.headers)
@@ -106,7 +245,7 @@ export async function guardGatewayResponse(response: Response, options: {
     })
   }
   if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream' || !response.body) {
-    const diagnostic = await readApiDiagnostic(response, 'gateway.responses', { secrets: options.secrets, signal: options.signal ?? undefined })
+    const diagnostic = await readApiDiagnostic(response, operation, { secrets: options.secrets, signal: options.signal ?? undefined })
     const evidence = jsonFailureEvidence(diagnostic)
     if (!evidence) report('incomplete', diagnostic, {})
     const error = evidence ? streamError('json', diagnostic, evidence) : new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
@@ -120,7 +259,10 @@ export async function guardGatewayResponse(response: Response, options: {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   const queue: string[] = []
-  const calls = new ResponsesCallStream(MAX_FRAME_BYTES, options.onCallIdObservation)
+  const calls = protocol === 'responses' ? new ResponsesCallStream(MAX_FRAME_BYTES, options.onCallIdObservation) : undefined
+  let messageStarted = false
+  let messageStopReason = false
+  let chatFinishReason = false
   let complete = false
   let sawTrailer = false
   let ended = false
@@ -156,6 +298,44 @@ export async function guardGatewayResponse(response: Response, options: {
         failedFrame = event.data
         failedValue = item
         complete = false
+        return
+      }
+      if (protocol === 'chat/completions') {
+        if (event.data.trim() === '[DONE]') {
+          sawTrailer = true
+          if (chatFinishReason) {
+            complete = true
+            queue.push('data: [DONE]\n\n')
+          }
+          return
+        }
+        if (!isObject) {
+          failure = new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
+          return
+        }
+        const choices = Array.isArray(item.choices) ? item.choices : undefined
+        if (choices?.some(choice => typeof errorRecord(choice)?.finish_reason === 'string' && String(errorRecord(choice)?.finish_reason).trim().length > 0)) {
+          chatFinishReason = true
+          complete = true
+        }
+        options.onResponseEvent?.()
+        queue.push(`data: ${event.data.replace(/\n/g, '\ndata: ')}\n\n`)
+        return
+      }
+      if (!calls) {
+        if (type === 'ping' || event.data.trim() === '[DONE]') return
+        if (!isObject || !/^[a-z_]+$/.test(type) || (name && name !== type) || complete ||
+            (type === 'message_start' ? messageStarted || !errorRecord(item.message) : !messageStarted) ||
+            (type === 'message_stop' && !messageStopReason)) {
+          failure = new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
+          return
+        }
+        if (type === 'message_start') messageStarted = true
+        if (type === 'message_delta' && typeof errorRecord(item.delta)?.stop_reason === 'string') messageStopReason = true
+        if (type === 'message_stop') complete = true
+        options.onResponseEvent?.()
+        // Pi's Anthropic decoder dispatches named events. Some gateways only send a JSON type.
+        queue.push(`event: ${type}\ndata: ${JSON.stringify({ ...item, type })}\n\n`)
         return
       }
       // The SDK logs raw data on JSON parse failure. Reject damaged Responses
@@ -209,7 +389,9 @@ export async function guardGatewayResponse(response: Response, options: {
             ended = true
             parser.feed(decoder.decode())
             // A trailer alone leaves the SDK to report its retryable missing-terminal error.
-            if (!complete && !sawTrailer && failedFrame === undefined) failure = new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
+            if (!complete && (protocol === 'chat/completions' || !sawTrailer) && failedFrame === undefined) {
+              failure = new Error(RUNTIME_FAILURE_MESSAGES.MODEL_RESPONSE_INTERRUPTED)
+            }
           } else {
             const length = allowedBytes(part.value)
             parser.feed(decoder.decode(part.value.subarray(0, length), { stream: true }))
@@ -222,7 +404,7 @@ export async function guardGatewayResponse(response: Response, options: {
             // Content-Length describes the whole event stream, not the failed frame.
             const frameHeaders = new Headers(response.headers)
             frameHeaders.delete('content-length')
-            const diagnostic = await readApiDiagnostic(new Response(data, { headers: frameHeaders }), 'gateway.responses', { secrets: options.secrets })
+            const diagnostic = await readApiDiagnostic(new Response(data, { headers: frameHeaders }), operation, { secrets: options.secrets })
             diagnostic.httpStatus = response.status
             const rawError = item.error ?? nested.error
             const error = rawError && typeof rawError === 'object' ? rawError as Record<string, unknown> : {}
@@ -234,7 +416,7 @@ export async function guardGatewayResponse(response: Response, options: {
               itemId: failure.itemId, callId: failure.callId })
             report('sse', { message: failure.message, httpStatus: response.status, retryable: false })
           } else if (failure) {
-            const diagnostic = await readApiDiagnostic(new Response(null, { headers: response.headers }), 'gateway.responses', { secrets: options.secrets })
+            const diagnostic = await readApiDiagnostic(new Response(null, { headers: response.headers }), operation, { secrets: options.secrets })
             report('incomplete', { ...diagnostic, httpStatus: response.status, message: 'SSE ended without a complete response',
               readError: 'Invalid SSE frame, missing terminal event or frame limit exceeded' })
           }

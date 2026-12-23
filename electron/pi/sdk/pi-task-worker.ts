@@ -19,6 +19,7 @@ export function createDefaultSharedPiSession(): SharedPiSession {
 
 export interface PiTaskWorkerContext {
   resolveConnectorBinding?: () => Promise<import('../../domain/connectors').ConnectorBinding | undefined>
+  wecomOnly?: 'single' | 'group'
   resolveConnectorBindingFor?: PiAgentSessionConfig['resolveConnectorBindingFor']
   scheduledConnectorCatalog?: PiAgentSessionConfig['scheduledConnectorCatalog']
   modelTrace?: PiAgentSessionConfig['modelTrace']
@@ -29,7 +30,10 @@ export interface PiTaskWorkerContext {
   taskId: string
   runId: string
   subscriptionId: string
+  enterpriseId?: string
   modelId: string
+  gatewayProtocol?: PiAgentSessionConfig['gatewayProtocol']
+  gatewayProtocols?: PiAgentSessionConfig['gatewayProtocols']
   vision?: boolean | null
   gatewayUrl: string
   workspaceDir: string
@@ -47,6 +51,7 @@ export interface PiTaskWorkerContext {
   videoTools?: PiAgentSessionConfig['videoTools']
   conversationAttachments?: PiAgentSessionConfig['conversationAttachments']
   workspaceXlsx?: PiAgentSessionConfig['workspaceXlsx']
+  convertSpreadsheet?: PiAgentSessionConfig['convertSpreadsheet']
   conversationSchedule?: PiAgentSessionConfig['conversationSchedule']
   conversationScheduleManagement?: PiAgentSessionConfig['conversationScheduleManagement']
   localMedia?: PiAgentSessionConfig['localMedia']
@@ -196,7 +201,10 @@ export class PiTaskWorker {
         conversationProgress: this.context.conversationProgress,
         nodeTitle: this.context.nodeTitle,
         runId: this.context.runId,
+        enterpriseId: this.context.enterpriseId ?? this.context.subscriptionId,
         modelId: this.context.modelId,
+        gatewayProtocol: this.context.gatewayProtocol,
+        gatewayProtocols: this.context.gatewayProtocols,
         connectorBinding: await this.context.resolveConnectorBinding?.(),
         scheduledConnectorCatalog: this.context.scheduledConnectorCatalog,
         resolveConnectorBindingFor: this.context.resolveConnectorBindingFor,
@@ -218,6 +226,7 @@ export class PiTaskWorker {
         videoTools: this.context.videoTools,
         conversationAttachments: this.context.conversationAttachments,
         workspaceXlsx: this.context.workspaceXlsx,
+        convertSpreadsheet: this.context.convertSpreadsheet,
         conversationSchedule: this.context.conversationSchedule,
         conversationScheduleManagement: this.context.conversationScheduleManagement,
         localMedia: this.context.localMedia,
@@ -271,6 +280,7 @@ export class PiTaskWorker {
             subscriptionId: this.context.subscriptionId,
             toolName: request.toolName,
             input: request.input,
+            ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
             ...(request.registeredTool ? { registeredTool: request.registeredTool } : {}),
             ...(request.summary ? { summary: request.summary } : {}),
           }, detection)

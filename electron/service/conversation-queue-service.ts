@@ -157,13 +157,14 @@ export class ConversationQueueService {
     return this.access(taskId, async (record, task) => this.viewOf(record, task))
   }
 
-  async enqueue(taskId: string, input: Pick<ConversationQueueEntry, 'id' | 'prompt' | 'requestKey' | 'wechat'>, prepare: () => Promise<Partial<Prepared>>): Promise<ConversationQueueView & { queued: boolean }> {
+  async enqueue(taskId: string, input: Pick<ConversationQueueEntry, 'id' | 'prompt' | 'requestKey' | 'wechat' | 'wecom'>, prepare: () => Promise<Partial<Prepared>>): Promise<ConversationQueueView & { queued: boolean }> {
     const lifecycle = this.controller.signal
     const view = await this.access(taskId, async (record, task, assert) => {
       const duplicate = record.entries.find(entry => entry.id === input.id)
       if (duplicate) {
         if (duplicate.prompt !== input.prompt || duplicate.requestKey !== input.requestKey || duplicate.wechat?.bindingId !== input.wechat?.bindingId ||
-            duplicate.wechat?.revision !== input.wechat?.revision || duplicate.wechat?.image !== input.wechat?.image) throw new AppError('INVALID_ARGUMENT')
+            duplicate.wechat?.revision !== input.wechat?.revision || duplicate.wechat?.image !== input.wechat?.image ||
+            duplicate.wecom?.revision !== input.wecom?.revision || duplicate.wecom?.group !== input.wecom?.group) throw new AppError('INVALID_ARGUMENT')
         return { ...this.viewOf(record, task), queued: duplicate.status === 'waiting' }
       }
       if (record.entries.filter(entry => entry.status === 'waiting').length >= CONVERSATION_QUEUE_LIMIT) throw new AppError('CONVERSATION_QUEUE_FULL')

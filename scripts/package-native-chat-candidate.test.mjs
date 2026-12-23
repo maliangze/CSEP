@@ -100,7 +100,13 @@ test('candidate packaging keeps the standard configuration and its startup entry
   assert.equal(config.extraMetadata.productName, config.productName)
   assert.notEqual(config.extraMetadata.main, pkg.main)
   assert.deepEqual(config.protocols, [])
-  assert.deepEqual(config.files, ['package.json', 'out/**/*', '!out/**/*.map'])
+  assert.deepEqual(config.files, ['package.json', ...pkg.build.files])
+  assert.deepEqual(candidatePackConfig(pkg.build, 'package', hook, true).files, config.files)
+  for (const name of ['call-bind-apply-helpers', 'es-abstract-get', 'micromark-extension-cjk-friendly-util', 'micromark-util-subtokenize']) {
+    const path = 'node_modules/' + name
+    assert.ok(config.files.some(rule => rule.from === path && rule.to === path), path)
+  }
+  assert.deepEqual(candidatePackConfig({ win: {} }, 'package').files, ['package.json', 'out/**/*', '!out/**/*.map'])
   assert.deepEqual(config.win.target, ['dir'])
   assert.deepEqual(config.extraResources, original.extraResources)
   assert.equal(config.win.signAndEditExecutable, false)

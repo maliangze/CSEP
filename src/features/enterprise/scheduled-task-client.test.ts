@@ -21,6 +21,13 @@ const definition: ScheduledDefinition = {
   input: { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000, timezone: 'UTC', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } },
 }
 
+test('scheduled plans retain declared connectors but reject unsupported identifiers', () => {
+  const plan = { status: 'ready', objective: 'Send', instruction: 'Send', expectedOutput: 'Receipt', deliverables: [] }
+  const parse = (requiredConnectors: string[]) => scheduledDefinitionSchema.parse({ ...definition, plan: { ...plan, requiredConnectors } })
+  assert.deepEqual(parse(['dingtalk']).plan?.requiredConnectors, ['dingtalk'])
+  assert.throws(() => parse(['not-a-connector']))
+})
+
 test('refresh removes definitions missing from the persisted list', async () => {
   let definitions = [definition]
   const client = new ScheduledTaskClient(async () => ({ success: true, data: { ...snapshot, definitions } }))
@@ -417,7 +424,13 @@ test('deleted progress wins over stale polls and lost submission responses, incl
   const submitting = client.submitCreation(request, () => new Promise((_resolve, fail) => { reject = fail }))
   assert.equal(await client.deleteCreation(original, async () => ({ success: true, data: original })), null)
   assert.deepEqual(client.getSnapshot().data?.creations, [original])
-  await client.deleteCreation(original, async () => ({ success: true, data: deleted }))
+  let finishDelete!: (value: { success: boolean; data: ScheduledCreation }) => void
+  const deletion = client.deleteCreation(original, () => new Promise(resolve => { finishDelete = resolve }))
+  assert.deepEqual(client.getSnapshot().deletingCreations, [original.id])
+  assert.equal(await client.deleteCreation(original, async () => assert.fail('Repeated click must not issue a second deletion')), null)
+  finishDelete({ success: true, data: deleted })
+  await deletion
+  assert.deepEqual(client.getSnapshot().deletingCreations, [])
   reject(Error('late reply'))
   await submitting
   await client.refresh()

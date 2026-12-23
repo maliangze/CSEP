@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ConversationService, type ConversationServiceDependencies } from './conversation-service'
+import { TaskService, type TaskServiceDependencies } from './task-service'
 import type { WorkPlan } from '../domain/arrangement-plan'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { TaskManager } from '../runtime/task-manager'
@@ -30,6 +31,7 @@ function fixture(general = true) {
   const service = new ConversationService({
     scope: { currentScope: () => scope },
     taskManager: { async getTask() { return task } },
+    tasks: { async preserveConversationReplyAuthors() {} },
     employees: {
       async authorize(subscriptionId: string) { calls.push('authorize'); afterAuthorization(); return denied ? null : { subscriptionId, modelId: 'employee-model' } },
       async authorizeModel(modelId: string, subscriptionId: string) { calls.push('authorizeModel'); afterAuthorization(); return denied ? null : { subscriptionId, modelId } },
@@ -121,15 +123,24 @@ for (const toGeneral of [false, true]) test(`authorization, account changes, act
   }
 })
 
-for (const [initialGeneral, nextGeneral] of [[true, false], [false, true], [false, false]] as const) test(`a handoff from ${initialGeneral ? 'general' : 'employee'} to ${nextGeneral ? 'general' : 'employee'} keeps history and the selected identity after restart`, async () => {
+for (const [initialGeneral, nextGeneral, supportsGeneralModel] of [[true, false, true], [true, false, false], [false, true, true], [false, false, true]] as const) test(`a handoff from ${initialGeneral ? 'general' : 'employee'} to ${nextGeneral ? 'general' : supportsGeneralModel ? 'an employee supporting the current model' : 'an employee requiring a model fallback'} keeps history and the selected identity after restart`, async () => {
   const root = await mkdtemp(join(tmpdir(), 'sep-conversation-employee-'))
   const owner = { memberId: 'member', enterpriseId: 'enterprise' }
   const manager = new TaskManager(root), runs = new TaskRunStore(root), plans = new WorkPlanStore(root), metadata = new TaskMetadataStore(root)
   const contexts: PiTaskWorkerOptions['context'][] = []
   const authorizations: string[] = []
+  const initialModelId = initialGeneral ? 'general-model' : 'initial-employee-model'
   const authorize = async (subscriptionId: string, modelId = 'employee-model') => ({ subscriptionId, modelId, gatewayUrl: 'http://unused', systemPrompt: 'Selected employee instructions',
     employeeProfile: { name: subscriptionId === 'selected' ? '数据分析专家' : '文档专家' } })
-  const authorizeEmployee = async (subscriptionId: string, modelId?: string) => { authorizations.push('employee'); return authorize(subscriptionId, modelId) }
+  const authorizeEmployee = async (subscriptionId: string, model?: Parameters<ConversationServiceDependencies['employees']['authorize']>[1]) => {
+    authorizations.push('employee')
+    const modelId = typeof model === 'string' ? model : model?.preferredModelId
+    if (modelId === 'general-model' && !supportsGeneralModel) {
+      if (typeof model === 'string') return null
+      return authorize(subscriptionId)
+    }
+    return authorize(subscriptionId, modelId)
+  }
   const authorizeModel = async (modelId: string) => { authorizations.push('general'); return { subscriptionId: 'carrier', modelId, gatewayUrl: 'http://unused' } }
   const createRuntime = () => new TaskRuntime({
     taskManager: manager, taskRunStore: runs, workPlanStore: plans,
@@ -156,7 +167,7 @@ for (const [initialGeneral, nextGeneral] of [[true, false], [false, true], [fals
     await plans.save(owner, {
       schemaVersion: 1, id: task.id, owner, sourceDraftId: 'draft', sourceDraftRevision: 1,
       mode: 'conversation', title: task.title, goal: task.prompt, confirmedInputs: [], nodes: [],
-      conversation: { kind: initialGeneral ? 'general' : 'employee', ...(initialGeneral ? { modelId: 'general-model' } : {}), participants: [{ subscriptionId: 'carrier', modelId: initialGeneral ? 'general-model' : 'employee-model' }], activeSubscriptionId: 'carrier' },
+      conversation: { kind: initialGeneral ? 'general' : 'employee', ...(initialGeneral ? { modelId: initialModelId } : {}), participants: [{ subscriptionId: 'carrier', modelId: initialModelId }], activeSubscriptionId: 'carrier' },
       workspace: { mode: 'shared', path: task.workDir }, permissions: effectivePermissionPolicy({ preset: 'read-only' }), planHash: 'hash', createdAt: Date.now(),
     })
     await metadata.save(owner, { version: 1, taskId: task.id, kind: 'conversation', participantSubscriptionIds: ['carrier'], currentSubscriptionId: 'carrier', createdAt: Date.now() })
@@ -169,23 +180,31 @@ for (const [initialGeneral, nextGeneral] of [[true, false], [false, true], [fals
     }
     await runtime.executeTask(task.id, { conversation: true })
     await settle()
-    const service = new ConversationService({ scope: { currentScope: () => manager.getCurrentUserScope() }, taskManager: manager,
+    const taskDependencies = { scope: { currentScope: () => manager.getCurrentUserScope() }, taskManager: manager,
       workPlans: plans, taskMetadataStore: metadata, employees: { authorize: authorizeEmployee, authorizeModel }, execution: async () => runtime,
-    } as unknown as ConversationServiceDependencies)
+    }
+    const taskService = new TaskService({ ...taskDependencies, taskRunStore: runs } as unknown as TaskServiceDependencies)
+    const service = new ConversationService({ ...taskDependencies, tasks: taskService } as unknown as ConversationServiceDependencies)
     const beforeHandoff = authorizations.length
     await service.switchEmployee(task.id, nextGeneral ? { kind: 'general', modelId: 'general-model' } : 'selected')
     const nextKind = nextGeneral ? 'general' : 'employee'
-    assert.deepEqual(authorizations.slice(beforeHandoff), [nextKind, nextKind])
+    assert.deepEqual(authorizations.slice(beforeHandoff), [nextKind])
     await runtime.continueConversation(task.id, 'second question')
     await settle()
+    assert.deepEqual(authorizations.slice(beforeHandoff + 1), [nextKind])
     await runtime.stopAll()
     runtime = createRuntime()
     await runtime.continueConversation(task.id, 'third question')
     await settle()
     const nextSubscriptionId = nextGeneral ? 'carrier' : 'selected'
-    const nextModelId = nextGeneral ? 'general-model' : 'employee-model'
+    const employeeModelId = supportsGeneralModel ? initialModelId : 'employee-model'
+    const nextModelId = nextGeneral ? 'general-model' : employeeModelId
     assert.deepEqual(contexts.map(context => context.subscriptionId), ['carrier', nextSubscriptionId, nextSubscriptionId])
-    assert.deepEqual(contexts.map(context => context.modelId), [initialGeneral ? 'general-model' : 'employee-model', nextModelId, nextModelId])
+    assert.deepEqual(contexts.map(context => context.modelId), [initialModelId, nextModelId, nextModelId])
+    const storedRuns = (await new TaskRunStore(root).list(owner, task.id)).sort((a, b) => a.startedAt - b.startedAt)
+    const firstAuthor = initialGeneral ? { kind: 'general' } : { kind: 'employee', subscriptionId: 'carrier', name: '文档专家' }
+    const nextAuthor = nextGeneral ? { kind: 'general' } : { kind: 'employee', subscriptionId: 'selected', name: '数据分析专家' }
+    assert.deepEqual(storedRuns.map(run => run.replyAuthor), [firstAuthor, nextAuthor, nextAuthor])
     assert.equal(contexts[0].useNativeSystemPrompt, initialGeneral ? true : undefined)
     assert.ok(contexts[0].fixedSystemPrompt?.includes(initialGeneral ? '当前角色："宇彤枢云的通用助手"' : '当前角色："宇彤枢云的硅基员工「文档专家」"'))
     for (const context of contexts.slice(1)) {

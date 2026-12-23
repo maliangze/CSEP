@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { it } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { isVideoMockEnabled, isVideoRealEnabled } from './config'
+import { DEFAULT_MESSAGES_MAX_TOKENS, isVideoMockEnabled, isVideoRealEnabled, resolveMessagesMaxTokens } from './config'
 
 it('real video is enabled by default, can be explicitly disabled and cannot coexist with mock', () => {
   assert.equal(isVideoRealEnabled({}), true)
@@ -19,6 +19,16 @@ it('requires an explicit exact true opt-in for mock video', () => {
     assert.equal(isVideoMockEnabled({ SEP_VIDEO_MOCK_ENABLED: value }), false)
   }
   assert.equal(isVideoMockEnabled({ SEP_VIDEO_MOCK_ENABLED: 'true' }), true)
+})
+
+it('resolves MESSAGES_MAX_TOKENS from common config env with safe fallback', () => {
+  assert.equal(resolveMessagesMaxTokens({}), DEFAULT_MESSAGES_MAX_TOKENS)
+  assert.equal(resolveMessagesMaxTokens({ MESSAGES_MAX_TOKENS: '8192' }), 8192)
+  assert.equal(resolveMessagesMaxTokens({ SEP_MESSAGES_MAX_TOKENS: '16384', MESSAGES_MAX_TOKENS: '8192' }), 16384)
+  assert.equal(resolveMessagesMaxTokens({ SEP_MESSAGES_MAX_TOKENS: ' 2048 ' }), 2048)
+  for (const bad of ['', '   ', '0', '-1', '4096.5', 'abc', '999999999999999999999']) {
+    assert.equal(resolveMessagesMaxTokens({ SEP_MESSAGES_MAX_TOKENS: bad }), DEFAULT_MESSAGES_MAX_TOKENS)
+  }
 })
 
 const cases = [

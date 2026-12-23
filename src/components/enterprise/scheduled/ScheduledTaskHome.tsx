@@ -25,7 +25,6 @@ import { FileMentionChips, FileMentionPicker } from '../attachments/FileMentionP
 import { FileMentionEditor } from '../attachments/FileMentionEditor'
 import { useTextReferenceComposer } from '../attachments/use-text-reference-composer'
 import { ContentActionMenu, type ContentMenuItem } from '../../ContentCopyMenu'
-import { useFeedback } from '../../feedback/FeedbackProvider'
 import { useOperationFeedback } from '../../feedback/use-operation-feedback'
 
 interface Props { workspace: EnterpriseWorkspace; model: ScheduledTasksModel; selectedDefinition?: ScheduledDefinition; defaultDirectory?: string; onCreate(): void }
@@ -42,7 +41,6 @@ const taskMenuItems = {
 } satisfies Record<ReturnType<typeof scheduledTaskActions>[number]['id'], ContentMenuItem>
 
 export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaultDirectory = '', onCreate }: Props) {
-  const feedback = useFeedback()
   const { capture } = useOperationFeedback(workspace.attachmentScopeKey)
   const [searching, setSearching] = useState(false)
   const [search, setSearch] = useState('')
@@ -139,42 +137,20 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     focusComposer()
   }
   const open = (id: string) => workspace.navigate({ name: 'scheduled', taskId: id, view: 'history' })
-  const runTaskNow = (item: ScheduledDefinition) => {
+  const runTaskNow = async (item: ScheduledDefinition) => {
     const binding = capture()
-    const requestId = crypto.randomUUID()
-    void feedback.confirm({
-      key: `run-scheduled-task-now:${item.id}`,
-      title: '立即执行定时任务',
-      message: `立即执行「${item.input.name}」一次？本次使用已确认的计划，原定时安排不变，计划里的发送或写入操作仍会执行。`,
-      actionLabel: '立即执行',
-      busyLabel: '正在提交…',
-      onConfirm: async () => {
-        const scopeChanged = { success: false as const, message: '当前工作区已切换，请关闭弹窗后重试。' }
-        if (!binding.isCurrent()) return scopeChanged
-        const result = await model.runNow(item, requestId)
-        if (!binding.isCurrent()) return scopeChanged
-        if (!result?.success || !result.data) {
-          return { success: false, message: result?.error?.message || '提交结果未确认，请查看执行记录后再操作。' }
-        }
-        workspace.navigate({ name: 'scheduled', taskId: item.id, view: 'history', runId: result.data.runId })
-        return { success: true }
-      },
-    })
+    const result = await model.runNow(item, crypto.randomUUID())
+    if (!binding.isCurrent()) return
+    if (!result?.success || !result.data) {
+      binding.show(result?.error?.message || '提交结果未确认，请查看执行记录后再操作。')
+      return
+    }
+    workspace.navigate({ name: 'scheduled', taskId: item.id, view: 'history', runId: result.data.runId })
   }
-  const deleteTask = (item: ScheduledDefinition) => {
+  const deleteTask = async (item: ScheduledDefinition) => {
     const binding = capture()
-    void feedback.confirm({
-      key: `delete-scheduled-task:${item.id}`,
-      title: '删除定时任务',
-      message: `删除「${item.input.name}」？删除后不再调度，已有执行记录和产出文件会保留。`,
-      actionLabel: '删除任务',
-      busyLabel: '正在删除…',
-      onConfirm: async () => {
-        if (!binding.isCurrent()) return { success: false, message: '当前工作区已切换，请关闭弹窗后重试。' }
-        const result = await model.archive(item)
-        return result?.success ? { success: true } : { success: false, message: result?.error?.message || '删除结果未确认，请刷新后重试。' }
-      },
-    })
+    const result = await model.archive(item)
+    if (!result?.success) binding.show(result?.error?.message || '删除结果未确认，请刷新后重试。')
   }
   const focusComposer = () => {
     workspace.replaceRoute({ name: 'scheduled' })
@@ -207,12 +183,12 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
         items={scheduledTaskActions(item, runsByDefinition.get(item.id) ?? [], { inHistory, operation, schedulerState: data?.schedulerState }).map(action => ({ ...taskMenuItems[action.id], ...action }))}
         onSelect={({ id }) => {
           switch (id) {
-            case 'run-now': runTaskNow(item); break
+            case 'run-now': void runTaskNow(item); break
             case 'edit': case 'reschedule': workspace.navigate({ name: 'scheduled', taskId: item.id, view: 'edit' }); break
             case 'history': open(item.id); break
             case 'pause': void model.pause(item); break
             case 'resume': void model.confirm(item); break
-            case 'archive': deleteTask(item); break
+            case 'archive': void deleteTask(item); break
           }
         }}>
       <button type="button" className="ent-sch-nav-task" aria-current={selectedId === item.id ? 'page' : undefined} onClick={() => workspace.navigate({ name: 'scheduled', taskId: item.id, view: group === 'disabled' ? 'configuration' : 'history' })}>

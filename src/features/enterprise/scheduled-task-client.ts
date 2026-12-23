@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import {
-  scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionResultSchema, scheduledAssessmentItemsSchema,
+  scheduledIssueSchema as issue, requiredConnectorsSchema, scheduleInputSchema, scheduledActionResultSchema, scheduledAssessmentItemsSchema,
   scheduledCompletionRequirementsSchema, scheduledContentEvidenceSchema, scheduledManualRetrySchema, scheduledOperationSchema,
   scheduledQueryEvidenceSchema, scheduledWorkSourceSchema, type ScheduledDefinition, type ScheduledSnapshot,
 } from '../../shared/scheduled-tasks'
@@ -21,6 +21,7 @@ const deliverables = z.array(z.object({
   }).optional(),
 })).max(32)
 const planAssessment = {
+  requiredConnectors: requiredConnectorsSchema.optional(),
   assessmentItems: scheduledAssessmentItemsSchema,
   completionRequirements: scheduledCompletionRequirementsSchema.optional(),
 }
@@ -67,8 +68,8 @@ export interface PendingScheduledCreation { request: ScheduledCreationRequest; s
 export type ScheduledTaskOperation = 'plan' | 'save' | 'enable' | 'pause' | 'delete' | 'run'
 export interface TaskCommandState { action: ScheduledTaskOperation; pending: boolean; error?: string }
 interface TaskCommandTarget { id: string; action: ScheduledTaskOperation; reportError?: boolean }
-interface ClientState { data: ScheduledSnapshot | null; busy: boolean; loading: boolean; error: string | null; taskCommands: ReadonlyMap<string, TaskCommandState>; pendingCreations: PendingScheduledCreation[]; cancellingCreations: string[] }
-export const initialScheduledTaskState: ClientState = { data: null, busy: false, loading: true, error: null, taskCommands: new Map(), pendingCreations: [], cancellingCreations: [] }
+interface ClientState { data: ScheduledSnapshot | null; busy: boolean; loading: boolean; error: string | null; taskCommands: ReadonlyMap<string, TaskCommandState>; pendingCreations: PendingScheduledCreation[]; cancellingCreations: string[]; deletingCreations: string[] }
+export const initialScheduledTaskState: ClientState = { data: null, busy: false, loading: true, error: null, taskCommands: new Map(), pendingCreations: [], cancellingCreations: [], deletingCreations: [] }
 type CreationResult = IpcCommandResult & { data?: ScheduledCreation }
 
 function mergeRevisions<T extends { id: string; revision: number }>(current: T[], incoming: T[]): T[] {
@@ -195,7 +196,8 @@ export class ScheduledTaskClient {
     } finally { this.update({ cancellingCreations: this.state.cancellingCreations.filter(id => id !== creation.id) }) }
   }
   async deleteCreation(creation: ScheduledCreation, operation: () => Promise<CreationResult>): Promise<CreationResult | null> {
-    if (this.disposed) return null
+    if (this.disposed || this.state.deletingCreations.includes(creation.id)) return null
+    this.update({ deletingCreations: [...this.state.deletingCreations, creation.id] })
     try {
       const result = await operation()
       if (this.disposed) return null
@@ -206,6 +208,8 @@ export class ScheduledTaskClient {
       return { ...result, data }
     } catch {
       return null
+    } finally {
+      this.update({ deletingCreations: this.state.deletingCreations.filter(id => id !== creation.id) })
     }
   }
   private setTaskCommand(id: string, state?: TaskCommandState): void {

@@ -41,13 +41,14 @@ const dependencies: Record<string, unknown> = {
   './ConversationProcess': { ConversationProcessView },
   './scheduled/CreationProgress': { CreationProgress },
   './DiagnosticExport': { DiagnosticExport },
-  './EmployeeFace': { EmployeeFace: () => null },
+  './EmployeeFace': { EmployeeFace: ({ employee }: { employee?: { id: string } }) => employee
+    ? React.createElement('span', { 'data-avatar-employee': employee.id }) : null },
   './MessageContent': { MessageContent },
   './attachments/AttachmentMediaPreview': attachmentPreview,
   '../../shared/attachment-media-formats': attachmentMediaFormats,
   '../../shared/document-preview': documentPreview,
   '../../shared/result-files': resultFiles,
-  '../ContentCopyMenu': { useContentCopy: () => ({ showMenu() {}, menu: null }), imageCopyHandlers: () => ({}) },
+  '../ContentCopyMenu': { useContentCopy: () => ({ showMenu() {}, menu: null }), imageCopyHandlers: () => ({}), textCopyHandlers: () => ({}) },
   '../../features/enterprise/conversation-media': {},
   '../../features/enterprise/conversation-results': conversationResults,
   '../workspace/ResultFileCard': { ResultFileCard },
@@ -69,6 +70,23 @@ compileFunction(ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOpt
   return dependencies[id]
 }, componentModule.exports, componentModule)
 const { ConversationMessagesView } = componentModule.exports as typeof import('../../components/enterprise/ConversationMessages')
+
+test('renders historical reply headers with their own names and avatars after the composer changes employee', () => {
+  const work = { id: 'task', currentEmployeeId: 'next', currentEmployeeName: '新员工', updatedAt: 4, messages: [
+    { id: 'first', role: 'employee', content: '第一次回复', employeeName: '通用助手', employeeId: 'builtin:general-assistant', runId: 'run-a', createdAt: 1 },
+    { id: 'second', role: 'employee', content: '第二次回复', employeeName: '原员工', employeeId: 'original', runId: 'run-b', createdAt: 2 },
+    { id: 'question', role: 'user', content: '第三个问题', employeeName: '原员工', employeeId: 'original', runId: 'run-c', createdAt: 3 },
+  ] } as WorkItem
+  const html = renderWithFeedback(React.createElement(ConversationMessagesView, {
+    work, employees: [{ id: 'original' }, { id: 'next' }] as Parameters<typeof ConversationMessagesView>[0]['employees'],
+    preparing: true, loading: false, error: null, onReload() {}, runs: [],
+  }))
+  assert.match(html, /data-run-id="run-a"><span class="ent-say-who">通用助手<\/span>/)
+  for (const runId of ['run-b', 'run-c']) {
+    assert.match(html, new RegExp(`data-run-id="${runId}"><span class="ent-say-who"><span data-avatar-employee="original"></span>原员工</span>`))
+  }
+  assert.match(html, /data-avatar-employee="next"><\/span>新员工/)
+})
 
 test('places a background handoff before the next question and its result after it', () => {
   const work = { id: 'task', currentEmployeeName: '员工', messages: [
@@ -174,9 +192,12 @@ test('conversation process and argument previews start folded, with public progr
   assert.match(html, /1 次工具操作 · 1 条模型进度/)
   assert.match(html, /调用参数/)
   assert.match(html, /sample\.txt/)
-  assert.ok(html.indexOf('先检查资料') < html.indexOf('读取文件'))
-  assert.match(html, /读取文件/)
-  assert.match(html, /已完成/)
+  assert.ok(html.indexOf('先检查资料') < html.indexOf('读取 sample.txt'))
+  const disclosure = html.match(/<button type="button" class="ent-conversation-operation-header" aria-expanded="false" aria-controls="([^"]+)">.*?<strong>读取 sample\.txt<\/strong>.*?<\/button>/)
+  assert.ok(disclosure)
+  assert.ok(html.includes(`<div class="ent-conversation-arguments" id="${disclosure[1]}" hidden`))
+  assert.match(disclosure[0], /<span class="sr-only">已完成<\/span>/)
+  assert.doesNotMatch(html, /<small>已完成/)
   assert.match(html, />read</)
   const activeHtml = renderToStaticMarkup(React.createElement(ConversationProcessView, {
     entries: buildConversationTranscript(events)[0]!.entries, active: true, loading: false, error: null, onReload() {},

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { MailAssistantCredentials } from './mail-assistant'
+import { wecomChannelStateSchema } from './wecom-channel'
 
 export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github', 'cad-toolbox', 'database', 'yutong', 'wangdiantong'])
 export type ConnectorId = z.infer<typeof connectorIdSchema>
@@ -16,6 +17,7 @@ export const connectorStateSchema = z.object({
   notice: z.string().optional(),
   unavailable: z.boolean().optional(),
   canDisconnect: z.boolean().optional(),
+  wecomChannel: wecomChannelStateSchema.optional(),
   douyinQr: z.object({ png: z.string().max(174764).regex(/^[a-z0-9+/]+={0,2}$/i), expiresAt: z.number().int().positive() }).optional(),
 })
 export type ConnectorState = z.infer<typeof connectorStateSchema>
@@ -60,5 +62,20 @@ export const wangdiantongCredentialsSchema = z.object({
 }).strict()
 export type WangdiantongCredentials = z.infer<typeof wangdiantongCredentialsSchema>
 export const WANGDIANTONG_NAME = '旺店通旗舰版 ERP'
+export const connectorNames: Record<ConnectorId, string> = {
+  dingtalk: '钉钉',
+  feishu: '飞书',
+  wecom: '企业微信',
+  douyin: '抖音',
+  tmeet: '腾讯会议',
+  qqmail: 'QQ 邮箱',
+  'mail-assistant': '邮件助手',
+  kdocs: '金山文档',
+  github: 'GitHub',
+  yutong: '宇彤云 OS',
+  wangdiantong: WANGDIANTONG_NAME,
+  'cad-toolbox': 'CAD 建模工具箱',
+  database: '数据库',
+}
 export const WANGDIANTONG_CREDENTIALS_INVALID = '请输入环境、卖家账号、AppKey 和 secret:salt 格式的 AppSecret。'
 export type ConnectorCredentials = MailAssistantCredentials | GitHubCredentials | DatabaseCredentials | YutongCredentials | WangdiantongCredentials

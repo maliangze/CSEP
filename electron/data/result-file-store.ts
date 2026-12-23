@@ -8,6 +8,7 @@ import { stepPreviewMaxBytes, stepPreviewMime, type ResultFilePreview, type Resu
 import type { AttachmentPreviewRequest } from '../../src/shared/attachment-contracts'
 import type { TaskReadView } from '../../src/shared/types'
 import type { DocumentPreviewStore } from './document-preview-store'
+import { savedImageName, storedVideoName } from '../domain/media-result-naming'
 import { ScopePath, type TaskOwnerScope } from './scope-path'
 import { resolveArrangementMediaFile } from './arrangement-media-files'
 import { resolveDocumentSnapshot } from './arrangement-delivery-files'
@@ -97,7 +98,7 @@ export async function createResultOpenCopy(file: ResultActionFile): Promise<{ pa
 
 export class ResultFileStore implements ResultFileStorePort {
   private readonly paths: ScopePath
-  constructor(root: string, private readonly deliveries: DocumentPreviewStore, private readonly getTask: (taskId: string) => Promise<TaskReadView>,
+  constructor(private readonly root: string, private readonly deliveries: DocumentPreviewStore, private readonly getTask: (taskId: string) => Promise<TaskReadView>,
     private readonly media?: MediaStorePort & Partial<Pick<import('./media-store').MediaStore, 'saveIntents' | 'verifiedAssetPath'>>,
     private readonly videos?: VideoStorePort & Partial<Pick<import('./video-store').VideoStore, 'saveIntents'>>,
     private readonly attachment?: (scope: TaskOwnerScope, taskId: string, attachmentId: string, sha256: string) => Promise<{ path: string; name: string; size: number }>,
@@ -111,7 +112,7 @@ export class ResultFileStore implements ResultFileStorePort {
     return task
   }
 
-  private async resolve(scope: TaskOwnerScope, input: ResultFileRequest, original: boolean, videoSubscriptionId?: string) {
+  private async resolve(scope: TaskOwnerScope, input: ResultFileRequest, original: boolean, videoSubscriptionId?: string, forAction = false) {
     const task = await this.task(scope, input.taskId)
     if ('attachmentId' in input) {
       const attachment = await this.attachment?.(scope, input.taskId, input.attachmentId, input.sha256)
@@ -123,11 +124,12 @@ export class ResultFileStore implements ResultFileStorePort {
     }
     if ('assetId' in input) {
       const asset = await this.media?.getAsset(scope, input.taskId, input.assetId)
-      if (!asset || asset.status !== 'SAVED') throw new AppError('NOT_FOUND')
+      if (!asset || !this.media || asset.status !== 'SAVED') throw new AppError('NOT_FOUND')
+      const name = forAction && asset.source === 'output' ? await savedImageName(this.media, scope, asset) : undefined
       if (asset.direct) {
         if (!this.media?.verifiedAssetPath) throw new AppError('NOT_FOUND')
         const path = await managedResultPath(await this.media.verifiedAssetPath(scope, input.taskId, input.assetId))
-        return { path, name: `图片${extname(path)}`, format: asset.mime.slice(asset.mime.indexOf('/') + 1), version: `${asset.localAssetId}:${asset.sha256}:${asset.relativePath}`, expected: { size: asset.size, sha256: asset.sha256 } }
+        return { path, name, format: asset.mime.slice(asset.mime.indexOf('/') + 1), version: `${asset.localAssetId}:${asset.sha256}:${asset.relativePath}`, expected: { size: asset.size, sha256: asset.sha256 } }
       }
       await this.media?.readAsset(scope, input.taskId, input.assetId)
       const root = resolve(this.paths.mediaRoot(scope, input.taskId))
@@ -137,7 +139,7 @@ export class ResultFileStore implements ResultFileStorePort {
       if (isAbsolute(rel) || rel.startsWith(`..${sep}`) || rel === '..') throw new ResultFilePathError('outside')
       const path = await managedResultPath(requested)
       if (!path.startsWith((await realpath(root)) + sep)) throw new ResultFilePathError('outside')
-      return { path, name: asset.source === 'output' ? `图片${extname(path)}` : undefined, format: asset.mime.slice(asset.mime.indexOf('/') + 1), version: `${asset.localAssetId}:${asset.sha256}:${asset.relativePath}`, expected: { size: asset.size, sha256: asset.sha256 } }
+      return { path, name, format: asset.mime.slice(asset.mime.indexOf('/') + 1), version: `${asset.localAssetId}:${asset.sha256}:${asset.relativePath}`, expected: { size: asset.size, sha256: asset.sha256 } }
     }
     if ('jobId' in input) {
       const subscriptionId = videoSubscriptionId ?? task.subscriptionId
@@ -148,10 +150,11 @@ export class ResultFileStore implements ResultFileStorePort {
       const asset = output && await this.videos.getAsset(videoScope, input.taskId, input.jobId, input.outputId)
       if (!job || !output || !asset || asset.status !== 'SAVED') throw new AppError('NOT_FOUND')
       const path = await (this.videos as VerifiedVideoStore).verifiedAssetPath(videoScope, input.taskId, input.jobId, input.outputId)
-      return { path, name: `视频${extname(path)}`, format: output.mimeType.slice(output.mimeType.indexOf('/') + 1), version: `${asset.localAssetId}:${output.sha256}:${asset.relativePath}`, expected: { size: output.byteLength, sha256: output.sha256.toLowerCase() } }
+      const name = forAction ? storedVideoName(await this.videos.listJobs(videoScope, input.taskId), job, input.outputId) : undefined
+      return { path, name, format: output.mimeType.slice(output.mimeType.indexOf('/') + 1), version: `${asset.localAssetId}:${output.sha256}:${asset.relativePath}`, expected: { size: output.byteLength, sha256: output.sha256.toLowerCase() } }
     }
     if ('fileId' in input) {
-      const output = await resolveArrangementOutput(scope, task, input.fileId)
+      const output = await resolveArrangementOutput(scope, task, input.fileId, this.root)
       if (output) return { path: output.path, name: basename(output.path), format: extname(output.path).slice(1).toLowerCase(),
         version: arrangementOutputVersion(output.stat) }
       const file = await resolveConversationResult(scope, task, input.fileId)
@@ -213,7 +216,7 @@ export class ResultFileStore implements ResultFileStorePort {
 
   async actionFile(scope: TaskOwnerScope, input: ResultFileRequest, videoSubscriptionId?: string): Promise<ResultActionFile> {
     try {
-      const file = await this.resolve(scope, input, false, videoSubscriptionId)
+      const file = await this.resolve(scope, input, false, videoSubscriptionId, true)
       const info = await lstat(file.path)
       if (info.isSymbolicLink()) throw new ResultFilePathError('link')
       if (!info.isFile()) throw new ResultFilePathError('notFile')

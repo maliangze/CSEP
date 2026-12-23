@@ -18,6 +18,7 @@ import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
 import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import type { ScheduledFollowup, ScheduledOutputRequirement } from '../../src/shared/scheduled-output-requirements'
 import { scheduledEffectsAuthorized } from './scheduled-operations'
+import type { ScheduledConnectorCatalog } from '../../src/shared/scheduled-tasks'
 
 const input: ScheduleInput = { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
 const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Report', instruction: 'Produce report', expectedOutput: 'File', deliverables: [{ id: 'file', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Summary'], acceptanceCriteria: ['Sources'] }] }
@@ -859,6 +860,100 @@ test('create, plan, confirm, repeated scans and restart do not duplicate a sched
   await h.service.recover()
   assert.equal(h.starts, 1)
   h.service.stop()
+})
+
+test('automatic send plans survive retiming without skipping connector authorization', async t => {
+  const goal = '在指定时间通过钉钉向测试收件人发送“测试”并核验发送结果。'
+  const arrangement: ArrangementWorkPlan = { status: 'ready', kind: 'arrangement', title: '发送消息', intentAnalysis: null, nodes: [{
+    id: 'send', subscriptionId: 'sub', modelId: 'model', title: '发送', objective: '发送测试消息', instruction: '先确认收件人，再通过钉钉实际发送并核验。',
+    expectedOutput: '发送状态', dependsOn: [], deliverables: [], requiresUserConfirmation: false, skillIds: [],
+  }] }
+  let calls = 0, snapshots = 0
+  const catalog: ScheduledConnectorCatalog = { version: 1, connectors: [] }
+  const h = harness({}, {
+    arrangementPlanner: async value => {
+      calls++
+      assert.equal(value.scheduledAt, input.scheduledAt)
+      assert.equal(value.goal, goal)
+      return arrangement
+    },
+    connectorSnapshot: async () => { snapshots++; return { revision: null, catalog } },
+  })
+  t.after(() => h.service.stop())
+  const config = { ...input, mode: 'auto' as const, goal }
+  await assert.rejects(h.service.create('past-auto', { ...config, scheduledAt: 1000 }), /请选择未来的执行时间/)
+  const created = await h.service.create('auto-send', config)
+  const planned = await h.service.plan(created.id, created.revision)
+  const edited = await h.service.edit(planned.id, planned.revision, { ...config, scheduledAt: 3000 })
+  const reused = await h.service.plan(edited.id, edited.revision)
+  assert.equal(calls, 1)
+  assert.equal(snapshots, 0)
+  assert.deepEqual(reused.plan, planned.plan)
+  await assert.rejects(h.service.confirm(reused.id, reused.revision), { code: 'INVALID_STATE', message: /^当前账号在此客户端没有可用的钉钉授权。请在本窗口的「连接器」中连接钉钉。连接后请返回任务重新确认。$/ })
+  assert.equal(h.data.definitions[0]?.enabled, false)
+  catalog.connectors.push({ id: 'dingtalk', revision: 'ding-1', authorization: { account: 'a'.repeat(64), remote: true }, tools: [] })
+  const enabled = await h.service.confirm(reused.id, reused.revision)
+  assert.equal(enabled.nextRunAt, 3000)
+  h.advance(2000)
+  await h.service.scan()
+  assert.equal(h.starts, 0)
+  h.advance(3000)
+  await h.service.scan()
+  assert.equal(h.starts, 1)
+})
+
+test('all common Chinese connector action phrasings require authorization before enabling', async t => {
+  const goals = [
+    '在钉钉上，向测试收件人发送消息。',
+    '用钉钉给测试收件人发个消息。',
+    '钉钉私聊测试收件人，发送“测试”。',
+    '用钉钉给测试收件人发一条消息。',
+    '给测试收件人发送钉钉私聊消息。',
+    '在钉钉上向测试收件人发送消息。',
+  ]
+  for (const [index, goal] of goals.entries()) {
+    const h = harness({}, {
+      arrangementPlanner: async () => ({ status: 'ready', kind: 'arrangement', title: '发送消息', intentAnalysis: null, nodes: [{
+        id: 'send', subscriptionId: 'sub', modelId: 'model', title: '发送', objective: goal, instruction: goal,
+        expectedOutput: '发送状态', dependsOn: [], deliverables: [], requiresUserConfirmation: false, skillIds: [],
+      }] }),
+      connectorSnapshot: async () => ({ revision: null, catalog: { version: 1, connectors: [] } }),
+    })
+    t.after(() => h.service.stop())
+    const created = await h.service.create(`connector-phrasing-${index}`, { ...input, mode: 'auto', goal })
+    const planned = await h.service.plan(created.id, created.revision)
+    assert.deepEqual(planned.plan?.requiredConnectors, ['dingtalk'])
+    await assert.rejects(h.service.confirm(planned.id, planned.revision), { code: 'INVALID_STATE', message: /钉钉授权/ })
+    assert.equal(h.data.definitions[0]?.enabled, false)
+  }
+})
+
+test('a declared dependency survives storage and a restart without a tool name or channel in prose', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'scheduled-channel-'))
+  const open = () => harness({}, { repository: new ScheduledTaskStore(root),
+    planner: async () => ({ ...plan, requiredConnectors: ['dingtalk'] }),
+    connectorSnapshot: async () => ({ revision: null, catalog: { version: 1, connectors: [] } }),
+  }).service
+  const first = open()
+  t.after(async () => { first.stop(); await rm(root, { recursive: true, force: true }) })
+  const created = await first.create('connector-saved', { ...input, workDir: root })
+  const planned = await first.plan(created.id, created.revision)
+  first.stop()
+  const next = open()
+  t.after(() => next.stop())
+  assert.deepEqual((await next.list()).definitions[0]?.plan?.requiredConnectors, ['dingtalk'])
+  await assert.rejects(next.confirm(planned.id, planned.revision), { code: 'INVALID_STATE', message: /钉钉授权/ })
+})
+
+test('a local tutorial about sending can be enabled without a connector', async t => {
+  const goal = '请在本地写一篇关于在钉钉上发送消息的教程，不实际操作。'
+  const h = harness({}, { planner: async () => ({ ...plan, instruction: goal }),
+    connectorSnapshot: async () => ({ revision: null, catalog: { version: 1, connectors: [] } }) })
+  t.after(() => h.service.stop())
+  const created = await h.service.create('local-guide', { ...input, goal })
+  const planned = await h.service.plan(created.id, created.revision)
+  assert.equal(planned.plan?.requiredConnectors, undefined)
+  assert.equal((await h.service.confirm(planned.id, planned.revision)).enabled, true)
 })
 
 test('enabling snapshots connector tools and replaces stale snapshots even when the latest catalog is empty', async t => {

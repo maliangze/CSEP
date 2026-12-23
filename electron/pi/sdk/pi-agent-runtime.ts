@@ -59,6 +59,11 @@ export interface PiAgentSessionConfig {
   nodeTitle?: string
   runId: string
   modelId: string
+  /** Optional enterprise scope for verified gateway protocol caching. */
+  enterpriseId?: string
+  /** Optional explicit protocol(s) supplied by SEP server metadata (Tier 1 priority). */
+  gatewayProtocol?: import('../../common/gateway-protocol-config').GatewayProtocol
+  gatewayProtocols?: readonly import('../../common/gateway-protocol-config').GatewayProtocol[]
   vision?: boolean | null
   /** This tool-free prompt expects a JSON object; the adapter still requires verified gateway/model support. */
   jsonObjectResponse?: boolean
@@ -83,6 +88,7 @@ export interface PiAgentSessionConfig {
   videoTools?: import('../../domain/video-tools').VideoHostTools
   conversationAttachments?: import('../../domain/attachment-input').ConversationAttachmentReader
   workspaceXlsx?: import('../../domain/xlsx-analysis').RunXlsxQuery
+  convertSpreadsheet?: import('../../domain/xlsx-analysis').ConvertSpreadsheet
   sendWechatFile?: import('../../runtime/conversation-wechat-files').SendWechatFile
   sendWechat?: import('../../runtime/wechat-outbound').SendWechat
   conversationSchedule?: import('./pi-conversation-schedule').ConversationScheduleTool
@@ -102,7 +108,7 @@ export interface PiAgentSessionConfig {
   modelRequestAwareness?: boolean
   mcpServers?: readonly McpServerConfig[]
   getAccessToken: () => Promise<string>
-  authorizeTool: (request: Pick<import('../../../src/shared/types').ToolAuthorizationRequest, 'toolName' | 'input' | 'registeredTool' | 'summary'>,
+  authorizeTool: (request: Pick<import('../../../src/shared/types').ToolAuthorizationRequest, 'toolName' | 'input' | 'registeredTool' | 'summary' | 'toolCallId'>,
     detection?: import('../../domain/browser-handoff').BrowserHandoffDetection) => Promise<boolean>
   reportPolicyEvent?: (type: string, data: unknown) => Promise<void> | void
   scheduledTools?: import('../../domain/connectors').ScheduledToolExecution

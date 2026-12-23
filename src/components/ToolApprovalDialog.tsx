@@ -3,11 +3,9 @@ import { z } from 'zod'
 import { useFeedback } from './feedback/FeedbackProvider'
 import { approvalBrowserOrigin, CAD_BUILD_TOOL_NAME, isBrowserHandoffRequest, isDetectedBrowserHandoff, isFileWriteApproval, NATIVE_FIXTURE_EXTERNAL_WRITE, nativeFixtureExternalWriteSchema, OFFICE_TOOL_NAME, toolApprovalSummaryMessage, toolApprovalTimeoutMs } from '../shared/tool-approval'
 import type { ToolAuthorizationRequest } from '../shared/types'
-import { conversationScheduleApprovalSchema, CREATE_SCHEDULED_TASK_TOOL, formatScheduleLocalTime } from '../shared/scheduled-creation'
+import { CREATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-creation'
 import type { FeedbackConfirmation } from '../shared/feedback-controller'
 import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS } from '../shared/scheduled-management'
-import { scheduleCronLabel, scheduleManagementApprovalMessage } from '../shared/schedule-approval-message'
-import { describeScheduledDataRange } from '../shared/scheduled-data-range'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_PYTHON_TOOL } from '../shared/python-tool'
 import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
 import { MEDIA_QUOTE_CONFIRMATION, mediaQuoteConfirmation, quotePrompt } from '../shared/media-quote-confirmation'
@@ -18,7 +16,6 @@ interface Props {
   request: ToolApprovalRequest | null
   onApprove: () => void
   onDeny: (reason?: string) => void
-  onReviseScheduleTime?: () => void
 }
 
 const approvalPath = z.string().min(1).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u)
@@ -122,7 +119,7 @@ const messages: Readonly<Record<string, string>> = {
 }
 
 /** The main process owns the deadline; queueing never restarts its approval budget. */
-export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseScheduleTime }: Props) {
+export function ToolApprovalDialog({ request, onApprove, onDeny }: Props) {
   const feedback = useFeedback()
   const lifetime = useRef<{ request: ToolApprovalRequest; token: object } | null>(null)
   const resolved = useRef<ToolApprovalRequest | null>(null)
@@ -136,7 +133,6 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     const deadline = request.expiresAt ?? (request.timestamp ?? Date.now()) + toolApprovalTimeoutMs(request)
     const remaining = deadline - Date.now()
     let settled = false
-    let reviseScheduleTime = false
     const toolName = request.toolName
     const mediaQuote = toolName === MEDIA_QUOTE_CONFIRMATION
     const settle = (accepted: boolean, reason = 'user_response') => {
@@ -144,8 +140,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       settled = true
       resolved.current = request
       if (accepted && !approval.signal.aborted && Date.now() < deadline && revision === feedback.getRevision()) {
-        if (reviseScheduleTime && onReviseScheduleTime) onReviseScheduleTime()
-        else onApprove()
+        onApprove()
       }
       else if (!mediaQuote || Date.now() < deadline) onDeny(mediaQuote ? reason : undefined)
     }
@@ -154,7 +149,8 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     const browserHandoff = isBrowserHandoffRequest(request)
     const detectedHandoff = isDetectedBrowserHandoff(request)
     // Generation is authorized and quoted by the host. Stale renderer requests cannot authorize it.
-    const hostOnly = ['media_generate_image', 'video_generate', 'video_from_image', 'video_from_video'].includes(toolName)
+    const hostOnly = ['media_generate_image', 'video_generate', 'video_from_image', 'video_from_video'].includes(toolName) ||
+      toolName === CREATE_SCHEDULED_TASK_TOOL || (SCHEDULE_MANAGEMENT_TOOLS.some(name => name === toolName) && !SCHEDULE_READ_TOOLS.has(toolName))
     if (!Number.isFinite(deadline) || remaining <= 0 || hostOnly) {
       if (!detectedHandoff && !mediaQuote) settle(false)
       return
@@ -192,36 +188,6 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     if (request.toolName === 'mcp__playwright__browser_snapshot' && input.success && typeof input.data.filename === 'string') {
       message = '允许读取当前网页内容并将快照保存为文件？'
     }
-    const scheduling = request.toolName === CREATE_SCHEDULED_TASK_TOOL
-    let review: FeedbackConfirmation['review']
-    let scheduleTitle: string | undefined
-    if (scheduling) {
-      const schedule = conversationScheduleApprovalSchema.safeParse(request.input)
-      if (!schedule.success) { settle(false); return }
-      const { title, goal, firstRunAt, timezone, recurrence, executor, clientImages, delivery, fullFileAccess, dataRange } = schedule.data
-      scheduleTitle = title
-      const separator = '\n\nDeliverables:\n'
-      const split = goal.lastIndexOf(separator)
-      const sections = [{ title: '任务要求', text: split === -1 ? goal : goal.slice(0, split) }]
-      if (split !== -1) sections.push({ title: '交付成果', text: goal.slice(split + separator.length) })
-      review = {
-        factsTitle: '执行安排', detailsTitle: '完整执行说明', sections,
-        facts: [
-          { label: recurrence ? '预计首次执行' : '计划执行时间', value: formatScheduleLocalTime(firstRunAt, timezone) },
-          { label: '重复规则', value: recurrence ? scheduleCronLabel(recurrence) : '仅执行一次' },
-          { label: '时区', value: timezone === 'Asia/Shanghai' ? '北京时间（UTC+8）' : timezone },
-          ...(dataRange ? [{ label: '数据范围', value: describeScheduledDataRange(dataRange) }] : []),
-          ...(executor ? [{ label: '执行方式', value: executor }] : []),
-          ...(fullFileAccess ? [{ label: '文件权限', value: '完全访问（每次运行均可读写工作区外受支持的本机文件）' }] : []),
-          ...(delivery ? [{ label: '投递', value: delivery }] : []),
-          ...(clientImages ? [{ label: '客户端图片交付', value: `生图 ${clientImages.generate} 张，参考图编辑 ${clientImages.edit} 张` }] : []),
-        ],
-      }
-    }
-    const managingSchedule = SCHEDULE_MANAGEMENT_TOOLS.some(name => name === toolName) && !SCHEDULE_READ_TOOLS.has(toolName)
-    const scheduleAction = managingSchedule ? scheduleManagementApprovalMessage(toolName, request.input) : undefined
-    if (managingSchedule && !scheduleAction) { settle(false); return }
-    if (scheduleAction) message = scheduleAction.message
     if (request.toolName === 'local_media_process' && input.success) {
       const labels = { trim: '裁剪', join: '拼接', compose: '合成视频', extract_audio: '提取音频', transcode: '转码',
         batch_transcode: '批量转码', frame: '提取视频帧', thumbnail_grid: '生成缩略图网格', gif: '导出 GIF', subtitle: '识别字幕' }
@@ -265,16 +231,11 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     const sendDingTalk = request.toolName === 'dingtalk_execute' && request.summary?.kind === 'dingtalk-message' && summaryMessage !== undefined
     void feedback.ask({
       key: `approval:${request.requestId ?? request.timestamp ?? deadline}`,
-      message: scheduleTitle ?? message,
+      message,
       ...(externalWrite ? { title: fixtureWorkspace ? '允许替换工作区内的文件？' : '允许替换工作区外的文件？', cancelLabel: '拒绝' } : {}),
-      ...(review ? { title: '创建并启用定时任务？', review } : {}),
-      actionLabel: externalWrite ? '仅允许本次' : sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.label ?? (browserHandoff ? '已完成，继续' : '允许'),
+      actionLabel: externalWrite ? '仅允许本次' : sendDingTalk ? '发送消息' : browserHandoff ? '已完成，继续' : '允许',
       ...filePrompt,
       ...mediaPrompt,
-      ...(scheduling && onReviseScheduleTime ? { alternate: { label: '修改时间', busyLabel: '修改时间', onConfirm: async () => {
-        reviseScheduleTime = true
-        return { success: true }
-      } } } : {}),
       signal: approval.signal,
     }).then(settle)
     return () => {
@@ -291,6 +252,6 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
         }
       })
     }
-  }, [request, feedback, onApprove, onDeny, onReviseScheduleTime])
+  }, [request, feedback, onApprove, onDeny])
   return null
 }

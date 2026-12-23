@@ -1,35 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MediaAssetView, MediaTaskView } from '../../shared/media'
+import { imageExtension, savedImageResults } from '../../shared/media-result-naming'
 import type { VideoTaskView } from '../../shared/video-host'
 import { savedConversationVideos, type ConversationResult } from './conversation-results'
 
 export function groupSavedConversationImages(taskId: string, view: MediaTaskView): Map<string, MediaAssetView[]> {
   const byRun = new Map<string, MediaAssetView[]>()
-  const seen = new Set<string>()
-  for (const job of view.jobs) {
-    if (job.taskId !== taskId || !job.runId) continue
-    for (const asset of job.assets) {
-      if (asset.taskId !== taskId || asset.source !== 'output' || asset.status !== 'SAVED' || seen.has(asset.localAssetId)) continue
-      seen.add(asset.localAssetId)
-      byRun.set(job.runId, [...(byRun.get(job.runId) ?? []), asset])
-    }
+  for (const { asset, runId } of savedImageResults(taskId, view).values()) {
+    if (runId) byRun.set(runId, [...(byRun.get(runId) ?? []), asset])
   }
   return byRun
 }
 
 export function savedConversationImages(taskId: string, view: MediaTaskView): ConversationResult[] {
-  const groups = groupSavedConversationImages(taskId, view)
-  const seen = new Set<string>()
   const results: ConversationResult[] = []
-  const append = (asset: MediaAssetView, runId?: string) => {
-    if (asset.taskId !== taskId || asset.source !== 'output' || asset.status !== 'SAVED' || seen.has(asset.localAssetId)) return
-    seen.add(asset.localAssetId)
-    const format = asset.mime.split('/')[1]
-    results.push({ runId, file: { id: asset.localAssetId, name: `图片成果${results.length + 1}.${format}`, format, path: '', note: '',
+  for (const { asset, name, runId } of savedImageResults(taskId, view).values()) {
+    const format = imageExtension(asset.mime)
+    results.push({ runId, file: { id: asset.localAssetId, name, format, path: '', note: '',
       sourceArtifact: { kind: 'image', artifactId: asset.localAssetId, sha256: '' } }, request: { taskId, assetId: asset.localAssetId } })
   }
-  for (const [runId, assets] of groups) for (const asset of assets) append(asset, runId)
-  for (const asset of [...view.assets, ...view.jobs.filter(job => job.taskId === taskId).flatMap(job => job.assets)]) append(asset)
   return results
 }
 

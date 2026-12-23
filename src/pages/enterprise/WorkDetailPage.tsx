@@ -337,7 +337,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
                   <section key={group.key} className="ent-wk-final-group">
                     {group.title ? <h3>{group.title}</h3> : null}
                     <div className="result-file-list">
-                      {group.files.map(file => <ResultFileCard key={file.id} taskId={work.id} file={file} visible={panel === 'results'} conversation={isConversation} presentation="list" />)}
+                      {group.files.map(file => <ResultFileCard key={file.id} taskId={work.id} file={file} visible={panel === 'results'} presentation="list" />)}
                     </div>
                   </section>
                 ))}

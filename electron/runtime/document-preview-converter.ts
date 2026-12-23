@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
-import { loadXlsxWorkbook } from './xlsx-workbook'
+import { decodeDocumentText, readSpreadsheet, SpreadsheetReadError } from './spreadsheet-reader'
+import { isSpreadsheetFormat, type SpreadsheetFormat } from '../../src/shared/document-formats'
 import { unzipSync } from 'fflate'
 import { XMLParser } from 'fast-xml-parser'
 import { posix } from 'node:path'
@@ -34,58 +35,56 @@ async function word(bytes: Uint8Array): Promise<DocumentPreviewContent> {
     notices: [officeNotice, ...(result.messages.length ? ['部分内容未能完整呈现，请以原件为准。'] : [])] }
 }
 
-async function fullSpreadsheet(bytes: Uint8Array): Promise<DocumentPreviewContent> {
-  officeEntries(bytes, false)
-  const { workbook, formulaType } = await loadXlsxWorkbook(bytes).catch(cause => {
-    throw new DocumentPreviewError('SPREADSHEET_PARSE_FAILED', { cause })
-  })
+function fullSpreadsheet(bytes: Uint8Array, format: SpreadsheetFormat): DocumentPreviewContent {
+  const sheets = readSpreadsheet(bytes, format)
   const sections: { title: string; html: string }[] = []
   const notices = [officeNotice]
   let missingFormula = false
   let previewCells = 0
-  const sheets = workbook.worksheets.filter(sheet => sheet.state === 'visible').map(sheet => {
-    const columnCount = sheet.columnCount
+  for (const sheet of sheets) {
+    let columnCount = 0
+    for (const cells of sheet.rows.values()) for (const column of cells.keys()) columnCount = Math.max(columnCount, column)
     // Sparse sheets still produce a rectangular table, so budget before creating empty cells.
-    previewCells += sheet.actualRowCount * columnCount
+    previewCells += sheet.rows.size * columnCount
     if (previewCells > maxSpreadsheetPreviewCells) throw new DocumentPreviewError('SPREADSHEET_TOO_LARGE')
-    return { sheet, columnCount }
-  })
-  for (const { sheet, columnCount } of sheets) {
     let rows: string[] = []
     let start = 1
+    let lastRow = 0
     const flush = (end: number) => {
-      sections.push({ title: sheet.rowCount > 200 ? `${sheet.name} · ${start}–${end} 行` : sheet.name,
+      sections.push({ title: sheet.rows.size > 200 ? `${sheet.name} · ${start}–${end} 行` : sheet.name,
         html: `<table><tbody>${rows.join('')}</tbody></table>` })
       rows = []; start = end + 1
     }
-    sheet.eachRow((row, rowNumber) => {
+    for (const [rowNumber, row] of sheet.rows) {
+      lastRow = rowNumber
       const cells: string[] = []
       for (let column = 1; column <= columnCount; column++) {
-        const cell = row.getCell(column)
-        if (cell.isMerged && cell.master.address !== cell.address) { cells.push('<td></td>'); continue }
-        let text = cell.text
-        if ((cell.type === formulaType || cell.formula) && cell.result === undefined) {
+        const cell = row.get(column)
+        let text = cell?.text ?? ''
+        if (cell?.formula && cell.value === undefined) {
           text = '公式结果未缓存'; missingFormula = true
         }
         cells.push(`<td>${escape(text)}</td>`)
       }
       rows.push(`<tr><th>${rowNumber}</th>${cells.join('')}</tr>`)
       if (rows.length === 200) flush(rowNumber)
-    })
-    if (rows.length) flush(sheet.rowCount)
-    if (!sheet.rowCount) sections.push({ title: sheet.name, html: '<p>空工作表</p>' })
+    }
+    if (rows.length) flush(lastRow)
+    if (!sheet.rows.size) sections.push({ title: sheet.name, html: '<p>空工作表</p>' })
   }
   if (missingFormula) notices.push('部分公式没有缓存结果，预览未执行公式重算，也未将其当作零。')
   return { kind: 'html', sections: sections.length ? sections : [{ title: '工作簿', html: '<p>没有可见工作表。</p>' }], notices }
 }
 
-async function spreadsheet(bytes: Uint8Array): Promise<DocumentPreviewContent> {
+async function spreadsheet(bytes: Uint8Array, format: SpreadsheetFormat): Promise<DocumentPreviewContent> {
   if (bytes.byteLength <= DOCUMENT_PREVIEW_FULL_FILE_BYTES) {
-    try { return await fullSpreadsheet(bytes) }
+    try { return fullSpreadsheet(bytes, format) }
     catch (error) {
-      if (!(error instanceof DocumentPreviewError) || error.reason !== 'OFFICE_TOO_LARGE') throw error
+      if (error instanceof DocumentPreviewError) throw error
+      if (!(error instanceof SpreadsheetReadError && error.limit)) throw new DocumentPreviewError('SPREADSHEET_PARSE_FAILED', { cause: error })
     }
   }
+  if (format !== 'xlsx') throw new DocumentPreviewError('SPREADSHEET_TOO_LARGE')
   try { return await sampleXlsxPreview(bytes) }
   catch (error) {
     if (error instanceof DocumentPreviewError) throw error
@@ -146,19 +145,18 @@ function presentation(bytes: Uint8Array): DocumentPreviewContent {
 }
 
 export async function convertDocumentPreview(format: string, bytes: Uint8Array): Promise<DocumentPreviewContent> {
-  switch (format.toLowerCase()) {
+  const extension = format.toLowerCase()
+  if (isSpreadsheetFormat(extension)) return spreadsheet(bytes, extension)
+  switch (extension) {
     case 'pdf': return { kind: 'pdf', bytes: new Uint8Array(bytes) }
     case 'docx': return word(bytes)
     case 'doc': {
       return { kind: 'html', sections: [{ title: '正文', html: '<pre>' + escape((await readLegacyWordText(bytes)).slice(0, 100_000)) + '</pre>' }],
         notices: ['旧版 Word 仅预览提取的文字，原有排版和图片请在原文件中查看。'] }
     }
-    case 'xlsx': return spreadsheet(bytes)
     case 'pptx': return presentation(bytes)
     default: {
-      let text: string
-      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
-      catch { text = new TextDecoder('gb18030').decode(bytes) }
+      const { text } = decodeDocumentText(bytes)
       return { kind: ['md', 'markdown'].includes(format.toLowerCase()) ? 'markdown' : 'text', text }
     }
   }

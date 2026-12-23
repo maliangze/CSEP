@@ -6,7 +6,7 @@
  */
 import { mkdir, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { TaskExecutionEvent } from '../../src/shared/types'
+import type { ConversationReplyAuthor, TaskExecutionEvent } from '../../src/shared/types'
 import { hasSideEffects } from '../common/constants'
 import { redactOptionalText } from '../common/redact'
 import { readJsonFile, writeJsonAtomic } from './atomic-file'
@@ -51,6 +51,7 @@ export interface TaskRunRecord {
   arrangementNodeId?: string
   resumedFromRunId?: string
   executionKind?: 'conversation' | 'arrangement'
+  replyAuthor?: ConversationReplyAuthor
   attachmentMetadata?: AttachmentView[]
   knowledge?: KnowledgeSelection
 }
@@ -68,6 +69,7 @@ export interface CreateTaskRunInput {
   arrangementNodeId?: string
   resumedFromRunId?: string
   executionKind?: 'conversation' | 'arrangement'
+  replyAuthor?: ConversationReplyAuthor
   attachmentMetadata?: AttachmentView[]
   knowledge?: KnowledgeSelection
 }
@@ -134,6 +136,7 @@ export class TaskRunStore implements TaskRunStorePort {
       ...(input.arrangementNodeId ? { arrangementNodeId: input.arrangementNodeId } : {}),
       ...(input.resumedFromRunId ? { resumedFromRunId: input.resumedFromRunId } : {}),
       ...(input.executionKind ? { executionKind: input.executionKind } : {}),
+      ...(input.replyAuthor ? { replyAuthor: structuredClone(input.replyAuthor) } : {}),
       ...(input.inputKind !== 'script-summary' && input.attachmentMetadata?.length ? { attachmentMetadata: structuredClone(input.attachmentMetadata) } : {}),
       ...(input.knowledge ? { knowledge: structuredClone(input.knowledge) } : {}),
     }
@@ -172,6 +175,10 @@ export class TaskRunStore implements TaskRunStorePort {
       sessionId: session.sessionId,
       sessionFile: session.sessionFile,
     }))
+  }
+
+  async setReplyAuthorIfMissing(scope: TaskOwnerScope, taskId: string, runId: string, replyAuthor: ConversationReplyAuthor): Promise<void> {
+    await this.mutate(scope, taskId, runId, record => record.replyAuthor ? record : { ...record, replyAuthor })
   }
 
   finish(
@@ -314,7 +321,8 @@ export class TaskRunStore implements TaskRunStorePort {
       if (!this.belongsTo(record, scope, taskId, runId)) {
         throw new TaskScopeError('Task run does not belong to the active user.')
       }
-      await this.writeRecord(runFile, update(record))
+      const updated = update(record)
+      if (updated !== record) await this.writeRecord(runFile, updated)
     })
   }
 

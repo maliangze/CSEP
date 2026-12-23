@@ -11,6 +11,7 @@
  */
 
 import { MEDIA_REPLAY_BLOCKED } from '../../src/shared/media-retry'
+import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 
 export const ERROR_CODES = {
   CONVERSATION_QUEUE_FULL: { status: 409, retryable: false, level: 'warn', message: '任务队列已经满了' },
@@ -42,6 +43,9 @@ export const ERROR_CODES = {
   PERSISTENCE_ERROR: { status: 500, retryable: true, level: 'error', message: '数据保存失败。' },
   EMPLOYEE_UNAVAILABLE: { status: 404, retryable: false, level: 'warn', message: '所选硅基员工已不可用。' },
   SKILL_CONTENT_MISMATCH: { status: 409, retryable: false, level: 'error', message: '技能加载失败：技能包内容与批准版本不一致，请联系管理员。' },
+  SKILL_ZIP_FORMAT_INVALID: { status: 422, retryable: false, level: 'error', message: RUNTIME_FAILURE_MESSAGES.SKILL_ZIP_FORMAT_INVALID },
+  SKILL_ZIP_PATH_INVALID: { status: 422, retryable: false, level: 'error', message: RUNTIME_FAILURE_MESSAGES.SKILL_ZIP_PATH_INVALID },
+  SKILL_ZIP_INTEGRITY_INVALID: { status: 409, retryable: false, level: 'error', message: RUNTIME_FAILURE_MESSAGES.SKILL_ZIP_INTEGRITY_INVALID },
   SKILL_PATH_UNSUPPORTED: { status: 422, retryable: false, level: 'warn', message: '技能安装路径过长，请减少技能包内的目录层级，或联系管理员调整缓存位置。' },
   SESSION_UNRECOVERABLE: { status: 409, retryable: false, level: 'warn', message: '会话文件已损坏且无法恢复。' },
   RECOVERY_CONFIRMATION_REQUIRED: { status: 409, retryable: false, level: 'warn', message: '会话文件已损坏，确认后将依据任务历史重建对话。' },

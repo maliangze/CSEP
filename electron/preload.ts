@@ -188,6 +188,7 @@ const electronAPI = {
   resumeScheduledTasks: () => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_RESUME_SCHEDULER),
   requestKnowledge: (input: KnowledgeRequestInput) => ipcRenderer.invoke(INVOKE_CHANNELS.KNOWLEDGE_REQUEST, input),
   getConnectorState: (id: import('../src/shared/connectors').ConnectorId) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_STATE, id),
+  configureWecomChannel: input => ipcRenderer.invoke(INVOKE_CHANNELS.WECOM_CHANNEL_CONFIGURE, input),
   connectConnector: (id: import('../src/shared/connectors').ConnectorId) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_CONNECT, id),
   connectQQMail: (credentials: import('../src/shared/connectors').QQMailCredentials) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_QQ_MAIL_CONNECT, credentials),
   connectMailAssistant: (credentials: import('../src/shared/mail-assistant').MailAssistantCredentials) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_MAIL_ASSISTANT_CONNECT, credentials),
@@ -370,6 +371,7 @@ const electronAPI = {
   setWindowTheme: theme => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_SET_THEME, theme),
   reportRenderFailure: kind => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_RENDER_FAILURE, kind),
   windowClose: command => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_CLOSE, command),
+  pasteIntoFocusedEditor: () => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_PASTE_INTO_FOCUSED_EDITOR),
   onWindowCloseRequested: callback => {
     windowCloseListeners.add(callback);
     const requestId = bufferedCloseRequest;

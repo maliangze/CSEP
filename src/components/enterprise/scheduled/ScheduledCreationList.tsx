@@ -8,7 +8,7 @@ import { scheduledInstant } from '../../../shared/zoned-time'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
 import { scheduledCreationLabels } from '../../../features/enterprise/scheduled-task-home'
 import { recurrenceLabel } from '../../../features/enterprise/scheduled-task-model'
-import { useFeedback } from '../../feedback/FeedbackProvider'
+import { useOperationFeedback } from '../../feedback/use-operation-feedback'
 
 function scheduleSummary(creation: ScheduledCreation): string {
   const saved = creation.definitionInput
@@ -30,7 +30,7 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
   onResume(creation: ScheduledCreation): void
   onOpen(id: string): void
 }) {
-  const feedback = useFeedback()
+  const { capture } = useOperationFeedback()
   const deleteHintPrefix = useId()
   const creations = (model.data?.creations ?? []).filter(item => !item.deleted).sort((a, b) => b.updatedAt - a.updatedAt)
   const pending = model.pendingCreations ?? []
@@ -38,16 +38,11 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
     if (action === 'supplement') { onResume(creation); return }
     void model.submitCreation({ ...creation.request, requestId: creation.id, expectedRevision: creation.revision, resumeFromProgress: action })
   }
-  const deleteRecord = (creation: ScheduledCreation) => feedback.confirm({
-    key: `delete-scheduled-creation:${creation.id}`,
-    message: '确认删除这条创建进度记录？已创建的定时任务和执行记录不受影响。',
-    actionLabel: '删除',
-    busyLabel: '正在删除…',
-    onConfirm: async () => {
-      const result = await model.deleteCreation(creation)
-      return result?.success ? { success: true } : { success: false, message: result?.error?.message || '删除结果未确认，请刷新后重试。' }
-    },
-  })
+  const deleteRecord = async (creation: ScheduledCreation) => {
+    const binding = capture()
+    const result = await model.deleteCreation(creation)
+    if (!result?.success) binding.show(result?.error?.message || '删除结果未确认，请刷新后重试。')
+  }
   if (!creations.length && !pending.length) return null
   return <section className="ent-sch-home-section ent-sch-creations" aria-label="定时任务创建进度">
     <h3>创建进度</h3>
@@ -62,6 +57,7 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
       const working = isScheduledCreationWorking(creation.stage)
       const terminal = isScheduledCreationFinished(creation.stage)
       const cancelling = model.cancellingCreations?.includes(creation.id)
+      const deleting = model.deletingCreations?.includes(creation.id)
       const title = creation.interpretation?.task.title ?? '定时工作'
       const action = scheduledCreationProgressAction(creation)
       const disabled = cancelling || uncertain?.sending || (action === 'supplement' && !uncertain && pending.length > 0)
@@ -71,7 +67,8 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
       const enables = canResume && !!creation.fromConversation && (uncertain ? uncertain.request.resumeFromProgress === 'retry' : action === 'retry')
       const timingId = enables ? `${deleteHintPrefix}-${creation.id}-timing` : undefined
       const delivery = enables ? scheduledWechatDeliveryPreview(scheduledWechatRequestText(creation.messages)) : undefined
-      const deleteHint = cancelling ? '正在取消创建，暂时无法删除。'
+      const deleteHint = deleting ? '正在删除创建记录。'
+        : cancelling ? '正在取消创建，暂时无法删除。'
         : working ? '创建中暂不可删除，可等待完成或取消创建。'
           : uncertain?.sending ? '请求提交中，暂时无法删除。'
             : !terminal ? '创建尚未结束，暂不可删除。' : null
@@ -91,7 +88,7 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
           {!terminal ? <button type="button" className="ent-btn ghost sm" disabled={cancelling} onClick={() => void model.cancelCreation(creation)}><X size={14} />{cancelling ? '正在取消…' : '取消创建'}</button> : null}
           {canResume ? <button type="button" className="ent-btn sm" aria-describedby={timingId} disabled={disabled} onClick={resume}>{uncertain?.sending ? <LoaderCircle size={14} className="ent-sch-spin" aria-hidden /> : uncertain || action === 'retry' ? <RotateCcw size={14} aria-hidden /> : <ArrowRight size={14} aria-hidden />}{uncertain?.sending ? '正在提交…' : enables ? '继续创建并启用' : '继续创建'}</button> : null}
           <div className="ent-sch-creation-delete">
-            <button type="button" className="ent-btn danger ghost sm" disabled={deleteHint !== null} aria-describedby={deleteHintId} onClick={() => void deleteRecord(creation)}><Trash2 size={14} aria-hidden />删除记录</button>
+            <button type="button" className="ent-btn danger ghost sm" disabled={deleteHint !== null} aria-describedby={deleteHintId} onClick={() => void deleteRecord(creation)}><Trash2 size={14} aria-hidden />{deleting ? '正在删除…' : '删除记录'}</button>
             {deleteHint && <span id={deleteHintId} className="ent-sch-help">{deleteHint}</span>}
           </div>
         </footer>

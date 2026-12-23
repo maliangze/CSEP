@@ -40,7 +40,7 @@ function Harness() {
   const send = () => setSent(count => count + 1)
   const workspace = {
     employees: [employee], myEmployees: [employee], organizationEmployees: [employee], organizationStatus: 'ready', organizationError: null, retryOrganization: () => {}, skills: [], skillsLoading: false, skillsError: null, skillsRetrySeconds: null, refreshSkills: async () => undefined, works: [work], workListLoad: { loading: false, error: null, retry: () => undefined }, canGoBack: false, goBack: () => {}, busy: false, error: null,
-    navigate: () => {}, startConversation: async () => { send(); return true }, sendMessage: async () => { send() }, switchEmployee: async () => {},
+    navigate: () => {}, startConversation: async () => { send(); return true }, sendMessage: async () => { send() }, switchEmployee: async () => {}, pendingEmployeeId: () => undefined, isSwitchingModel: () => false,
   } as unknown as EnterpriseWorkspace
   const shared = { settings, models: ['test-model'], onSettingsChange: (patch: Partial<typeof settings>) => setSettings(current => ({ ...current, ...patch })), onChooseFolder: async () => null }
   return <div className="ent-shell" style={{ display: 'block', height: 'auto', minHeight: '100vh', padding: 24 }}>

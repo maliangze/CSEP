@@ -7,6 +7,9 @@ export class ConnectorInputError extends Error {
   constructor(message: string) { super(message); this.name = 'ConnectorInputError' }
 }
 
+/** WeCom accepts an exact dotted method as a single argv item. */
+export function connectorCommandMinArgs(id: ConnectorId): number { return id === 'wecom' ? 1 : 2 }
+
 export type ScheduledConnectorFailure = 'unavailable' | 'authorization-changed' | 'cancelled'
 export const SCHEDULED_CONNECTOR_PREPARE_MS = 5_000
 export class ScheduledConnectorError extends ConnectorInputError {
@@ -87,6 +90,8 @@ export interface ScheduledExternalOperation {
   wechatItem?: import('./scheduled-wechat-delivery').ScheduledWechatItem
   // Set only by an adapter that has verified both the destination and the actual payload.
   replayIdentity?: readonly string[]
+  // Trusted adapters mark independent message deliveries as scoped to one scheduled occurrence.
+  occurrenceScoped?: true
   dingTalkAction?: import('../../src/shared/scheduled-tasks').ScheduledOperation['dingTalkAction']
   localAttachmentPath?: string
   readDiagnostic?: true
@@ -133,5 +138,7 @@ export interface ConnectorRuntimePort {
   /** Existing non-interactive work only. Never starts a connection or waits for OAuth/QR input. */
   pendingRecovery?(scope: TaskOwnerScope, remote?: boolean): Promise<unknown> | undefined
   authorizationInvalid?(scope: TaskOwnerScope, revision: string, remote?: boolean): boolean
+  resume?(scope: TaskOwnerScope): Promise<void>
+  configureWecomChannel?(scope: TaskOwnerScope, input: import('../../src/shared/wecom-channel').WecomChannelAction): Promise<void>
   cancel(): void
 }

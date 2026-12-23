@@ -178,6 +178,10 @@ export interface ClientTaskRun {
   error: string | null
 }
 
+export type ConversationReplyAuthor =
+  | { kind: 'general' }
+  | { kind: 'employee'; subscriptionId: string; name?: string }
+
 export interface ClientTaskMessage {
   id: string
   role: 'user' | 'assistant'
@@ -185,6 +189,8 @@ export interface ClientTaskMessage {
   createdAt: number
   /** The initial attachment message can be displayed before its run exists. */
   runId?: string
+  /** The responder for this run, including when no assistant text was produced. */
+  replyAuthor?: ConversationReplyAuthor
   attachments?: import('./attachment-contracts').AttachmentView[]
 }
 
@@ -727,6 +733,7 @@ export interface TaskExecutionEvent {
 
 export interface ToolAuthorizationRequest {
   requestId: string
+  toolCallId?: string
   taskId: string
   runId: string
   subscriptionId: string

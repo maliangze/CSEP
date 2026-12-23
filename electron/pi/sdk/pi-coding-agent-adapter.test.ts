@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { PiCodingAgentAdapter, normalizeEvent, normalizeGatewayPayload, sessionToolOptions, classifyToolFailure, buildGatewayRequestLogFields, buildGatewayThinkingLogFields } from './pi-coding-agent-adapter'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
-import type { PiAgentSessionConfig } from './pi-agent-runtime'
+import type { PiAgentEvent, PiAgentSessionConfig } from './pi-agent-runtime'
 import type { MediaHostTools, MediaToolName } from '../../domain/media-tools'
 import { AppError } from '../../errors/app-error'
 import { setLogSink } from '../../common/logger'
@@ -443,6 +443,7 @@ async function mediaSession(
   await prepare?.(root)
   const bodies: Array<{ input: Array<{ content?: unknown; output?: unknown }>; messages: Array<{ role: string; content: string | unknown[] | null }>; tools?: Array<{ function: { name: string; description: string; parameters: Record<string, unknown> } }> }> = []
   const executions: Array<{ name: MediaToolName; input: unknown; signal?: AbortSignal }> = []
+  const events: PiAgentEvent[] = []
   let approvals = 0
   const server = createServer((request, response) => {
     let body = ''
@@ -486,11 +487,12 @@ async function mediaSession(
       authorizeTool: async () => { approvals++; return false }, ...overrides,
       ...(overrides.toolPolicy ? { toolPolicy: { ...overrides.toolPolicy, workspaceDir: root } } : {}),
     })
+    session.subscribe(event => events.push(event))
     await session.prompt(prompt, includeImage ? {
       images: [{ type: 'image', data: 'aW1hZ2UtZGF0YQ==', mimeType: 'image/png' }],
     } : undefined)
     await continueSession?.(session)
-    return { bodies, executions, approvals, literalPrompt }
+    return { bodies, executions, approvals, literalPrompt, events }
   } finally {
     await session?.dispose()
     server.closeAllConnections()
@@ -591,6 +593,34 @@ it('uses sequential dispatch when a batch includes a write', async () => {
   assert.match(traces[0], /"executedCount":\s*2/)
   assert.match(traces[0], /"serialTool":\s*"write"/)
 })
+
+
+for (const [surface, mode] of [['arrangement', { arrangementNodeId: 'arranged-step' }], ['conversation', { conversationProgress: true }]] as const) {
+  it(`keeps ${surface} action summaries out of executable arguments and tool history`, async () => {
+    const name = 'wechat_send'
+    const input = { text: 'test body' }
+    const calls: unknown[] = []
+    const result = await mediaSession({ ...mode, toolPolicy: readOnlyPolicy, disableSkills: true,
+      sendWechat: async payload => { calls.push(payload); return { sent: true } },
+    }, [
+      { name, input: { ...input, progress_summary: '给马良泽发送消息' } },
+      { name: 'get_current_time', input: { progress_summary: '查询 https://example.test/token' } },
+      { name: 'get_current_time', input: {} },
+    ])
+    const tool = result.bodies[0]?.tools?.find(item => item.function.name === name)
+    assert.ok(tool)
+    assert.ok(Object.hasOwn(tool.function.parameters.properties as object, 'progress_summary'))
+    const messages = JSON.stringify(result.bodies[0].messages)
+    assert.match(messages, /每次调用工具时/)
+    assert.match(messages, /能否区分同一任务的相邻调用/)
+    assert.match(messages, /网页目标以实际访问的域名为准/)
+    assert.deepEqual(calls, [input])
+    const starts = result.events.filter(event => event.type === 'tool_execution_start').map(event => event.data)
+    assert.deepEqual(starts.map(data => (data as { toolSummary?: string }).toolSummary), ['给马良泽发送消息', undefined, undefined])
+    const replayed = result.bodies.slice(1).flatMap(body => body.messages.filter(message => message.role === 'assistant'))
+    assert.doesNotMatch(JSON.stringify(replayed), /progress_summary|给马良泽发送消息|example\.test\/token/)
+  })
+}
 
 it('keeps normal tool registration but blocks dispatch when a bound turn is revoked', async () => {
   const result = await mediaSession({ assertToolCurrent() { throw new Error('binding revoked') } },
@@ -1190,7 +1220,7 @@ describe('built-in browser handoff with the real Pi SDK', () => {
       const approvals: Array<Parameters<PiAgentSessionConfig['authorizeTool']>[0]> = []
       const { bodies } = await mediaSession({ mcpServers: undefined, disableSkills: true,
         authorizeTool: async request => { approvals.push(request); return false } }, { name, input })
-      assert.deepEqual(approvals, [{ toolName: name, input: {}, registeredTool: true, summary }])
+      assert.deepEqual(approvals, [{ toolName: name, input: {}, registeredTool: true, summary, toolCallId: 'call-media|fc_call-media' }])
       assert.match(messageText(bodies[1].messages.find(message => message.role === 'tool')!.content), /User denied/)
     }
   })

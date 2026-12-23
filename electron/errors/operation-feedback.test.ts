@@ -14,6 +14,20 @@ import { DOCUMENT_PREVIEW_FAILURES } from './document-preview-error'
 import { operationFailure } from '../../src/shared/arrangement-feedback'
 import { MEDIA_REPLAY_BLOCKED, MEDIA_RETRY_READ_FAILED } from '../../src/shared/media-retry'
 
+it('keeps skill ZIP failure categories visible in runtime, history and retry feedback', () => {
+  for (const code of ['SKILL_ZIP_FORMAT_INVALID', 'SKILL_ZIP_PATH_INVALID', 'SKILL_ZIP_INTEGRITY_INVALID'] as const) {
+    const error = appError(code, { details: { reason: 'private ZIP entry details' } })
+    const message = RUNTIME_FAILURE_MESSAGES[code]
+    assert.deepEqual(runtimeFeedback(error), { code, message })
+    assert.deepEqual(runtimeFeedback(new Error(message)), { code, message })
+    assert.equal(toEnvelope(error).message, message)
+    const retry = toEnvelope(error, { feedbackOperation: 'workRetry' })
+    assert.equal(retry.code, code)
+    assert.equal(retry.message, message)
+    assert.doesNotMatch(JSON.stringify(retry), /private ZIP entry details/)
+  }
+})
+
 it('keeps attachment capacity, permissions and storage failures actionable through IPC', () => {
   const feedback = (error: Error) => toEnvelope(error, { feedbackOperation: 'attachment' }).message
   assert.match(feedback(appError('INVALID_ARGUMENT', { feedback: { reason: 'attachment-capacity', existing: 127 } })), /还可添加 1 个/)

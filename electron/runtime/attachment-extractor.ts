@@ -3,7 +3,8 @@ import { XMLParser } from 'fast-xml-parser'
 import type { AttachmentExtraction } from '../domain/attachment-extraction'
 import { LEGACY_WORD_MIME } from '../common/legacy-word-format'
 import { readLegacyWordText } from './legacy-word-text'
-import { loadXlsxWorkbook } from './xlsx-workbook'
+import { spreadsheetFormatForMediaType } from '../../src/shared/document-formats'
+import { decodeDocumentText, readSpreadsheet, spreadsheetAddress } from './spreadsheet-reader'
 import { extractPdfText } from './pdf-text-extractor'
 
 const maxText = 100000
@@ -34,9 +35,11 @@ export async function extractAttachment(mediaType: string, bytes: Uint8Array): P
   if (mediaType.startsWith('image/')) return { status: 'not-required', text: '', warnings: [] }
   try {
     let text = ''
+    const spreadsheet = spreadsheetFormatForMediaType(mediaType)
     if (mediaType.startsWith('text/') || ['application/json', 'application/xml'].includes(mediaType)) {
-      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
-      catch { text = new TextDecoder('gb18030').decode(bytes); warnings.push('ENCODING_GB18030') }
+      const decoded = decodeDocumentText(bytes)
+      text = decoded.text
+      if (decoded.encoding !== 'UTF8') warnings.push(`ENCODING_${decoded.encoding}`)
       if (text.includes('\u0000')) throw new Error('BINARY_TEXT_INPUT')
     } else if (mediaType === LEGACY_WORD_MIME) {
       text = await readLegacyWordText(bytes)
@@ -50,22 +53,17 @@ export async function extractAttachment(mediaType: string, bytes: Uint8Array): P
         if (text.length > maxText) break
       }
       warnings.push('LAYOUT_AND_EMBEDDED_IMAGES_NOT_EXTRACTED')
-    } else if (mediaType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
-      archive(bytes, /$^/)
-      const { workbook } = await loadXlsxWorkbook(bytes)
-      let cells = 0
-      for (const sheet of workbook.worksheets) {
-        if (sheet.state !== 'visible') continue
+    } else if (spreadsheet) {
+      for (const sheet of readSpreadsheet(bytes, spreadsheet)) {
         text += `\n[${sheet.name}]\n`
-        sheet.eachRow(row => {
-          if (text.length > maxText) return
+        for (const [row, cells] of sheet.rows) {
+          if (text.length > maxText) break
           const values: string[] = []
-          row.eachCell(cell => {
-            if (++cells > 100000) throw new Error('SPREADSHEET_BUDGET_EXCEEDED')
-            values.push(`${cell.address}: ${cell.formula && cell.result === undefined ? '[FORMULA_RESULT_NOT_CACHED]' : cell.text}`)
-          })
+          for (const [column, cell] of cells) {
+            values.push(`${spreadsheetAddress(row, column)}: ${cell.formula && cell.value === undefined ? '[FORMULA_RESULT_NOT_CACHED]' : cell.text}`)
+          }
           text += `${values.join('\t')}\n`
-        })
+        }
         if (text.length > maxText) break
       }
       warnings.push('FORMULAS_NOT_EXECUTED')

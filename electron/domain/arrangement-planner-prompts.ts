@@ -5,6 +5,7 @@ import type { KnowledgeSelection } from '../../src/shared/knowledge-selection'
 import { unknownArrangementMediaTools } from './arrangement-media-availability'
 import { planningCorrectionIssues } from '../errors/planning-diagnostics'
 import { AppError } from '../errors/app-error'
+import type { ScheduledPlanningContext } from './scheduled-planning'
 
 export type ArrangementPlanningStage = 'authorized' | 'enterprise' | 'platform'
 export type ArrangementPlannerValidationPhase =
@@ -13,6 +14,7 @@ export type ArrangementPlannerValidationPhase =
 
 export interface ArrangementPlannerInput {
   planningStage: ArrangementPlanningStage
+  scheduledContext?: ScheduledPlanningContext
   approvedEmployeeAssignments?: Array<{ stepId: string; employeeId: string; subscriptionId: string }>
   preserveExistingNodes?: boolean
   knowledgeSelection: KnowledgeSelection | null

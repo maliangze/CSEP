@@ -23,15 +23,11 @@ export function macNativePythonAdmitted(options: { packaged: boolean; platform: 
 }
 
 export function windowsScriptJobsAdmitted(options: {
-  packaged: boolean
   platform: string
   arch: string
-  isolatedCandidate: boolean
-  candidateOptIn?: string
   jobsOptIn?: string
 }): boolean {
-  return options.platform === 'win32' && options.arch === 'x64' && options.jobsOptIn === '1' &&
-    (!options.packaged || (options.isolatedCandidate && options.candidateOptIn === '1'))
+  return options.platform === 'win32' && options.arch === 'x64' && options.jobsOptIn !== '0'
 }
 
 export function developmentNativeScriptTarget(options: {

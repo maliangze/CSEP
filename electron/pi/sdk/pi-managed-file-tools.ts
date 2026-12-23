@@ -1,15 +1,18 @@
 import { constants } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import type { PiFileSdk } from './pi-coding-agent-adapter'
 import { Type } from 'typebox'
 import { z } from 'zod'
-import { boundOriginal, canRequestManagedFileWrite, externalEditCandidate, managedFilePath, managedFileWriteAccess, managedWriteTarget } from '../../../pi-extension/guard'
+import { boundOriginal, canRequestManagedFileWrite, externalEditCandidate, isManagedReadException, managedFilePath, managedFileWriteAccess, managedWriteTarget } from '../../../pi-extension/guard'
 import { isManagedTextPath, managedTextMaxBytes as maxBytes } from '../../common/managed-text-files'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
 import { isSafeDeliveryPath } from '../../domain/arrangement-plan'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
+import { readManagedFileContents } from './pi-managed-read-tools'
+import { isSpreadsheetFormat, spreadsheetFormats } from '../../../src/shared/document-formats'
+import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES } from '../../domain/attachment-extraction'
 
 const unsupportedFormat = 'Write and edit only support UTF-8 text formats. Use run_python to save binary files.'
 const unsupportedNul = 'Text patches do not support NUL characters. Use write to replace the full text.'
@@ -17,7 +20,14 @@ const noFollow = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 const committing = new Set<string>()
 const scheduledTextInput = z.object({ deliverableId: z.string().min(1).max(128), content: z.string().max(maxBytes) }).strict()
 export const PDF_EXPORT_TOOL = 'pdf_export'
+export const SPREADSHEET_CONVERT_TOOL = 'spreadsheet_convert'
 const pdfExportInput = z.object({ path: z.string().trim().min(1).max(1024), markdown: z.string().min(1).max(maxBytes) }).strict()
+const spreadsheetConvertInput = z.object({ source: z.string().min(1).max(1024), path: z.string().trim().min(1).max(1024) }).strict()
+
+export function spreadsheetConvertEnabled(config: PiAgentSessionConfig): boolean {
+  return !config.disableTools && !!config.convertSpreadsheet && pdfExportEnabled(config.toolPolicy) &&
+    config.toolPolicy!.allowedTools.includes('read')
+}
 
 export function pdfExportEnabled(policy: PiAgentSessionConfig['toolPolicy']): boolean {
   return !!policy?.fileAccess && policy.preset !== 'read-only' && policy.allowedTools.includes('write')
@@ -231,6 +241,56 @@ export function managedFileTools(sdk: PiFileSdk, config: PiAgentSessionConfig,
   }
   const baseWrite = createWriteToolDefinition(config.workspaceDir)
   const baseEdit = { ...createEditToolDefinition(config.workspaceDir), renderCall: undefined, renderResult: undefined }
+  const spreadsheetConvertTool = spreadsheetConvertEnabled(config) && defineTool({
+    name: SPREADSHEET_CONVERT_TOOL,
+    label: '转换表格为 XLSX',
+    description: `Convert an authorized spreadsheet (${spreadsheetFormats.join(', ')}) into a new editable .xlsx data copy. Use an attachment's readOnlyPath or an authorized workspace path as source. Copies visible sheets, values and saved formula results; formulas, charts, macros and original styling may be lost. Choose a new destination filename.`,
+    parameters: Type.Object({ source: Type.String({ minLength: 1, maxLength: 1024 }), path: Type.String({ minLength: 1, maxLength: 1024 }) }, { additionalProperties: false }),
+    async execute(_id, raw, signal) {
+      const parsed = spreadsheetConvertInput.safeParse(raw)
+      if (!parsed.success || !spreadsheetConvertEnabled(config)) throw new Error('Invalid spreadsheet conversion request.')
+      const { source, path: input } = parsed.data
+      if (extname(input).toLowerCase() !== '.xlsx' || input.startsWith('@original/')) throw new Error('Provide a new .xlsx destination.')
+      const sourcePath = managedFilePath(source, policy) ?? (isManagedReadException(source, policy) ? await realpath(resolve(config.workspaceDir, source)) : null)
+      if (!sourcePath) throw new Error('Source file access denied by task policy.')
+      const format = extname(policy.attachmentNamesByPath?.get(sourcePath) ?? sourcePath).slice(1).toLowerCase()
+      if (!isSpreadsheetFormat(format)) throw new Error('Unsupported spreadsheet format.')
+      const requested = managedWriteTarget(input, policy)
+      if (!requested) throw new Error('The default conversation output folder is unavailable.')
+      const external = !!policy.allowExternalSaveAs && !!externalEditCandidate(requested, policy)
+      const { path, requiresApproval } = access(requested, external)
+      const check = async () => {
+        signal?.throwIfAborted()
+        workspace?.assertCurrent()
+        config.assertToolCurrent?.()
+        if (safe(requested, external) !== path) throw new Error('Output path changed.')
+        if (managedFilePath(source, policy) !== sourcePath &&
+          !(isManagedReadException(source, policy) && await realpath(resolve(config.workspaceDir, source)) === sourcePath)) throw new Error('Source file access denied by task policy.')
+      }
+      await check()
+      try { await lstat(path); throw new Error('A file already exists at the destination. Choose a new filename.') }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+      if (requiresApproval && !await config.authorizeTool({ toolName: 'file_save_as', input: { path } })) throw new Error('Spreadsheet conversion was not approved.')
+      await check()
+      const bytes = await readManagedFileContents(sourcePath, ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES, true)
+      await check()
+      const output = Buffer.from(await config.convertSpreadsheet!(bytes, format, signal))
+      await check()
+      if (!external) await mkdir(dirname(path), { recursive: true })
+      if (await realpath(dirname(path)) !== dirname(path)) throw new Error('Output folder changed.')
+      const temporary = join(dirname(path), `.csep-spreadsheet-${randomUUID()}.tmp`)
+      const handle = await open(temporary, 'wx', 0o600)
+      let info
+      try {
+        try { await handle.writeFile(output); await handle.sync(); info = await handle.stat({ bigint: true }) }
+        finally { await handle.close() }
+        await check()
+        await link(temporary, path)
+      } finally { await unlink(temporary).catch(() => undefined) }
+      await register(path, output, info)
+      return { content: [{ type: 'text' as const, text: JSON.stringify({ path, sourceFormat: format, format: 'xlsx', warning: 'VISIBLE_DATA_COPY_FORMULAS_AND_STYLING_MAY_BE_LOST' }) }], details: undefined }
+    },
+  })
   const pdfExportTool = !config.disableTools && pdfExportEnabled(policy) && defineTool({
     name: PDF_EXPORT_TOOL,
     label: '导出 PDF 文档',
@@ -336,5 +396,5 @@ export function managedFileTools(sdk: PiFileSdk, config: PiAgentSessionConfig,
       const result = await edit.execute(id, input, signal, onUpdate, ctx)
       return file.external ? { ...result, details: undefined } : result
     },
-  }), ...(scheduledDeliveryTool ? [scheduledDeliveryTool] : []), ...(pdfExportTool ? [pdfExportTool] : [])] as const
+  }), ...(scheduledDeliveryTool ? [scheduledDeliveryTool] : []), ...(pdfExportTool ? [pdfExportTool] : []), ...(spreadsheetConvertTool ? [spreadsheetConvertTool] : [])] as const
 }

@@ -61,6 +61,17 @@ export async function trackScheduledFilePublication(options: {
   })
 }
 
+function existingSubmission(operations: ScheduledOperation[], key: string, messageReplayKey?: string): ScheduledOperation | undefined {
+  if (!messageReplayKey) return operations.find(item => item.key === key)
+  // Legacy runs may have several paths or argument orders for one message.
+  // A pre-dispatch rejection only applies to the exact request, not a corrected copy.
+  const matches = operations.filter(item => item.key === key || item.replayKey === messageReplayKey)
+  return matches.find(item => item.status === 'submitting' || item.status === 'unknown')
+    ?? matches.find(item => item.status === 'succeeded')
+    ?? matches.find(item => item.status === 'failed')
+    ?? matches.find(item => item.key === key)
+}
+
 function reasonForResult(result: ConnectorCommandResult): ScheduledOperation['reason'] {
   return result.scheduledReason ?? (result.executionUncertain ? 'submission-uncertain' : result.notExecuted ? 'not-attempted' : result.isError ? 'platform-rejected' : undefined)
 }
@@ -211,11 +222,12 @@ export class ScheduledOperations {
         if (!run) return 'inactive'
         if (!conditionAllowsSubmission(run, tool, action, target)) return 'condition-not-met'
         const operations = run.operations ??= []
-        const existing = operations.find(item => item.key === key)
+        // WeChat already uses the authorized text or file slot below.
+        const existing = existingSubmission(operations, key, operation.occurrenceScoped && !wechatItem ? replayKey : undefined)
         if (wechatItem && operations.some(item => item.wechatItem === wechatItem && item.status === 'succeeded' && item.key !== key)) return 'already-delivered'
         if (wechatItem && operations.some(item => item.wechatItem === wechatItem && (item.status === 'unknown' || item.status === 'submitting'))) return 'unknown'
-        // User-initiated runs may resubmit; deduplication within the new run still applies.
-        if (!run.manualRetry && replayKey && (!existing || existing.reason === 'previous-submission-uncertain') && data.occurrences.some(other =>
+        // Each scheduled message delivery belongs to its occurrence. Other business mutations retain their replay protection.
+        if (!operation.occurrenceScoped && !run.manualRetry && replayKey && (!existing || existing.reason === 'previous-submission-uncertain') && data.occurrences.some(other =>
           other.id !== run.id && other.definitionId === run.definitionId && other.operations?.some(item =>
             item.replayKey === replayKey && (item.status === 'unknown' || item.status === 'submitting')))) {
           if (!existing && operations.length < 256) operations.push({ ...entry, status: 'not-executed', reason: 'previous-submission-uncertain' })

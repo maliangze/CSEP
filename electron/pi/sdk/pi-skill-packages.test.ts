@@ -868,7 +868,7 @@ describe('SkillStore', () => {
   it('installs the entire ZIP atomically, preserves approved entry hash and checks attachments on reload and reuse', async () => {
     const content = '\uFEFF\n\n---\r\nname: 订单-处理\r\ndescription: Approved operations\r\ndisable-model-invocation: true\r\nmetadata: {version: 1}\r\n---\r\nRead [guide](references/guide.md).\r\n'
     const files = [{ path: '订单-处理/SKILL.md', bytes: Buffer.from(content) }, { path: '订单-处理/references/guide.md', bytes: Buffer.from('Complete guide') }, { path: '订单-处理/assets/icon.bin', bytes: Buffer.from([0, 255, 1]) }, { path: '订单-处理/output/empty/', bytes: Buffer.alloc(0) }]
-    const bytes = zipFixture(files, { deflate: true, descriptor: true })
+    const bytes = zipFixture(files, { deflate: true, deflateDirectories: true, descriptor: true, utf8Flag: false, unicodePathExtra: true })
     const runtime = { ...artifactFixture(content), artifact: { ...zipDescriptor(bytes, files, '订单-处理/SKILL.md'), installationDirectory: '订单-处理' } }
     const downloads = serveArtifact(runtime, { bytes })
     const { skills } = await createStore()
@@ -891,6 +891,9 @@ describe('SkillStore', () => {
     assert.equal(loader.getSkills().skills[0]?.name, '订单-处理')
     assert.equal(loader.getSkills().skills[0]?.disableModelInvocation, true)
     assert.equal(formatSkillsForPrompt(loader.getSkills().skills), '')
+    const reused = await skills.prepare({ ...request(), runtimeSkills: [runtime] })
+    assert.equal(reused.skillPaths[0], path)
+    assert.equal(downloads(), 1)
     await writeFile(join(path, 'references/guide.md'), 'Tampered guide')
     await assert.rejects(loader.reload(), /integrity mismatch/)
     await assert.rejects(skills.prepare({ ...request(), runtimeSkills: [runtime] }), /integrity mismatch/)

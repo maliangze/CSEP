@@ -9,6 +9,7 @@ import { createPackageWithOptions } from '@electron/asar'
 import { resolveConfig } from 'electron-vite'
 import { build } from 'vite'
 import { verifyAfterPack, verifyPackagedRuntime } from './verify-packaged-runtime.mjs'
+import { verifyPackagedDependencies } from './verify-packaged-dependencies.mjs'
 
 const provider = '@earendil-works/pi-ai'
 const require = createRequire(import.meta.url)
@@ -130,7 +131,7 @@ test('imports a packaged provider with Electron, including Chinese and spaced ar
 
 test('rejects a browser runtime with a missing engine or a missing unpacked CLI', async t => {
   const noEngine = await fixture(t, { browser: 'missing-core' })
-  await assert.rejects(verifyPackagedRuntime(noEngine.archive), /Cannot find module 'playwright-core'/)
+  await assert.rejects(verifyPackagedRuntime(noEngine.archive), /Cannot find module 'playwright-core'|Packaged browser dependency resolved outside app\.asar: playwright-core/)
   const packedOnly = await fixture(t, { browser: 'packed-only' })
   await assert.rejects(verifyPackagedRuntime(packedOnly.archive), /Missing unpacked browser runtime file/)
 })
@@ -143,6 +144,100 @@ test('rejects the released nested-only dependency layout even when development h
 test('rejects missing transitive imports rather than only checking package presence', async t => {
   const { archive } = await fixture(t, { source: "import 'missing-packaged-transport'; export function streamSimple() {}" })
   await assert.rejects(verifyPackagedRuntime(archive), /Packaged runtime import failed[\s\S]*missing-packaged-transport/)
+})
+
+test('rejects ESM dependencies that are only available next to the archive', async t => {
+  const { archive, resources } = await fixture(t, {
+    source: "import 'esm-outside-probe'; export function streamSimple() {}",
+  })
+  const outside = join(resources, 'node_modules', 'esm-outside-probe')
+  await mkdir(outside, { recursive: true })
+  await writeFile(join(outside, 'package.json'), JSON.stringify({ type: 'module', exports: './index.js' }))
+  await writeFile(join(outside, 'index.js'), 'export {}')
+  await assert.rejects(verifyPackagedRuntime(archive), /Packaged ESM dependency resolved outside app.asar: esm-outside-probe/)
+})
+
+test('checks each caller for sibling-only dependencies, version conflicts and missing unpacked files', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sep-asar-dependencies-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const app = join(directory, 'app')
+  const archive = join(directory, 'app.asar')
+  const manifest = async (relative, metadata) => {
+    const target = join(app, relative)
+    await mkdir(target, { recursive: true })
+    await writeFile(join(target, 'package.json'), JSON.stringify(metadata))
+  }
+  await manifest('', { dependencies: { caller: '1.0.0' } })
+  await manifest('node_modules/caller', {
+    version: '1.0.0', dependencies: { shared: '^1.0.0', '@types/fixture': '1.0.0' },
+    optionalDependencies: { 'other-platform': '1.0.0' },
+  })
+  await manifest('node_modules/sibling/node_modules/shared', { version: '1.0.0' })
+  await finished(await createPackageWithOptions(app, archive, {}))
+  assert.throws(() => verifyPackagedDependencies(archive), /caller -> shared@\^1\.0\.0: no package visible/)
+
+  await manifest('node_modules/shared', { version: '2.0.0' })
+  const wrongVersion = join(directory, 'wrong-version.asar')
+  await finished(await createPackageWithOptions(app, wrongVersion, {}))
+  assert.throws(() => verifyPackagedDependencies(wrongVersion), /resolved version 2\.0\.0/)
+
+  await manifest('node_modules/shared', { version: '1.1.0' })
+  const ready = join(directory, 'ready.asar')
+  await writeFile(join(app, 'native.node'), 'test binary')
+  await finished(await createPackageWithOptions(app, ready, { unpack: '**/*.node' }))
+  assert.equal(verifyPackagedDependencies(ready).edges, 2)
+  await rm(join(ready + '.unpacked', 'native.node'))
+  assert.throws(() => verifyPackagedDependencies(ready), /native\.node: missing/)
+})
+
+test('resolves actual ESM and CJS entry files from their ASAR callers without executing them', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sep-asar-imports-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const app = join(directory, 'app')
+  const add = async (path, content) => {
+    await mkdir(join(app, path, '..'), { recursive: true })
+    await writeFile(join(app, path), typeof content === 'string' ? content : JSON.stringify(content))
+  }
+  const pack = async name => {
+    const archive = join(directory, name + '.asar')
+    await finished(await createPackageWithOptions(app, archive, {}))
+    return archive
+  }
+  await add('package.json', { dependencies: { 'cron-parser': '1.0.0' }, optionalDependencies: { darwinOnly: '*' } })
+  await add('out/main/index.js', `
+    import { createRequire } from 'node:module'
+    import 'cron-parser'
+    export * from 'dual'
+    const require$1 = createRequire(import.meta.url)
+    require$1('dual')
+    require('folder')
+    // require('not-a-dependency')
+    throw new Error("import('not-code')")
+  `)
+  await add('out/main/chunks/job.js', "import('@scope/sub/jobs/x')")
+  await add('node_modules/cron-parser/package.json', { version: '1.0.0', main: 'dist/index.js' })
+  await add('node_modules/dual/package.json', { exports: { import: './esm.mjs', require: './cjs.cjs' } })
+  await add('node_modules/dual/esm.mjs', '')
+  await add('node_modules/folder/package.json', { main: 'lib' })
+  await add('node_modules/folder/lib/index.js', '')
+  await add('node_modules/@scope/sub/package.json', { exports: { './jobs/*': { import: './lib/*.js' } } })
+  const broken = await pack('broken')
+  assert.throws(() => verifyPackagedDependencies(broken), error => {
+    assert.match(error.message, /out\/main\/index.js -> import cron-parser:/)
+    assert.match(error.message, /out\/main\/index.js -> require dual:/)
+    assert.match(error.message, /out\/main\/chunks\/job.js -> import @scope\/sub\/jobs\/x:/)
+    return true
+  })
+  await add('node_modules/cron-parser/dist/index.js', '')
+  await add('node_modules/dual/cjs.cjs', '')
+  await add('node_modules/@scope/sub/lib/x.js', '')
+  const ready = await pack('ready')
+  assert.equal(verifyPackagedDependencies(ready).edges, 1)
+  await add('out/preload/index.cjs', "require('outside')")
+  await mkdir(join(directory, 'node_modules/outside'), { recursive: true })
+  await writeFile(join(directory, 'node_modules/outside/index.js'), '')
+  const outside = await pack('outside')
+  assert.throws(() => verifyPackagedDependencies(outside), /require outside: resolved outside app\.asar/)
 })
 
 test('rejects missing PDF chunks, exports and transitive dependencies', async t => {
@@ -162,7 +257,7 @@ test('rejects missing Wangdiantong modules, eager ExcelJS loads and broken repor
   const eager = await fixture(t, { wangdiantongSource: `${wangdiantongWorkspace}\nrequire('${workbookBundle}')` })
   await assert.rejects(verifyPackagedRuntime(eager.archive), /Packaged Wangdiantong loaded ExcelJS before export/)
   const broken = await fixture(t, { reportWorkbook: false })
-  await assert.rejects(verifyPackagedRuntime(broken.archive), /Cannot find module 'exceljs\/dist\/exceljs.min.js'/)
+  await assert.rejects(verifyPackagedRuntime(broken.archive), /(?:Cannot find module '|resolved outside app\.asar: )exceljs\/dist\/exceljs\.min\.js/)
 })
 
 test('rejects a worker that reports XLSX extraction failure', async t => {
@@ -217,6 +312,6 @@ test('afterPack verifies the target archive for macOS and Windows layouts', asyn
       await rename(archive, join(resources, 'app.asar'))
       await rename(`${archive}.unpacked`, join(resources, 'app.asar.unpacked'))
     }
-    await verifyAfterPack({ appOutDir: directory, electronPlatformName: platform, packager: { appInfo: { productFilename: 'Client' } } })
+    await verifyAfterPack({ appOutDir: directory, electronPlatformName: platform, packager: { appInfo: { productFilename: 'Client' } } }, { production: false })
   }
 })

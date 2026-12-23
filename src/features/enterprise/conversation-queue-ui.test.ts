@@ -76,7 +76,7 @@ function render(status: WorkItem['status'] = 'completed', employeeId = 'employee
   const work = { id: 'task', title: '测试', goal, currentEmployeeId: 'employee', currentEmployeeName: '电商员工',
     kind: 'conversation', status, modelId: 'model-a', isActive: status === 'running', messages: [], scheduledFollowup } as unknown as WorkItem
   work.currentEmployeeId = employeeId
-  const workspace = { employees: [], myEmployees: [{ id: 'employee', name: '电商员工', allowedModels: ['model-a', 'model-b'] }], busy: false, attachmentScopeKey: 'account' } as unknown as EnterpriseWorkspace
+  const workspace = { employees: [], myEmployees: [{ id: 'employee', name: '电商员工', allowedModels: ['model-a', 'model-b'] }], busy: false, pendingEmployeeId: () => undefined, isSwitchingModel: () => false, attachmentScopeKey: 'account' } as unknown as EnterpriseWorkspace
   const previousReact = Object.getOwnPropertyDescriptor(globalThis, 'React')
   Object.defineProperty(globalThis, 'React', { configurable: true, value: React })
   try {

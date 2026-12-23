@@ -15,11 +15,53 @@ import { ResultArchiveStore } from '../data/result-archive-store'
 import { AttachmentService } from './attachment-service'
 import type { AttachmentStorePort } from '../data/attachment-store'
 import type { AttachmentView } from '../../src/shared/attachment-contracts'
+import type { ConversationReplyAuthor } from '../../src/shared/types'
+import type { WorkPlan } from '../domain/arrangement-plan'
 
 const owner: TaskOwnerScope = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
 const workspaceNames = { enterpriseName: 'Acme Studio', memberName: 'Alice' }
 
 describe('conversation message history', () => {
+  it('recovers the original general assistant for a legacy reply after handoff to its carrier employee', async () => {
+    const task = { id: 'task-a', prompt: 'question', createdAt: 1 }
+    const runs: { id: string; startedAt: number; prompt: string; subscriptionId: string; replyAuthor?: ConversationReplyAuthor }[] = [
+      { id: 'original', startedAt: 2, prompt: 'question', subscriptionId: 'carrier' },
+      { id: 'follow-up', startedAt: 3, prompt: 'next', subscriptionId: 'carrier' },
+      { id: 'later', startedAt: 4, prompt: 'one more', subscriptionId: 'carrier', replyAuthor: { kind: 'general' } },
+    ]
+    const plan = { id: task.id, mode: 'conversation', sourceDraftId: 'draft', conversation: { kind: 'employee', participants: [{ subscriptionId: 'carrier' }] } } as WorkPlan
+    const writes: string[] = []
+    const service = new TaskService({
+      scope: { currentScope: () => owner }, taskManager: { getTask: async () => task },
+      taskRunStore: {
+        list: async () => [...runs],
+        async setReplyAuthorIfMissing(_scope: TaskOwnerScope, _taskId: string, runId: string, replyAuthor: ConversationReplyAuthor) {
+          writes.push(runId)
+          const run = runs.find(row => row.id === runId)!
+          run.replyAuthor ??= replyAuthor
+        },
+        events: { getTimeline: async (_scope: TaskOwnerScope, _taskId: string, runId: string) => [
+          { type: 'text_delta', data: { text: `reply ${runId}` } },
+        ] },
+      },
+      workPlans: { get: async () => plan },
+      conversationDrafts: { get: async () => ({ confirmedWorkPlanId: task.id, mode: 'conversation', conversation: { kind: 'general' } }) },
+      taskMetadataStore: { load: async () => ({ kind: 'conversation', participantSubscriptionIds: ['carrier'] }) },
+    } as unknown as TaskServiceDependencies)
+    const history = await service.messages(task.id)
+    assert.deepEqual(history.filter(message => message.role === 'assistant').map(message => [message.content, message.replyAuthor]), [
+      ['reply original', { kind: 'general' }],
+      ['reply follow-up', { kind: 'employee', subscriptionId: 'carrier' }],
+      ['reply later', { kind: 'general' }],
+    ])
+    assert.deepEqual(history.filter(message => message.role === 'user').map(message => message.replyAuthor),
+      history.filter(message => message.role === 'assistant').map(message => message.replyAuthor))
+    await service.preserveConversationReplyAuthors(owner, plan)
+    await service.preserveConversationReplyAuthors(owner, plan)
+    assert.deepEqual(writes, ['original', 'follow-up'])
+    assert.deepEqual(await service.messages(task.id), history)
+  })
+
   it('shows frozen initial attachments before the run and preserves attachment-only turns after stopping', async () => {
     const first: AttachmentView = { attachmentId: 'file-a', sha256: 'a'.repeat(64), displayName: 'brief.md',
       mediaType: 'text/markdown', byteLength: 16, importSource: 'picker', extractionStatus: 'ready', warnings: [] }
@@ -585,6 +627,19 @@ it('archives media tasks without deleting their history and filters them from th
   assert.deepEqual(released, [task.id])
   assert.deepEqual(await service.list(), [])
   assert.equal((await service.get(task.id)).id, task.id)
+})
+
+it('excludes unreadable archive markers individually and propagates authentication failures', async () => {
+  const service = harness({
+    taskManager: { async getAllTasks() { return [task, { ...task, id: 'broken' }, { ...task, id: 'archived' }] } },
+    media: { async isArchived(id: string) {
+      if (id === 'broken') throw new Error('archive unavailable')
+      return id === 'archived'
+    } },
+  })
+  assert.deepEqual((await service.list()).map(item => item.id), [task.id])
+  const unauthorized = harness({ media: { async isArchived() { throw new AppError('AUTH_REQUIRED') } } })
+  await assert.rejects(unauthorized.list(), { code: 'AUTH_REQUIRED' })
 })
 
 it('does not hide a record when archival fails or the authenticated owner changes', async () => {

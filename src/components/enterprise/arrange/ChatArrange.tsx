@@ -183,7 +183,7 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
         />
         <FileMentionChips mention={mention} />
         <div className="ent-chat-askbar">
-          <AttachmentComposer key={attachmentAttempt} conversationXlsx compactList={isFollowup} operationsRef={attachmentOps} visibleAttachments={mention.unreferencedAttachments} connectorId={connectorId} onConnectorChange={setConnectorId} listContainer={attachmentListContainer} target={{ kind: 'compose', composerId: composerId.current }} bindingKey={isFollowup ? attachmentBindingKey : `${attachmentBindingKey}:${employeeId}`} disabled={busy || speech.busy} onChange={setAttachments} onSessionChange={setAttachmentSession} onBusyChange={setAttachmentsBusy} onPasteEdit={onPasteEdit}
+          <AttachmentComposer key={attachmentAttempt} conversationXlsx compactList={isFollowup} operationsRef={attachmentOps} visibleAttachments={mention.unreferencedAttachments} connectorId={connectorId} onConnectorChange={setConnectorId} listContainer={attachmentListContainer} target={{ kind: 'compose', composerId: composerId.current }} bindingKey={attachmentBindingKey} disabled={busy || speech.busy} onChange={setAttachments} onSessionChange={setAttachmentSession} onBusyChange={setAttachmentsBusy} onPasteEdit={onPasteEdit}
             onError={waitingForResults && !attachmentSession ? setResultError : undefined} />
           <FileMentionPicker mention={mention} />
           <ConversationEmployeePicker employees={employees} employeeId={employeeId} disabled={busy} onChange={onEmployeeChange} onChoose={() => input.current?.focus()} />

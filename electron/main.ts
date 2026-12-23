@@ -18,6 +18,7 @@ import { createMainWindow, mainRendererDocument } from './bootstrap/main-window'
 import { createSkillImport } from './bootstrap/create-skill-import';
 import { installSkillImportDeepLinks } from './bootstrap/skill-import-deep-link';
 import { resolveSkillImportInstances } from './common/runtime-config';
+import { loadGatewayProtocolConfig } from './common/gateway-protocol-config';
 import type { SkillImportService } from './service/skill-import-service';
 import { registerResultFileScheme, installResultFileProtocol } from './bootstrap/result-file-protocol';
 import { RendererBridge } from './bootstrap/renderer-bridge';
@@ -89,6 +90,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
   // 组装必须先成功再开窗。失败就弹中文错误框并退出——留一个"能打开但坏掉"的窗口
   // 比直接退出更糟：用户会以为应用还能用（第 4.3 节、C3）。
   try {
+    await loadGatewayProtocolConfig(app.getPath('userData'));
     const rendererDocument = mainRendererDocument(app.isPackaged);
     if (app.isPackaged && !isIsolatedNativeCandidate) app.setAsDefaultProtocolClient(identity.skillImportProtocol);
     let importVisible = false;

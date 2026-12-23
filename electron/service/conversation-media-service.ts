@@ -201,6 +201,10 @@ export class ConversationMediaService implements ConversationMediaPort {
       return { ...output, readPath }
     }
     const local = input.localMedia
+    const currentAttachmentNumbers = new Map<string, number>()
+    input.attachments.forEach(({ attachmentId }, i) => {
+      if (!currentAttachmentNumbers.has(attachmentId)) currentAttachmentNumbers.set(attachmentId, i + 1)
+    })
     const messageInfo = (runId?: string) => {
       const message = runId && input.userMessages?.get(runId)
       return message ? { messageId: message.id, userRequest: excerpt(message.content) } : {}
@@ -380,6 +384,7 @@ export class ConversationMediaService implements ConversationMediaPort {
           const positions = numberFiles(result.files)
           return { ...result, ...(truncated && { truncated: true }), files: result.files.map(({ runId, ...file }) => ({
             ...file, ...messageInfo(runId), ...index.get(file.attachmentId), ...positions.get(file.attachmentId),
+            currentAttachmentNumber: currentAttachmentNumbers.get(file.attachmentId),
           })) }
         }
         return local.execute(raw, signal, onProgress)

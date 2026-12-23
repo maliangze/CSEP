@@ -75,7 +75,7 @@ describe('VideoStore disk durability and scope safety', () => {
     const reopened = new VideoStore(f.root, undefined, media)
     const path = await reopened.verifiedAssetPath(scope, 'task-a', 'job-a', 'output-a')
     assert.equal(dirname(path), join(next, day, '视频任务'))
-    assert.deepEqual(await readdir(dirname(path)), ['视频.mp4'])
+    assert.deepEqual(await readdir(dirname(path)), ['视频成果1.mp4'])
     assert.deepEqual(await readFile(path), MOCK_VIDEO_BYTES)
     await assert.rejects(readdir(internal), { code: 'ENOENT' })
     assert.deepEqual(await readdir(offline), [])

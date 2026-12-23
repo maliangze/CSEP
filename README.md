@@ -36,6 +36,19 @@ npm run dev
 
 只调试页面时，可用 `npm run dev:preview` 启动浏览器预览。涉及登录、文件、审批或模型流时，用 Electron 验证实际链路。
 
+### SEP 模型网关协议路由
+
+客户端内置三层协议路由（支持 `responses`、`messages`、`chat/completions`），默认零配置开箱即用：
+
+1. **显式配置优先**：优先使用 SEP 服务端下发的协议声明（若提供）或用户数据目录 `gateway-protocols.json` 中 `modelProtocols` 的精确模型覆盖。
+2. **模型前缀默认首选**：
+   - `gpt` / `o1`–`o9` / `codex` 开头（或含 `/gpt`）：首选 `responses`，备选 `chat/completions`；
+   - `claude` 开头（或含 `/claude`）：首选 `messages`，备选 `chat/completions`；
+   - 其余模型（如 `deepseek`、`gemini`、`qwen` 等）：首选 `chat/completions`，备选 `messages`（可通过 `defaultFallbackChain` 调整顺序）。
+3. **首包无感自动降级与短期缓存**：仅在尚未输出任何正文、且上游/平台明确返回「协议/端点不支持」时，静默切换到备选协议重放并将已验证协议缓存到 `gateway-protocol-cache.json`（默认 TTL 2 小时，按网关地址 + 企业 + 模型隔离）。
+
+常规部署无需创建配置文件；Messages 默认输出上限统一由 [electron/common/config.ts](electron/common/config.ts) 中的 `MESSAGES_MAX_TOKENS`（支持环境变量 `SEP_MESSAGES_MAX_TOKENS` / `MESSAGES_MAX_TOKENS`，默认 `64000`）配置。仅在需要临时强制覆盖特定模型协议时，可在 `app.getPath('userData')` 下按需新建 `gateway-protocols.json`（如 `{"modelProtocols":{"<modelId>":"messages"}}`），重启生效。
+
 ## 代码结构
 
 | 路径 | 职责 |

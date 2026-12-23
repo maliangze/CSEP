@@ -18,10 +18,13 @@ import { deliveryPathKey, DeliveryExecutionError, deliveryPlanIssues, externalOu
 import { isManagedTextPath } from '../common/managed-text-files'
 import { hasScheduledImageContract, scheduledCreateOnlyRule, scheduledFileConflict, scheduledFullFileAccessRule, scheduledSkillUnavailable, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
-import { XLSX_MEDIA_TYPE } from '../../src/shared/attachment-contracts'
+import { attachmentSpreadsheetFormat } from '../../src/shared/document-formats'
 import { assertScheduledPathAvailable } from '../data/scheduled-output-directory'
 import { ArrangementDeliveryValidation, buildArrangementDeliveryCorrection, resolveArrangementNodeFailure } from './arrangement-delivery-validation'
 import { inspectScheduledOutputRequirements, scheduledOutputRequirementsPrompt } from './scheduled-output-requirements'
+import { trackToolProgress } from './arrangement-tool-progress'
+import { arrangementToolFailureMessage } from '../../src/shared/arrangement-tool-progress'
+import { previewToolArguments } from '../../src/shared/tool-arguments-preview'
 import type { TaskExecutionEvent, ArrangementEmployeeReplacement } from '../../src/shared/types'
 import type { ArrangementReplacementSearchInput, ArrangementReplacementSearchResult } from '../domain/arrangement-planner'
 import type { TaskOwnerScope } from '../data/scope-path'
@@ -47,7 +50,7 @@ import {
 import type { EmployeeRuntimeConfig, TaskWorkerPort } from './run-types'
 import type { PiTaskWorkerOptions } from '../pi/sdk/pi-task-worker'
 import { translatePiNativeSystemPrompt } from '../pi/sdk/pi-native-system-prompt'
-import { buildArrangementNodeSystemPrompt } from './arrangement-node-prompts'
+import { buildArrangementNodeSystemPrompt, scheduledExecutionPrompt } from './arrangement-node-prompts'
 import { buildAssistantIdentityPrompt } from './assistant-identity-prompt'
 import { advanceModelRequestProgress, type ModelRequestKind, type ModelRequestProgress } from '../domain/model-request-progress'
 import { ScheduledImageAuthorizationError, type MediaRunPort, type MediaHostTools } from '../domain/media-tools'
@@ -118,6 +121,7 @@ export interface ArrangementExecutionOptions {
   knowledgeSearch?: KnowledgeSearchPort
   attachmentInputs?: AttachmentInputPort
   workspaceXlsx?: import('../domain/xlsx-analysis').RunXlsxQuery
+  convertSpreadsheet?: import('../domain/xlsx-analysis').ConvertSpreadsheet
 }
 
 export interface ArrangementNodeEvent {
@@ -578,6 +582,8 @@ export class ArrangementExecutor {
     let websiteBlocker: DeliveryIssue | undefined
     let browserIssue: { code: string; reason: string } | undefined
     let navigationStatus: number | undefined
+
+    const toolProgress = trackToolProgress()
     const externalOutcomeUncertain = (): DeliveryIssue | undefined => delivery.executionBlocker?.code === externalOutcomeUncertainCode ? delivery.executionBlocker : undefined
     let diagnosticPhase: DiagnosticPhase = 'node-setup'
     const mediaEvidence = this.options.arrangementDiagnostics ? trackMediaToolFailureEvidence() : undefined
@@ -687,6 +693,7 @@ export class ArrangementExecutor {
         ? '沿用当前节点保存的会话和进度，继续完成未完成的工作，不要重做已完成操作。'
         : '沿用此会话中已保存的任务目标、工具结果和执行进度，从中断处继续完成当前节点。不要重新开始任务，也不要重复已经完成的操作；对结果不确定的操作先核实。'
       if (plan.scheduledOrigin) {
+        if (recovery) prompt += `\n\n${scheduledExecutionPrompt(plan)}`
         const fileRule = plan.permissions.preset === 'read-only' ? '仅可读取和搜索，不生成或修改文件；按计划提交文字结果。'
           : scheduledFullFileAccess ? scheduledFullFileAccessRule : scheduledCreateOnlyRule
         prompt += `\n\n【无人值守文件权限】${fileRule}`
@@ -789,9 +796,9 @@ export class ArrangementExecutor {
       if (plan.scheduledOrigin && toolPolicy.allowedTools.includes('read')) {
         const guidance = workspaceXlsx ? '优先使用 xlsx_file 查看工作表、读取范围并按明细复算。' : '使用本轮可用的工具读取已授权的原表。'
         prompt += `\n\n【Excel 原表核验】任务要求分析工作簿时，${guidance}说明实际覆盖范围、排除项和公式缓存限制。若仅能预览部分数据或无法完成复算，列出未核实的项目及原因。工作簿中的预期值仅供对照，不可作为独立复算结果。`
-        const attachmentPaths = attachmentInputs?.attachments.flatMap(item => item.mediaType === XLSX_MEDIA_TYPE && item.readPath
+        const attachmentPaths = attachmentInputs?.attachments.flatMap(item => attachmentSpreadsheetFormat(item) && item.readPath
           ? [{ name: item.displayName, path: item.readPath }] : [])
-        if (attachmentPaths?.length) prompt += `\nExcel 附件只读路径如下，使用清单中的 path。\n${JSON.stringify(attachmentPaths)}`
+        if (attachmentPaths?.length) prompt += `\n表格附件只读路径如下，使用清单中的 path。\n${JSON.stringify(attachmentPaths)}`
       }
       const scheduledTextDeliverables = plan.scheduledOrigin && toolPolicy.preset !== 'read-only' && toolPolicy.allowedTools.includes('write')
         ? (executionNode.deliverables ?? []).filter(file => (!file.artifact || file.artifact.source === 'workspace') &&
@@ -964,9 +971,15 @@ export class ArrangementExecutor {
           taskId, runId: nodeRunId, subscriptionId: node.subscriptionId, modelId: node.modelId,
           scheduledTools: nodeTools,
           browserWorkspace,
-          workspaceXlsx: workspaceXlsx ? async (bytes, query, toolSignal) => {
+          workspaceXlsx: workspaceXlsx ? async (bytes, query, toolSignal, format) => {
             checkControl()
-            const result = await workspaceXlsx(bytes, query, toolSignal ? AbortSignal.any([toolSignal, signal]) : signal)
+            const result = await workspaceXlsx(bytes, query, toolSignal ? AbortSignal.any([toolSignal, signal]) : signal, format)
+            checkControl()
+            return result
+          } : undefined,
+          convertSpreadsheet: workspaceXlsx && this.options.convertSpreadsheet ? async (bytes, format, toolSignal) => {
+            checkControl()
+            const result = await this.options.convertSpreadsheet!(bytes, format, toolSignal ? AbortSignal.any([toolSignal, signal]) : signal)
             checkControl()
             return result
           } : undefined,
@@ -1097,16 +1110,27 @@ export class ArrangementExecutor {
             const data = event.data as { text?: unknown }
             if (typeof data.text === 'string') output += data.text
           }
-          await this.options.onEvent(describeSkillRead(event))
+          const described = toolProgress(event)
+          const raw = described.data && typeof described.data === 'object' ? described.data as Record<string, unknown> : {}
+          await this.options.onEvent(describeSkillRead(described))
           if (['turn_start', 'turn_end', 'text_delta', 'thinking_delta', 'tool_execution_start', 'tool_execution_end',
             'approval_requested', 'approval_resolved', 'auto_retry_start', 'auto_retry_end', 'retry_budget_exhausted'].includes(event.type)) {
-            const raw = event.data && typeof event.data === 'object' ? event.data as Record<string, unknown> : {}
             const progress: Record<string, unknown> = { eventType: event.type }
-            // The transcript never needs prompts, tool arguments/results or provider diagnostics.
+            // Only projected tool arguments are included in the node transcript.
             for (const key of ['text', 'toolId', 'toolName', 'success', 'requestId', 'approved']) {
               if (typeof raw[key] === 'string' || typeof raw[key] === 'boolean') progress[key] = raw[key]
             }
-            if (event.type === 'tool_execution_end' && raw.failureReason === 'execution-uncertain') progress.failureReason = raw.failureReason
+            if (event.type === 'tool_execution_start') {
+              progress.toolDetail = raw.toolDetail
+              const preview = previewToolArguments(raw.toolName, raw.input)
+              if (preview) progress.input = preview
+            }
+            if (event.type === 'tool_execution_end') {
+              if (raw.failureReason === 'execution-uncertain' || arrangementToolFailureMessage(raw.failureReason)) progress.failureReason = raw.failureReason
+              if (arrangementToolFailureMessage(raw.connectorReason)) progress.connectorReason = raw.connectorReason
+              if (raw.deliveryConfirmation) progress.deliveryConfirmation = raw.deliveryConfirmation
+              if (raw.confirmedToolId) progress.confirmedToolId = raw.confirmedToolId
+            }
             if (event.type === 'auto_retry_start') {
               Object.assign(progress, selectRuntimeRetryData(sanitizeRuntimeErrorEvent(event).data))
             }

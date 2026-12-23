@@ -2,7 +2,8 @@ import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { buildWorkItem, encodeWorkPrompt, getArrangementDisplayEvents } from './work-mapping'
 import { LEGACY_ATTACHMENT_ONLY_PROMPT } from './conversation-input'
-import type { ArrangementExecutionSnapshot, ArrangementPlanSnapshot, ClientTask, TaskExecutionEvent } from '../../shared/types'
+import type { ArrangementExecutionSnapshot, ArrangementPlanSnapshot, ClientTask, ClientTaskMessage, TaskExecutionEvent } from '../../shared/types'
+import { GENERAL_ASSISTANT_ID } from './general-assistant'
 
 const prompt = encodeWorkPrompt('整理资料', {
   kind: 'conversation', goal: '请整理这份资料', steps: [], participants: ['employee-a'],
@@ -51,7 +52,7 @@ describe('arrangement retry display regressions', () => {
   })
   it('displays the general assistant instead of the authentication employee in history and messages', () => {
     const work = buildWorkItem({ task, employees: [], plan: { mode: 'conversation', conversation: { kind: 'general' } } as ArrangementPlanSnapshot,
-      messages: [{ id: 'reply', role: 'assistant', content: 'hello', createdAt: 1, runId: 'run' }] })
+      messages: [{ id: 'reply', role: 'assistant', content: 'hello', createdAt: 1, runId: 'run', replyAuthor: { kind: 'general' } }] })
     assert.equal(work.currentEmployeeName, '通用助手')
     assert.deepEqual(work.participants, ['builtin:general-assistant'])
     assert.equal(work.messages.find(message => message.role === 'employee')?.employeeName, '通用助手')
@@ -384,7 +385,8 @@ describe('arrangement retry display regressions', () => {
 
 describe('conversation display regressions', () => {
   it('does not present the model subscription as the WeChat conversation participant', () => {
-    const messages = [{ id: 'reply', runId: 'run-a', role: 'assistant' as const, content: '你好', createdAt: 3 }]
+    const messages: ClientTaskMessage[] = [{ id: 'reply', runId: 'run-a', role: 'assistant', content: '你好', createdAt: 3,
+      replyAuthor: { kind: 'employee', subscriptionId: 'employee-a' } }]
     const work = buildWorkItem({ task: { ...task, wechatOrigin: { bindingId: 'binding-a', modelId: 'wechat-model' } },
       activeEmployeeId: 'employee-a', employees: [], messages })
     assert.equal(work.fromWechat, true)
@@ -396,6 +398,20 @@ describe('conversation display regressions', () => {
     const regular = buildWorkItem({ task, employees: [], messages })
     assert.equal(regular.currentEmployeeId, 'employee-a')
     assert.equal(regular.messages[0]?.employeeId, 'employee-a')
+  })
+
+  it('keeps earlier respondents when the current employee changes, even with a cached streaming reply', () => {
+    const messages: ClientTaskMessage[] = [
+      { id: 'original', role: 'assistant', runId: 'old', content: '原回复', createdAt: 2, replyAuthor: { kind: 'general' } },
+      { id: 'follow-up', role: 'assistant', runId: 'run-a', content: '后续回复', createdAt: 3,
+        replyAuthor: { kind: 'employee', subscriptionId: 'employee-a', name: '方案顾问' } },
+    ]
+    const work = buildWorkItem({ task: { ...task, activeRunId: null }, employees: [], activeEmployeeId: 'employee-b', messages,
+      streamingText: '后续回复', streamingRunId: 'run-a' })
+    assert.equal(work.currentEmployeeId, 'employee-b')
+    assert.deepEqual(work.messages.map(row => [row.employeeId, row.employeeName, row.content]), [
+      [GENERAL_ASSISTANT_ID, '通用助手', '原回复'], ['employee-a', '方案顾问', '后续回复'],
+    ])
   })
   it('renders only the original user goal for legacy encoded initial prompts', () => {
     const fallback = buildWorkItem({ task, employees: [] })

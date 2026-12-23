@@ -1,4 +1,5 @@
 import { extname, resolve } from 'node:path'
+import { isSpreadsheetFormat, spreadsheetFormats } from '../../../src/shared/document-formats'
 import { Type } from 'typebox'
 import { z } from 'zod'
 import { isManagedReadException, managedFilePath } from '../../../pi-extension/guard'
@@ -44,29 +45,30 @@ export function parseXlsxToolQuery(args: Record<string, unknown>) {
 
 export function workspaceXlsxEnabled(config: PiAgentSessionConfig): boolean {
   const policy = config.toolPolicy
-  return !!config.workspaceXlsx && !config.disableTools && policy?.unattended === true &&
-    (policy.fileAccess === 'workspace' || policy.fileAccess === 'local') && policy.allowedTools.includes('read')
+  return !!config.workspaceXlsx && !config.disableTools && !!policy?.fileAccess && policy.allowedTools.includes('read')
 }
 
 export function workspaceXlsxTool(config: PiAgentSessionConfig): PiToolDefinition {
   return {
     name: XLSX_FILE_TOOL,
-    label: '分析 Excel 工作簿',
-    description: `Inspect or analyze a read-only .xlsx file permitted by the task's file access policy. ${xlsxToolDescription}`,
+    label: '分析电子表格',
+    description: `Inspect or analyze an authorized spreadsheet (${spreadsheetFormats.map(format => `.${format}`).join(', ')}). ${xlsxToolDescription}`,
     parameters: Type.Object({ operation: Type.Union(xlsxOperations.map(value => Type.Literal(value))),
       path: Type.String({ minLength: 1, maxLength: 1024 }), ...xlsxFields,
     }, { additionalProperties: false }),
     async execute(_id, raw, signal) {
       signal?.throwIfAborted()
+      config.assertToolCurrent?.()
       if (!workspaceXlsxEnabled(config)) throw new Error('Workspace XLSX analysis is unavailable.')
       if (!raw || typeof raw !== 'object') throw new Error('Invalid XLSX request.')
       const { path, ...args } = raw as Record<string, unknown>
-      if (typeof path !== 'string' || !path || path.length > 1024) throw new Error('Specify an authorized .xlsx path.')
+      if (typeof path !== 'string' || !path || path.length > 1024) throw new Error('Specify an authorized spreadsheet path.')
       const query = parseXlsxToolQuery(args)
       const policy = config.toolPolicy!
       const attachmentPath = resolve(policy.workspaceDir, path)
       const attachmentName = policy.attachmentNamesByPath?.get(attachmentPath)
-      if (extname(attachmentName ?? path).toLowerCase() !== '.xlsx') throw new Error('Specify an authorized .xlsx path.')
+      const format = extname(attachmentName ?? path).slice(1).toLowerCase()
+      if (!isSpreadsheetFormat(format)) throw new Error('Specify a supported spreadsheet path.')
       const checkedPath = () => {
         if (attachmentName && policy.readableAttachmentPaths?.includes(attachmentPath) && isManagedReadException(attachmentPath, policy)) return attachmentPath
         return managedFilePath(path, policy)
@@ -77,8 +79,10 @@ export function workspaceXlsxTool(config: PiAgentSessionConfig): PiToolDefinitio
         .catch(() => { throw new Error('Cannot read the workbook. The file may have changed or exceeded the 20 MiB limit.') })
       signal?.throwIfAborted()
       if (checkedPath() !== approved) throw new Error('File access denied by task policy.')
-      const result = await config.workspaceXlsx!(bytes, query, signal)
+      config.assertToolCurrent?.()
+      const result = await config.workspaceXlsx!(bytes, query, signal, format)
       signal?.throwIfAborted()
+      config.assertToolCurrent?.()
       return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} }
     },
   }

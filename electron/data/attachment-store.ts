@@ -17,11 +17,10 @@ import type { InputSnapshotRef } from '../../src/shared/attachment-contracts'
 import type { AttachmentExtractor, AttachmentExtraction } from '../domain/attachment-extraction'
 import { attachmentExtractionSchema } from '../domain/attachment-extraction'
 import { inspectMediaImage } from './media-image'
-import { LEGACY_WORD_MIME } from '../common/legacy-word-format'
+import { documentMediaType } from '../../src/shared/document-formats'
 import { attachmentAudioVideoType, isAttachmentAudioVideo } from '../../src/shared/attachment-media-formats'
 import { assertAttachmentFolderEntry, sameAttachmentFile, type AttachmentFolderEntry } from './attachment-folder'
 
-const MIME: Record<string, string> = { txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json', pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' }
 
 type InMemoryAttachment = { bytes: Uint8Array; displayName: string; original?: BoundOriginalFile }
 const draftSource = z.object({ path: z.string(), identity: z.string(), size: z.number().int().positive(), version: z.string(),
@@ -66,9 +65,9 @@ export interface AttachmentStorePort {
   findDraftClaim(scope: TaskOwnerScope, refs: readonly { attachmentId: string; sha256: string }[]): Promise<{ draftId: string; revision: number; sessionId: string; attachments: Array<{ attachmentId: string; sha256: string }> } | null>
 }
 
-function mimeFor(name: string): string {
+export function mimeFor(name: string): string {
   const extension = extname(name).slice(1).toLowerCase()
-  return extension === 'doc' ? LEGACY_WORD_MIME : MIME[extension] ?? attachmentAudioVideoType(`.${extension}`) ?? 'application/octet-stream'
+  return documentMediaType(extension) ?? attachmentAudioVideoType(`.${extension}`) ?? 'application/octet-stream'
 }
 function clone<T>(value: T): T { return structuredClone(value) }
 function verifiedMediaType(bytes: Uint8Array, declared: string): string {

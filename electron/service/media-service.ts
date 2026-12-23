@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import type { MediaAssetView, MediaJobView, MediaTaskView } from '../../src/shared/media'
 import type { ClientTask, ToolAuthorizationRequest } from '../../src/shared/types'
+import { savedImageName } from '../domain/media-result-naming'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { LocalMediaJob, MediaCapabilities, MediaGatewayPort, MediaGenerationInput, MediaReceipt, MediaStorePort } from '../domain/media'
 import { missingImageTargetFailure } from '../domain/media'
@@ -225,6 +226,7 @@ export class MediaService {
       ...(job.failure ? { failure: mediaFailureSchema.parse(job.failure) } : {}),
       ...(job.submissionFailure ? { submissionFailure: mediaFailureSchema.parse(job.submissionFailure) } : {}),
       ...(job.outputErrors?.length ? { outputErrors: job.outputErrors.filter(item => mediaFailureCodeSchema.safeParse(item.code).success) } : {}),
+      outputIds: job.outputs.map(output => output.outputId),
       assets: jobAssets.map(asset => this.viewAsset(asset)), canRetrySave,
       canResumeTracking: !rejection && (terminal.has(job.generationStatus) ? canRetrySave || this.needsBillingQuery(job)
         : job.recovery?.canQuery !== false && (!!job.receiptId || !!job.recoveryReceiptId || job.profile.capabilities.recoverByRequestId)),
@@ -303,13 +305,14 @@ export class MediaService {
       export: async (assetId: string, path: string) => { this.assert(scope, epoch); await this.export(taskId, assetId, path) },
     }
   }
-  async preview(taskId: string, assetId: string) {
+  async preview(taskId: string, assetId: string, forExport = false) {
     const { scope } = await this.task(taskId), epoch = this.epoch
     const asset = await this.options.store.getAsset(scope, taskId, assetId)
     if (!asset) throw new AppError('NOT_FOUND')
     const bytes = await this.options.store.readAsset(scope, taskId, assetId)
+    const name = forExport && asset.source === 'output' ? await savedImageName(this.options.store, scope, asset) : undefined
     this.assert(scope, epoch)
-    return { mime: asset.mime, bytes }
+    return { mime: asset.mime, bytes, ...(name ? { name } : {}) }
   }
   async export(taskId: string, assetId: string, path: string): Promise<void> {
     const { scope } = await this.task(taskId), epoch = this.epoch

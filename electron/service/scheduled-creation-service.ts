@@ -638,7 +638,7 @@ export class ScheduledCreationService {
             : error instanceof ScheduledPlanningTimeout ? (error.correctionPending ? 'PLANNING_CORRECTION_TIMEOUT' : 'PLANNING_TIMEOUT')
               : error instanceof AppError && error.code === 'PLANNING_FAILED' && error.details?.stage === 'fields' ? 'PLANNING_INVALID_FIELDS' : undefined
       const code = planningFailure ?? (error instanceof AppError ? error.code : 'CREATION_FAILED')
-      const message = error instanceof AppError && (error.details?.stage === 'client-images' || error.details?.stage === 'wechat-delivery')
+      const message = error instanceof AppError && (error.details?.stage === 'client-images' || error.details?.stage === 'wechat-delivery' || (code === 'INVALID_STATE' && error.details?.stage === 'connector-authorization'))
         ? `${error.userMessage} 任务未启用，草稿已保留。` : planningFailure ? planningFailureMessages[planningFailure]
         : code === 'MODEL_NOT_ALLOWED' ? '当前模型未获授权，或指定员工不能使用此模型，请调整模型后重试。'
           : code === 'EMPLOYEE_UNAVAILABLE' ? '指定员工不在当前可用员工中，请检查授权或补充员工信息。'

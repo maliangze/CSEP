@@ -15,5 +15,6 @@ export interface FileStorageState {
   custom: StorageKind[]
   preview?: { token: string; root: string; free: number; unavailable?: StorageKind[] }
   usage?: Record<StorageKind, number | null>
+  incompleteUsage?: Record<'workspace' | 'archive', number>
   message?: string
 }

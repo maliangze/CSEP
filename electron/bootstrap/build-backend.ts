@@ -106,7 +106,7 @@ import { AppError } from '../errors/app-error'
 import { videoSubmissionRejected } from '../domain/video-media'
 import { isMediaSubmissionUnconfirmed, mediaReplayJobs } from '../../src/shared/media-retry'
 import { mediaGenerationState } from '../../src/shared/media-execution'
-import { ScopePath } from '../data/scope-path'
+import { prepareUserDataDirectory, ScopePath } from '../data/scope-path'
 import { DocumentPreviewService } from '../service/document-preview-service'
 import { DocumentPreviewStore, writeWordCopy } from '../data/document-preview-store'
 import type { DocumentPreviewRuntime } from '../runtime/document-preview-runtime'
@@ -119,6 +119,7 @@ import type { PdfPageRuntime } from '../runtime/pdf-page-runtime'
 import { randomUUID } from 'node:crypto'
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { ScheduledTaskService } from '../service/scheduled-task-service'
+import { scheduledPlanningContext } from '../domain/scheduled-planning'
 import { scheduleLoginPrefix } from '../../src/shared/browser-workspace'
 import { ScheduledCreationService } from '../service/scheduled-creation-service'
 import { ScheduledTaskRunner } from '../service/scheduled-task-runner'
@@ -184,6 +185,7 @@ class BackendRuntime {
   readonly tasks: TaskService
   readonly conversations: ConversationService
   readonly conversationQueue: ConversationQueueService
+  private wecomChannel?: import('../service/wecom-channel-service').WecomChannelService
   readonly arrangements: ArrangementService
   readonly arrangementDiagnostics: ArrangementDiagnosticService
   readonly attachments: AttachmentService
@@ -249,6 +251,10 @@ class BackendRuntime {
     this.isEncryptionAvailable = isEncryptionAvailable
     this.connectorRuntime = loadOnce(async () => {
       const { createConnectorRegistry } = await import('./create-connectors')
+      const { createWecomChannel } = await import('./create-wecom-channel')
+      this.wecomChannel = createWecomChannel({ userDataDir, encryption: wechatEncryption, scope: this,
+        employees: this.employees, tasks: this.tasks, queue: this.conversationQueue, runs: this.taskRunStore,
+        attachments: this.attachmentStore })
       return createConnectorRegistry({
         userDataDir, packaged: app.isPackaged, resourcesPath: process.resourcesPath,
         encryption: {
@@ -256,7 +262,7 @@ class BackendRuntime {
           encrypt: (value: string) => safeStorage.encryptString(value).toString('base64'),
           decrypt: (value: string) => safeStorage.decryptString(Buffer.from(value, 'base64')),
         },
-        currentScope: () => this.currentScope(), open: url => shell.openExternal(url),
+        currentScope: () => this.currentScope(), open: url => shell.openExternal(url), wecomChannel: this.wecomChannel,
       })
     })
     this.connectors = new ConnectorService(this, () => this.connectorRuntime.get())
@@ -332,10 +338,10 @@ class BackendRuntime {
         return !task || task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId ||
           !!task.activeRunId || !isTaskTerminal(task.status) || this.resultFiles.isPreviewing(hash)
       })
-    this.attachments = new AttachmentService(this.attachmentStore, () => this.currentScope(), async (bytes, query, signal, validate) => {
+    this.attachments = new AttachmentService(this.attachmentStore, () => this.currentScope(), async (bytes, query, signal, validate, format) => {
       const runtime = await this.xlsxAnalysisRuntime.get()
       validate()
-      return runtime.run(bytes, query, signal)
+      return runtime.run(bytes, query, signal, format)
     }, async (bytes, page, signal, validate) => {
       const runtime = await this.pdfPageRuntime.get()
       validate()
@@ -557,9 +563,18 @@ class BackendRuntime {
         const runtime = await this.getTaskRuntime()
         signal.throwIfAborted()
         const wechatTurn = entry.wechat ? await this.wechat.conversationTurn(taskId, entry.runId, entry.id, entry.wechat, signal) : undefined
+        const wecom = entry.wecom
+        const owner = this.currentScope()
+        const wecomGuard = wecom && owner ? () => {
+          if (!this.wecomChannel) throw new Error('企业微信会话不可用')
+          return this.wecomChannel.assertTurn(owner, wecom.revision, taskId)
+        } : undefined
+        if (wecom && !wecomGuard) throw new Error('企业微信会话授权已变化')
+        const wecomSignal = wecomGuard?.()
         await runtime.continueConversation(taskId, entry.prompt, { runId: entry.runId, messageId: entry.id, messageReceivedAt: entry.createdAt,
-          signal: wechatTurn ? AbortSignal.any([signal, wechatTurn.workspace.signal]) : signal, mode: entry.mode, confirmed: entry.confirmed,
-          knowledge: entry.knowledge, attachmentRefs: entry.attachmentRefs, scheduleDraftAction: entry.scheduleDraftAction, wechatTurn })
+          signal: wechatTurn ? AbortSignal.any([signal, wechatTurn.workspace.signal]) : wecomSignal ? AbortSignal.any([signal, wecomSignal]) : signal, mode: entry.mode, confirmed: entry.confirmed,
+          knowledge: entry.knowledge, attachmentRefs: entry.attachmentRefs, scheduleDraftAction: entry.scheduleDraftAction, wechatTurn,
+          wecomTurn: wecom && wecomGuard ? { group: wecom.group, assertCurrent: () => { wecomGuard().throwIfAborted() } } : undefined })
       },
       retry: async (taskId, signal) => {
         const runtime = await this.getTaskRuntime()
@@ -579,6 +594,7 @@ class BackendRuntime {
       onFailure: (taskId, entry, error, scope, subscriptionId) => this.renderer.taskEvent(runtimeFailureEvent({ taskId, runId: entry.runId, subscriptionId, owner: scope }, error)),
     })
     this.tasks = new TaskService({ ...shared, taskRunStore: this.taskRunStore, workPlans: this.workPlans, creationGate,
+      conversationDrafts: arrangementDrafts,
       rerunScheduledRun: (runId, requestId, inputStrategy) => this.scheduledTasks.rerunScheduledRun(runId, requestId, inputStrategy),
       arrangementDiscussion: {
         store: new ArrangementDiscussionStore(userDataDir),
@@ -660,7 +676,7 @@ class BackendRuntime {
       if (current) return { path: current.paths.temp, custom: !!current.overrides.temp }
     })
     this.fileStorage = new FileStorageService(this, layout, this.attachmentStore.pool, this.resultArchive, this.localMediaSettings,
-      () => this.taskManager.getDefaultWorkspaceDirectory(), () => this.taskManager.getAllTasks())
+      () => this.taskManager.getDefaultWorkspaceDirectory(), () => this.taskManager.getAllTasks(), userDataDir)
     this.resultFiles = new ResultFileService({
       scope: this,
       attachmentPath: async (scope, file) => {
@@ -703,6 +719,7 @@ class BackendRuntime {
     const platformSession = this.authSession
     this.arrangements = new ArrangementService({
       scope: this,
+      userDataDir,
       mediaToolAvailability: async subscriptionId => {
         const runtime = await this.employees.authorizeRuntime(subscriptionId)
         let image: import('../../src/shared/media').MediaCapabilities | null = null
@@ -839,7 +856,7 @@ class BackendRuntime {
     const arrangeScheduledWork = async (input: import('../../src/shared/scheduled-tasks').ScheduleInput, signal: AbortSignal, report?: import('../../src/shared/scheduled-creation').ReportCorrection): Promise<ArrangementWorkPlan | { status: 'blocked'; reasons: string[] }> => {
       const scope = this.currentScope()
       if (!scope) throw new AppError('AUTH_REQUIRED')
-      const authorized = await this.employees.refresh()
+      const authorized = (await this.employees.refresh()).filter(employee => employee.allowedModels.length > 0)
       if (!authorized.length) return { status: 'blocked', reasons: ['当前没有已授权的员工可用于自动编排。'] }
       const accessToken = await this.authSession.getValidAccessToken()
       const catalog = await Promise.all(authorized.map(async employee => {
@@ -861,7 +878,7 @@ class BackendRuntime {
       }
       const planner = await this.arrangementPlanner.get()
       const generated = await planner.plan({ planningId: randomUUID(), modelId: input.modelId, plannerModelId: input.modelId,
-        draft, employees: catalog, plannerEmployees: catalog, signal, scheduledDelivery: true, onProgress: () => undefined, onCorrection: report })
+        draft, employees: catalog, plannerEmployees: catalog, signal, scheduledContext: scheduledPlanningContext(input), onProgress: () => undefined, onCorrection: report })
       if (generated.unresolvedSteps?.length || !generated.nodes.length) return {
         status: 'blocked', reasons: generated.unresolvedSteps?.map(step => step.reason) ?? ['规划没有生成可执行工作步骤。'],
       }
@@ -875,6 +892,7 @@ class BackendRuntime {
         nodes: generated.nodes.map(node => ({ ...node, deliverables: node.deliverables ?? [], requiresUserConfirmation: node.requiresUserConfirmation ?? false })),
         ...(generated.assessmentItems ? { assessmentItems: generated.assessmentItems } : {}),
         ...(generated.completionRequirements ? { completionRequirements: generated.completionRequirements } : {}),
+        ...(generated.requiredConnectors ? { requiredConnectors: generated.requiredConnectors } : {}),
         intentAnalysis: generated.intentAnalysis ?? null }
     }
     this.scheduledOperations = new ScheduledOperations(scheduledStorage, () => this.currentScope())
@@ -886,6 +904,7 @@ class BackendRuntime {
       conversationFollowup: async taskId => (await this.taskManager.getTask(taskId))?.scheduledFollowup,
       nativeScriptsForNewDefinitions: packagedNativeScripts()?.scheduled === true,
       connectorSnapshot: (scope, workspaceDir) => this.connectors.scheduledCatalog(scope, workspaceDir),
+      isolatedDevelopmentProfile: !app.isPackaged && basename(userDataDir) === 'CSEP-Native-Development',
       repository: scheduledStorage, scope: this, employee: validateScheduledEmployee, planner: employeePlanner, source: scheduledWorkSource,
       arrangementPlanner: arrangeScheduledWork, authorizeModel: authorizeScheduledModel,
       timeInterpreter: async (input, signal) => {
@@ -978,7 +997,7 @@ class BackendRuntime {
   resumeClientMonitor(): Promise<void> {
     this.runtime.peek()?.resumeScriptJobs()
     this.conversationQueue.start()
-    return Promise.all([this.sessionRecovery.resume(), this.wechat.resume()]).then(() => undefined)
+    return Promise.all([this.sessionRecovery.resume(), this.wechat.resume(), this.connectors.resumeWecom().catch(() => undefined)]).then(() => undefined)
   }
 
   async resumeScheduledTasks(): Promise<void> {
@@ -1081,8 +1100,7 @@ class BackendRuntime {
   }
 
   private scriptJobsEnabled(): boolean {
-    return windowsScriptJobsAdmitted({ packaged: app.isPackaged, platform: process.platform, arch: process.arch,
-      isolatedCandidate: isolatedNativeCandidate, candidateOptIn: process.env.SEP_NATIVE_CHAT_SANDBOX,
+    return windowsScriptJobsAdmitted({ platform: process.platform, arch: process.arch,
       jobsOptIn: process.env.SEP_INTERNAL_SCRIPT_JOBS })
   }
 
@@ -1133,6 +1151,7 @@ class BackendRuntime {
       scheduledFollowupPaths: this.previewFiles.scheduledFollowupPaths.bind(this.previewFiles),
       localMedia,
       connectorBinding: owner => this.connectors.binding(owner),
+      connectorBindingFor: (id, owner) => this.connectors.bindingFor(id, owner),
       scheduledConnectorBinding: (owner, entry, signal) => this.connectors.scheduledBinding(owner, entry, signal),
       scheduledConnectorTools: (owner, catalog) => this.connectors.withCachedTools(owner, catalog),
       scheduledOperations: this.scheduledOperations,
@@ -1212,7 +1231,8 @@ class BackendRuntime {
       scheduledTaskManagement: this.scheduledTasks,
       scheduledCreationManagement: this.scheduledCreations,
       attachmentInputs: this.attachments,
-      workspaceXlsx: async (bytes, query, signal) => (await this.xlsxAnalysisRuntime.get()).run(bytes, query, signal),
+      workspaceXlsx: async (bytes, query, signal, format) => (await this.xlsxAnalysisRuntime.get()).run(bytes, query, signal, format),
+      convertSpreadsheet: async (bytes, format, signal) => (await this.xlsxAnalysisRuntime.get()).convert(bytes, format, signal),
     })
     log.info('task runtime loaded')
     return runtime
@@ -1227,7 +1247,8 @@ export type Backend = BackendRuntime
  * 否则用户拿到的是一个"能打开但坏掉"的应用（C3）。
  */
 export async function createBackend(options: BackendOptions): Promise<Backend> {
-  const backend = new BackendRuntime(options)
+  const userDataDir = await prepareUserDataDirectory(options.userDataDir)
+  const backend = new BackendRuntime({ ...options, userDataDir })
   await backend.taskManager.initialize()
   // 不记 userData 路径：里面有用户目录名（第 5.3 节）。
   log.info('backend assembled')

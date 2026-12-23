@@ -29,6 +29,18 @@ type CopyTriggerEvent = MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>
 export type CopyMenuHandler = (event: CopyTriggerEvent, commands: ContentMenuCommand | readonly ContentMenuCommand[]) => void
 type ReadImage = (url: string, signal: AbortSignal) => Promise<Blob>
 
+export function textCopyHandlers(showMenu: CopyMenuHandler, text: string) {
+  const open = (event: CopyTriggerEvent) => {
+    const trigger = event.currentTarget
+    const selection = trigger.ownerDocument.getSelection()
+    // Read the selection before opening the menu moves focus.
+    const selected = selection && !selection.isCollapsed && trigger.contains(selection.anchorNode) && trigger.contains(selection.focusNode)
+      ? selection.toString() : ''
+    showMenu(event, { label: '复制文本', run: () => navigator.clipboard.writeText(selected || text) })
+  }
+  return { onContextMenu: open, onKeyDown: open }
+}
+
 function encodePng(image: CanvasImageSource, width: number, height: number): Promise<Blob> {
   const canvas = document.createElement('canvas')
   canvas.width = width
@@ -73,7 +85,7 @@ export function imageCopyHandlers(showMenu: CopyMenuHandler, readImage?: ReadIma
   return { onContextMenu: open, onKeyDown: open }
 }
 
-export function useContentCopy() {
+export function useContentCopy(menuLabel?: string) {
   const [request, setRequest] = useState<CopyMenuRequest | null>(null)
   const pending = useRef<AbortController | null>(null)
   const { capture } = useOperationFeedback()
@@ -105,7 +117,7 @@ export function useContentCopy() {
     finally { if (pending.current === controller) pending.current = null }
   }
   return { showMenu, copy, menu: request ? <ContentMenu trigger={request.trigger} point={request} items={request.commands}
-    label={request.commands.length === 1 ? '复制操作' : '文件操作'} onClose={onClose} onSelect={copy} /> : null }
+    label={menuLabel ?? (request.commands.length === 1 ? '复制操作' : '文件操作')} onClose={onClose} onSelect={copy} /> : null }
 }
 
 export function useImagePreviewCopy(url: string | null, readImage?: ReadImage, commands?: readonly ContentMenuCommand[]) {

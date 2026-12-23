@@ -155,7 +155,7 @@ test('scheduled sends require authorization from the saved goal, and do not repl
   assert.deepEqual(sent, ['uncertain'])
 })
 
-test('later cycles suppress the same uncertain payload for the same recipient, but still send new work', async () => {
+test('later occurrences can send the same text and file independently of uncertain earlier deliveries', async () => {
   const owner = { enterpriseId: 'enterprise', memberId: 'member' }
   const input = { goal: '每天生成日报并发到绑定微信。' } as ScheduledOccurrence['input']
   const definition = { id: 'definition', revision: 1, pausedAt: null, input, wechatIntent: { text: 'summary', file: {} } } as ScheduledDefinition
@@ -198,24 +198,26 @@ test('later cycles suppress the same uncertain payload for the same recipient, b
   const first = cycle('first', 'recipient-a', true)
   await assert.rejects(first.send({ text: '12 月 1 日日报' }), WechatOutboundUncertainError)
   const next = cycle('next', 'recipient-a')
-  await assert.rejects(next.send({ text: '12 月 1 日日报' }), /本次未重复提交/)
-  await next.send({ text: '12 月 2 日日报' })
-  assert.equal(next.run.operations?.[0]?.reason, 'previous-submission-uncertain')
-  assert.equal(next.run.operations?.[0]?.status, 'not-executed')
+  await next.send({ text: '12 月 1 日日报' })
+  assert.equal(next.run.operations?.[0]?.status, 'succeeded')
+  const third = cycle('third', 'recipient-a')
+  await third.send({ text: '12 月 1 日日报' })
 
   const fileFirst = cycle('file-first', 'recipient-a', true)
   const original = assert.rejects(fileFirst.file('report.txt', 'original bytes'), WechatOutboundUncertainError)
   await firstSubmission
   try {
     const fileNext = cycle('file-next', 'recipient-a')
-    await assert.rejects(fileNext.file('renamed.txt', 'original bytes'), /本次未重复提交/)
-    await fileNext.file('report.txt', 'updated bytes')
+    await fileNext.file('renamed.txt', 'original bytes')
+    await fileNext.file('report.txt', 'original bytes')
+    const newFile = cycle('new-file', 'recipient-a')
+    await newFile.file('report.txt', 'updated bytes')
     const rebound = cycle('rebound', 'recipient-b')
     await rebound.send({ text: '12 月 1 日日报' })
     await rebound.file('report.txt', 'original bytes')
     const known = cycle('known', 'recipient-a')
     await known.send({ text: '12 月 2 日日报' })
-    assert.deepEqual(sent, ['12 月 1 日日报', '12 月 2 日日报', 'original bytes', 'updated bytes', '12 月 1 日日报', 'original bytes', '12 月 2 日日报'])
+    assert.deepEqual(sent, ['12 月 1 日日报', '12 月 1 日日报', '12 月 1 日日报', 'original bytes', 'original bytes', 'updated bytes', '12 月 1 日日报', 'original bytes', '12 月 2 日日报'])
   } finally { hold?.(); await original }
   assert.equal(fileFirst.run.operations?.[0]?.status, 'unknown')
   const manual = cycle('manual-file', 'recipient-a', false, { sourceRunId: fileFirst.run.id, definitionRevision: 1 })

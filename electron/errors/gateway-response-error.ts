@@ -2,7 +2,7 @@ import type { ApiDiagnostic } from '../../src/shared/api-diagnostic'
 import { RUNTIME_FAILURE_MESSAGES, parseRuntimeRetryInfo, type RuntimeFailureCode, type RuntimeRetryInfo } from '../../src/shared/runtime-feedback'
 import { errorEnvelope, errorHeader, errorStatuses, isSerializedError } from '../common/error-envelope'
 
-type RequestFailure = Extract<RuntimeFailureCode, 'MODEL_CONTEXT_EXCEEDED' | 'MODEL_UNSUPPORTED_PARAMETER'
+type RequestFailure = Extract<RuntimeFailureCode, 'MODEL_CONTEXT_EXCEEDED' | 'MODEL_SESSION_CONTEXT_EXPIRED' | 'MODEL_UNSUPPORTED_PARAMETER'
   | 'REQUEST_DENIED' | 'MODEL_PROVIDER_AUTH_FAILED' | 'MODEL_AUTH_RATE_LIMITED' | 'AUTH_REQUIRED'
   | 'MODEL_PAYMENT_REQUIRED' | 'COMPUTE_BILL_OUTSTANDING' | 'MODEL_RESPONSE_INTERRUPTED' | 'MODEL_INVALID_COMPLETION'
   | 'MODEL_INSUFFICIENT_FUNDS' | 'MODEL_QUOTA_EXCEEDED'
@@ -24,6 +24,7 @@ const CONTEXT_REJECTION = /^(?:(?:(?:this|the) (?:model|endpoint)['’]s )?maxim
 const CONTEXT_CLUE = /\b(?:context[ _](?:window|length|size)|prompt|input|model token limit|length of the messages)\b/i
 const OUTPUT_TOKEN_FIELD = /^max_(?:output_|completion_)?tokens$/i
 const TOKEN_REJECTION = /^(?:too many tokens\b|(?:output )?token limit exceeded\b)/i
+const SESSION_CONTEXT_REJECTION = /^(?:会话上下文(?:引用)?已失效(?=[，。；：.,;:]|$)|(?:the )?(?:session|conversation) context(?: reference)? (?:has expired|is (?:expired|invalid|no longer valid))(?=[.,;:]|$)|previous response(?: with id ['"][\w-]+['"])? (?:was )?not found(?=[.,;:]|$))/i
 
 function billingFailure(code: string, reason = ''): 'MODEL_INSUFFICIENT_FUNDS' | 'MODEL_QUOTA_EXCEEDED' | undefined {
   if (/(?:^|_)(?:INSUFFICIENT_FUNDS|INSUFFICIENT_BALANCE|BALANCE_INSUFFICIENT|BALANCE_EXHAUSTED)$/i.test(code) || /\b(?:insufficient (?:funds|balance)|balance (?:is )?insufficient)\b|余额不足/i.test(reason)) return 'MODEL_INSUFFICIENT_FUNDS'
@@ -100,6 +101,8 @@ function inspectModelFailure(value: unknown, sdkOverflow?: (message: string) => 
       || /\bmax_(?:output_|completion_)?tokens\b/i.test(text) && !/\b(?:input|prompt|context)\b/i.test(text)
     const schemaValidation = codes.some(code => ['invalid_json_schema', 'invalid_tool_schema', 'invalid_response_format_schema'].includes(code))
       || /\binvalid[ _](?:(?:json|tool|function)[ _])?schema\b|\b(?:json|tool|function)[ _]schema[ _](?:validation[ _](?:failed|error)|(?:is[ _])?invalid)\b/i.test(text)
+    if (codes.includes('session_context_expired') || codes.includes('previous_response_not_found')
+      || SESSION_CONTEXT_REJECTION.test(text.trim())) specific.add('MODEL_SESSION_CONTEXT_EXPIRED')
     if (codes.includes('context_length_exceeded')) specific.add('MODEL_CONTEXT_EXCEEDED')
     else if (codes.includes('unsupported_parameter') || /^(?:unsupported parameter|unknown parameter)\b|^parameter\s+[\w.'"\x60-]+\s+is not supported\b/i.test(text)) {
       specific.add('MODEL_UNSUPPORTED_PARAMETER')

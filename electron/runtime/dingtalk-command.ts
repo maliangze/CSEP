@@ -89,10 +89,7 @@ export function isScheduledDingTalkReadOnly(input: string[]): boolean {
 export function evaluateDingTalkCommand(input: string[]): ConnectorCommandDecision | undefined {
   let args: string[]
   try { args = validateDingTalkArgs(input).slice(0, -3) } catch { return undefined }
-  for (const [path, required, optional, switches] of readCommands) {
-    const parts = path.split(' ')
-    if (parts.every((part, index) => args[index] === part) && readFlags(args.slice(parts.length), required, optional, switches)) return { kind: 'read' }
-  }
+  if (matchDingTalkReadCommand(args)) return { kind: 'read' }
   const targetType = args[0] === 'chat' && args[1] === '+dm' ? 'person'
     : args[0] === 'chat' && args[1] === '+send-to-group' ? 'group' : undefined
   if (!targetType) return
@@ -102,6 +99,26 @@ export function evaluateDingTalkCommand(input: string[]): ConnectorCommandDecisi
   const summary = toolApprovalSummarySchema.safeParse({ kind: 'dingtalk-message', targetType,
     target: fields.get(targetKey), body: fields.get('--content') })
   if (summary.success) return { kind: 'approval', summary: summary.data }
+}
+
+export function matchDingTalkReadCommand(args: string[]): { path: string; fields: ReadonlyMap<string, string> } | undefined {
+  for (const [path, required, optional, switches] of readCommands) {
+    const parts = path.split(' ')
+    if (!parts.every((part, index) => args[index] === part)) continue
+    const fields = readFlags(args.slice(parts.length), required, optional, switches)
+    if (fields) return { path, fields }
+  }
+}
+
+export function matchDingTalkMessageSend(args: string[]): { group?: string; person?: string; action: '发送消息' | '发送文件' } | undefined {
+  const fields = readFlags(args.slice(2), [], ['--text', '--file', '--identity', '--msg-type', '--group', '--open-dingtalk-id'],
+    ['--wait-delivery'], { '--as': '--identity', '--chat-id': '--group' })
+  if (!fields) return
+  const person = fields.get('--open-dingtalk-id')
+  const group = fields.get('--group')
+  if (!!person === !!group) return
+  const type = fields.get('--msg-type')
+  return { person, group, action: type === 'file' && fields.has('--file') ? '发送文件' : '发送消息' }
 }
 
 function scheduledDingTalkReplayIdentity(input: string[], bindingRevision: string): string[] | undefined {
@@ -134,7 +151,7 @@ export function describeScheduledDingTalkOperation(args: string[], bindingRevisi
   const decision = evaluateDingTalkCommand(args)
   if (decision?.kind === 'approval' && decision.summary.kind === 'dingtalk-message') {
     const { target, body, targetType } = decision.summary
-    return { identity: ['message', targetType, target, body], target, ...description }
+    return { identity: ['message', targetType, target, body], target, occurrenceScoped: true, ...description }
   }
   const replayIdentity = bindingRevision ? scheduledDingTalkReplayIdentity(args, bindingRevision) : undefined
   let target = replayIdentity?.[3]
@@ -147,7 +164,8 @@ export function describeScheduledDingTalkOperation(args: string[], bindingRevisi
     const base = id('--base-id'), table = id('--table-id')
     if (base && table) target = `${base}/${table}`
   }
-  return { identity: ['command', args], ...description, ...(target ? { target } : {}), ...(replayIdentity ? { replayIdentity } : {}) }
+  return { identity: ['command', args], ...description, ...(target ? { target } : {}),
+    ...(dingTalkAction === 'chat +messages-send' ? { occurrenceScoped: true as const } : {}), ...(replayIdentity ? { replayIdentity } : {}) }
 }
 
 export function dingTalkFailureReason(text: string): ConnectorCommandResult['scheduledReason'] {

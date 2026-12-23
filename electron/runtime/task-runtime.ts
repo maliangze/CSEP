@@ -103,6 +103,7 @@ export interface TaskRuntimeOptions {
   onArtifact?: ConversationExecutorOptions['onArtifact']
   beforeNodeCompletion?: ArrangementExecutionOptions['beforeNodeCompletion']
   connectorBinding?: (owner: import('../data/scope-path').TaskOwnerScope) => Promise<import('../domain/connectors').ConnectorBinding | undefined>
+  connectorBindingFor?: (id: import('../../src/shared/connectors').ConnectorId, owner: import('../data/scope-path').TaskOwnerScope) => Promise<import('../domain/connectors').ConnectorBinding | undefined>
   scheduledConnectorBinding?: (owner: import('../data/scope-path').TaskOwnerScope, entry: ScheduledConnectorEntry, signal: AbortSignal) => Promise<ConnectorBinding>
   scheduledConnectorTools?: (owner: import('../data/scope-path').TaskOwnerScope, catalog: ScheduledConnectorCatalog) => Promise<ScheduledConnectorCatalog>
   onConversationSettled?: (taskId: string, runId: string, owner: { memberId: string; enterpriseId: string }, wechat?: true) => Promise<void>
@@ -148,6 +149,7 @@ export interface TaskRuntimeOptions {
   knowledgeSearch?: KnowledgeSearchPort
   attachmentInputs?: AttachmentInputPort
   workspaceXlsx?: import('../domain/xlsx-analysis').RunXlsxQuery
+  convertSpreadsheet?: import('../domain/xlsx-analysis').ConvertSpreadsheet
   findEmployeeReplacement?: (input: ArrangementReplacementSearchInput) => Promise<ArrangementReplacementSearchResult>
 }
 
@@ -184,6 +186,7 @@ export class TaskRuntime {
   private readonly knowledgeSearch: KnowledgeSearchPort | undefined
   private readonly attachmentInputs: AttachmentInputPort | undefined
   private readonly workspaceXlsx: TaskRuntimeOptions['workspaceXlsx']
+  private readonly convertSpreadsheet: TaskRuntimeOptions['convertSpreadsheet']
   private readonly findEmployeeReplacement: TaskRuntimeOptions['findEmployeeReplacement']
   private readonly arrangementPreparations = new Map<string, AbortController>()
   private readonly arrangementPlanWrites = new WriteChain()
@@ -244,7 +247,9 @@ export class TaskRuntime {
         title: context.taskTitle ?? '对话任务', phase: context.tracePhase ?? (context.arrangementNodeId ? `节点：${context.nodeTitle ?? context.arrangementNodeId}` : '对话执行') })
       const owner = this.taskManager.getCurrentUserScope()
       const tracedOptions = { ...workerOptions, context: { ...context, modelTrace,
-        resolveConnectorBinding: context.toolPolicy?.unattended ? context.resolveConnectorBinding
+        resolveConnectorBinding: context.wecomOnly ? context.wecomOnly === 'single' && owner && options.connectorBindingFor
+          ? () => options.connectorBindingFor!('wecom', owner) : undefined
+          : context.toolPolicy?.unattended ? context.resolveConnectorBinding
           : owner && options.connectorBinding ? () => options.connectorBinding!(owner) : undefined,
       } }
       return options.createWorker?.(tracedOptions) ?? new PiTaskWorker(tracedOptions)
@@ -261,6 +266,7 @@ export class TaskRuntime {
     this.knowledgeSearch = options.knowledgeSearch
     this.attachmentInputs = options.attachmentInputs
     this.workspaceXlsx = options.workspaceXlsx
+    this.convertSpreadsheet = options.convertSpreadsheet
     this.findEmployeeReplacement = options.findEmployeeReplacement
     this.locks = new WorkspaceLockManager(this.getTaskWorkspaceRoot())
     this.events = new EventPipeline({ handle: event => this.handleWorkerEvent(event) })
@@ -276,6 +282,7 @@ export class TaskRuntime {
           data: {
             requestId: request.requestId,
             toolName: request.toolName,
+            ...(request.toolCallId ? { toolId: request.toolCallId } : {}),
             input: ['file_edit_once', 'file_select_original', 'file_save_as', ORIGINAL_DOCUMENT_REPLACE_TOOL, NATIVE_FIXTURE_EXTERNAL_WRITE].includes(request.toolName) ? undefined : request.input,
           },
         })
@@ -288,7 +295,8 @@ export class TaskRuntime {
         sequence: 0,
         type: 'approval_resolved',
         occurredAt: Date.now(),
-        data: { requestId: request.requestId, toolName: request.toolName, approved, reason },
+        data: { requestId: request.requestId, toolName: request.toolName, approved, reason,
+          ...(request.toolCallId ? { toolId: request.toolCallId } : {}) },
       }),
     })
     this.scriptJobs = options.enableScriptJobs && options.userDataDir ? new ScopedScriptJobs(options.userDataDir, this.taskManager, options.onScriptJobsChanged) : undefined
@@ -349,6 +357,8 @@ export class TaskRuntime {
       createModelTrace: this.createModelTrace,
       knowledgeSearch: this.knowledgeSearch,
       attachmentInputs: this.attachmentInputs,
+      workspaceXlsx: this.workspaceXlsx,
+      convertSpreadsheet: this.convertSpreadsheet,
       wechatFullFileAccess: options.wechatFullFileAccess,
       wechatFiles: options.wechatFiles,
       wechatOutbound: options.wechatOutbound,
@@ -605,7 +615,7 @@ export class TaskRuntime {
     taskId: string,
     prompt: string,
     recovery: { mode?: SessionRecoveryMode; confirmed?: boolean; inputSnapshot?: InputSnapshotRef; attachmentRefs?: import('../../src/shared/attachment-contracts').AttachmentRef[]; knowledge?: import('../../src/shared/knowledge-selection').KnowledgeSelection; runId?: string; signal?: AbortSignal; messageId?: string; messageReceivedAt?: number;
-      scheduleDraftAction?: import('../../src/shared/scheduled-creation').ConversationScheduleDraftAction; wechatTurn?: QueuedRun['wechatTurn'] } = {},
+      scheduleDraftAction?: import('../../src/shared/scheduled-creation').ConversationScheduleDraftAction; wechatTurn?: QueuedRun['wechatTurn']; wecomTurn?: QueuedRun['wecomTurn'] } = {},
   ): Promise<void> {
     this.startLifecycleAudit()
     const knowledge = recovery.knowledge ?? await this.latestKnowledgeSelection(taskId)
@@ -621,8 +631,8 @@ export class TaskRuntime {
     return this.startingRuns.has(taskId) || !!this.workers.active(taskId) || this.admission.runIdsFor(taskId).length > 0
   }
 
-  async switchConversationEmployee(taskId: string, subscriptionId: string): Promise<void> {
-    return this.conversationExecutor.switchEmployee(taskId, subscriptionId)
+  async switchConversationEmployee(taskId: string, subscriptionId: string, authorization?: { owner: import('../data/scope-path').TaskOwnerScope; subscriptionId: string; modelId: string }): Promise<void> {
+    return this.conversationExecutor.switchEmployee(taskId, subscriptionId, authorization)
   }
 
   async retryTask(taskId: string, options: { conversation?: boolean; nodeId?: string; inputReply?: ArrangementInputReply; signal?: AbortSignal } = {}): Promise<void> {
@@ -1250,6 +1260,7 @@ export class TaskRuntime {
         knowledgeSearch: this.knowledgeSearch,
         attachmentInputs: this.attachmentInputs,
         workspaceXlsx: origin ? this.workspaceXlsx : undefined,
+        convertSpreadsheet: origin ? this.convertSpreadsheet : undefined,
         findReplacement: plan.scheduledOrigin?.execution ? undefined : this.findEmployeeReplacement,
         replacePlanEmployee: (taskId, nodeId, subscriptionId) => this.arrangementPlanWrites.run(taskId, async () => {
           const owner = scope
