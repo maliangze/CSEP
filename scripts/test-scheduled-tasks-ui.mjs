@@ -72,7 +72,7 @@ import './src/styles/enterprise.css';
 import './src/styles/arrange.css';
 import './src/styles/scheduled-tasks.css';
 const data = { definitions: [], occurrences: [], creations: [], schedulerState: 'running' };
-const counters = { create: 0, edit: 0, plan: 0, check: 0, interpret: 0 };
+const counters = { create: 0, edit: 0, plan: 0, check: 0, interpret: 0, runNow: 0, deleteTask: 0, deleteCreation: 0 };
 window.testData = data; window.counters = counters;
 window.creationCalls = []; window.lostResponse = false; window.workScheduleCalls = []; window.loseWorkResponse = false;
 const copy = value => structuredClone(value);
@@ -129,6 +129,7 @@ window.electronAPI = {
   item.stage = 'cancelled'; item.revision++; return {success: true, data: copy(item)};
  },
  async deleteScheduledCreation(value) {
+  counters.deleteCreation++;
   const item = data.creations.find(item => item.id === value.id);
   if (value.expectedRevision !== item.revision) return {success: false, error: {message: '创建状态已变化'}};
   item.deleted = true; item.revision++; return {success: true, data: copy(item)};
@@ -171,7 +172,13 @@ window.electronAPI = {
   return change(value, item => { item.enabled = true; item.nextRunAt = item.input.scheduledAt; item.pausedAt = null; });
  },
  async pauseScheduledTask(value) { return change(value, item => { item.enabled = false; item.nextRunAt = null; item.pausedAt = Date.now(); }); },
- async deleteScheduledTask(value) { return change(value, item => { item.deleted = true; item.enabled = false; item.nextRunAt = null; item.pausedAt = null; }); },
+ async runScheduledTaskNow(value) {
+  counters.runNow++;
+  const item = find(value.id);
+  if (!item || item.revision !== value.expectedRevision) return { success: false, error: { message: '任务配置已变化' } };
+  return { success: true, data: { runId: 'manual-run' } };
+ },
+ async deleteScheduledTask(value) { counters.deleteTask++; return change(value, item => { item.deleted = true; item.enabled = false; item.nextRunAt = null; item.pausedAt = null; }); },
  async checkScheduledRun(id) { counters.check++; data.occurrences.find(run => run.id === id).status = 'pending'; return {success: true}; },
  async cancelScheduledRun(id) { data.occurrences.find(run => run.id === id).status = 'cancelled'; return {success: true}; },
  async resumeScheduledTasks() { data.schedulerState = 'running'; return {success: true}; },
@@ -682,7 +689,7 @@ try {
         void window.electronAPI.submitScheduledCreation({ ...request, requestId: '22222222-2222-4222-8222-222222222222', message: '保持规划：每天整理资料' })
         window.scheduleNavigate({ name: 'scheduled', view: 'creations' })
       })
-      const dialog = page.getByRole('dialog').filter({ hasText: '已创建的定时任务和执行记录不受影响' })
+      const dialog = page.locator('.feedback-dialog')
       const blocked = page.getByRole('article').filter({ hasText: '每日金价日报需要调整' })
       await blocked.getByRole('status').filter({ hasText: '需要调整' }).waitFor()
       const blockedRemove = blocked.getByRole('button', { name: '删除记录', exact: true })
@@ -696,7 +703,6 @@ try {
       await blockedHint.waitFor({ state: 'detached' })
       assert.equal(await blockedRemove.isEnabled(), true)
       await blockedRemove.click()
-      await dialog.getByRole('button', { name: '删除', exact: true }).click()
       await blocked.waitFor({ state: 'detached' })
       const active = page.getByRole('article', { name: '创建任务：自然语言报告' }).filter({ hasText: '保持规划：每天整理资料' })
       const activeRemove = active.getByRole('button', { name: '删除记录', exact: true })
@@ -713,25 +719,31 @@ try {
       await hint.waitFor({ state: 'detached' })
       assert.equal(await activeRemove.isEnabled(), true)
       await activeRemove.click()
-      await dialog.getByRole('button', { name: '删除', exact: true }).click()
       await active.waitFor({ state: 'detached' })
       const record = page.getByRole('article', { name: '创建任务：自然语言报告' }).filter({ hasText: '每天生成一份报告' })
       const remove = record.getByRole('button', { name: '删除记录', exact: true })
       await remove.waitFor()
       assert.ok(await remove.evaluate(button => Math.abs(button.getBoundingClientRect().right - button.closest('footer').getBoundingClientRect().right) < 2))
       await remove.click()
-      await dialog.getByRole('button', { name: '取消', exact: true }).click()
-      assert.equal(await record.isVisible(), true)
-      await remove.click()
-      await dialog.getByRole('button', { name: '删除', exact: true }).click()
       await record.waitFor({ state: 'detached' })
+      assert.equal(await page.evaluate(() => window.counters.deleteCreation), 3)
+      assert.equal(await dialog.count(), 0)
       const empty = page.getByRole('status').filter({ hasText: '暂无创建进度' })
       await empty.waitFor()
       await page.evaluate(() => window.switchScope('reopen'))
       await empty.waitFor()
-      const task = page.getByRole('region', { name: '进行中的定时任务' }).getByRole('button', { name: /^自然语言报告/ })
-      await task.click()
+      const taskMenu = page.getByRole('region', { name: '已启用的定时任务' }).getByRole('button', { name: '更多操作：自然语言报告' })
+      await taskMenu.click()
+      await page.getByRole('menuitem', { name: '立即执行', exact: true }).click()
+      await page.waitForFunction(() => window.scheduleRoute.runId === 'manual-run')
       await page.getByRole('tab', { name: '执行记录', exact: true }).waitFor()
+      assert.equal(await page.evaluate(() => window.counters.runNow), 1)
+      assert.equal(await dialog.count(), 0)
+      await taskMenu.click()
+      await page.getByRole('menuitem', { name: '删除任务', exact: true }).click()
+      await page.waitForFunction(() => window.testData.definitions[0]?.deleted === true)
+      assert.equal(await page.evaluate(() => window.counters.deleteTask), 1)
+      assert.equal(await dialog.count(), 0)
       assert.deepEqual(errors, [])
       await page.close()
       continue

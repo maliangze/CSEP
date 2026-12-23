@@ -7,7 +7,7 @@ import ts from 'typescript'
 import { FeedbackController } from '../shared/feedback-controller'
 import { CAD_BUILD_TOOL_NAME, NATIVE_FIXTURE_EXTERNAL_WRITE, OFFICE_TOOL_NAME, removeResolvedBrowserHandoff, removeResolvedFileApproval, removeResolvedNativeFixtureApproval, toolApprovalTimeoutMs } from '../shared/tool-approval'
 import { CREATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-creation'
-import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-management'
+import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS } from '../shared/scheduled-management'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_PYTHON_TOOL } from '../shared/python-tool'
 import type { TaskExecutionEvent, ToolAuthorizationRequest } from '../shared/types'
 import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
@@ -24,7 +24,7 @@ const compiled = ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOp
 function mount(toolName: string, input: unknown, expiresAt: number | null = Date.now() + toolApprovalTimeoutMs({ toolName, input }), timestamp?: number,
   details?: Pick<NonNullable<Props['request']>, 'registeredTool' | 'summary'>) {
   const feedback = new FeedbackController()
-  const decisions: Array<boolean | 'revise_time'> = []
+  const decisions: boolean[] = []
   const refs: unknown[] = []
   let cursor = 0
   let effect: () => void | (() => void) = () => undefined
@@ -40,7 +40,7 @@ function mount(toolName: string, input: unknown, expiresAt: number | null = Date
     }, module, module.exports, { setTimeout, clearTimeout })
   const Component = (module.exports as { ToolApprovalDialog: typeof ToolApprovalDialog }).ToolApprovalDialog
   const props: Props = { request: { requestId: 'request', toolName, input, expiresAt: expiresAt ?? undefined, timestamp, ...details },
-    onApprove: () => decisions.push(true), onDeny: () => decisions.push(false), onReviseScheduleTime: () => decisions.push('revise_time') }
+    onApprove: () => decisions.push(true), onDeny: () => decisions.push(false) }
   Component(props)
   let cleanup = effect()
   return { feedback, decisions, replay() { cleanup?.(); cleanup = effect() }, cleanup() { cleanup?.(); feedback.clear() } }
@@ -200,60 +200,6 @@ test('CAD approval discloses native account permissions', () => {
   } finally { ui.cleanup() }
 })
 
-test('schedule approvals show the exact time change or deletion consequences before committing', async () => {
-  const target = { id: 'schedule-id', title: '每日验收', timezone: 'Asia/Shanghai', enabled: true, nextRunAt: Date.parse('2026-11-25T04:00:00Z') }
-  const edit = mount(UPDATE_SCHEDULED_TASK_TOOL, { ...target, newTime: { firstRunAt: Date.parse('2026-11-25T07:40:00Z'),
-    recurrence: { frequency: 'cron', interval: 1, preset: 'custom', expression: '40,43,45 15 * * *' } } })
-  const remove = mount(DELETE_SCHEDULED_TASK_TOOL, target)
-  try {
-    const change = edit.feedback.getSnapshot()!
-    const deletion = remove.feedback.getSnapshot()!
-    assert.match(change.message, /修改定时任务「每日验收」/)
-    assert.match(change.message, /12:00/)
-    assert.match(change.message, /15:40/)
-    assert.match(deletion.message, /保留历史执行记录和产出文件/)
-    assert.equal(change.actionLabel, '保存修改')
-    assert.equal(deletion.actionLabel, '删除')
-    assert.deepEqual(edit.decisions, [])
-    assert.deepEqual(remove.decisions, [])
-    await edit.feedback.accept(change.id)
-    remove.feedback.dismiss(deletion.id)
-    await new Promise<void>(resolve => setImmediate(resolve))
-    assert.deepEqual(edit.decisions, [true])
-    assert.deepEqual(remove.decisions, [false])
-  } finally { edit.cleanup(); remove.cleanup() }
-})
-
-test('a content-only schedule change shows the full replacement before approval', async () => {
-  const newGoal = `生成 Markdown 报告。\n${'完整要求。'.repeat(1800)}\n保留原来的数据来源。`
-  const ui = mount(UPDATE_SCHEDULED_TASK_TOOL, { id: 'schedule-id', title: '每日验收', timezone: 'Asia/Shanghai', enabled: true, nextRunAt: null, newGoal })
-  try {
-    const dialog = ui.feedback.getSnapshot()!
-    assert.match(dialog.message, /重新生成执行计划/)
-    assert.ok(dialog.message.endsWith(newGoal))
-    assert.equal(dialog.actionLabel, '保存修改')
-    assert.deepEqual(ui.decisions, [])
-    await ui.feedback.accept(dialog.id)
-    await new Promise<void>(resolve => setImmediate(resolve))
-    assert.deepEqual(ui.decisions, [true])
-  } finally { ui.cleanup() }
-})
-
-test('schedule actions use the host summary and fail closed without it', async () => {
-  const enabled = mount('enable_scheduled_task', { label: '启用任务', message: '启用「日报」？到达执行时间后会自动执行。' })
-  const malformed = mount('pause_scheduled_task', { target: { id: 'task' } })
-  try {
-    const dialog = enabled.feedback.getSnapshot()!
-    assert.equal(dialog.actionLabel, '启用任务')
-    assert.match(dialog.message, /到达执行时间后会自动执行/)
-    assert.equal(malformed.feedback.getSnapshot(), null)
-    assert.deepEqual(malformed.decisions, [false])
-    await enabled.feedback.accept(dialog.id)
-    await new Promise<void>(resolve => setImmediate(resolve))
-    assert.deepEqual(enabled.decisions, [true])
-  } finally { enabled.cleanup(); malformed.cleanup() }
-})
-
 test('browser snapshots describe reading or saving without skipping approval', () => {
   for (const [input, message] of [
     [{}, '允许读取当前网页内容？'],
@@ -357,110 +303,15 @@ test('a browser summary is bound to the tool and contains only an origin', () =>
   }
 })
 
-test('schedule confirmation separates generated and reference-edited image counts', () => {
-  const ui = mount(CREATE_SCHEDULED_TASK_TOOL, { title: '公众号日报', goal: '准备正文与配图', timezone: 'Asia/Shanghai',
-    firstRunAt: Date.parse('2026-11-24T00:00:00Z'), recurrence: '0 8 * * *', clientImages: { generate: 3, edit: 1 } })
-  try {
-    assert.deepEqual(ui.feedback.getSnapshot()?.review?.facts.find(fact => fact.label === '客户端图片交付'),
-      { label: '客户端图片交付', value: '生图 3 张，参考图编辑 1 张' })
-    assert.deepEqual(ui.decisions, [])
-  } finally { ui.cleanup() }
-})
-
-test('schedule confirmation displays the WeChat delivery on the existing review', () => {
-  const delivery = '发送到绑定微信：日报.pdf'
-  const ui = mount(CREATE_SCHEDULED_TASK_TOOL, { title: '日报', goal: '生成日报并发送', timezone: 'Asia/Shanghai',
-    firstRunAt: Date.parse('2026-11-24T00:00:00Z'), recurrence: '0 8 * * *', delivery })
-  try {
-    assert.deepEqual(ui.feedback.getSnapshot()?.review?.facts.find(fact => fact.label === '投递'), { label: '投递', value: delivery })
-    assert.deepEqual(ui.decisions, [])
-  } finally { ui.cleanup() }
-})
-
-test('schedule confirmation shows data dates separately from the trigger', () => {
-  const ui = mount(CREATE_SCHEDULED_TASK_TOOL, { title: '开奖报告', goal: '调研前一天的开奖', timezone: 'Asia/Shanghai',
-    firstRunAt: Date.parse('2026-12-06T01:00:00Z'), recurrence: null,
-    dataRange: { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' } })
-  try {
-    const facts = ui.feedback.getSnapshot()?.review?.facts
-    assert.deepEqual(facts?.find(fact => fact.label === '计划执行时间'), { label: '计划执行时间', value: '2026年12月6日 09:00' })
-    assert.deepEqual(facts?.find(fact => fact.label === '数据范围'), { label: '数据范围', value: '本轮日期基准的上一自然日' })
-    assert.deepEqual(ui.decisions, [])
-  } finally { ui.cleanup() }
-})
-
-test('scheduled tasks require explicit confirmation showing the task and first execution time', async () => {
-  const goal = '汇总昨天的销售数据\n\n发送统计文档给指定收件人。'
-  const deliverables = '- 销售统计文档\n- 钉钉发送结果'
-  const ui = mount(CREATE_SCHEDULED_TASK_TOOL, { title: '日报', goal: `${goal}\n\nDeliverables:\n${deliverables}`, timezone: 'Asia/Shanghai',
-    firstRunAt: Date.parse('2026-11-24T00:00:00Z'), recurrence: '0 8 * * *', executor: '多员工编排', fullFileAccess: true })
-  try {
-    const dialog = ui.feedback.getSnapshot()
-    assert.ok(dialog)
-    assert.equal(dialog.title, '创建并启用定时任务？')
-    assert.equal(dialog.message, '日报')
-    assert.equal(dialog.actionLabel, '创建并启用')
-    assert.deepEqual(dialog.review?.facts, [
-      { label: '预计首次执行', value: '2026年11月24日 08:00' },
-      { label: '重复规则', value: '每天 08:00' },
-      { label: '时区', value: '北京时间（UTC+8）' },
-      { label: '执行方式', value: '多员工编排' },
-      { label: '文件权限', value: '完全访问（每次运行均可读写工作区外受支持的本机文件）' },
-    ])
-    assert.deepEqual(dialog.review?.sections, [
-      { title: '任务要求', text: goal },
-      { title: '交付成果', text: deliverables },
-    ])
-    assert.deepEqual(ui.decisions, [])
-    await ui.feedback.accept(dialog.id)
-    await new Promise<void>(resolve => setImmediate(resolve))
-    assert.deepEqual(ui.decisions, [true])
-  } finally { ui.cleanup() }
-})
-
-test('a one-time schedule shows the exact non-default timezone and preserves the full request', async () => {
-  const goal = `核对数据。\n${'完整要求。'.repeat(1600)}\n收件人须在发送前核实。`
-  const ui = mount(CREATE_SCHEDULED_TASK_TOOL, { title: '一次性报告', goal, timezone: 'Asia/Tokyo',
-    firstRunAt: Date.parse('2026-11-24T15:00:00Z'), recurrence: null })
-  try {
-    const dialog = ui.feedback.getSnapshot()!
-    assert.deepEqual(dialog.review?.facts, [
-      { label: '计划执行时间', value: '2026年11月25日 00:00' },
-      { label: '重复规则', value: '仅执行一次' },
-      { label: '时区', value: 'Asia/Tokyo' },
-    ])
-    assert.deepEqual(dialog.review?.sections, [{ title: '任务要求', text: goal }])
-    ui.feedback.dismiss(dialog.id)
-    await new Promise<void>(resolve => setImmediate(resolve))
-    assert.deepEqual(ui.decisions, [false])
-  } finally { ui.cleanup() }
-})
-
-test('requesting a different schedule time uses only the alternate action', async () => {
-  const input = { title: '日报', goal: '生成金价日报', timezone: 'Asia/Shanghai',
-    firstRunAt: Date.parse('2026-11-25T01:00:00Z'), recurrence: '0 9 * * *' }
-  const ui = mount(CREATE_SCHEDULED_TASK_TOOL, input)
-  const expired = mount(CREATE_SCHEDULED_TASK_TOOL, input, Date.now() - 1)
-  try {
-    const dialog = ui.feedback.getSnapshot()!
-    assert.equal(dialog.alternateLabel, '修改时间')
-    await ui.feedback.accept(dialog.id, 'alternate')
-    await new Promise<void>(resolve => setImmediate(resolve))
-    assert.deepEqual(ui.decisions, ['revise_time'])
-    assert.equal(expired.feedback.getSnapshot(), null)
-    assert.deepEqual(expired.decisions, [false])
-  } finally { ui.cleanup(); expired.cleanup() }
-})
-
-test('the schedule approval describes an all-wildcard cron as every minute', () => {
-  const ui = mount(CREATE_SCHEDULED_TASK_TOOL, { title: '简报', goal: '生成简报', timezone: 'Asia/Shanghai',
-    firstRunAt: Date.parse('2026-11-23T05:27:00Z'), recurrence: '* * * * *' })
-  try {
-    const dialog = ui.feedback.getSnapshot()
-    assert.ok(dialog)
-    assert.deepEqual(dialog.review?.facts.find(fact => fact.label === '重复规则'), { label: '重复规则', value: '每分钟' })
-    assert.deepEqual(ui.decisions, [])
-  } finally { ui.cleanup() }
+test('desktop schedule mutations cannot open the tool approval dialog', () => {
+  const mutations = SCHEDULE_MANAGEMENT_TOOLS.filter(name => !SCHEDULE_READ_TOOLS.has(name))
+  for (const toolName of [CREATE_SCHEDULED_TASK_TOOL, ...mutations]) {
+    const ui = mount(toolName, { title: '日报', label: '确认', message: '确认定时操作？' })
+    try {
+      assert.equal(ui.feedback.getSnapshot(), null)
+      assert.deepEqual(ui.decisions, [false])
+    } finally { ui.cleanup() }
+  }
 })
 
 test('stale generation approvals cannot authorize a request or open a dialog', () => {

@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { CONVERSATION_SCHEDULE_EVENT, REVISE_CONVERSATION_SCHEDULE_TIME, conversationScheduleReceiptSchema, scheduledCreationRequestSchema, scheduledCreationSchema,
+import { CONVERSATION_SCHEDULE_EVENT, conversationScheduleReceiptSchema, scheduledCreationRequestSchema, scheduledCreationSchema,
   type ScheduleInterpretation, type ScheduledCreationRequest } from '../../src/shared/scheduled-creation'
 import type { ArrangementWorkPlan, EmployeeWorkPlan } from '../../src/shared/scheduled-tasks'
 import { localDateTime } from '../../src/shared/zoned-time'
@@ -219,7 +219,7 @@ const catalog = [
   { subscriptionId: 'writer', name: 'Writer', position: 'Report writer', description: 'Write reports from evidence', functionalCategory: 'reporting', allowedModels: [modelId] },
 ]
 
-for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextual-login-pending', 'contextual-login-logout', 'contextual-login-mismatch', 'contextual-website', 'confirm', 'clarify', 'deny', 'interrupt', 'contextual-reply', 'contextual-retry', 'contextual-elapsed', 'contextual-ambiguous', 'contextual-timeout', 'contextual-restart', 'contextual-restart-semantic', 'contextual-no-draft'] as const) {
+for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextual-login-pending', 'contextual-login-logout', 'contextual-login-mismatch', 'contextual-website', 'direct', 'confirm', 'clarify', 'deny', 'interrupt', 'contextual-reply', 'contextual-retry', 'contextual-elapsed', 'contextual-ambiguous', 'contextual-timeout', 'contextual-restart', 'contextual-restart-semantic', 'contextual-no-draft'] as const) {
   test(`conversation schedule continuation (${scenario}) preserves task requirements`, { timeout: 15000 }, async t => {
     const login = scenario.startsWith('contextual-login')
     const website = scenario === 'contextual-website' || login
@@ -284,7 +284,9 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       } })
     let creations = createService()
     let sourceRunId: string | undefined
-    const workerPrompts: string[] = [], submissions: ScheduledCreationRequest[] = [], approvals: import('../../src/shared/types').ToolAuthorizationRequest[] = []
+    const workerPrompts: string[] = [], submissions: ScheduledCreationRequest[] = []
+    const schedulesReadyToEnable: ScheduleInput[] = []
+    const approvals: Parameters<NonNullable<ConstructorParameters<typeof TaskRuntime>[0]['onApprovalRequest']>>[0][] = []
     const mutations: ScheduleManagementReceipt[] = []
     let contextScriptCalls = 0
     let finishedContextScript: (() => Promise<unknown>) | undefined
@@ -300,22 +302,23 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
     const runtime: TaskRuntime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs,
       browserWorkspace: browser ? { agent: () => browser.workspace, close() {} } : undefined,
       resolveEmployee: id => id === employee.subscriptionId ? employee : null, authorizeEmployee: authorize,
-      getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest(request) { approvals.push(request) },
+      getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest(request) {
+        if (login) { approvals.push(request); return }
+        assert.fail(`Unexpected desktop approval: ${request.toolName}`)
+      },
       submitConversationSchedule: async (request, review) => {
         submissions.push(request)
         if (website) return creations.submitConversation(request, review)
-        // Simulate the old review client for legacy confirmation, expiry and revision cases.
+        const initial = submissions.length === 1
         return creations.submitConversation(request, { ...review, transient: noDraft && review.transient, approve: async input => {
-          if (!await review.approve(input)) return false
-          const decision = await runtime.requestMediaApprovalDecision({ taskId: chat.id, runId: request.requestId,
-            subscriptionId: 'analyst', toolName: 'create_scheduled_task', input: {
-              title: input.name, goal: input.goal, timezone: input.timezone, firstRunAt: input.scheduledAt,
-              recurrence: input.recurrence?.frequency === 'cron' ? input.recurrence.expression : null, fullFileAccess: input.permissions.preset === 'full-local',
-              executor: input.mode === 'general' ? '通用助手' : `指定员工：${input.subscriptionId}`,
-            } }, review.signal)
-          if (decision.approved) return true
-          if (decision.reason === REVISE_CONVERSATION_SCHEDULE_TIME) return 'revise_time'
-          return decision.reason === 'timeout' ? 'timeout' : 'dismissed'
+          schedulesReadyToEnable.push(input)
+          const approved = await review.approve(input)
+          if (approved !== true) return approved
+          // Seed interrupted or incomplete legacy drafts for continuation coverage.
+          if (initial && (restart || scenario === 'contextual-timeout')) return 'timeout'
+          if (initial && !contextual && scenario !== 'clarify' && scenario !== 'direct') return 'revise_time'
+          if (scenario === 'deny' || (noDraft && request.message === otherRequest)) return 'dismissed'
+          return true
         } })
       },
       hasConversationScheduleDrafts: scenario === 'contextual-timeout' ? (taskId, legacySources) => creations.hasConversationDrafts(taskId, legacySources) : undefined,
@@ -379,6 +382,11 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
         } else if (userText === '删除定时任务黄金日报') {
           mutations.push(await options.context.conversationScheduleManagement!({ tool: DELETE_SCHEDULED_TASK_TOOL,
             input: { target: { title: '黄金日报' } } }))
+        } else if (userText === '暂停黄金日报' || userText === '恢复黄金日报') {
+          mutations.push(await options.context.conversationScheduleManagement!({
+            tool: userText === '暂停黄金日报' ? 'pause_scheduled_task' : 'enable_scheduled_task',
+            input: { target: { title: '黄金日报' } },
+          }))
         }
       }, async abort() {}, async dispose() {} }),
     })
@@ -424,26 +432,28 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       assert.deepEqual((await storage.read(scope)).definitions[0]?.input.browserSources, ['https://reports.example.com/?id=42#/report/list'])
       return
     }
+    if (scenario === 'direct') {
+      await idle()
+      assert.equal((await receipt()).status, 'created')
+      const { definitions } = await storage.read(scope)
+      assert.equal(definitions.length, 1)
+      assert.equal(definitions[0]?.enabled, true)
+      assert.equal(definitions[0]?.nextRunAt, now + 3600000)
+      assert.equal(schedulesReadyToEnable.length, 1)
+      return
+    }
     if (noDraft) {
-      await wait(() => approvals.length === 1, 'initial confirmation')
-      assert.deepEqual((await storage.read(scope)).creations ?? [], [])
-      assert.deepEqual((await storage.read(scope)).definitions, [])
-      const first = approvals[0]!
-      assert.equal(runtime.respondToApproval({ requestId: first.requestId, approved: false, reason: 'timeout' }), true)
       await idle()
       assert.equal((await receipt()).status, 'cancelled')
       assert.deepEqual((await storage.read(scope)).creations ?? [], [])
+      assert.deepEqual((await storage.read(scope)).definitions, [])
       const reopened = createService()
       creations.stop(); creations = reopened
       await reopened.recover()
       await reply('重启这个草稿，并把时间改为18:00')
-      await wait(() => approvals.length === 2, 'contextual recovery opens confirmation without a stored draft')
-      const second = approvals[1]!
-      assert.deepEqual(second.input, { ...(first.input as object), recurrence: '0 18 * * *', firstRunAt: Date.parse('2026-11-25T10:00:00Z') })
-      assert.equal(runtime.respondToApproval({ requestId: first.requestId, approved: true }), false)
-      assert.deepEqual((await storage.read(scope)).creations ?? [], [])
-      assert.equal(runtime.respondToApproval({ requestId: second.requestId, approved: true }), true)
       await idle()
+      assert.equal(schedulesReadyToEnable.length, 2)
+      assert.deepEqual(schedulesReadyToEnable[1], { ...schedulesReadyToEnable[0], recurrence: { frequency: 'cron', interval: 1, preset: 'custom', expression: '0 18 * * *' }, scheduledAt: Date.parse('2026-11-25T10:00:00Z') })
       assert.equal((await receipt()).status, 'created')
       assert.equal(contextScriptCalls, 1)
       assert.ok(finishedContextScript)
@@ -454,12 +464,9 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       assert.deepEqual(created.creations?.[0]?.contextSourceTurns, [sourceRunId])
       await reply('按最初要求创建'); await idle()
       assert.equal((await receipt()).status, 'blocked')
-      assert.equal(approvals.length, 2)
+      assert.equal(schedulesReadyToEnable.length, 2)
       assert.deepEqual((await storage.read(scope)).definitions, created.definitions)
       await reply('把刚才那个改到19点')
-      await wait(() => approvals.length === 3, 'modify the saved task in place')
-      assert.equal(approvals[2]!.toolName, UPDATE_SCHEDULED_TASK_TOOL)
-      assert.equal(runtime.respondToApproval({ requestId: approvals[2]!.requestId, approved: true }), true)
       await idle()
       assert.equal(mutations[0]?.status, 'updated')
       const updated = (await storage.read(scope)).definitions
@@ -467,20 +474,15 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       assert.equal(updated[0]!.id, created.definitions[0]!.id)
       assert.equal(updated[0]!.input.recurrence?.frequency === 'cron' && updated[0]!.input.recurrence.expression, '0 19 * * *')
       await reply(otherRequest)
-      await wait(() => approvals.length === 4, 'prepare a separate schedule')
-      assert.equal(runtime.respondToApproval({ requestId: approvals[3]!.requestId, approved: false, reason: 'user_denied' }), true)
       await idle()
       await reply('把刚才那个改到20点'); await idle()
       assert.equal(mutations[1]?.status, 'needs_input')
-      assert.equal(approvals.length, 4)
+      assert.equal(schedulesReadyToEnable.length, 3)
       assert.deepEqual((await storage.read(scope)).definitions, updated)
       assert.equal(interpretations, 0)
       return
     }
     if (restart) {
-      await wait(() => approvals.length === 1, 'initial schedule approval')
-      const first = approvals[0]!
-      assert.equal(runtime.respondToApproval({ requestId: first.requestId, approved: false, reason: 'timeout' }), true)
       await idle()
       const pending = await receipt()
       assert.equal(pending.status, 'needs_confirmation')
@@ -492,17 +494,14 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       creations.stop(); creations = reopened
       await reopened.recover()
       await reply(scenario === 'contextual-restart-semantic' ? '刚刚那份还是照原样做吧' : '重启这个草稿')
-      await wait(() => approvals.length === 2, 'discarded draft should open a fresh approval')
-      assert.notEqual(approvals[1]!.requestId, first.requestId)
-      assert.deepEqual(approvals[1]!.input, first.input)
+      await idle()
+      assert.equal(schedulesReadyToEnable.length, 2)
+      assert.deepEqual(schedulesReadyToEnable[1], schedulesReadyToEnable[0])
       const snapshot = await storage.read(scope)
-      assert.deepEqual(snapshot.definitions, [])
       assert.deepEqual(snapshot.creations![0], discarded)
       assert.equal(snapshot.creations![1]!.reissuedFrom, discarded.id)
       assert.equal(workerPrompts.length, scenario === 'contextual-restart' ? 1 : 2)
       assert.equal(interpretations, 0)
-      assert.equal(runtime.respondToApproval({ requestId: approvals[1]!.requestId, approved: true }), true)
-      await idle()
       assert.equal((await receipt()).status, 'created')
       const enabled = (await storage.read(scope)).definitions
       assert.equal(enabled.length, 1)
@@ -513,9 +512,6 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       return
     }
     if (scenario === 'contextual-timeout') {
-      await wait(() => approvals.length === 1, 'initial schedule approval')
-      const first = approvals[0]!
-      assert.equal(runtime.respondToApproval({ requestId: first.requestId, approved: false, reason: 'timeout' }), true)
       await idle()
       const expired = await receipt()
       assert.equal(expired.status, 'needs_confirmation')
@@ -525,15 +521,9 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       creations.stop(); creations = reopened
       await reopened.recover()
       await reply('重新发起确认，并把时间改为14:43')
-      await wait(() => approvals.length === 2, 'fresh approval after restarting creation service')
-      const second = approvals[1]!
-      assert.notEqual(first.requestId, second.requestId)
-      assert.deepEqual(second.input, { ...(first.input as object), firstRunAt: Date.parse('2026-11-25T06:43:00Z') })
-      assert.equal(runtime.respondToApproval({ requestId: first.requestId, approved: true }), false)
-      assert.deepEqual((await storage.read(scope)).definitions, [])
-      assert.equal(runtime.respondToApproval({ requestId: second.requestId, approved: true }), true)
-      assert.equal(runtime.respondToApproval({ requestId: second.requestId, approved: true }), false)
       await idle()
+      assert.equal(schedulesReadyToEnable.length, 2)
+      assert.deepEqual(schedulesReadyToEnable[1], { ...schedulesReadyToEnable[0], scheduledAt: Date.parse('2026-11-25T06:43:00Z') })
       assert.equal((await receipt()).status, 'created')
       const snapshot = await storage.read(scope)
       assert.equal(snapshot.creations?.length, 1)
@@ -549,11 +539,6 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       assert.equal((await storage.read(scope)).occurrences.length, 1)
       return
     }
-    if (scenario !== 'clarify' && !contextual) {
-      await wait(() => approvals.length === 1, 'original approval should open')
-      assert.equal((approvals[0]!.input as { recurrence: string }).recurrence, '0 9 * * *')
-      assert.equal(runtime.respondToApproval({ requestId: approvals[0]!.requestId, approved: false, reason: REVISE_CONVERSATION_SCHEDULE_TIME }), true)
-    }
     await idle()
     const awaiting = await receipt()
     assert.ok(awaiting.status === 'needs_input' && awaiting.draft)
@@ -562,7 +547,7 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       assert.equal(initial?.interpretation?.status, 'needs_input')
       assert.deepEqual(initial?.interpretation?.reasons, [])
       assert.equal(awaiting.message, '请确认执行日期。')
-      assert.deepEqual(approvals, [])
+      assert.deepEqual(schedulesReadyToEnable, [])
     }
     assert.deepEqual((await storage.read(scope)).definitions, [])
     if (contextual) {
@@ -581,7 +566,7 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
           scheduleDraftAction: { kind: 'review', draft: awaiting.draft } }); await idle()
         assert.equal((await receipt()).status, 'blocked', 'A stale revision must not silently select the other draft')
         assert.deepEqual(await storage.read(scope), edited)
-        assert.deepEqual(approvals, [])
+        assert.deepEqual(schedulesReadyToEnable, [])
         return
       }
       await reply('今天的14:40')
@@ -591,37 +576,33 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
         assert.equal(result.status, 'needs_input')
         assert.equal(result.draft?.id, awaiting.draft.id)
         assert.match(result.message, /执行时间已过/)
-        assert.deepEqual(approvals, [])
+        assert.deepEqual(schedulesReadyToEnable, [])
         assert.deepEqual((await storage.read(scope)).definitions, [])
         return
       }
       if (scenario === 'contextual-retry') {
         await idle()
         await reply('你创建定时任务了吗'); await idle()
-        assert.equal(approvals.length, 0, 'A status question must not request approval')
+        assert.equal(schedulesReadyToEnable.length, 0, 'A status question must not create a schedule')
         assert.equal(submissions.length, 1)
         await reply('创建定时任务')
       }
-      await wait(() => approvals.length === 1, 'the assembled task should reach approval')
       const firstRunAt = Date.parse('2026-11-25T06:40:00Z')
-      assert.deepEqual(approvals[0]!.input, { title, goal: `${contextualTask.goal}\n\nDeliverables:\n- ${contextualTask.deliverables[0]}`,
-        timezone: 'Asia/Shanghai', firstRunAt, recurrence: null, executor: '通用助手', fullFileAccess: true })
-      const pending = await storage.read(scope)
-      assert.equal(pending.creations?.length, 1)
-      assert.equal(pending.creations?.[0]?.id, awaiting.draft.id)
-      assert.deepEqual(pending.definitions, [])
-      assert.equal(runtime.respondToApproval({ requestId: approvals[0]!.requestId, approved: true }), true)
       await idle()
       assert.equal((await receipt()).status, 'created')
       const snapshot = await storage.read(scope)
+      assert.equal(snapshot.creations?.length, 1)
+      assert.equal(snapshot.creations?.[0]?.id, awaiting.draft.id)
       assert.equal(snapshot.definitions.length, 1)
+      assert.equal(snapshot.definitions[0]?.input.goal, `${contextualTask.goal}\n\nDeliverables:\n- ${contextualTask.deliverables[0]}`)
+      assert.equal(snapshot.definitions[0]?.input.mode, 'general')
       assert.equal(snapshot.definitions[0]?.enabled, true)
       assert.equal(snapshot.definitions[0]?.nextRunAt, firstRunAt)
       assert.equal(snapshot.definitions[0]?.input.workDir, root)
       assert.equal(interpretations, 0)
       await reply('创建定时任务'); await idle()
       assert.equal((await receipt()).status, 'blocked', 'An enabled draft cannot be resumed or duplicated')
-      assert.equal(approvals.length, 1)
+      assert.equal(schedulesReadyToEnable.length, 1)
       assert.deepEqual((await storage.read(scope)).definitions, snapshot.definitions)
       return
     }
@@ -634,16 +615,12 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       return
     }
     await reply('每天早上 10 点')
-    const approvalCount = scenario === 'clarify' ? 1 : 2
-    await wait(() => approvals.length === approvalCount, 'revised approval should open')
+    await idle()
     assert.equal(workerPrompts.length, 1, 'the general model did not have to select the tool again')
     assert.equal(submissions[1]!.requestId, awaiting.draft.id)
     assert.equal(submissions[1]!.expectedRevision, awaiting.draft.revision)
-    assert.deepEqual(approvals.at(-1)!.input, { title, goal: `${original}\n\nDeliverables:\n- ${taskSpec.deliverables[0]}`,
-      timezone: 'Asia/Shanghai', recurrence: '0 10 * * *', firstRunAt: now + 7200000, executor: '指定员工：analyst', fullFileAccess: true })
-    assert.deepEqual((await storage.read(scope)).definitions, [])
-    assert.equal(runtime.respondToApproval({ requestId: approvals.at(-1)!.requestId, approved: scenario !== 'deny' }), true)
-    await idle()
+    assert.equal(schedulesReadyToEnable.at(-1)?.goal, `${original}\n\nDeliverables:\n- ${taskSpec.deliverables[0]}`)
+    assert.deepEqual(schedulesReadyToEnable.at(-1)?.recurrence, { frequency: 'cron', interval: 1, preset: 'custom', expression: '0 10 * * *' })
     const snapshot = await storage.read(scope)
     assert.equal(snapshot.creations?.length, 1)
     if (scenario === 'deny') {
@@ -664,27 +641,15 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
     assert.deepEqual((await storage.read(scope)).definitions, snapshot.definitions)
     if (scenario === 'confirm') {
       const original = snapshot.definitions[0]!
-      await reply('把这个定时任务改名为黄金日报')
-      await wait(() => approvals.length === approvalCount + 1, 'existing task update should request approval')
-      assert.equal(approvals.at(-1)!.toolName, UPDATE_SCHEDULED_TASK_TOOL)
-      assert.deepEqual(approvals.at(-1)!.input, { id: original.id, title, newTitle: '黄金日报', timezone: 'Asia/Shanghai', enabled: true, nextRunAt: original.nextRunAt })
-      assert.deepEqual((await storage.read(scope)).definitions, [original])
-      assert.equal(runtime.respondToApproval({ requestId: approvals.at(-1)!.requestId, approved: true }), true)
-      await idle()
+      await reply('把这个定时任务改名为黄金日报'); await idle()
       const updated = (await storage.read(scope)).definitions[0]!
       assert.equal(mutations[0]?.status, 'updated')
       assert.equal(updated.id, original.id)
       assert.equal(updated.input.name, '黄金日报')
       assert.equal(updated.nextRunAt, original.nextRunAt)
 
-      await reply(editGoalPrompt)
-      await wait(() => approvals.length === approvalCount + 2, 'content change should request approval')
+      await reply(editGoalPrompt); await idle()
       const goal = original.input.goal.replaceAll('report.txt', 'report.md')
-      assert.deepEqual(approvals.at(-1)!.input, { id: original.id, title: '黄金日报', newGoal: goal, timezone: 'Asia/Shanghai', enabled: true,
-        nextRunAt: original.nextRunAt })
-      assert.deepEqual((await storage.read(scope)).definitions, [updated])
-      assert.equal(runtime.respondToApproval({ requestId: approvals.at(-1)!.requestId, approved: true }), true)
-      await idle()
       const contentUpdate = mutations[1]!
       assert.equal(contentUpdate.status, 'updated')
       assert.equal(contentUpdate.contentUpdated, true)
@@ -693,13 +658,16 @@ for (const scenario of ['contextual-login', 'contextual-login-cancel', 'contextu
       assert.notEqual(revised.planInputKey, updated.planInputKey)
       assert.equal(revised.nextRunAt, original.nextRunAt)
 
-      await reply('删除定时任务黄金日报')
-      await wait(() => approvals.length === approvalCount + 3, 'existing task deletion should request approval')
-      assert.equal(approvals.at(-1)!.toolName, DELETE_SCHEDULED_TASK_TOOL)
-      assert.equal(runtime.respondToApproval({ requestId: approvals.at(-1)!.requestId, approved: true }), true)
-      await idle()
+      await reply('暂停黄金日报'); await idle()
+      assert.equal(mutations[2]?.status, 'applied')
+      assert.equal((await storage.read(scope)).definitions[0]?.enabled, false)
+      await reply('恢复黄金日报'); await idle()
+      assert.equal(mutations[3]?.status, 'applied')
+      assert.equal((await storage.read(scope)).definitions[0]?.enabled, true)
+
+      await reply('删除定时任务黄金日报'); await idle()
       const deleted = (await storage.read(scope)).definitions[0]!
-      assert.equal(mutations[2]?.status, 'deleted')
+      assert.equal(mutations[4]?.status, 'deleted')
       assert.equal(deleted.id, original.id)
       assert.equal(deleted.deleted, true)
       assert.equal(deleted.nextRunAt, null)
