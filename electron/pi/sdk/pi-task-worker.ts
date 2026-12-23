@@ -280,6 +280,7 @@ export class PiTaskWorker {
             subscriptionId: this.context.subscriptionId,
             toolName: request.toolName,
             input: request.input,
+            ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
             ...(request.registeredTool ? { registeredTool: request.registeredTool } : {}),
             ...(request.summary ? { summary: request.summary } : {}),
           }, detection)

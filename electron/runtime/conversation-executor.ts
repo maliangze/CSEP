@@ -73,6 +73,7 @@ import { bindConversationSchedule, conversationScheduleContext, conversationSche
 import { conversationScheduleRestart, conversationScheduleRetry } from '../domain/scheduled-creation'
 import { bindConversationScheduleManagement, type ScheduleManagementServices } from './conversation-schedule-management'
 import { CONVERSATION_SCHEDULE_EVENT, CREATE_SCHEDULED_TASK_TOOL, formatScheduleReceiptTime, type ConversationScheduleDraftAction, type ConversationScheduleReceipt } from '../../src/shared/scheduled-creation'
+import { trackToolProgress } from './arrangement-tool-progress'
 import { browserWorkspaceDisplayUrl, browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
 import { classifyBrowserNavigation, isScheduledWebsiteSource } from '../../src/shared/browser-navigation'
 import { prepareScheduledWebsite, requiresWebsiteLogin } from './scheduled-website-login'
@@ -524,6 +525,7 @@ export class ConversationExecutor {
       queued.signal?.throwIfAborted()
       diagnosticPhase = 'conversation-setup'
       const describeSkillRead = runSkillDisplay(general ? undefined : employee.runtimeSnapshot)
+      const toolProgress = trackToolProgress()
       let scheduleReceiptReady = false
       let scheduleApprovalKind: 'creation' | 'management' | undefined
       const claimScheduleApproval = (kind: 'creation' | 'management') => {
@@ -833,7 +835,7 @@ export class ConversationExecutor {
         },
         shouldYieldAfterToolTurn: toolResults => scheduleReceiptReady && !!toolResults?.every(result => result.toolName === CREATE_SCHEDULED_TASK_TOOL),
         onResponseSettled: async () => { await waitForMedia() },
-        onEvent: event => this.options.events.enqueue(describeSkillRead(event)),
+        onEvent: event => this.options.events.enqueue(describeSkillRead(toolProgress(event))),
         onSessionCreated: async session => {
           if (!scope || !this.options.taskRunStore) return
           diagnosticPhase = 'session-persistence'

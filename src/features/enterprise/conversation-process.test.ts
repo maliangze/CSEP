@@ -192,9 +192,12 @@ test('conversation process and argument previews start folded, with public progr
   assert.match(html, /1 次工具操作 · 1 条模型进度/)
   assert.match(html, /调用参数/)
   assert.match(html, /sample\.txt/)
-  assert.ok(html.indexOf('先检查资料') < html.indexOf('读取文件'))
-  assert.match(html, /读取文件/)
-  assert.match(html, /已完成/)
+  assert.ok(html.indexOf('先检查资料') < html.indexOf('读取 sample.txt'))
+  const disclosure = html.match(/<button type="button" class="ent-conversation-operation-header" aria-expanded="false" aria-controls="([^"]+)">.*?<strong>读取 sample\.txt<\/strong>.*?<\/button>/)
+  assert.ok(disclosure)
+  assert.ok(html.includes(`<div class="ent-conversation-arguments" id="${disclosure[1]}" hidden`))
+  assert.match(disclosure[0], /<span class="sr-only">已完成<\/span>/)
+  assert.doesNotMatch(html, /<small>已完成/)
   assert.match(html, />read</)
   const activeHtml = renderToStaticMarkup(React.createElement(ConversationProcessView, {
     entries: buildConversationTranscript(events)[0]!.entries, active: true, loading: false, error: null, onReload() {},

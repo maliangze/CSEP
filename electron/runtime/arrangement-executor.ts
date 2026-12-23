@@ -22,6 +22,9 @@ import { attachmentSpreadsheetFormat } from '../../src/shared/document-formats'
 import { assertScheduledPathAvailable } from '../data/scheduled-output-directory'
 import { ArrangementDeliveryValidation, buildArrangementDeliveryCorrection, resolveArrangementNodeFailure } from './arrangement-delivery-validation'
 import { inspectScheduledOutputRequirements, scheduledOutputRequirementsPrompt } from './scheduled-output-requirements'
+import { trackToolProgress } from './arrangement-tool-progress'
+import { arrangementToolFailureMessage } from '../../src/shared/arrangement-tool-progress'
+import { previewToolArguments } from '../../src/shared/tool-arguments-preview'
 import type { TaskExecutionEvent, ArrangementEmployeeReplacement } from '../../src/shared/types'
 import type { ArrangementReplacementSearchInput, ArrangementReplacementSearchResult } from '../domain/arrangement-planner'
 import type { TaskOwnerScope } from '../data/scope-path'
@@ -579,6 +582,8 @@ export class ArrangementExecutor {
     let websiteBlocker: DeliveryIssue | undefined
     let browserIssue: { code: string; reason: string } | undefined
     let navigationStatus: number | undefined
+
+    const toolProgress = trackToolProgress()
     const externalOutcomeUncertain = (): DeliveryIssue | undefined => delivery.executionBlocker?.code === externalOutcomeUncertainCode ? delivery.executionBlocker : undefined
     let diagnosticPhase: DiagnosticPhase = 'node-setup'
     const mediaEvidence = this.options.arrangementDiagnostics ? trackMediaToolFailureEvidence() : undefined
@@ -1105,16 +1110,27 @@ export class ArrangementExecutor {
             const data = event.data as { text?: unknown }
             if (typeof data.text === 'string') output += data.text
           }
-          await this.options.onEvent(describeSkillRead(event))
+          const described = toolProgress(event)
+          const raw = described.data && typeof described.data === 'object' ? described.data as Record<string, unknown> : {}
+          await this.options.onEvent(describeSkillRead(described))
           if (['turn_start', 'turn_end', 'text_delta', 'thinking_delta', 'tool_execution_start', 'tool_execution_end',
             'approval_requested', 'approval_resolved', 'auto_retry_start', 'auto_retry_end', 'retry_budget_exhausted'].includes(event.type)) {
-            const raw = event.data && typeof event.data === 'object' ? event.data as Record<string, unknown> : {}
             const progress: Record<string, unknown> = { eventType: event.type }
-            // The transcript never needs prompts, tool arguments/results or provider diagnostics.
+            // Only projected tool arguments are included in the node transcript.
             for (const key of ['text', 'toolId', 'toolName', 'success', 'requestId', 'approved']) {
               if (typeof raw[key] === 'string' || typeof raw[key] === 'boolean') progress[key] = raw[key]
             }
-            if (event.type === 'tool_execution_end' && raw.failureReason === 'execution-uncertain') progress.failureReason = raw.failureReason
+            if (event.type === 'tool_execution_start') {
+              progress.toolDetail = raw.toolDetail
+              const preview = previewToolArguments(raw.toolName, raw.input)
+              if (preview) progress.input = preview
+            }
+            if (event.type === 'tool_execution_end') {
+              if (raw.failureReason === 'execution-uncertain' || arrangementToolFailureMessage(raw.failureReason)) progress.failureReason = raw.failureReason
+              if (arrangementToolFailureMessage(raw.connectorReason)) progress.connectorReason = raw.connectorReason
+              if (raw.deliveryConfirmation) progress.deliveryConfirmation = raw.deliveryConfirmation
+              if (raw.confirmedToolId) progress.confirmedToolId = raw.confirmedToolId
+            }
             if (event.type === 'auto_retry_start') {
               Object.assign(progress, selectRuntimeRetryData(sanitizeRuntimeErrorEvent(event).data))
             }

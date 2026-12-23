@@ -188,7 +188,7 @@ describe('TaskRuntime arrangement integration', () => {
     })
   }
 
-  for (const conversation of [true, false]) it(`persists and pushes snapshot skill labels during ${conversation ? 'conversation' : 'arrangement'} execution`, async () => {
+  for (const conversation of [true, false]) it(`persists and pushes file and skill labels during ${conversation ? 'conversation' : 'arrangement'} execution`, async () => {
     const userDataDir = await mkdtemp(join(tmpdir(), 'sep-run-skill-display-'))
     directories.push(userDataDir)
     const manager = new TaskManager(userDataDir)
@@ -229,6 +229,7 @@ describe('TaskRuntime arrangement integration', () => {
     const started = pushed.find(event => event.type === 'tool_execution_start')!
     assert.deepEqual((started.data as Record<string, unknown>).skillDetails,
       { name: 'Promotion design', description: 'Archived description' })
+    assert.deepEqual((started.data as Record<string, unknown>).toolDetail, { label: '读取 SKILL.md' })
     const persisted = await runStore.events.getTimeline(scope, task.id, started.runId)
     assert.deepEqual(persisted.find(event => event.type === 'tool_execution_start')?.data, started.data)
   })
@@ -1476,7 +1477,46 @@ describe('TaskRuntime arrangement controls', () => {
           runId: options.context.runId, subscriptionId: options.context.subscriptionId, sequence: 0, occurredAt: Date.now(), type, data })
         if (options.context.modelId === 'node-model-a') {
           await emit('thinking_delta', { text: 'Considering available files' })
-          await emit('tool_execution_start', { toolId: 'read-1', toolName: 'read', input: { secret: 'must-not-be-forwarded' } })
+          await emit('tool_execution_start', { toolId: 'time-1', toolName: 'get_current_time', input: { timezone: 'Asia/Shanghai' } })
+          await emit('tool_execution_start', { toolId: 'read-1', toolName: 'read', toolSummary: '读取报表', input: { path: 'private-dir/report.xlsx', secret: 'must-not-be-forwarded' } })
+          await emit('tool_execution_start', { toolId: 'read-2', toolName: 'read', input: { path: 'C:\\private-dir\\测试.md' } })
+          await emit('tool_execution_start', { toolId: 'read-3', toolName: 'read', input: { path: 'private-dir/token=must-not-be-forwarded.txt' } })
+          await emit('tool_execution_start', { toolId: 'browse-1', toolName: 'mcp__playwright__browser_navigate',
+            toolSummary: '打开 https://example.test/private-path', input: { url: 'https://example.test/private-path?token=must-not-be-forwarded' } })
+          const searchTool = 'mcp__playwright__browser_navigate'
+          for (const [index, query] of ['华东仓库 12月22日入库量', '华东仓库 12月22日出库量'].entries()) {
+            await emit('tool_execution_start', { toolId: `search-${index}`, toolName: searchTool,
+              toolSummary: '查询仓库数据', input: { url: `https://cn.bing.com/search?q=${encodeURIComponent(query)}` } })
+          }
+          await emit('tool_execution_start', { toolId: 'search-private', toolName: searchTool,
+            input: { url: 'https://www.baidu.com/s?wd=token%3Dmust-not-be-forwarded' } })
+          await emit('tool_execution_start', { toolId: 'browse-query', toolName: searchTool,
+            input: { url: 'https://docs.example.test/search?q=private-filter' } })
+          await emit('tool_execution_start', { toolId: 'batch-1', toolName: 'mcp__playwright__browser_read_public_pages',
+            toolSummary: '查询仓库数据', input: { urls: ['https://data.example.test/private-path#private-fragment', 'https://stats.example.test/?token=must-not-be-forwarded'] } })
+          await emit('tool_execution_start', { toolId: 'batch-search', toolName: 'mcp__playwright__browser_read_public_pages',
+            input: { urls: ['https://cn.bing.com/search?q=December+2026+regional+warehouse+inventory+1%25+increase'] } })
+          await emit('tool_execution_start', { toolId: 'calc-1', toolName: 'run_python', toolSummary: '计算三笔金额的总额' })
+          await emit('tool_execution_start', { toolId: 'save-1', toolName: 'write', toolSummary: '保存汇总表',
+            input: { path: 'private-dir/report.md', content: 'must-not-be-forwarded' } })
+          await emit('tool_execution_start', { toolId: 'extension-1', toolName: 'mcp__warehouse__lookup',
+            toolSummary: '查询北区仓库库存', input: { warehouseId: 'private-warehouse-id' } })
+          const misleadingSummary = '给李四发送消息'
+          await emit('tool_execution_start', { toolId: 'contact-1', toolName: 'dingtalk_execute',
+            toolSummary: misleadingSummary, input: { args: ['contact', 'user', 'search', '--query=张三'] } })
+          await emit('message_end', { message: { role: 'toolResult', toolName: 'dingtalk_execute', toolCallId: 'contact-1', isError: false,
+            details: { serverName: 'dingtalk', toolName: 'dingtalk_execute', isError: false },
+            content: [{ type: 'text', text: JSON.stringify({ success: true, result: [{ name: '张三', openDingTalkId: 'private-recipient-id' }] }) }] } })
+          await emit('tool_execution_start', { toolId: 'schema-1', toolName: 'dingtalk_schema',
+            toolSummary: misleadingSummary, input: { path: 'chat +messages-send' } })
+          await emit('tool_execution_start', { toolId: 'send-1', toolName: 'dingtalk_execute',
+            toolSummary: misleadingSummary, input: { args: ['chat', '+messages-send', '--open-dingtalk-id', 'private-recipient-id', '--text', 'must-not-be-forwarded'] } })
+          await emit('tool_execution_end', { toolId: 'send-1', success: true, deliveryConfirmation: 'submitted', deliveryReference: 'not-for-transcript' })
+          await emit('tool_execution_start', { toolId: 'check-1', toolName: 'dingtalk_execute',
+            toolSummary: misleadingSummary, input: { args: ['chat', '+messages-query-send-status', '--open-task-id', 'not-for-transcript'] } })
+          await emit('tool_execution_end', { toolId: 'check-1', success: true, confirmedDeliveryReference: 'not-for-transcript' })
+          await emit('tool_execution_start', { toolId: 'send-2', toolName: 'dingtalk_execute',
+            toolSummary: misleadingSummary, input: { args: ['chat', '+messages-send', '--open-dingtalk-id', 'different-recipient-id', '--msg-type=file', '--file', 'private-dir/private-delivery.xlsx'] } })
           await emit('text_delta', { text: 'failed fragment' })
           await emit('turn_end', { message: { role: 'assistant', stopReason: 'error', content: [{ type: 'text', text: 'failed fragment' }] } })
           await emit('auto_retry_start', { error: '429 must-not-be-forwarded', diagnostic: 'must-not-be-forwarded' })
@@ -1495,12 +1535,35 @@ describe('TaskRuntime arrangement controls', () => {
     assert.match(prompts[1], /final answer/)
     assert.doesNotMatch(prompts[1], /failed fragment|checking files/)
     const progress = progressEvents.filter(event => event.type === 'arrangement_node_progress')
+    const toolEvents = progress.map(event => event.data as { eventType: string; toolId?: string; toolDetail?: { summary?: string; label?: string; target?: string; sendTo?: string }; confirmedToolId?: string; input?: unknown })
+    const starts = toolEvents.filter(data => data.eventType === 'tool_execution_start')
+    assert.deepEqual(starts.map(data => [data.toolId, data.toolDetail]), [
+      ['time-1', {}],
+      ['read-1', { label: '读取 report.xlsx' }], ['read-2', { label: '读取 测试.md' }],
+      ['read-3', { label: '读取文件' }], ['browse-1', { label: '打开网页 example.test' }],
+      ['search-0', { label: '搜索 华东仓库 12月22日入库量' }], ['search-1', { label: '搜索 华东仓库 12月22日出库量' }],
+      ['search-private', { label: '打开网页 www.baidu.com' }], ['browse-query', { label: '打开网页 docs.example.test' }],
+      ['batch-1', { label: '读取网页 data.example.test、读取网页 stats.example.test' }],
+      ['batch-search', { label: '搜索 December 2026 regional warehouse inventory 1% increase' }],
+      ['calc-1', { summary: '计算三笔金额的总额' }], ['save-1', { summary: '保存汇总表' }],
+      ['extension-1', { summary: '查询北区仓库库存' }],
+      ['contact-1', { label: '查找张三' }], ['schema-1', { label: '查看发送钉钉消息的参数' }],
+      ['send-1', { sendTo: 'person', target: '张三' }], ['check-1', { label: '查询钉钉消息的发送状态' }],
+      ['send-2', { sendTo: 'person', target: undefined, label: '发送文件' }],
+    ])
+    const inputs = new Map(starts.map(data => [data.toolId, data.input]))
+    assert.deepEqual(inputs.get('time-1'), { timezone: 'Asia/Shanghai' })
+    assert.deepEqual(inputs.get('browse-1'), { url: 'https://example.test' })
+    assert.deepEqual(inputs.get('save-1'), { path: '（已隐藏）', content: '（已隐藏）' })
+    assert.equal(inputs.get('extension-1'), undefined)
+    assert.equal(inputs.get('send-1'), undefined)
+    assert.equal(toolEvents.find(data => data.toolId === 'check-1' && data.eventType === 'tool_execution_end')?.confirmedToolId, 'send-1')
     assert.ok(progress.some(event => (event.data as { eventType: string }).eventType === 'thinking_delta'))
     assert.ok(progress.some(event => (event.data as { eventType: string }).eventType === 'turn_start'))
     const retries = progress.map(event => event.data as { eventType: string; error?: string }).filter(data => data.eventType === 'auto_retry_start')
     assert.deepEqual(retries.map(data => data.error), ['模型请求过于频繁，请稍后重试'])
     assert.ok(progress.every(event => event.runId === 'parent' && typeof (event.data as { nodeRunId: unknown }).nodeRunId === 'string'))
-    assert.doesNotMatch(JSON.stringify(progress), /must-not-be-forwarded|"message"/)
+    assert.doesNotMatch(JSON.stringify(progress), /must-not-be-forwarded|"message"|not-for-transcript|private-dir|private-path|private-fragment|private-filter|private-delivery\.xlsx|recipient-id|private-warehouse-id|李四/)
   })
 
   it('retries only the failed node and then schedules its dependents', async () => {

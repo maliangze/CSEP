@@ -125,6 +125,7 @@ import { ToolBatch } from './pi-tool-batch'
 import { planSubmissionStream, toolsUnsupported } from './pi-plan-submission'
 import { scheduledSubmitPlanTool, submitPlanTool } from '../../domain/plan-submission'
 import { evaluateOfficeCommand, OFFICE_TOOL_NAME } from './pi-office-policy'
+import { arrangementToolSummaryPrompt, arrangementToolSummaryStream, withArrangementToolSummaries } from './pi-arrangement-tool-summary'
 
 const log = logger.child('pi-gateway')
 
@@ -853,6 +854,34 @@ function isResponsesCommentary(block: unknown): boolean {
   } catch { return false }
 }
 
+function toolFeedback(toolName: unknown, result: unknown, failed: boolean): Record<string, string> {
+  const details = (result as { details?: import('./pi-mcp-client').McpToolResult['details'] } | null)?.details
+  const feedback: Record<string, string> = {}
+  if (failed && details?.scheduledReason) feedback.connectorReason = details.scheduledReason
+  if (!failed && details?.deliveryConfirmation) feedback.deliveryConfirmation = details.deliveryConfirmation
+  if (toolName !== 'dingtalk_execute' || details?.serverName !== 'dingtalk') return feedback
+  const text = toolResultText(result)
+  if (text.length > 128_000) return feedback
+  try {
+    const value = JSON.parse(text) as { data?: { openTaskId?: unknown }; sendReceipt?: { openTaskId?: unknown };
+      openTaskId?: unknown; success?: unknown; readyForMessageActions?: unknown; result?: { sendStatus?: unknown };
+      error?: { category?: unknown } } | null
+    if (failed) {
+      if (['permission', 'authorization', 'forbidden'].includes(String(value?.error?.category))) feedback.connectorReason = 'permission-denied'
+      return feedback
+    }
+    const submitted = value?.sendReceipt?.openTaskId ?? value?.data?.openTaskId
+    if (typeof submitted === 'string' && submitted.length > 0 && submitted.length <= 128) {
+      return { ...feedback, deliveryConfirmation: 'submitted', deliveryReference: submitted }
+    }
+    if (value?.success === true && value.readyForMessageActions === true && value.result?.sendStatus === 'SUCCESS' &&
+      typeof value.openTaskId === 'string' && value.openTaskId.length > 0 && value.openTaskId.length <= 128) {
+      return { ...feedback, confirmedDeliveryReference: value.openTaskId }
+    }
+  } catch { /* The connector did not return a structured receipt. */ }
+  return feedback
+}
+
 export function normalizeEvent(event: AgentSessionEvent, progressBlockPrefix?: string): PiAgentEvent | null {
   const raw = event as unknown as Record<string, unknown>
   switch (event.type) {
@@ -885,7 +914,8 @@ export function normalizeEvent(event: AgentSessionEvent, progressBlockPrefix?: s
       const progress = localMediaProgressSchema.safeParse(result?.details?.localMediaProgress)
       return progress.success ? { type: event.type, data: { toolId: raw.toolCallId, toolName: LOCAL_MEDIA_TOOL, progress: progress.data } } : null
     }
-    case 'tool_execution_end':
+    case 'tool_execution_end': {
+      const feedback = toolFeedback(raw.toolName, raw.result, raw.isError === true)
       return {
         type: event.type,
         data: {
@@ -897,8 +927,10 @@ export function normalizeEvent(event: AgentSessionEvent, progressBlockPrefix?: s
             : classifyToolFailure(raw.toolName, raw.result) === 'invalid-arguments' ? safeToolValidationText(toolResultText(raw.result)) : redactValue(raw.result) : undefined,
           // Tag the failure reason for worker to classify it properly
           failureReason: raw.isError === true ? classifyToolFailure(raw.toolName, raw.result) : undefined,
+          ...feedback,
         },
       }
+    }
     case 'agent_end':
       return {
         type: event.type,
@@ -1112,10 +1144,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
   const toolGuard: ExtensionFactory = pi => {
     const rejectedApprovals = new Set<string>()
     pi.on('before_agent_start', () => { rejectedApprovals.clear() })
-    const authorize = async (name: string, input: unknown, request: Parameters<PiAgentSessionConfig['authorizeTool']>[0]): Promise<boolean> => {
+    const authorize = async (name: string, input: unknown, request: Parameters<PiAgentSessionConfig['authorizeTool']>[0], toolCallId: string): Promise<boolean> => {
       const key = toolOperationKey(name, input)
       if (rejectedApprovals.has(key)) return false
-      const approved = await config.authorizeTool(request)
+      const approved = await config.authorizeTool({ ...request, toolCallId })
       if (!approved) rejectedApprovals.add(key)
       return approved
     }
@@ -1155,7 +1187,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         if (config.disableTools || !config.scriptJobs || !pi.getActiveTools().includes(toolName)) {
           return { block: true, reason: 'Script jobs are not available for this run.' }
         }
-        if (toolName === 'job_kill' && !await authorize(toolName, event.input, { toolName, input: event.input, registeredTool: true })) {
+        if (toolName === 'job_kill' && !await authorize(toolName, event.input, { toolName, input: event.input, registeredTool: true }, event.toolCallId)) {
           return { block: true, reason: 'Stopping the script job was not approved.' }
         }
         return { block: false }
@@ -1243,7 +1275,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         if (decision?.kind !== 'approval' || toolPolicy?.preset === 'read-only' || toolPolicy?.unattended) {
           return { block: true, reason: '当前连接、运行权限或参数不允许写入数据库。' }
         }
-        const approved = await authorize(toolName, event.input, { toolName, input: {}, registeredTool: true, summary: decision.summary })
+        const approved = await authorize(toolName, event.input, { toolName, input: {}, registeredTool: true, summary: decision.summary }, event.toolCallId)
         return approved ? { block: false } : { block: true, reason: '数据库写入未获批准。' }
       }
       if (toolName === OFFICE_TOOL_NAME && mcp.builtinOffice) {
@@ -1253,7 +1285,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
           return { block: true, reason: decision.reason ?? 'Office command denied.' }
         }
         if (!decision.requiresApproval) return { block: false }
-        const approved = await config.authorizeTool({ toolName, input: {}, registeredTool: true, summary: decision.summary })
+        const approved = await config.authorizeTool({ toolName, input: {}, registeredTool: true, summary: decision.summary, toolCallId: event.toolCallId })
         return { block: !approved, ...(approved ? {} : { reason: 'User denied Office document modification.' }) }
       }
       if (registeredMcp && mcp.prepareBrowserCall) {
@@ -1277,7 +1309,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
           if (admission?.kind === 'confirm') {
             let approved = false
             try {
-              const consent = await authorize(toolName, event.input, { toolName, input: {}, registeredTool: true, summary: admission.summary })
+              const consent = await authorize(toolName, event.input, { toolName, input: {}, registeredTool: true, summary: admission.summary }, event.toolCallId)
               config.assertToolCurrent?.()
               approved = consent
               return approved ? { block: false } : { block: true, reason: '用户未批准本次浏览器操作。' }
@@ -1297,7 +1329,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
           return { block: true, reason: 'Browser asset saving is not available for this input or run.' }
         }
         // The host decides how to authorize publication after validating the task-bound destination.
-        const approved = await authorize(toolName, event.input, { toolName, input: {}, registeredTool: true, summary: { kind: 'browser-save-assets' } })
+        const approved = await authorize(toolName, event.input, { toolName, input: {}, registeredTool: true, summary: { kind: 'browser-save-assets' } }, event.toolCallId)
         return approved ? { block: false } : { block: true, reason: 'Browser asset saving was not approved.' }
       }
       if (toolPolicy && isUnrestrictedToolPolicy(toolPolicy) && !checkConnector) {
@@ -1359,7 +1391,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         : registeredMcp ? browserApprovalSummary(toolName, event.input) : undefined
       const approved = await authorize(toolName, mcp.connectorWriteIdentity?.(toolName, event.input) ?? event.input,
         { toolName, input: summary || toolName === CAD_BUILD_TOOL_NAME ? {} : redactValue(event.input),
-        ...(registeredMcp ? { registeredTool: true } : {}), ...(summary ? { summary } : {}) })
+        ...(registeredMcp ? { registeredTool: true } : {}), ...(summary ? { summary } : {}) }, event.toolCallId)
       return approved
         ? { block: false }
         : { block: true, reason: `User denied execution of high-risk tool: ${toolName}` }
@@ -1391,6 +1423,7 @@ class PiCodingAgentSession implements PiAgentSession {
       startPrompt: () => void
       contextOverhead: (timestamp: number) => ReturnType<typeof estimateRequestOverhead>
       describeSkill?: ReturnType<typeof bindScheduledSkills>['describe']
+      takeToolSummary?: (toolCallId: string) => string | undefined
     },
     private readonly isolatedTextOnly = false,
     private readonly isolatedImageInput = false,
@@ -1478,6 +1511,13 @@ class PiCodingAgentSession implements PiAgentSession {
       const normalized = normalizeEvent(event, progressBlockPrefix)
       if (event.type === 'message_end' && event.message.role === 'assistant') progressBlockPrefix = undefined
       if (!normalized) return
+      if (event.type === 'tool_execution_start' && this.diagnostics &&
+          (this.diagnostics.current().arrangementNodeId || this.diagnostics.current().conversationProgress)) {
+        const toolLabel = this.mcp.tools.find(tool => tool.name === event.toolName)?.label
+        const toolSummary = this.diagnostics.takeToolSummary?.(event.toolCallId)
+        normalized.data = { ...(normalized.data as Record<string, unknown>),
+          ...(toolLabel ? { toolLabel: redactText(toolLabel, 96) } : {}), ...(toolSummary ? { toolSummary } : {}) }
+      }
       if (event.type === 'tool_execution_start' && event.toolName === 'read') {
         const path = (event.args as { path?: unknown } | null)?.path
         const skill = typeof path === 'string' ? this.diagnostics?.describeSkill?.(path) : undefined
@@ -1709,6 +1749,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
     settingsManager.getRetrySettings = () => ({ ...retrySettings(),
       maxRetries: retryWait.isRateLimited ? Number.MAX_SAFE_INTEGER : MAX_RUN_AUTO_RETRIES })
     const requestTracker = config.onModelRequest ? new ModelRequestTracker(config.onModelRequest) : null
+    const toolSummaries = new Map<string, string>()
     let latestOverhead: { timestamp: number; value: ReturnType<typeof estimateRequestOverhead> } | undefined
     // Pre-warm the primary protocol stream module; fallback modules load lazily if ever needed.
     await getStreamOpener(initialApi)
@@ -1750,6 +1791,11 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         await prepareSnapshot(false)
 
         const baseRequestKind = baseSnapshot?.kind ?? observedKind
+        const requestTools = config.browserWorkspace && !isolated && !config.scheduledTools && baseRequestKind !== 'compaction'
+          ? browserContinuationTools(context.messages, context.tools) : context.tools
+        const summaryTools = (config.arrangementNodeId || config.conversationProgress) && !isolated &&
+          baseRequestKind !== 'compaction' && baseRequestKind !== 'recovery' && requestTools?.length ? requestTools : undefined
+        if (summaryTools) toolSummaries.clear()
         const submit = baseRequestKind !== 'compaction' && config.disableTools && !context.tools?.length
           ? config.onPlanSubmission : undefined
         const promptTurnIndex = requestsInPrompt++
@@ -1791,10 +1837,14 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
                 : isChatCompletions
                   ? prepareChatCompletionsHistory(history, effectiveModel)
                   : history
+              const promptSections = [systemPrompt]
+              if (summaryTools && !recovery) promptSections.push(arrangementToolSummaryPrompt)
+              if (config.modelRequestAwareness !== false && snapshot && snapshot.kind !== 'compaction') {
+                promptSections.push(buildModelRequestAwareness(snapshot.progress, snapshot.kind))
+              }
               const requestContext = {
                 ...context,
-                tools: config.browserWorkspace && !isolated && !config.scheduledTools && snapshot?.kind !== 'compaction'
-                  ? browserContinuationTools(context.messages, context.tools) : context.tools,
+                tools: summaryTools && !recovery ? withArrangementToolSummaries(summaryTools) : requestTools,
                 messages: preparedHistory.map(message => {
                   // Pi normalizes cross-model IDs to 64 characters. Keep the original call_id
                   // on the request copy, without replaying another model's signed items.
@@ -1819,9 +1869,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
                   if (!message.isError || classifyToolFailure(message.toolName, message) !== 'invalid-arguments') return { ...message, toolCallId }
                   return { ...message, toolCallId, content: [{ type: 'text' as const, text: safeToolValidationText(toolResultText(message)) }] }
                 }),
-                systemPrompt: config.modelRequestAwareness !== false && snapshot && snapshot.kind !== 'compaction'
-                  ? [systemPrompt, buildModelRequestAwareness(snapshot.progress, snapshot.kind)].filter(Boolean).join('\n\n')
-                  : systemPrompt,
+                systemPrompt: promptSections.length === 1 ? systemPrompt : promptSections.filter(Boolean).join('\n\n'),
               }
               const number = ++requestNumber
               const purpose = recovery ? '历史上下文恢复' : promptTurnIndex === 0 ? requestPurpose : '工具执行后续轮'
@@ -2071,7 +2119,8 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
           settingsManager.setRetryEnabled(false)
           return config.isolatedWorkspace ? stream : isolatedTextStream(stream)
         }
-        return submit ? planSubmissionStream(stream, submit) : stream
+        if (submit) return planSubmissionStream(stream, submit)
+        return summaryTools ? arrangementToolSummaryStream(stream, summaryTools, toolSummaries) : stream
       }),
       models: [{
         id: config.modelId,
@@ -2310,6 +2359,11 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
       return new PiCodingAgentSession(session, mcp, retryWait, settingsManager, requestTracker, async () => { await Promise.all([...pendingTraces]) }, {
         current: () => config,
         describeSkill: path => boundSkills?.describe(path),
+        takeToolSummary: toolCallId => {
+          const summary = toolSummaries.get(toolCallId)
+          toolSummaries.delete(toolCallId)
+          return summary
+        },
         update: next => { originalRecorder = next.modelTrace; config = { ...config, ...next, modelTrace: next.modelTrace ? record : undefined } },
         purpose: value => { requestPurpose = value },
         startPrompt: () => { requestsInPrompt = 0; observedKind = 'execution' },

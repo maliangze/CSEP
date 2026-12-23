@@ -282,6 +282,7 @@ export class TaskRuntime {
           data: {
             requestId: request.requestId,
             toolName: request.toolName,
+            ...(request.toolCallId ? { toolId: request.toolCallId } : {}),
             input: ['file_edit_once', 'file_select_original', 'file_save_as', ORIGINAL_DOCUMENT_REPLACE_TOOL, NATIVE_FIXTURE_EXTERNAL_WRITE].includes(request.toolName) ? undefined : request.input,
           },
         })
@@ -294,7 +295,8 @@ export class TaskRuntime {
         sequence: 0,
         type: 'approval_resolved',
         occurredAt: Date.now(),
-        data: { requestId: request.requestId, toolName: request.toolName, approved, reason },
+        data: { requestId: request.requestId, toolName: request.toolName, approved, reason,
+          ...(request.toolCallId ? { toolId: request.toolCallId } : {}) },
       }),
     })
     this.scriptJobs = options.enableScriptJobs && options.userDataDir ? new ScopedScriptJobs(options.userDataDir, this.taskManager, options.onScriptJobsChanged) : undefined

@@ -1,22 +1,23 @@
 import type { TaskExecutionEvent } from '../../shared/types'
 import { formatRuntimeRetryMessage, RUNTIME_FAILURE_MESSAGES, selectRuntimeRetryData } from '../../shared/runtime-feedback'
 import { LOCAL_MEDIA_TOOL, localMediaProgressSchema } from '../../shared/local-media-progress'
+import { CONVERSATION_SCHEDULE_EVENT, conversationScheduleReceiptSchema } from '../../shared/scheduled-creation'
+import { approvalBrowserOrigin } from '../../shared/tool-approval'
+import { arrangementToolDetailSchema, arrangementToolFailureMessage, toolDeliveryConfirmationSchema } from '../../shared/arrangement-tool-progress'
+import { previewToolArguments } from '../../shared/tool-arguments-preview'
 import type { WorkStep } from './types'
+import { standaloneApproval, trackToolTranscript, type ProcessEntry } from './tool-transcript'
 
-export interface TranscriptEntry {
-  id: string
+export interface TranscriptEntry extends ProcessEntry {
   kind: 'thinking' | 'text' | 'tool' | 'status'
-  text: string
-  toolName?: string
-  state?: 'running' | 'completed' | 'failed' | 'waiting-user' | 'unconfirmed'
-  at: number
-  endedAt?: number
 }
 
 export interface NodeTranscript {
   step: WorkStep
   entries: TranscriptEntry[]
   diagnosticRunId?: string
+  resultSummary?: string
+  failureReason?: string
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -62,7 +63,12 @@ function snapshotThinking(data: Record<string, unknown>): string {
   }).join('\n').trim()
 }
 
-/** Excludes prompts, tool arguments/results and session internals from UI state. */
+function navigationOrigin(data: Record<string, unknown>): string | undefined {
+  return data.toolName === 'mcp__playwright__browser_navigate'
+    ? approvalBrowserOrigin(data.origin ?? record(data.input).url) : undefined
+}
+
+/** Selects public progress and bounded tool argument previews for UI state. */
 export function selectTranscriptEvent(event: TaskExecutionEvent): TaskExecutionEvent | null {
   if (event.type === CONVERSATION_SCHEDULE_EVENT) {
     const receipt = conversationScheduleReceiptSchema.safeParse(event.data)
@@ -87,15 +93,39 @@ export function selectTranscriptEvent(event: TaskExecutionEvent): TaskExecutionE
   if (typeof type !== 'string' || (!PROGRESS_TYPES.has(type) && !['message_end', 'arrangement_node_started', 'arrangement_node_completed', 'arrangement_node_failed'].includes(type))) return null
   const safe: Record<string, unknown> = {}
   if (type === 'auto_retry_start') Object.assign(safe, selectRuntimeRetryData(data))
-  if (type === 'tool_execution_end' && data.failureReason === 'execution-uncertain') safe.failureReason = data.failureReason
+  if (type === 'tool_execution_start') {
+    const detail = arrangementToolDetailSchema.safeParse(data.toolDetail)
+    if (detail.success) safe.toolDetail = detail.data
+    const preview = previewToolArguments(data.toolName, data.input)
+    if (preview) safe.input = preview
+    const origin = navigationOrigin(data)
+    if (origin) safe.origin = origin
+  }
+  if (type === 'tool_execution_end') {
+    if (data.failureReason === 'execution-uncertain' || arrangementToolFailureMessage(data.failureReason)) safe.failureReason = data.failureReason
+    if (arrangementToolFailureMessage(data.connectorReason)) safe.connectorReason = data.connectorReason
+    const confirmation = toolDeliveryConfirmationSchema.safeParse(data.deliveryConfirmation)
+    if (confirmation.success) safe.deliveryConfirmation = confirmation.data
+    if (typeof data.confirmedToolId === 'string') safe.confirmedToolId = data.confirmedToolId
+  }
+  if (type === 'approval_resolved') {
+    if (data.reason === 'timeout' || data.approvalIssue === 'approval-timeout') safe.approvalIssue = 'approval-timeout'
+    else if (data.reason === 'run_cancelled' || data.reason === 'shutdown' || data.approvalIssue === 'approval-cancelled') safe.approvalIssue = 'approval-cancelled'
+    else safe.approvalIssue = 'approval-denied'
+  }
   for (const key of ['nodeId', 'nodeRunId', 'eventType', 'text', 'toolId', 'toolName', 'requestId', 'success', 'approved', 'stopReason']) {
     const value = data[key]
     if (typeof value === 'string' || typeof value === 'boolean') safe[key] = value
   }
-  if (event.type === 'arrangement_node_completed' && typeof data.resultSummary === 'string' && data.resultSummary.trim()) {
-    safe.resultSummary = data.resultSummary.slice(0, 4_000)
+  if (event.type === 'arrangement_node_completed') {
+    // Older runs stored the accepted reply as output without a dedicated summary field.
+    const summary = data.resultSummary ?? (data.status === 'COMPLETED' ? data.output : undefined)
+    if (typeof summary === 'string') safe.resultSummary = visibleModelText(summary).slice(0, 4_000)
   }
-  if (event.type === 'arrangement_node_failed' && data.diagnosticAvailable === true) safe.diagnosticAvailable = true
+  if (event.type === 'arrangement_node_failed') {
+    if (data.diagnosticAvailable === true) safe.diagnosticAvailable = true
+    if (typeof data.error === 'string') safe.error = data.error.trim().slice(0, 1_000)
+  }
   if (type === 'message_end' || type === 'turn_end') {
     const thinking = snapshotThinking(data)
     if (thinking) safe.thinking = thinking
@@ -110,6 +140,7 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
   const nodes = new Map(result.map(node => [node.step.id, node]))
   const runNodes = new Map<string, string>()
   const wrappedRuns = new Set<string>()
+  const nodeRunInputs = new Map<string, Record<string, unknown>>()
   const latestLifecycle = new Map<string, TaskExecutionEvent>()
   for (const event of events) {
     const data = record(event.data)
@@ -118,28 +149,31 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
       latestLifecycle.set(node.step.id, event)
       node.diagnosticRunId = event.type === 'arrangement_node_failed' && data.diagnosticAvailable === true && typeof data.nodeRunId === 'string'
         ? data.nodeRunId : undefined
+      node.resultSummary = event.type === 'arrangement_node_completed' && typeof data.resultSummary === 'string'
+        ? data.resultSummary || undefined : undefined
+      node.failureReason = event.type === 'arrangement_node_failed' && typeof data.error === 'string'
+        ? data.error || undefined : undefined
     }
     if (typeof data.nodeRunId === 'string' && typeof data.nodeId === 'string') {
       runNodes.set(data.nodeRunId, data.nodeId)
       if (event.type === 'arrangement_node_progress') wrappedRuns.add(data.nodeRunId)
     }
+    if (event.type === 'tool_execution_start' && typeof data.toolId === 'string') {
+      const preview = previewToolArguments(data.toolName, data.input)
+      if (preview) nodeRunInputs.set(JSON.stringify([event.runId, data.toolId]), preview)
+    }
   }
   const turns = new Map<string, number>()
   const entries = new Map<string, TranscriptEntry>()
+  const tools = trackToolTranscript()
+  const standaloneApprovals = new Map<string, ProcessEntry>()
   const streamedThinking = new Set<string>()
   const activeRetries = new Map<string, { entry: TranscriptEntry; data: ReturnType<typeof selectRuntimeRetryData> }>()
   for (const event of events) {
     const data = record(event.data)
-    if (event.type === 'arrangement_node_completed') {
-      const node = typeof data.nodeId === 'string' ? nodes.get(data.nodeId) : undefined
-      if (node && latestLifecycle.get(node.step.id) === event && typeof data.resultSummary === 'string') {
-        node.entries.push({ id: `${event.runId}:${event.sequence}:result`, kind: 'text', text: data.resultSummary, at: event.occurredAt })
-      }
-      continue
-    }
     const wrapped = event.type === 'arrangement_node_progress'
     const runId = wrapped && typeof data.nodeRunId === 'string' ? data.nodeRunId : event.runId
-    if (!wrapped && wrappedRuns.has(runId) && !['message_end', 'turn_end'].includes(event.type)) continue
+    if (!wrapped && wrappedRuns.has(runId) && !['message_end', 'turn_end', 'approval_requested', 'approval_resolved'].includes(event.type)) continue
     const nodeId = wrapped ? data.nodeId : runNodes.get(runId)
     const node = typeof nodeId === 'string' ? nodes.get(nodeId) : undefined
     if (!node) continue
@@ -172,23 +206,13 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
         streamedThinking.add(turn)
       }
       entry.text += data.text
-    } else if (type === 'tool_execution_start' || type === 'tool_execution_end') {
-      if (typeof data.toolId !== 'string') continue
-      const id = `${runId}:tool:${data.toolId}`
-      let entry = entries.get(id)
-      const toolName = data.toolName
-      if (!entry) {
-        entry = { id, kind: 'tool', text: '工具名称未记录', at, state: 'running' }
-        entries.set(id, entry); node.entries.push(entry)
-      }
-      if (typeof toolName === 'string' && toolName.length > 0 && toolName.length <= 64 && !/[^a-zA-Z0-9_-]/.test(toolName)) {
-        entry.text = '执行工具操作'
-        entry.toolName = toolName
-      }
-      if (type === 'tool_execution_end') {
-        entry.endedAt = at
-        entry.state = data.failureReason === 'execution-uncertain' ? 'unconfirmed' : data.success === false ? 'failed' : 'completed'
-      }
+    } else if (type === 'tool_execution_start' || type === 'tool_execution_end' || type === 'approval_requested' || type === 'approval_resolved') {
+      // Older wrapped events omitted previews. Their corresponding child run may still have one.
+      const savedInput = wrapped && type === 'tool_execution_start' && data.input === undefined && typeof data.toolId === 'string'
+        ? nodeRunInputs.get(JSON.stringify([runId, data.toolId])) : undefined
+      if (tools.update(runId, type, savedInput ? { ...data, input: savedInput } : data, at, entry => node.entries.push(entry))) continue
+      const entry = standaloneApproval(standaloneApprovals, runId, event.sequence, type, data, at)
+      if (entry) node.entries.push(entry)
     } else if (type === 'auto_retry_start') {
       const retry = selectRuntimeRetryData(data)
       const entry: TranscriptEntry = { id: `${runId}:${event.sequence}:status`, kind: 'status', at, text: formatRuntimeRetryMessage({ ...retry, historical: true }) }
@@ -197,15 +221,12 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
         && node.step.state === 'running' && (!latestLifecycle.has(node.step.id) || record(latestLifecycle.get(node.step.id)?.data).nodeRunId === runId)) activeRetries.set(runId, { entry, data: retry })
     } else if (type === 'auto_retry_end' || type === 'retry_budget_exhausted') {
       activeRetries.delete(runId)
-    } else if (type === 'approval_requested') {
-      node.entries.push({ id: `${runId}:${event.sequence}:status`, kind: 'status', text: '等待你的操作确认', at })
     }
   }
   for (const retry of activeRetries.values()) retry.entry.text = formatRuntimeRetryMessage(retry.data)
   return result.map(node => ({ ...node, entries: node.entries.flatMap(entry => {
     if (entry.kind !== 'text') return [entry]
-    const text = entry.id.endsWith(':result') ? entry.text : visibleModelText(entry.text)
+    const text = visibleModelText(entry.text)
     return text ? [{ ...entry, text }] : []
   }) }))
 }
-import { CONVERSATION_SCHEDULE_EVENT, conversationScheduleReceiptSchema } from '../../shared/scheduled-creation'
