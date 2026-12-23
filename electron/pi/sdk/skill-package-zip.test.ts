@@ -47,7 +47,7 @@ describe('authenticated ZIP reader', () => {
     ]) {
       const bytes = Buffer.from(base)
       mutate(bytes)
-      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), /unsafe/)
+      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), { code: 'SKILL_ZIP_FORMAT_INVALID' })
     }
   })
 
@@ -71,7 +71,7 @@ describe('authenticated ZIP reader', () => {
     ]) {
       const bytes = Buffer.from(base)
       mutate(bytes)
-      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), /unsafe/)
+      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), /员工技能包/)
     }
   })
 
@@ -84,12 +84,76 @@ describe('authenticated ZIP reader', () => {
     }
   })
 
+  it('accepts SEP-compatible DEFLATE empty files and directories with or without UTF-8 flags', () => {
+    const files = [entry, { path: '附件/', bytes: Buffer.alloc(0) }, { path: '附件/空.txt', bytes: Buffer.alloc(0) }, guide]
+    for (const utf8Flag of [true, false]) for (const unicodePathExtra of [true, false]) {
+      const bytes = zipFixture(files, { deflate: true, deflateDirectories: true, utf8Flag, unicodePathExtra })
+      assert.deepEqual(readSkillZip(bytes, zipDescriptor(bytes, files)), [entry, { path: '附件', bytes: Buffer.alloc(0), directory: true }, files[2], guide])
+    }
+  })
+
+  it('preserves compatibility with DEFLATE directories that have no compressed payload', () => {
+    const directory = { path: 'assets/', bytes: Buffer.alloc(0) }
+    const files = [directory, entry]
+    const bytes = zipFixture(files)
+    const central = bytes.readUInt32LE(bytes.length - 6)
+    bytes.writeUInt16LE(8, 8)
+    bytes.writeUInt16LE(8, central + 10)
+    assert.deepEqual(readSkillZip(bytes, zipDescriptor(bytes, files)), [{ path: 'assets', bytes: Buffer.alloc(0), directory: true }, entry])
+  })
+
+  it('rejects directory data that is corrupt, non-empty, or inconsistent with its declared size', () => {
+    const directory = { path: 'assets/', bytes: Buffer.alloc(0) }
+    const files = [directory, entry]
+    const corrupt = zipFixture(files, { deflateDirectories: true })
+    corrupt[30 + Buffer.byteLength(directory.path)] = 0xff
+    assert.throws(() => readSkillZip(corrupt, zipDescriptor(corrupt, files)), { code: 'SKILL_ZIP_FORMAT_INVALID' })
+
+    for (const deflateDirectories of [false, true]) {
+      const nonempty = [{ ...directory, bytes: Buffer.from('x') }, entry]
+      const bytes = zipFixture(nonempty, { deflateDirectories })
+      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, nonempty)), { code: 'SKILL_ZIP_INTEGRITY_INVALID' })
+      const central = bytes.readUInt32LE(bytes.length - 6)
+      bytes.writeUInt32LE(0, 14); bytes.writeUInt32LE(0, 22)
+      bytes.writeUInt32LE(0, central + 16); bytes.writeUInt32LE(0, central + 24)
+      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, nonempty)), { code: 'SKILL_ZIP_INTEGRITY_INVALID' })
+    }
+  })
+
+  it('rejects invalid UTF-8 and conflicting Unicode Path extra fields', () => {
+    const files = [entry, guide]
+    const invalidName = zipFixture(files, { utf8Flag: false })
+    invalidName[30] = 0xff
+    invalidName[invalidName.readUInt32LE(invalidName.length - 6) + 46] = 0xff
+    assert.throws(() => readSkillZip(invalidName, zipDescriptor(invalidName, files)), { code: 'SKILL_ZIP_PATH_INVALID' })
+
+    const base = zipFixture(files, { unicodePathExtra: true })
+    const central = base.readUInt32LE(base.length - 6)
+    for (const offset of [30, central + 46]) {
+      for (const relative of [4, 5, 9]) {
+        const bytes = Buffer.from(base)
+        bytes[offset + Buffer.byteLength(entry.path) + relative] ^= 1
+        assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), { code: 'SKILL_ZIP_PATH_INVALID' })
+      }
+    }
+  })
+
+  it('reads signed and unsigned data descriptors even when an entry CRC equals the optional signature', () => {
+    const collision = { path: 'collision.bin', bytes: Buffer.from([172, 10, 122, 213]) }
+    assert.equal(packageCrc32(collision.bytes), 0x08074b50)
+    const files = [entry, collision]
+    for (const zip64 of [false, true]) for (const descriptorSignature of [false, true]) {
+      const bytes = zipFixture(files, { zip64, deflate: true, descriptor: true, descriptorSignature })
+      assert.deepEqual(readSkillZip(bytes, zipDescriptor(bytes, files)), files)
+    }
+  })
+
   for (const path of ['../escape', '/absolute', 'C:/escape', 'a\\b', 'a//b', './a', 'a/../b', 'a/./b', 'a\u0000b', 'a\nb', 'a\u007fb',
     'a/．．/b', 'a/／b', 'a/CON.txt', 'a/COM¹.txt', 'a/ＣＯＭ１', 'a/ｎｕｌ.txt', 'a?', 'a|', 'a＜', 'a.', 'a/\u202efile', '.sep-package-manifest.json']) {
     it('rejects unsafe package path ' + JSON.stringify(path), () => {
       const files = [entry, { path, bytes: Buffer.from('x') }]
       const bytes = zipFixture(files)
-      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), /unsafe/)
+      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), { code: 'SKILL_ZIP_PATH_INVALID' })
     })
   }
 
@@ -100,7 +164,7 @@ describe('authenticated ZIP reader', () => {
     it('rejects duplicate, normalization, parent and entry collisions: ' + paths.join(', '), () => {
       const files = [entry, ...paths.map(path => ({ path, bytes: Buffer.from('x') }))]
       const bytes = zipFixture(files)
-      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), /unsafe/)
+      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), { code: 'SKILL_ZIP_PATH_INVALID' })
     })
   }
 
@@ -114,7 +178,7 @@ describe('authenticated ZIP reader', () => {
     for (const mode of [0xa1ff, 0x21ff, 0x11ff, 0x61ff]) {
       const files = [entry]
       const bytes = zipFixture(files, { mode })
-      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), /unsafe/)
+      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), { code: 'SKILL_ZIP_PATH_INVALID' })
     }
   })
 
@@ -124,7 +188,7 @@ describe('authenticated ZIP reader', () => {
     const artifact = zipDescriptor(bytes, files)
     for (const override of [{ fileCount: 1 }, { byteLength: bytes.length + 1 }, { artifactSha256: 'a'.repeat(64) },
       { entrySha256: 'a'.repeat(64) }, { entryPath: 'other/SKILL.md' }]) {
-      assert.throws(() => readSkillZip(bytes, { ...artifact, ...override }), /unsafe/)
+      assert.throws(() => readSkillZip(bytes, { ...artifact, ...override }), { code: 'SKILL_ZIP_INTEGRITY_INVALID' })
     }
     assert.deepEqual(readSkillZip(bytes, { ...artifact, approvedContentSha256: 'a'.repeat(64) }), files)
   })
@@ -149,10 +213,10 @@ describe('authenticated ZIP reader', () => {
     for (const mutate of mutations) {
       const bytes = Buffer.from(base)
       mutate(bytes)
-      assert.throws(() => readSkillZip(bytes, { ...zipDescriptor(base, files), artifactSha256: packageSha256(bytes) }), /unsafe/)
+      assert.throws(() => readSkillZip(bytes, { ...zipDescriptor(base, files), artifactSha256: packageSha256(bytes) }), /员工技能包/)
     }
     const truncated = base.subarray(0, base.length - 1)
-    assert.throws(() => readSkillZip(truncated, zipDescriptor(truncated, files)), /unsafe/)
+    assert.throws(() => readSkillZip(truncated, zipDescriptor(truncated, files)), { code: 'SKILL_ZIP_FORMAT_INVALID' })
   })
 
   it('accepts entries and packages above old size limits', () => {
@@ -177,7 +241,7 @@ describe('authenticated ZIP reader', () => {
       assert.deepEqual(read, files.map(file => file.path.endsWith('/')
         ? { path: file.path.slice(0, -1), bytes: file.bytes, directory: true }
         : file))
-      assert.throws(() => readSkillZip(bytes, { ...artifact, fileCount: artifact.fileCount + 1 }), /unsafe/)
+      assert.throws(() => readSkillZip(bytes, { ...artifact, fileCount: artifact.fileCount + 1 }), { code: 'SKILL_ZIP_INTEGRITY_INVALID' })
     })
   }
 
@@ -233,11 +297,17 @@ describe('authenticated ZIP reader', () => {
     assert.throws(verify, /unsafe/)
     await writeFile(manifestPath, manifest)
     await rm(join(directory, guide.path))
-    await symlink(join(directory, entry.path), join(directory, guide.path))
-    assert.throws(verify, /unsafe/)
-    await rm(join(directory, guide.path))
+    const linked = await symlink(join(directory, entry.path), join(directory, guide.path), 'file').then(() => true, error => {
+      if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+      t.diagnostic('File symlink check requires Windows Developer Mode or symlink privileges')
+      return false
+    })
+    if (linked) {
+      assert.throws(verify, /unsafe/)
+      await rm(join(directory, guide.path))
+    }
     await writeFile(join(directory, guide.path), guide.bytes)
-    await symlink(directory, join(root, 'alias'))
+    await symlink(directory, join(root, 'alias'), process.platform === 'win32' ? 'junction' : 'dir')
     assert.throws(() => verifyPackageCache(join(root, 'alias/SKILL.md'), manifest), /unsafe/)
     await rm(join(directory, 'output/empty'), { recursive: true })
     assert.throws(verify, /unsafe/)

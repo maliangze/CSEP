@@ -3,15 +3,18 @@ import type { SkillArtifactAvailable } from '../../common/platform/skill-artifac
 import { packageCrc32, packageSha256, type SkillPackageFile } from './skill-package-zip'
 import { skillZipEnd } from '../../common/skill-zip-format'
 
-export function zipFixture(files: readonly SkillPackageFile[], options: { deflate?: boolean; descriptor?: boolean; mode?: number; zip64?: boolean } = {}): Buffer {
+export function zipFixture(files: readonly SkillPackageFile[], options: {
+  deflate?: boolean; deflateDirectories?: boolean; descriptor?: boolean; descriptorSignature?: boolean
+  utf8Flag?: boolean; unicodePathExtra?: boolean; mode?: number; zip64?: boolean
+} = {}): Buffer {
   const locals: Buffer[] = []
   const centrals: Buffer[] = []
   let offset = 0
   for (const file of files) {
     const directory = file.path.endsWith('/')
     const name = Buffer.from(file.path)
-    const flags = 0x0800 | (options.descriptor && !directory ? 8 : 0)
-    const method = options.deflate && !directory ? 8 : 0
+    const flags = (options.utf8Flag === false ? 0 : 0x0800) | (options.descriptor && !directory ? 8 : 0)
+    const method = (directory ? options.deflateDirectories : options.deflate) ? 8 : 0
     const compressed = method === 8 ? deflateRawSync(file.bytes) : file.bytes
     const crc = packageCrc32(file.bytes)
     const local = Buffer.alloc(30)
@@ -25,20 +28,30 @@ export function zipFixture(files: readonly SkillPackageFile[], options: { deflat
       local.writeUInt32LE(file.bytes.length, 22)
     }
     local.writeUInt16LE(name.length, 26)
-    const localExtra = Buffer.alloc(options.zip64 ? 20 : 0)
+    const unicodeExtra = Buffer.alloc(options.unicodePathExtra ? 9 + name.length : 0)
+    if (options.unicodePathExtra) {
+      unicodeExtra.writeUInt16LE(0x7075, 0)
+      unicodeExtra.writeUInt16LE(5 + name.length, 2)
+      unicodeExtra[4] = 1
+      unicodeExtra.writeUInt32LE(packageCrc32(name), 5)
+      name.copy(unicodeExtra, 9)
+    }
+    const localZip64Extra = Buffer.alloc(options.zip64 ? 20 : 0)
     if (options.zip64) {
       local.writeUInt16LE(45, 4); local.writeUInt32LE(0xffffffff, 18); local.writeUInt32LE(0xffffffff, 22)
-      local.writeUInt16LE(20, 28)
-      localExtra.writeUInt16LE(1); localExtra.writeUInt16LE(16, 2)
-      localExtra.writeBigUInt64LE(BigInt(file.bytes.length), 4); localExtra.writeBigUInt64LE(BigInt(compressed.length), 12)
+      localZip64Extra.writeUInt16LE(1); localZip64Extra.writeUInt16LE(16, 2)
+      localZip64Extra.writeBigUInt64LE(BigInt(file.bytes.length), 4); localZip64Extra.writeBigUInt64LE(BigInt(compressed.length), 12)
     }
-    const descriptor = Buffer.alloc(flags & 8 ? (options.zip64 ? 24 : 16) : 0)
+    const localExtra = Buffer.concat([localZip64Extra, unicodeExtra])
+    local.writeUInt16LE(localExtra.length, 28)
+    const signatureSize = options.descriptorSignature === false ? 0 : 4
+    const descriptor = Buffer.alloc(flags & 8 ? signatureSize + (options.zip64 ? 20 : 12) : 0)
     if (flags & 8) {
-      descriptor.writeUInt32LE(0x08074b50, 0)
-      descriptor.writeUInt32LE(crc, 4)
+      if (signatureSize) descriptor.writeUInt32LE(0x08074b50, 0)
+      descriptor.writeUInt32LE(crc, signatureSize)
       if (options.zip64) {
-        descriptor.writeBigUInt64LE(BigInt(compressed.length), 8); descriptor.writeBigUInt64LE(BigInt(file.bytes.length), 16)
-      } else { descriptor.writeUInt32LE(compressed.length, 8); descriptor.writeUInt32LE(file.bytes.length, 12) }
+        descriptor.writeBigUInt64LE(BigInt(compressed.length), signatureSize + 4); descriptor.writeBigUInt64LE(BigInt(file.bytes.length), signatureSize + 12)
+      } else { descriptor.writeUInt32LE(compressed.length, signatureSize + 4); descriptor.writeUInt32LE(file.bytes.length, signatureSize + 8) }
     }
     const central = Buffer.alloc(46)
     central.writeUInt32LE(0x02014b50, 0)
@@ -52,15 +65,17 @@ export function zipFixture(files: readonly SkillPackageFile[], options: { deflat
     central.writeUInt16LE(name.length, 28)
     central.writeUInt32LE(((options.mode ?? (directory ? 0x41c0 : 0x8180)) << 16) >>> 0, 38)
     central.writeUInt32LE(offset, 42)
-    const centralExtra = Buffer.alloc(options.zip64 ? 28 : 0)
+    const centralZip64Extra = Buffer.alloc(options.zip64 ? 28 : 0)
     if (options.zip64) {
       central.writeUInt16LE(45, 6); central.writeUInt32LE(0xffffffff, 20); central.writeUInt32LE(0xffffffff, 24)
-      central.writeUInt32LE(0xffffffff, 42); central.writeUInt16LE(28, 30)
-      centralExtra.writeUInt16LE(1); centralExtra.writeUInt16LE(24, 2)
-      centralExtra.writeBigUInt64LE(BigInt(file.bytes.length), 4)
-      centralExtra.writeBigUInt64LE(BigInt(compressed.length), 12)
-      centralExtra.writeBigUInt64LE(BigInt(offset), 20)
+      central.writeUInt32LE(0xffffffff, 42)
+      centralZip64Extra.writeUInt16LE(1); centralZip64Extra.writeUInt16LE(24, 2)
+      centralZip64Extra.writeBigUInt64LE(BigInt(file.bytes.length), 4)
+      centralZip64Extra.writeBigUInt64LE(BigInt(compressed.length), 12)
+      centralZip64Extra.writeBigUInt64LE(BigInt(offset), 20)
     }
+    const centralExtra = Buffer.concat([centralZip64Extra, unicodeExtra])
+    central.writeUInt16LE(centralExtra.length, 30)
     const record = Buffer.concat([local, name, localExtra, compressed, descriptor])
     locals.push(record)
     centrals.push(Buffer.concat([central, name, centralExtra]))

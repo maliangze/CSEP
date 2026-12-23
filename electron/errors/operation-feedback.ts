@@ -202,6 +202,7 @@ export function operationFeedback(error: unknown, operation: FeedbackOperation, 
     const base = mapped ?? { code: error.code, statusCode: ERROR_CODES[error.code].status, message: ERROR_CODES[error.code].message }
     if (error.publicFeedback) return { ...base, message: error.publicFeedback }
     if (error.code === 'MEDIA_REPLAY_BLOCKED' || error.code === 'SKILL_PATH_UNSUPPORTED' ||
+      error.code === 'SKILL_ZIP_FORMAT_INVALID' || error.code === 'SKILL_ZIP_PATH_INVALID' || error.code === 'SKILL_ZIP_INTEGRITY_INVALID' ||
       error.code === 'MEDIA_QUOTE_APPROVAL_TIMEOUT' || error.code === 'MEDIA_QUOTE_APPROVAL_UNAVAILABLE' ||
       error.code === 'PAYMENT_FUNDING_CHANGED' || error.code === 'MEDIA_QUOTE_DECLINED') {
       return { ...base, message: ERROR_CODES[error.code].message }
