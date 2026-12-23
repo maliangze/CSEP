@@ -361,9 +361,10 @@ describe('real SDK model request awareness', () => {
     [200, { code: 'previous_response_not_found', message: "Previous response with id 'resp_test' not found.", retryable: true }, 'MODEL_SESSION_CONTEXT_EXPIRED'],
   ] as const) it('does not compact ' + status + ' ' + expected + ' ' + error.message, { timeout: 30_000 }, async t => {
     let attempts = 0
+    const rejectedHistory = expected === 'MODEL_SESSION_CONTEXT_EXPIRED'
     const f = await fixture(t, (_body, response) => {
       if (++attempts === 1) return answer(response, 'Earlier useful findings. '.repeat(5000))
-      if (attempts > 2) return answer(response, 'Done')
+      if (attempts > 2 && !rejectedHistory) return answer(response, 'Done')
       response.writeHead(status, { 'Content-Type': status === 200 ? 'text/event-stream' : 'application/json', 'Retry-After': '0' })
       response.end(status === 200 ? `event: error\ndata: ${JSON.stringify({ error })}\n\n` : JSON.stringify({ error }))
     })
@@ -371,7 +372,10 @@ describe('real SDK model request awareness', () => {
     f.session.subscribe(event => { if (event.failure) failures.push(event.failure) })
     await f.session.prompt('Gather findings.')
     await f.session.prompt('Finish the work.')
-    assert.deepEqual(f.kinds, expected === 'retry' ? ['execution', 'execution', 'retry'] : ['execution', 'execution'])
+    const expectedKinds = ['execution', 'execution']
+    if (expected === 'retry') expectedKinds.push('retry')
+    if (rejectedHistory) expectedKinds.push('recovery')
+    assert.deepEqual(f.kinds, expectedKinds)
     if (expected !== 'retry') assert.ok(failures.some(message => runtimeFeedback(new Error(message)).code === expected))
   })
   for (const status of [200, 400, 422, 502, 503]) it(`does not retry provider invalid_request_error wrapped in HTTP ${status}`, { timeout: 5000 }, async t => {
