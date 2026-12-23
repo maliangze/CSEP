@@ -28,6 +28,7 @@ interface TransportDependencies {
   fetch?: typeof globalThis.fetch
   now?: () => number
   secrets?: readonly string[]
+  onFirstByte?: (elapsedMs: number) => void
 }
 
 function safeIdentifier(value: unknown, secrets: readonly string[] = []): string | undefined {
@@ -111,7 +112,10 @@ export async function fetchWithModelDiagnostics(
         }
         if (value.byteLength > 0) {
           const receivedAt = now()
-          firstByteAt ??= receivedAt
+          if (firstByteAt === undefined) {
+            firstByteAt = receivedAt
+            try { dependencies.onFirstByte?.(Math.max(0, receivedAt - startedAt)) } catch { /* Diagnostics only. */ }
+          }
           lastByteAt = receivedAt
           bytesReceived += value.byteLength
         }

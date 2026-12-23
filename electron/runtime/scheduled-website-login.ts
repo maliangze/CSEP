@@ -9,7 +9,7 @@ export function requiresWebsiteLogin(text: string): boolean {
 }
 
 export async function prepareScheduledWebsite(
-  browser: BrowserWorkspaceAgent, sources: readonly string[], request: () => Promise<{ approved: boolean; reason: string }>, signal: AbortSignal,
+  browser: BrowserWorkspaceAgent, sources: readonly string[], request: (source?: string) => Promise<{ approved: boolean; reason: string }>, signal: AbortSignal,
 ): Promise<ScheduleApprovalDecision> {
   try {
     return await verifyLogin(browser, sources, request, signal)
@@ -20,7 +20,7 @@ export async function prepareScheduledWebsite(
 }
 
 async function verifyLogin(
-  browser: BrowserWorkspaceAgent, sources: readonly string[], request: () => Promise<{ approved: boolean; reason: string }>, signal: AbortSignal,
+  browser: BrowserWorkspaceAgent, sources: readonly string[], request: (source?: string) => Promise<{ approved: boolean; reason: string }>, signal: AbortSignal,
 ): Promise<ScheduleApprovalDecision> {
   const current = browser.current()
   const source = sources.find(url => current && sameLoginSite(url, current.url)) ?? sources[0]
@@ -30,7 +30,7 @@ async function verifyLogin(
   }
   browser.reveal(true)
   try {
-    const decision = await request()
+    const decision = await request(source)
     signal.throwIfAborted()
     if (!decision.approved) {
       if (decision.reason === 'timeout') return { loginError: '等待网站登录超时，定时任务未启用，请重新发起。', cancelled: true }

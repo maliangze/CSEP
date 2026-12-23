@@ -80,10 +80,10 @@ export class SharedBrowserOwner {
         try {
           const result = await tool.execute(id, input, operationSignal, ...rest)
           assertLease()
-          if (result.details.browserSessionClosed || (result.details.executionUncertain && !result.details.browserWorkspacePaused)) {
+          if (result.details.browserSessionClosed || (result.details.executionUncertain && !result.details.browserWorkspaceRetained)) {
             await this.close()
           } else {
-            // A settled embedded call has already detached its per-operation transport.
+            // The transport no longer holds the completed operation's authority.
             operationSignal.throwIfAborted()
           }
           return result
@@ -96,6 +96,7 @@ export class SharedBrowserOwner {
         if (lease.pending) { await this.close(); return }
         this.lease = undefined
         lease.cancellation.abort()
+        active.beginBrowserLease?.()
         this.idle = setTimeout(() => { void this.close().catch(() => undefined) }, this.idleMs)
         this.idle.unref()
       } }

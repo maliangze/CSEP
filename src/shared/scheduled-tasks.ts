@@ -1,10 +1,12 @@
 import { z } from 'zod'
-import { browserWorkspaceDisplayUrl } from './browser-workspace'
+import { browserWorkspaceDisplayUrl, browserWorkspaceSourceUrls, reconcileWebsiteSource } from './browser-workspace'
 import { isScheduledWebsiteSource } from './browser-navigation'
 
 export function scheduledWebsiteSources(input: ScheduleInput): string[] {
   if (input.mode === 'empty-text' || input.localWorkspaceIdentity || input.workspaceIdentity) return []
-  return input.browserSources?.filter(isScheduledWebsiteSource) ?? []
+  if (!input.browserSources?.length) return []
+  const targets = browserWorkspaceSourceUrls(input.goal).filter(isScheduledWebsiteSource)
+  return [...new Set(input.browserSources.filter(isScheduledWebsiteSource).map(source => reconcileWebsiteSource(source, targets)))]
 }
 import type { ArrangementDeliverable, ArrangementMediaRequirement } from './types'
 import type { ImageRequestedSpec } from './media-spec-contract'
@@ -141,6 +143,7 @@ export const scheduledOperationSchema = z.object({
   receipt: z.string().max(256).optional(),
   delivery: scheduledDeliveryReceiptSchema.optional().catch(undefined),
   impact: z.literal('auxiliary').optional().catch(undefined),
+  browserHttpStatus: z.number().int().min(400).max(599).optional(),
   reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'previous-submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'website-authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'diagnostic-rejected', 'browser-redirect-unverified', 'wechat-unbound', 'wechat-rebind', 'wechat-no-context']).optional(),
 }).strict()
 export type ScheduledOperation = z.infer<typeof scheduledOperationSchema>

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
+import { browserWorkspaceSourceUrls, reconcileWebsiteSource } from '../../src/shared/browser-workspace'
 import { isScheduledWebsiteSource } from '../../src/shared/browser-navigation'
 import { isScheduledCreationFinished, isScheduledCreationWorking, scheduledCreationProgressAction, scheduledCreationRequestSchema, scheduleInterpretationSchema, type ScheduledCreation, type ScheduledCreationRequest, type ScheduledCreationInterpreterInput, type ConversationScheduleDraft, type ConversationScheduleReceipt, type ScheduleInterpretation } from '../../src/shared/scheduled-creation'
 import { isWechatScheduledFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduledClientImagesMissing, type ModelScheduledInput, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
@@ -26,7 +26,10 @@ function draftWebsiteSources(record: ScheduledCreation, previous: ScheduledCreat
   candidate: ScheduleInterpretation, reviewedSource?: string): string[] {
   const current = browserWorkspaceSourceUrls(record.messages.at(-1)?.content ?? record.request.message)
   if (reviewedSource) current.push(reviewedSource)
-  if (current.length) return [...new Set(current)].filter(isScheduledWebsiteSource).slice(0, 8)
+  if (current.length) {
+    const targets = browserWorkspaceSourceUrls(candidate.task.goal ?? '').filter(isScheduledWebsiteSource)
+    return [...new Set(current.filter(isScheduledWebsiteSource).map(source => reconcileWebsiteSource(source, targets)))].slice(0, 8)
+  }
 
   // Compare raw goals. The persisted definition also includes formatted deliverables.
   const previousGoal = record.interpretation?.task.goal

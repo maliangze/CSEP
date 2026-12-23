@@ -12,6 +12,7 @@ import { runtimeFileToolPolicy } from '../../runtime/file-tool-policy'
 import { bundledPythonExecutable, type runPython } from '../../runtime/python-runtime'
 import { powerShellToolAllowed } from './pi-python-tool'
 import { powerShellTool, pythonTool } from './pi-coding-agent-adapter'
+import { collectTable } from './browser-table-collection'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
 import { ScopedScriptJobs } from '../../runtime/scoped-script-jobs'
 import { scriptJobDeferred } from '../../runtime/script-job-manager'
@@ -569,6 +570,25 @@ test('legacy single output keeps the selected text original route without allowi
   assert.deepEqual(approvals, ['run_python', 'file_edit_once'])
   assert.equal(await readFile(path, 'utf8'), 'after')
   assert.equal((await invoke(tool, input, 'stale')).export.error?.code, 'OUTPUT_CONFLICT')
+})
+
+test('collected table inputs are isolated and round-trip through WASI', { skip: !process.env.SEP_PYTHON_DEV_RESOURCES }, async t => {
+  const executable = bundledPythonExecutable()
+  assert.ok(executable)
+  const { config, workspaceDir } = await fixture(t)
+  const tables = new Map<string, Buffer>()
+  const rows = Array.from({ length: 220 }, (_, i) => [String(i + 1), '测试数据'])
+  const result = await collectTable({ expectedRows: 220, keyColumn: 1 }, tables,
+    async () => ({ rows, headers: ['编号', '名称'] }), async () => assert.fail(), async () => {}, new AbortController().signal)
+  const input = { ...request, inputs: result.inputs, code: `import json
+data = json.load(open('inputs/table.json', encoding='utf8'))
+assert len(data['rows']) == 220
+with open('outputs/rows.json','w',encoding='utf8') as f:
+    json.dump(data['rows'], f, ensure_ascii=False)` }
+  assert.equal((await invoke(pythonTool(config, executable), input)).export.error?.code, 'PATH_DENIED')
+  const saved = await invoke(pythonTool(config, executable, undefined, undefined, tables), input)
+  assert.equal(saved.export.status, 'saved', JSON.stringify(saved))
+  assert.deepEqual(JSON.parse(await readFile(join(workspaceDir,'rows.json'),'utf8')), rows)
 })
 
 test('WASI saves a complete UTF-8 text file above the write limit with NUL intact',

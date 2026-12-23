@@ -1,15 +1,18 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { basename, join } from 'node:path'
+import { captureButtonDownload, handleWorkspaceDownload } from './browser-workspace-download'
 import { app, session, WebContentsView, BrowserWindow, type Session, type WebContents } from 'electron'
 import { isWebsiteLoginUrl } from '../../src/shared/browser-navigation'
-import { browserWorkspaceDisplayUrl, browserWorkspaceUrl, type BrowserWorkspaceHostCommand, type BrowserWorkspaceState, type BrowserWorkspaceViewport } from '../../src/shared/browser-workspace'
+import { browserWorkspaceDisplayUrl, browserWorkspaceUrl, runLoginPrefix, type BrowserWorkspaceHostCommand, type BrowserWorkspaceState, type BrowserWorkspaceViewport } from '../../src/shared/browser-workspace'
 import type { BrowserPageAction, BrowserWorkspaceAgent, BrowserWorkspaceOwner, BrowserWorkspacePage, BrowserWorkspaceRuntimePort } from '../domain/browser-workspace'
 import { BrowserWorkspaceActionDenied, BrowserWorkspaceDataResponse, BrowserWorkspaceNavigationFailed, BrowserWorkspacePolicyDenied, BrowserWorkspaceRedirectBlocked } from '../domain/browser-workspace'
-import { browserWorkspaceAllowsRedirect, browserWorkspaceLoadError } from '../common/browser-workspace-navigation'
+import { browserWorkspaceAllowsRedirect, browserWorkspaceLoadError, sameLoginSite } from '../common/browser-workspace-navigation'
 import { redactText } from '../common/redact'
 import { appError } from '../errors/app-error'
 import { browserWorkspaceAllowsFrame, browserWorkspaceAllowsPage, installBrowserWorkspaceNetworkGuard, validateBrowserFixtureOrigin } from './browser-workspace-network'
 import { connectWorkspacePage } from './browser-workspace-cdp'
 import { browserPageScript } from './browser-workspace-page'
+import { updateCursor } from './browser-workspace-cursor'
 
 const maxTabs = 12
 const idleMs = 30 * 60_000
@@ -17,6 +20,7 @@ const ownerKey = (owner: BrowserWorkspaceOwner) => JSON.stringify([owner.enterpr
 const workKey = (owner: BrowserWorkspaceOwner, taskId: string) => JSON.stringify([ownerKey(owner), taskId])
 
 interface Tab {
+  agentOpenedAt?: number
   loginBlocked?: boolean
   view: WebContentsView
   partition: Session
@@ -26,12 +30,16 @@ interface Tab {
   notice?: string
   blockedDataUrl?: string
   loginRedirect?: URL
+  requestedOrigin?: string
   agentNavigation?: { origin: string; blockedOrigin?: string; authentication?: boolean; jsonStatus?: number }
 }
 
 interface Workspace {
+  lastAgentOpen?: number
+  autoHidden?: boolean
   owner: BrowserWorkspaceOwner
   scheduledSources?: readonly string[]
+  login?: { origin: string; cancel(): void; confirm(): boolean; canConfirm: boolean }
   taskId: string
   tabs: Map<number, Tab>
   activeId: number | null
@@ -39,15 +47,19 @@ interface Workspace {
   reveal: number
   handoff: boolean
   paused: boolean
-  reviewRevision?: number
   controlRevision: number
   operation?: AbortController
+  operationSignal?: AbortSignal
+  idleConnection?: { id: number; revision: number; close(): void }
+  aiTurn?: symbol
   idle?: ReturnType<typeof setTimeout>
 }
 
 const partitions = new WeakMap<Session, Set<number>>()
 const notices = new Map<number, (message: string, jsonStatus?: number, url?: string) => void>()
 const scheduledRequests = new Map<number, (url: string, mainFrame?: boolean) => boolean>()
+// Only an uncommitted child created by this opener can inherit its download context.
+const downloadPopups = new Map<number, { opener: WebContents; valid(): boolean; close(): void }>()
 function workspaceSession(owner: BrowserWorkspaceOwner, fixtureOrigin?: string, anonymousRun?: string): Session {
   const hash = createHash('sha256').update(ownerKey(owner))
   // Test fixtures use a fresh memory-only partition; no session settings can
@@ -66,9 +78,29 @@ function workspaceSession(owner: BrowserWorkspaceOwner, fixtureOrigin?: string, 
     isolated.on('select-hid-device', (event, _details, reply) => { event.preventDefault(); reply() })
     isolated.on('select-usb-device', (event, _details, reply) => { event.preventDefault(); reply() })
     isolated.on('select-serial-port', (event, _ports, _page, reply) => { event.preventDefault(); reply('') })
-    isolated.on('will-download', (event, _item, contents) => {
-      event.preventDefault()
-      notices.get(contents.id)?.('下载已拦截。浏览器工作区暂不支持直接下载文件。')
+    isolated.on('will-download', (event, item, contents) => {
+      const id = contents?.id
+      const source = item.getURL().replace(/^blob:/, '')
+      const popup = downloadPopups.get(id)
+      const owner = popup?.valid() ? popup.opener : contents
+      const allowed = !!owner && tabs.has(id) && tabs.has(owner.id) && owner.session === isolated &&
+        browserWorkspaceAllowsPage(owner.getURL(), fixtureOrigin) &&
+        browserWorkspaceAllowsPage(source, fixtureOrigin) && scheduledRequests.get(id)?.(source, true) !== false
+      const notify = notices.get(owner?.id)
+      if (!allowed) {
+        event.preventDefault()
+        notify?.('下载来源不符合当前浏览器的访问范围。')
+        return
+      }
+      if (handleWorkspaceDownload(event, item, owner, source, popup?.close)) return
+      const name = basename(item.getFilename()).replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, '_').replace(/[. ]+$/, '') || 'download'
+      const file = randomUUID().slice(0, 12) + '-' + name.slice(-128)
+      item.setSavePath(join(app.getPath('downloads'), file))
+      notify?.('下载已开始。')
+      item.once('done', (_event, status) => {
+        notify?.(status === 'completed' ? '已保存到下载目录：' + file : '下载未完成。')
+        popup?.close()
+      })
     })
     installBrowserWorkspaceNetworkGuard(isolated, () => tabs.size > 0, fixtureOrigin,
       (id, message, jsonStatus, url) => notices.get(id)?.(message, jsonStatus, url),
@@ -95,6 +127,8 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   private readonly workspaces = new Map<string, Workspace>()
   private presented?: { key: string; token: string; bounds: NonNullable<BrowserWorkspaceViewport['bounds']> }
   private readonly attached = new Map<WebContentsView, BrowserWindow>()
+  private cursorView?: WebContentsView
+  private readonly turns = new Map<string, symbol>()
   private backgroundWindow?: BrowserWindow
   private revision = 0
   private epoch = 0
@@ -120,7 +154,17 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
 
   command(owner: BrowserWorkspaceOwner, { taskId, command }: BrowserWorkspaceHostCommand): BrowserWorkspaceState {
     const key = workKey(owner, taskId)
-    if (command.action === 'state') return this.state(this.workspaces.get(key))
+    const active = this.workspaces.get(key)
+    if (taskId.startsWith(runLoginPrefix)) {
+      if (!active?.login) return this.state()
+      if (command.action === 'cancelRunLogin') active.login.cancel()
+      if (command.action === 'confirmHandoff') {
+        if (!active.login.confirm()) throw appError('INVALID_STATE', { message: '当前页面尚未进入可继续的业务页面，请先完成登录或等待加载完成。' })
+        return this.state(active.login ? active : undefined)
+      }
+      if (!active.login || !['select', 'reload'].includes(command.action)) return this.state(active.login ? active : undefined)
+    }
+    if (command.action === 'state') return this.state(active)
     if (command.action === 'releaseLogin') {
       this.close(owner, taskId)
       return this.state()
@@ -128,12 +172,12 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     const work = this.getOrCreate(owner, taskId)
     this.keepAlive(work)
     switch (command.action) {
+      case 'cancelRunLogin': throw appError('INVALID_ARGUMENT')
+      case 'confirmHandoff':
+        if (!work.login?.confirm()) throw appError('INVALID_STATE', { message: '当前页面尚未进入可继续的业务页面，请先完成登录或等待加载完成。' })
+        break
       case 'pause': this.pause(work); break
       case 'resume':
-        if (work.reviewRevision !== command.reviewRevision) {
-          throw appError('INVALID_STATE', { message: '浏览器状态已变化，请重新核对。' })
-        }
-        work.reviewRevision = undefined
         work.paused = false
         work.controlRevision++
         this.update(work)
@@ -192,12 +236,41 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     this.present()
   }
 
+  /** Snapshot the turn without allocating a browser for text-only conversations. */
+  beginConversationTurn(owner: BrowserWorkspaceOwner, taskId: string): (completed?: boolean) => void {
+    const key = workKey(owner, taskId)
+    const epoch = this.epoch
+    const start = this.revision
+    const turn = Symbol()
+    this.turns.set(key, turn)
+    return (completed = true) => {
+      if (this.turns.get(key) !== turn) return
+      this.turns.delete(key)
+      const work = this.workspaces.get(key)
+      if (!work || epoch !== this.epoch) return
+      if (work.aiTurn === turn) {
+        work.aiTurn = undefined
+        this.update(work)
+      }
+      if (!completed || work.operation || work.paused || work.handoff) return
+      if ((work.lastAgentOpen ?? 0) <= start) return
+      for (const [id, tab] of work.tabs) {
+        if (tab.agentOpenedAt !== undefined && tab.agentOpenedAt > start) this.closeTab(work, id)
+      }
+      if (!work.tabs.size) {
+        work.autoHidden = true
+        work.reveal = -(Math.abs(work.reveal) + 1)
+        this.update(work)
+      }
+    }
+  }
+
   agent(owner: BrowserWorkspaceOwner, taskId: string): BrowserWorkspaceAgent {
     return this.createAgent(owner, taskId)
   }
 
-  scheduledAgent(owner: BrowserWorkspaceOwner, runId: string, sources: readonly string[]): BrowserWorkspaceAgent {
-    return this.createAgent(owner, `scheduled:${runId}`, sources.slice())
+  scheduledAgent(owner: BrowserWorkspaceOwner, runId: string, sources: readonly string[], manualLogin = false): BrowserWorkspaceAgent {
+    return this.createAgent(owner, manualLogin ? runLoginPrefix + randomUUID() : `scheduled:${runId}`, sources.slice())
   }
 
   private createAgent(owner: BrowserWorkspaceOwner, taskId: string, scheduledSources?: readonly string[]): BrowserWorkspaceAgent {
@@ -215,15 +288,22 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         const target = ensure()
         if (target.paused || target.handoff) throw new BrowserWorkspaceActionDenied('浏览器已暂停或由用户接管，请等待用户点击“继续 AI”。')
         if (target.operation) throw new BrowserWorkspaceActionDenied('上一项浏览器操作仍在结束，请稍后重试。')
+        if (target.autoHidden) {
+          target.autoHidden = false
+          target.reveal = 0
+        }
         const operation = new AbortController()
         target.operation = operation
+        target.aiTurn = this.turns.get(key)
         const abort = () => operation.abort()
         signal.addEventListener('abort', abort, { once: true })
         const combined = AbortSignal.any([signal, operation.signal])
+        target.operationSignal = combined
         const finish = () => {
           signal.removeEventListener('abort', abort)
           if (target.operation !== operation) return
           target.operation = undefined
+          target.operationSignal = undefined
           this.update(target)
         }
         try {
@@ -231,14 +311,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
           this.update(target)
           combined.throwIfAborted()
           assertCurrent()
-          const pauseForReview = () => {
-            if (scheduledSources || this.workspaces.get(key) !== target || target.operation !== operation) return false
-            target.reviewRevision = this.revision + 1
-            target.reveal = Math.abs(target.reveal) + 1
-            this.pause(target)
-            return true
-          }
-          return { signal: combined, pauseForReview, finish }
+          return { signal: combined, finish }
         } catch (error) { finish(); throw error }
       },
       navigationError: raw => !browserWorkspaceAllowsPage(raw, this.fixtureOrigin)
@@ -252,7 +325,15 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         this.keepAlive(current)
         return this.page(current, this.requireTab(current, current.activeId))
       },
-      open: () => { const target = ensure(); return this.page(target, this.open(target)) },
+      open: () => { const target = ensure(); return this.page(target, this.open(target, true)) },
+      waitForLogin: scheduledSources && taskId.startsWith(runLoginPrefix)
+        ? signal => this.waitForLogin(ensure(), signal) : undefined,
+      waitForHandoff: scheduledSources ? undefined : async (signal, source) => {
+        const target = existing()
+        if (!target?.handoff || !await this.waitForLogin(target, signal, source)) {
+          throw new BrowserWorkspaceActionDenied('网站登录已中断。')
+        }
+      },
       prepareLogin: url => {
         if (scheduledSources) throw new BrowserWorkspaceActionDenied('后台任务无法请求登录。')
         const target = ensure()
@@ -273,7 +354,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
           }
           return
         }
-        const tab = reusable?.[1] ?? this.open(target)
+        const tab = reusable?.[1] ?? this.open(target, true)
         if (url) void this.load(target, tab, url).catch(() => undefined)
       },
       select: id => this.select(ensure(), id),
@@ -299,12 +380,143 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     }
   }
 
+  private async waitForLogin(work: Workspace, signal: AbortSignal, source?: string): Promise<boolean> {
+    const scheduled = !!work.scheduledSources
+    const initial = work.activeId !== null ? work.tabs.get(work.activeId) : undefined
+    if (work.operation || work.login || signal.aborted || (scheduled && !initial)) return false
+    const origin = source ?? (scheduled || initial?.loginRedirect ? initial?.requestedOrigin : undefined)
+      ?? (scheduled && initial ? browserWorkspaceUrl(initial.view.webContents.getURL())?.origin : undefined)
+      ?? (!scheduled && initial?.requestedOrigin ? initial.requestedOrigin : undefined)
+    if (scheduled && (!origin || work.scheduledSources?.length && !work.scheduledSources.some(url => browserWorkspaceAllowsRedirect(url, origin)))) return false
+    const redirect = scheduled ? initial?.loginRedirect : undefined
+    if (redirect && (!origin || !sameLoginSite(origin, redirect.href))) return false
+    if (scheduled) {
+      work.handoff = true
+      work.controlRevision++
+      work.reveal = Math.abs(work.reveal) + 1
+    }
+    return new Promise<boolean>(resolve => {
+      let checking = false
+      let stable: string | undefined
+      let stalledKey: string | undefined
+      let stalledSince: number | undefined
+      const cancel = () => finish(false)
+      const finish = (success: boolean) => {
+        if (work.login !== login) return
+        clearInterval(poll)
+        signal.removeEventListener('abort', cancel)
+        work.login = undefined
+        if (!scheduled) {
+          this.update(work)
+          resolve(success)
+          return
+        }
+        work.handoff = false
+        work.reveal = -work.reveal
+        work.controlRevision++
+        if (this.presented?.key === workKey(work.owner, work.taskId)) this.presented = undefined
+        this.update(work)
+        this.changed(work.taskId)
+        resolve(success)
+      }
+      const siteAllowed = (tab: Tab, url: string) => {
+        if (scheduled) {
+          return !!origin && (browserWorkspaceAllowsRedirect(origin, url) ||
+            (work.scheduledSources?.some(item => browserWorkspaceAllowsRedirect(item, url)) ?? false))
+        }
+        if (source) return browserWorkspaceAllowsRedirect(source, url) || sameLoginSite(source, url)
+        if (origin && tab === initial) return browserWorkspaceAllowsRedirect(origin, url) || sameLoginSite(origin, url)
+        return true
+      }
+      const baseReady = (tab: Tab, page: WebContents, revision: number) => {
+        if (work.login !== login || !work.handoff || work.paused || !usable(page) || page.id !== work.activeId || revision !== tab.revision) return false
+        if (page.isLoadingMainFrame() || tab.error || tab.loginBlocked || (tab.status ?? 200) >= 400 || tab.loginRedirect) return false
+        const url = page.getURL()
+        if (!browserWorkspaceAllowsPage(url, this.fixtureOrigin) || !siteAllowed(tab, url)) return false
+        return !isWebsiteLoginUrl(new URL(url))
+      }
+      const setCanConfirm = (value: boolean) => {
+        if (login.canConfirm === value) return
+        login.canConfirm = value
+        this.update(work)
+      }
+      const confirm = (): boolean => {
+        if (!login.canConfirm || work.login !== login || work.activeId === null) return false
+        const tab = work.tabs.get(work.activeId)
+        if (!tab || !baseReady(tab, tab.view.webContents, tab.revision)) return false
+        finish(true)
+        return true
+      }
+      const check = async () => {
+        if (checking || work.login !== login) return
+        const tab = work.activeId !== null ? work.tabs.get(work.activeId) : undefined
+        if (!tab) {
+          if (scheduled) return cancel()
+          stable = undefined
+          stalledKey = undefined
+          stalledSince = undefined
+          setCanConfirm(false)
+          return
+        }
+        const page = tab.view.webContents
+        const revision = tab.revision
+        const ready = () => baseReady(tab, page, revision)
+        checking = true
+        try {
+          if (!ready()) {
+            stable = undefined
+            stalledKey = undefined
+            stalledSince = undefined
+            setCanConfirm(false)
+            return
+          }
+          const key = `${page.id}:${revision}`
+          const valid = await page.executeJavaScriptInIsolatedWorld(1001, [{
+            code: browserPageScript({ action: 'authentication', requireContent: true }, false),
+          }]) === false && ready()
+          if (valid) {
+            stalledKey = undefined
+            stalledSince = undefined
+            if (stable === key) return finish(true)
+            stable = key
+            return
+          }
+          stable = undefined
+          if (!ready()) {
+            stalledKey = undefined
+            stalledSince = undefined
+            setCanConfirm(false)
+            return
+          }
+          if (stalledKey !== key) {
+            stalledKey = key
+            stalledSince = Date.now()
+            setCanConfirm(false)
+          } else if (stalledSince !== undefined && Date.now() - stalledSince >= 5000) {
+            setCanConfirm(true)
+          }
+        } catch {
+          stable = undefined
+        } finally { checking = false }
+      }
+      const login = { origin: origin ?? '', cancel, confirm, canConfirm: false }
+      const poll = setInterval(() => { void check() }, 1200)
+      signal.addEventListener('abort', cancel, { once: true })
+      work.login = login
+      if (scheduled && initial) initial.loginRedirect = undefined
+      this.update(work)
+      if (redirect && initial) void this.load(work, initial, redirect.href).catch(() => undefined)
+    })
+  }
+
   close(owner: BrowserWorkspaceOwner, taskId: string): void {
     const key = workKey(owner, taskId)
     const work = this.workspaces.get(key)
     if (!work) return
     clearTimeout(work.idle)
+    work.login?.cancel()
     work.operation?.abort()
+    work.idleConnection?.close()
     this.workspaces.delete(key)
     this.present()
     for (const [id, tab] of work.tabs) {
@@ -316,6 +528,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
 
   clear(): void {
     this.epoch++
+    this.turns.clear()
     this.presented = undefined
     for (const work of this.workspaces.values()) this.close(work.owner, work.taskId)
   }
@@ -339,8 +552,10 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   private state(work?: Workspace): BrowserWorkspaceState {
     return {
       revision: work?.revision ?? this.revision, activeId: work?.activeId ?? null, reveal: work?.reveal ?? 0, handoff: work?.handoff ?? false,
-      paused: work?.paused ?? false, reviewRevision: work?.reviewRevision,
-      aiRunning: !!work?.operation, controlRevision: work?.controlRevision ?? 0,
+      ...(work?.login?.canConfirm ? { handoffCanConfirm: true } : {}),
+      paused: work?.paused ?? false,
+      aiRunning: !!(work?.operation || work?.aiTurn) && !work?.paused && !work?.handoff, operating: !!work?.operation,
+      controlRevision: work?.controlRevision ?? 0,
       tabs: work ? [...work.tabs].flatMap(([id, tab]) => {
         const page = tab.view.webContents
         if (page.isDestroyed()) return []
@@ -354,9 +569,13 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
 
   private update(work: Workspace): void {
     if (this.workspaces.get(workKey(work.owner, work.taskId)) !== work) return
+    const idle = work.idleConnection
+    if (idle && (work.paused || work.handoff || work.activeId !== idle.id || work.tabs.get(idle.id)?.revision !== idle.revision)) {
+      idle.close()
+    }
     work.revision = ++this.revision
     this.present()
-    if (!work.scheduledSources) this.changed(work.taskId)
+    if (!work.scheduledSources || work.login) this.changed(work.taskId)
   }
 
   private keepAlive(work: Workspace): void {
@@ -399,7 +618,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close()
   }
 
-  private open(work: Workspace, contents?: WebContents): Tab {
+  private open(work: Workspace, agentOpened = false, contents?: WebContents): Tab {
     if (this.workspaces.get(workKey(work.owner, work.taskId)) !== work) throw appError('INVALID_STATE', { message: '浏览器会话已结束。' })
     if (['no-sandbox', 'disable-web-security', 'ignore-certificate-errors'].some(flag => app.commandLine.hasSwitch(flag))) {
       throw appError('INVALID_STATE', { message: '客户端安全配置不允许打开浏览器工作区。' })
@@ -422,11 +641,15 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     page.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
     const id = page.id
     const tab: Tab = { view, partition, revision: 0, error: null }
+    if (agentOpened) {
+      tab.agentOpenedAt = this.revision + 1
+      work.lastAgentOpen = tab.agentOpenedAt
+    }
     const changed = () => this.update(work)
     const notify = (message: string, jsonStatus?: number, url?: string) => {
       if (jsonStatus !== undefined && tab.agentNavigation) tab.agentNavigation.jsonStatus = jsonStatus
       if (jsonStatus !== undefined) tab.blockedDataUrl = url
-      tab.notice = message.slice(0, 240)
+      tab.notice = redactText(message).slice(0, 240)
       changed()
     }
     notices.set(id, notify)
@@ -438,7 +661,11 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         const destination = url.replace(/^blob:/, '')
         const allowed = sources.some(source => browserWorkspaceAllowsRedirect(source, destination))
         const blocked = !allowed && mainFrame && browserWorkspaceUrl(url)
-        if (blocked && isWebsiteLoginUrl(blocked)) tab.loginBlocked = true
+        if (work.login && sameLoginSite(work.login.origin, destination)) return true
+        if (blocked && isWebsiteLoginUrl(blocked)) {
+          tab.loginBlocked = true
+          if (work.taskId.startsWith(runLoginPrefix)) tab.loginRedirect = blocked
+        }
         return allowed
       })
     }
@@ -461,7 +688,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         if (destination && !browserWorkspaceAllowsRedirect(tab.agentNavigation.origin, destination.href)) {
           tab.agentNavigation.blockedOrigin = destination.origin
           tab.agentNavigation.authentication = isWebsiteLoginUrl(destination)
-          if (!work.scheduledSources && tab.agentNavigation.authentication) {
+          if ((!work.scheduledSources || work.taskId.startsWith(runLoginPrefix)) && tab.agentNavigation.authentication) {
             tab.loginRedirect = destination
             notify(`网站请求跳转到 ${destination.origin}，请核对登录站点。`)
           } else notify(`跨站跳转已拦截，目标站点为 ${destination.origin}。请核对后在地址栏打开。`)
@@ -484,8 +711,23 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         overrideBrowserWindowOptions: { webPreferences },
         // A renderer-created popup already has WebContents. Adopt it to keep the
         // original navigation and opener instead of substituting a new page.
-        createWindow: (options: Electron.BrowserWindowConstructorOptions & { webContents?: WebContents }) =>
-          this.open(work, options.webContents).view.webContents,
+        createWindow: (options: Electron.BrowserWindowConstructorOptions & { webContents?: WebContents }) => {
+          const revision = tab.revision
+          const child = this.open(work, !!work.operation && !work.handoff && !work.paused, options.webContents).view.webContents
+          const childId = child.id
+          const context = {
+            opener: page,
+            valid: () => work.tabs.get(id) === tab && usable(page) && revision === tab.revision &&
+              work.tabs.get(childId)?.view.webContents === child && usable(child),
+            close: () => {
+              if (!context.valid() || downloadPopups.get(childId) !== context || child.getURL() && child.getURL() !== 'about:blank') return
+              if (work.activeId === childId) this.select(work, id)
+              this.closeTab(work, childId)
+            },
+          }
+          downloadPopups.set(childId, context)
+          return child
+        },
       }
     })
     page.on('will-attach-webview', event => event.preventDefault())
@@ -515,15 +757,23 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       }
       changed()
     })
-    page.on('did-navigate', (_event, _url, status) => { tab.status = status; changed() })
+    page.on('did-navigate', (_event, url, status) => {
+      if (url && url !== 'about:blank') downloadPopups.delete(id)
+      tab.status = status
+      changed()
+    })
     page.on('did-fail-load', (_event, code, _description, url, mainFrame) => {
       if (mainFrame && code === -20 && tab.blockedDataUrl === url) return
       if (mainFrame && code !== -3) { tab.error = browserWorkspaceLoadError(code); changed() }
     })
     page.on('render-process-gone', () => { tab.revision++; tab.error = '网页进程已退出，请刷新重试。'; changed() })
     page.on('did-stop-loading', changed)
+    page.on('dom-ready', () => {
+      if (this.cursorView === tab.view) void updateCursor(page, 'show')
+    })
     page.on('page-title-updated', changed)
     page.once('destroyed', () => {
+      downloadPopups.delete(id)
       notices.delete(id)
       scheduledRequests.delete(id)
       this.closeTab(work, id)
@@ -548,12 +798,12 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
   private page(work: Workspace, tab: Tab): BrowserWorkspacePage {
     const contents = tab.view.webContents
     const operation = work.operation
-    const assertActive = (allowBlank = false) => {
+    const assertActive = (allowBlank = false, expected = operation) => {
       if (!usable(contents) || work.activeId !== contents.id || this.workspaces.get(workKey(work.owner, work.taskId)) !== work) {
         throw new BrowserWorkspaceActionDenied('活动标签页已变化，请重新读取页面。')
       }
       if (work.handoff) throw new BrowserWorkspaceActionDenied('浏览器正在等待用户操作，请完成接管后继续。')
-      if (work.paused || !operation || work.operation !== operation || operation.signal.aborted) {
+      if (work.paused || !expected || work.operation !== expected || expected.signal.aborted) {
         throw new BrowserWorkspaceActionDenied('浏览器已暂停或本次操作已结束。')
       }
       if (!allowBlank && !browserWorkspaceAllowsPage(contents.getURL(), this.fixtureOrigin)) throw new BrowserWorkspaceActionDenied('请先打开受支持的网页。')
@@ -564,7 +814,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     }
     const inspect = async (input: BrowserPageAction, revision: number): Promise<unknown> => {
       assertSameDocument(revision)
-      const value: unknown = await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: browserPageScript(input) }])
+      const value: unknown = await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: browserPageScript(input, this.cursorView === tab.view) }])
       assertSameDocument(revision)
       return value
     }
@@ -574,7 +824,33 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       get url() { return contents.isDestroyed() ? '' : contents.getURL() },
       get status() { return tab.status },
       get error() { return tab.error },
-      connect: signal => connectWorkspacePage(contents, signal, () => assertActive(true)),
+      connect: signal => {
+        assertActive(true)
+        work.idleConnection?.close()
+        let bound = operation
+        const control = work.controlRevision
+        const transport = connectWorkspacePage(contents, signal, () => assertActive(true, bound), () => this.cursorView === tab.view)
+        const { close, suspend, resume } = transport
+        transport.close = () => {
+          if (work.idleConnection?.close === transport.close) work.idleConnection = undefined
+          close()
+        }
+        transport.suspend = () => {
+          if (work.activeId !== contents.id || work.paused || work.handoff || work.controlRevision !== control ||
+              !bound || bound !== work.operation || !suspend?.()) return false
+          bound = undefined
+          work.idleConnection = { id: contents.id, revision: tab.revision, close: transport.close }
+          return true
+        }
+        transport.resume = next => {
+          if (work.idleConnection?.close !== transport.close || work.operationSignal !== next || !work.operation ||
+              work.controlRevision !== control || tab.revision !== work.idleConnection.revision) return false
+          bound = work.operation
+          work.idleConnection = undefined
+          return resume?.(next) === true
+        }
+        return transport
+      },
       navigate: async (raw, signal, dispatch) => {
         // A newly created tab may still be blank at the first navigation.
         assertActive(true)
@@ -586,6 +862,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         assertActive(true)
         signal.throwIfAborted()
         const navigation: NonNullable<Tab['agentNavigation']> = { origin: url.origin }
+        tab.requestedOrigin = url.origin
         tab.agentNavigation = navigation
         const stop = () => {
           if (!contents.isDestroyed() && tab.agentNavigation === navigation) contents.stop()
@@ -609,6 +886,33 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
         if (!current || tab.loginBlocked || isWebsiteLoginUrl(current)) return true
         const result = await inspect(input, tab.revision)
         return tab.loginBlocked || result
+      },
+      captureDownload: async (signal, dispatch) => {
+        const revision = tab.revision
+        assertSameDocument(revision)
+        // A Content-Disposition response starts a navigation but never commits a new document.
+        const original = contents.getURL()
+        let changed = false
+        const invalidate = () => { changed = true }
+        const check = () => {
+          if (changed || contents.isDestroyed() || contents.getURL() !== original ||
+              work.tabs.get(contents.id) !== tab || work.operation !== operation) {
+            throw new BrowserWorkspaceNavigationFailed('下载页面已变化，未保存文件。')
+          }
+        }
+        contents.on('did-navigate', invalidate)
+        contents.on('did-navigate-in-page', invalidate)
+        contents.on('render-process-gone', invalidate)
+        try {
+          const bytes = await captureButtonDownload(contents, signal, dispatch, check)
+          check()
+          assertActive()
+          return bytes
+        } finally {
+          contents.off('did-navigate', invalidate)
+          contents.off('did-navigate-in-page', invalidate)
+          contents.off('render-process-gone', invalidate)
+        }
       },
       download: async (raw, signal) => {
         const revision = tab.revision
@@ -648,7 +952,7 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
     const window = candidate && !candidate.isDestroyed() ? candidate : null
     const target = this.presented
     const work = target && this.workspaces.get(target.key)
-    const tab = work?.activeId == null ? undefined : work.tabs.get(work.activeId)
+    const tab = work?.activeId == null || (work.scheduledSources && !work.login) ? undefined : work.tabs.get(work.activeId)
     const [width, height] = window?.getContentSize() ?? [0, 0]
     const zoom = window?.webContents.getZoomFactor() ?? 1
     const css = target?.bounds
@@ -658,6 +962,10 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       !tab.view.webContents.isDestroyed() ? { window, view: tab.view, bounds: {
         ...bounds, width: Math.min(bounds.width, width - bounds.x), height: Math.min(bounds.height, height - bounds.y),
       } } : undefined
+    const cursorView = (work?.aiTurn || work?.operation) && !work.paused && !work.handoff && !work.scheduledSources ? visible?.view : undefined
+    const showCursor = cursorView && cursorView !== this.cursorView
+    if (this.cursorView && this.cursorView !== cursorView) void updateCursor(this.cursorView.webContents)
+    this.cursorView = cursorView
     // Detached views stop producing animation frames. Keep only active operations
     // mounted outside the client area so Playwright can check element stability.
     const views = new Map<WebContentsView, { parent: BrowserWindow; rect: Electron.Rectangle }>()
@@ -692,5 +1000,6 @@ export class BrowserWorkspace implements BrowserWorkspaceRuntimePort {
       this.backgroundWindow = undefined
       if (!hidden.isDestroyed()) hidden.destroy()
     }
+    if (showCursor && cursorView) void updateCursor(cursorView.webContents, 'show')
   }
 }

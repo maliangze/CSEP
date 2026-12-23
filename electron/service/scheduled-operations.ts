@@ -119,6 +119,12 @@ export function scheduledOperationIssue(run: ScheduledOccurrence, workCompleted 
   const unexecuted = unresolved.filter(item => item.status === 'not-executed')
   // A blocked redirect stays in the operation log.
   const blockedRedirect = (item: ScheduledOperation) => item.tool === 'mcp__playwright__browser_navigate' && item.reason === 'browser-redirect-unverified'
+  const browserStatus = unexecuted.find(item => item.tool === 'mcp__playwright__browser_navigate' && item.browserHttpStatus)?.browserHttpStatus
+  if (browserStatus) return {
+    code: 'SCHEDULED_OPERATION_NOT_EXECUTED', action: 'fail',
+    message: browserStatus === 404 ? '网页访问失败（HTTP 404），未找到目标页面，请核对任务网址。'
+      : `网页访问失败（HTTP ${browserStatus}），请检查目标网站和访问权限。`,
+  }
   if (unexecuted.some(item => item.reason !== 'read-diagnostic-rejected' && !blockedRedirect(item))) return {
     code: 'SCHEDULED_OPERATION_NOT_EXECUTED', action: 'fail', message: '至少一项外部操作未执行，请查看执行记录。',
   }
@@ -144,14 +150,17 @@ export class ScheduledOperations {
           !run.wechatIntent || run.input.goal !== definition.input.goal || JSON.stringify(run.wechatIntent) !== JSON.stringify(definition.wechatIntent))) return undefined
       return run
     }
-    const recordBlocked: NonNullable<ScheduledToolExecution['recordBlocked']> = async (tool, reason) => {
+    const recordBlocked: NonNullable<ScheduledToolExecution['recordBlocked']> = async (tool, reason, browserHttpStatus) => {
       const safeTool = /^[a-z0-9_]{1,120}$/i.test(tool) ? tool : 'scheduled_unsupported_tool'
       const key = createHash('sha256').update(JSON.stringify(['scheduled-blocked', safeTool, reason])).digest('hex')
       await this.repository.update(scope, data => {
         const run = occurrence(data)
         if (!currentOwner() || !run || !['launching', 'running', 'cancelling'].includes(run.status)) return
         const operations = run.operations ??= []
-        if (operations.length < 256 && !operations.some(item => item.key === key)) operations.push({ key, tool: safeTool, status: 'not-executed', reason })
+        if (operations.length < 256 && !operations.some(item => item.key === key)) operations.push({
+          key, tool: safeTool, status: 'not-executed', reason,
+          ...(browserHttpStatus !== undefined ? { browserHttpStatus } : {}),
+        })
       })
     }
     const authorizedWechat = (data: Awaited<ReturnType<ScheduledRepository['read']>>, signal?: AbortSignal, item?: ScheduledWechatItem) => {

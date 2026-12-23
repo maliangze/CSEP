@@ -576,7 +576,9 @@ export class ArrangementExecutor {
     let mediaSession: ArrangementMediaSession | undefined
     let terminalMediaFailure: unknown
     let scheduledAccessError: ScheduledPathDeniedError | undefined
+    let websiteBlocker: DeliveryIssue | undefined
     let browserIssue: { code: string; reason: string } | undefined
+    let navigationStatus: number | undefined
     const externalOutcomeUncertain = (): DeliveryIssue | undefined => delivery.executionBlocker?.code === externalOutcomeUncertainCode ? delivery.executionBlocker : undefined
     let diagnosticPhase: DiagnosticPhase = 'node-setup'
     const mediaEvidence = this.options.arrangementDiagnostics ? trackMediaToolFailureEvidence() : undefined
@@ -801,11 +803,13 @@ export class ArrangementExecutor {
       const scheduledTextDeliveryPrompt = scheduledTextDeliverables.length
         ? `\n【定时文本交付绑定】${JSON.stringify(scheduledTextDeliverables)}。对这些 ID，优先调用 ${SCHEDULED_TEXT_DELIVERY_TOOL}，只提交 deliverableId 和完整 content。客户端负责在本次运行目录按计划路径保存，不要拼接绝对路径。使用工具返回的相对路径核验和提交；仅当文件超出工具限制或用户明确要求不同的文件名时，才用支持的工具和工作区相对路径保存。`
         : ''
-      const scheduledConnectorDeliverables = plan.scheduledOrigin && toolPolicy.preset !== 'read-only' && toolPolicy.allowedTools.includes('write')
+      const scheduledBrowserDeliverables = plan.scheduledOrigin && toolPolicy.preset !== 'read-only' && toolPolicy.allowedTools.includes('write')
         ? (executionNode.deliverables ?? []).filter(file => (!file.artifact || file.artifact.source === 'workspace') &&
             file.artifact?.kind !== 'image' && file.artifact?.kind !== 'video' && file.contentPolicy !== 'empty' &&
-            file.format.toLowerCase() === 'xlsx' && matchesDeliveryPath(file, file.path, true)).map(({ id, path }) => ({ id, path }))
+            matchesDeliveryPath(file, file.path, true))
         : []
+      const scheduledConnectorDeliverables = scheduledBrowserDeliverables.filter(file => file.format.toLowerCase() === 'xlsx')
+        .map(({ id, path }) => ({ id, path }))
       if (!scheduledFileNode) diagnosticPhase = 'media-setup'
       if (requiresMediaBridge && !localOnly) mediaSession = await this.options.arrangementMedia!.prepareNode({
         taskId, arrangementRunId, nodeRunId, attempt: checkpoint.attempt, planHash: plan.planHash, node,
@@ -954,7 +958,8 @@ export class ArrangementExecutor {
       } : scheduledTools
       const browserSources = plan.scheduledOrigin?.browserSources ?? []
       const browserWorkspace = nodeTools && this.options.scope && !localOnly
-        ? this.options.browserWorkspace?.scheduledAgent?.(this.options.scope, nodeRunId, browserSources) : undefined
+        ? this.options.browserWorkspace?.scheduledAgent?.(this.options.scope, nodeRunId, browserSources,
+          plan.scheduledOrigin?.manualWebsiteLogin) : undefined
       const identityPrompt = buildAssistantIdentityPrompt(plan.scheduledOrigin?.execution === 'general' ? 'general' : 'employee', employee, node.modelId)
       worker = this.options.createWorker({
         context: {
@@ -998,6 +1003,7 @@ export class ArrangementExecutor {
           arrangementNodeId: node.id,
           scheduledTextDeliverables,
           scheduledConnectorDeliverables,
+          scheduledBrowserPaths: scheduledBrowserDeliverables.map(file => file.path),
           ...(structured ? {
             useNativeSystemPrompt: true,
             modelRequestAwareness: false,
@@ -1023,6 +1029,7 @@ export class ArrangementExecutor {
         ...(structured || node.mediaRequirements?.length ? { onResponseSettled: async (response: { text: string; stopReason?: string }): Promise<{ continueWith: string } | void> => {
           checkControl()
           if (scheduledAccessError) throw scheduledAccessError
+          if (websiteBlocker) throw new DeliveryExecutionError(websiteBlocker.message)
           if (scheduledImageAuthorizationError) throw scheduledImageAuthorizationError
           if (node.mediaRequirements?.length && (!response.stopReason || response.stopReason === 'stop')) {
             let clarification: ReturnType<typeof arrangementClarificationSchema.safeParse> | undefined
@@ -1042,9 +1049,10 @@ export class ArrangementExecutor {
           if (result.status === 'accepted') {
             output = result.submission.summary
             if (plan.scheduledOrigin && result.submission.externalWorkBlocked) {
-              await this.options.scheduledTools?.recordBlocked?.('scheduled_external_work', 'not-attempted')
+              const toolName = navigationStatus ? 'mcp__playwright__browser_navigate' : 'scheduled_external_work'
+              await this.options.scheduledTools?.recordBlocked?.(toolName, 'not-attempted', navigationStatus)
               await this.options.onEvent({ taskId, runId: nodeRunId, subscriptionId: node.subscriptionId,
-                type: 'scheduled_operation_failed', data: { toolName: 'scheduled_external_work' }, occurredAt: Date.now(), sequence: 0 })
+                type: 'scheduled_operation_failed', data: { toolName }, occurredAt: Date.now(), sequence: 0 })
             }
             accepted = true
             return
@@ -1054,6 +1062,11 @@ export class ArrangementExecutor {
         onEvent: async event => {
           if (event.type === 'tool_execution_end') {
             const result = event.data as { toolName?: unknown; success?: unknown; failureReason?: unknown } | null
+            if (result?.toolName === 'mcp__playwright__browser_navigate') {
+              const status = (event.data as { error?: { details?: { browserHttpStatus?: unknown } } }).error?.details?.browserHttpStatus
+              navigationStatus = result.success === false && result.failureReason === 'browser-http-error' &&
+                typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined
+            }
             if (!plan.scheduledOrigin && result?.failureReason === 'execution-uncertain') {
               delivery = { ...delivery, finalFiles: [], acceptedRunId: undefined, pendingSubmission: undefined,
                 executionBlocker: { code: externalOutcomeUncertainCode, message: RUNTIME_FAILURE_MESSAGES.SIDE_EFFECT_UNCONFIRMED } }
@@ -1064,6 +1077,14 @@ export class ArrangementExecutor {
           }
           if (event.type === 'browser_tool_unavailable' && (event.data as { reason?: unknown } | null)?.reason === 'browser-initialization-failed') {
             browserIssue ??= browserIssues.get('browser-initialization-failed')
+          }
+          if (plan.scheduledOrigin && event.type === 'scheduled_operation_failed') {
+            const data = event.data as { reason?: unknown } | null
+            if (!websiteBlocker && data?.reason === 'website-authentication-required') {
+              websiteBlocker = { code: 'SCHEDULED_WEBSITE_AUTH_REQUIRED', message: '网站需要登录或人工验证。请在客户端浏览器完成后重试本次执行。' }
+              // Do not spend another model round trying to inspect or repair a login wall.
+              abortWorker()
+            }
           }
           if (plan.scheduledOrigin && !scheduledAccessError && event.type === 'tool_call_blocked') {
             const reason = (event.data as { reason?: unknown } | null)?.reason
@@ -1132,6 +1153,7 @@ export class ArrangementExecutor {
         scriptWorkerSettled = true
       }
       if (scheduledAccessError) throw scheduledAccessError
+      if (websiteBlocker) throw new DeliveryExecutionError(websiteBlocker.message)
       if (scheduledImageAuthorizationError) throw scheduledImageAuthorizationError
       const uncertain = externalOutcomeUncertain()
       if (uncertain) throw new DeliveryExecutionError(uncertain.message)
@@ -1201,7 +1223,11 @@ export class ArrangementExecutor {
         : undefined
       const imageRecoveryIssue = !interrupted && scheduledGeneralImage && error instanceof ArrangementMediaRecoveryError
         ? runtimeFeedback(error) : undefined
-      const executionBlocker = externalOutcomeUncertain() ?? imageBlocker ?? imageAuthorizationBlocker ?? imageSpecBlocker ?? browserBlocker ??
+      if (websiteBlocker && !interrupted) {
+        output = ''
+        delivery = { ...delivery, finalFiles: [], acceptedRunId: undefined, pendingSubmission: undefined, summary: undefined }
+      }
+      const executionBlocker = externalOutcomeUncertain() ?? (interrupted ? undefined : websiteBlocker) ?? imageBlocker ?? imageAuthorizationBlocker ?? imageSpecBlocker ?? browserBlocker ??
         (error instanceof DeliveryExecutionError && delivery.executionBlocker?.code === 'EXTERNAL_WORK_BLOCKED' ? delivery.executionBlocker : undefined)
       if (executionBlocker) {
         delivery = { ...delivery, executionBlocker, correctionStopped: true }

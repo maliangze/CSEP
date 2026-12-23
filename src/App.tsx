@@ -9,7 +9,7 @@ import { useWorkspaceEmployees } from './features/enterprise/use-workspace-emplo
 import { FeedbackProvider, useFeedback } from './components/feedback/FeedbackProvider';
 import { LOGIN_FEEDBACK } from './shared/login-feedback';
 import { isEmbeddedBrowserHandoff, removeResolvedBrowserHandoff, removeResolvedFileApproval, removeResolvedNativeFixtureApproval } from './shared/tool-approval';
-import { BrowserHandoffs } from './components/enterprise/BrowserWorkspace';
+import { BrowserHandoffs, ScheduledLoginHost } from './components/enterprise/BrowserWorkspace';
 import { removeResolvedMediaQuote } from './shared/media-quote-confirmation';
 import { useUpdate } from './features/update/use-update';
 import { useSkillImport } from './features/skill-import/use-skill-import';
@@ -132,7 +132,9 @@ function AppContent() {
     <div className="electron-window-chrome electron-drag-region" aria-hidden="true" />
     <InlineFileApprovals.Provider value={{ requests: toolApprovalRequests.filter(request => isInlineFileApproval(request.toolName)), resolve: resolveApproval }}>
       <BrowserHandoffs.Provider value={{ requests: toolApprovalRequests.filter(isEmbeddedBrowserHandoff), resolve: resolveApproval }}>
-        <div hidden={skillImport.state.visible}>{renderRoute()}</div>
+        <ScheduledLoginHost hidden={!authState || skillImport.state.visible || toolApprovalRequests.length > 0}>
+          <div hidden={skillImport.state.visible}>{renderRoute()}</div>
+        </ScheduledLoginHost>
       </BrowserHandoffs.Provider>
     </InlineFileApprovals.Provider>
     {skillImport.state.visible && <SkillImportPage state={skillImport.state} busy={skillImport.loading} error={skillImport.error}

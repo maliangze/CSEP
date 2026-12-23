@@ -184,6 +184,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const inputSnapshot = template && !useCurrentInputs ? await this.options.source!.copyInputs(scope, template, task.id) : undefined
     guard()
     const templateForRun = template && useCurrentInputs ? (({ inputSnapshot: _snapshot, ...rest }) => rest)(structuredClone(template)) : template ? structuredClone(template) : undefined
+    const browserSources = scheduledWebsiteSources(run.input)
     const plan: WorkPlan = { ...(templateForRun ?? {}), id: task.id, schemaVersion: template?.schemaVersion ?? 1, sourceDraftId: run.definitionId, sourceDraftRevision: run.revision,
       owner: scope, mode: template?.mode ?? (arrangement ? 'auto' : 'manual'), title: run.input.name, goal, conversation: null,
       nodes: workNodes,
@@ -191,7 +192,8 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       ...(inputSnapshot ? { inputSnapshot } : {}),
       planHash: `${run.id}:${run.revision}`, createdAt: Date.now(), scheduledOrigin: { definitionId: run.definitionId, occurrenceId: run.id,
         requestedGoal: run.input.goal, connectorRevision: run.connectorRevision ?? null,
-        ...(scheduledWebsiteSources(run.input).length ? { browserSources: scheduledWebsiteSources(run.input) } : {}),
+        ...(browserSources.length ? { browserSources } : {}),
+        ...(!localIdentity && (run.manualRetry || browserSources.length) ? { manualWebsiteLogin: true as const } : {}),
         ...(run.outputRequirements?.length ? { outputRequirements: structuredClone(run.outputRequirements) } : {}),
         ...(run.connectorCatalog ? { connectorCatalog: structuredClone(run.connectorCatalog) } : {}),
         ...(run.wechatIntent ? { wechatIntent: run.wechatIntent } : {}),

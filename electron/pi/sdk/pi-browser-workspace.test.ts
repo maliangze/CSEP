@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
 import { browserWorkspaceFixture } from './browser-workspace-fixture'
+import { browserContinuationTools, compactBrowserHistory, createEmbeddedBrowserRuntime } from './pi-browser-workspace'
 import { SharedBrowserOwner } from './pi-browser-owner'
 import { browserWorkspaceAllowsPage } from '../../bootstrap/browser-workspace-network'
 import { buildExtensions } from './pi-coding-agent-adapter'
@@ -13,11 +14,11 @@ import type { PiAgentSessionConfig } from './pi-agent-runtime'
 const name = (action: string) => `mcp__playwright__browser_${action}`
 const fixture = (capture?: () => Promise<Buffer>) => browserWorkspaceFixture(capture, browserWorkspaceAllowsPage)
 
-test('reviewed login can land on a sibling host without widening background navigation', () => {
+test('authorized same-site redirects can land on a sibling host', () => {
   const source = 'https://www.example.com/'
   const target = 'https://merchant.example.com/orders'
   assert.equal(sameLoginSite(source, target), true)
-  assert.equal(browserWorkspaceAllowsRedirect(source, target), false)
+  assert.equal(browserWorkspaceAllowsRedirect(source, target), true)
   assert.equal(sameLoginSite(source, 'https://example.com.other.org/'), false)
   assert.equal(sameLoginSite('https://a.github.io/', 'https://b.github.io/'), false)
   assert.equal(isScheduledWebsiteSource(target), true)
@@ -28,6 +29,69 @@ test('reviewed login can land on a sibling host without widening background navi
   assert.equal(isScheduledWebsiteSource('https://127.0.0.1/orders'), false)
   assert.equal(isScheduledWebsiteSource('https://example.com:8443/orders'), false)
 })
+
+test('scheduled pagination verifies a lost click receipt without replay or business submission', async t => {
+  const seen = new Set<string>()
+  const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
+    async issue() { return undefined },
+    async submit(_tool, operation, _signal, invoke) {
+      const key = JSON.stringify(operation)
+      assert.ok(!seen.has(key))
+      seen.add(key)
+      return invoke()
+    },
+  })
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  f.loseClickReceipt(1)
+  const inspect = page.inspect
+  page.inspect = async input => input.action === 'readTable'
+    ? { headers: ['number'], rows: [[String(f.clicks()+1)]], current: f.clicks()+1, next: f.clicks() < 2 ? 0 : undefined,
+        path: input.prepareNext ? ':root > :nth-child(1)' : undefined }
+    : inspect(input)
+  f.prepare('snapshot', 's')
+  await f.execute('snapshot', 's')
+  const input = { expectedRows: 3 }
+  const permission = f.runtime.prepareBrowserCall!(name('collect_table'), 'c', input,
+    { allowExtract: true, vision: false, tableInputs: new Map() })
+  assert.equal(permission?.kind, 'allow')
+  const response = await f.execute('collect_table', 'c', input)
+  assert.equal(response.details.isError, false, response.content[0].text)
+  assert.equal(seen.size, 0)
+  assert.equal(f.clicks(), 2)
+  assert.equal(response.details.browserTiming?.collection?.lostReceipts, 1)
+  assert.equal(response.details.browserTiming?.collection?.verifiedRows, 3)
+})
+
+for (const reason of ['changed', 'paused', 'unchanged'] as const) {
+  test('scheduled pagination stops without publishing partial data when ' + reason, async t => {
+    const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
+      async issue() { return undefined }, async submit() { return assert.fail('unexpected submission') },
+    })
+    t.after(() => f.runtime.dispose())
+    const page = f.workspace.current()!
+    const inspect = page.inspect
+    page.inspect = async input => {
+      if (input.action !== 'readTable') return inspect(input)
+      if (input.prepareNext && reason === 'paused') f.pause()
+      return { headers: ['id'], rows: [[input.prepareNext && reason === 'changed' ? 'other' : '1']],
+        current: 1, next: 0, path: ':root > :nth-child(1)' }
+    }
+    f.prepare('snapshot', 's')
+    await f.execute('snapshot', 's')
+    const input = { expectedRows: 2 }
+    const tableInputs = new Map<string, Buffer>()
+    assert.equal(f.runtime.prepareBrowserCall!(name('collect_table'), 'c', input,
+      { allowExtract: true, vision: false, tableInputs })?.kind, 'allow')
+    const response = await f.execute('collect_table', 'c', input)
+    assert.equal(response.details.isError, true)
+    assert.equal(tableInputs.size, 0)
+    assert.equal(f.clicks(), reason === 'unchanged' ? 1 : 0)
+    assert.equal(response.details.browserTiming?.steps, 0)
+    assert.equal(response.details.browserTiming?.collection?.stage, reason === 'unchanged' ? 'confirm' : 'prepare')
+    if (reason === 'unchanged') assert.equal(response.details.notExecuted, undefined)
+  })
+}
 
 test('scheduled navigation can reread after a post-dispatch document change', async t => {
   const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
@@ -78,6 +142,62 @@ for (const reason of ['timeout', 'cancel'] as const) test(`embedded snapshot ${r
   page.inspect = inspect
   assert.equal(lease.prepareBrowserCall!(snapshot.name, 'retry', {})?.kind, 'allow')
   assert.equal((await snapshot.execute('retry', {}, undefined)).details.isError, false)
+})
+
+for (const readable of [true, false]) test('timed out action obtains a fresh read lease without replay, readable=' + readable, async t => {
+  const f = fixture()
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const inspect = page.inspect
+  let dispatched = 0
+  let active = false
+  const expired = new AbortController()
+  f.workspace.beginOperation = async signal => {
+    assert.equal(active, false)
+    active = true
+    return { signal: dispatched ? signal : expired.signal, finish() { active = false } }
+  }
+  page.navigate = async () => { dispatched++; expired.abort() }
+  if (!readable) page.inspect = async () => { throw new Error('loading') }
+  const input = { url: 'https://example.com/orders' }
+  f.prepare('navigate', 'open', input)
+  f.prepare('navigate', 'queued', input)
+  const result = await f.execute('navigate', 'open', input)
+  assert.equal(result.details.browserWorkspaceRetained, true)
+  assert.equal(result.details.executionUncertain, true)
+  assert.equal(f.workspace.state().paused, false)
+  assert.equal(active, false)
+  assert.equal((await f.execute('navigate', 'queued', input)).details.notExecuted, true)
+  const receipt = JSON.parse(result.content[0].text)
+  assert.equal(!!receipt.observed, readable)
+  if (!readable) {
+    assert.equal(f.prepare('press_key', 'submit', { key: 'Enter' })?.kind, 'blocked')
+    page.inspect = inspect
+    assert.equal(f.prepare('snapshot', 'retry')?.kind, 'allow')
+    assert.equal((await f.execute('snapshot', 'retry')).details.isError, false)
+  }
+  assert.equal(f.prepare('press_key', 'next', { key: 'Tab' })?.kind, 'allow')
+  assert.equal(dispatched, 1)
+})
+
+test('an unresponsive recovery snapshot releases the operation at its deadline', { timeout: 2000 }, async t => {
+  const f = fixture()
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const deadline = new AbortController()
+  const timeout = AbortSignal.timeout.bind(AbortSignal)
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 3000 ? deadline.signal : timeout(ms))
+  page.navigate = async () => { throw new Error('acknowledgement lost') }
+  page.inspect = async () => {
+    deadline.abort()
+    return new Promise<never>(() => {})
+  }
+  const input = { url: 'https://example.com/orders' }
+  f.prepare('navigate', 'open', input)
+  const result = await f.execute('navigate', 'open', input)
+  assert.equal(result.details.browserWorkspaceRetained, true)
+  assert.match(result.content[0].text, /browser_snapshot/)
+  assert.equal(f.workspace.state().paused, false)
 })
 
 test('browser workspace consumes one permit for the exact operation, arguments and current document', async () => {
@@ -210,27 +330,29 @@ test('a JSON 429 response stops further requests without pausing the browser for
     f.prepare('navigate', id, input)
     const result = await f.execute('navigate', id, input)
     assert.equal(result.details.browserRateLimit?.trigger, 'http-429')
-    assert.equal(result.details.browserWorkspacePaused, undefined)
+    assert.equal(result.details.browserWorkspaceRetained, undefined)
     assert.equal(result.browserImage, undefined)
   }
   assert.equal(requests, 1)
 })
 
-test('navigation returns one snapshot for same-origin and apex-www normalization', async () => {
+test('navigation returns one snapshot for same-origin and same-site HTTPS redirects', async () => {
   for (const [from, to] of [
     ['https://example.com/path', 'https://example.com/path/?ref=site'],
     ['https://example.com', 'https://www.example.com/'],
+    ['https://mms.example.com/cashier/payment-bills', 'https://cashier.example.com/bills?from=merchant&next=%2Freports'],
   ]) {
     const f = fixture()
-    f.workspace.current()!.navigate = async () => { f.changeAddress(to); f.advanceDocument() }
+    f.workspace.current()!.navigate = async url => { assert.equal(url, new URL(from).href); f.changeAddress(to); f.advanceDocument() }
     const admission = f.prepare('navigate', 'normalized', { url: from })
     assert.equal(admission?.kind, 'allow')
     const result = await f.execute('navigate', 'normalized', { url: from })
+    assert.equal(f.workspace.current()!.url, to)
     assert.equal(result.details.isError, false)
     assert.equal(JSON.parse(result.content[0]!.text).source, 'untrusted-web-page')
     assert.equal(f.prepare('snapshot', 'already-read')?.kind, 'allow')
   }
-  for (const to of ['https://other.example.com', 'https://example.net', 'https://example.com:8443', 'http://example.com']) {
+  for (const to of ['https://other.example.com.invalid', 'https://example.net', 'https://example.com:8443', 'http://example.com']) {
     assert.equal(browserWorkspaceAllowsRedirect('https://example.com', to), false)
   }
   assert.equal(browserWorkspaceAllowsRedirect('https://co.uk', 'https://www.co.uk'), false)
@@ -299,6 +421,210 @@ test('browser workspace tools execute directly without requesting approval', asy
   assert.deepEqual(confirmations, [])
 })
 
+test('history trims old controls without mutating tool identities, evidence or the latest snapshot', () => {
+  const view = { source: 'untrusted-web-page', text: 'order', detailText: 'detail', controls: [{ ref: 'e1', label: 'Next' }] }
+  const messages = ['first', 'last'].map(toolCallId => ({ role: 'toolResult' as const, toolCallId,
+    toolName: name('snapshot'), isError: false, timestamp: 1,
+    content: [{ type: 'text' as const, text: JSON.stringify(view) }] }))
+  const compact = compactBrowserHistory(messages)
+  assert.equal(compact[1], messages[1])
+  assert.equal(messages[0].content[0].text, JSON.stringify(view))
+  const first = compact[0]
+  assert.ok(first.role === 'toolResult' && first.content[0].type === 'text')
+  assert.equal(first.toolCallId, 'first')
+  assert.deepEqual(JSON.parse(first.content[0].text), { source: view.source, text: view.text, detailText: view.detailText, previousControlCount: 1 })
+})
+
+test('browser-only continuations defer unrelated schemas until tab listing, download or other tool use', () => {
+  const tools = [name('tabs'), name('click'), 'create_scheduled_task', 'media_generate_image', 'run_python', 'read']
+    .map(name => ({ name, description: 'description' }))
+  const result = (toolName: string) => ({ role: 'toolResult' as const, toolCallId: '1', toolName, isError: false,
+    timestamp: 1, content: [{ type: 'text' as const, text: '{}' }] })
+  const click = result(name('click'))
+  const projected = browserContinuationTools([click], tools)!
+  assert.deepEqual(projected.map(tool => tool.name), [name('tabs'), name('click'), 'run_python', 'read'])
+  assert.match(projected[0].description, /create_scheduled_task/)
+  assert.equal(tools[0].description, 'description')
+  assert.equal(browserContinuationTools([], tools), tools)
+  for (const n of [name('tabs'), name('download'), 'read']) {
+    assert.equal(browserContinuationTools([result(n), click], tools), tools)
+  }
+  assert.equal(browserContinuationTools([click, { role: 'user', content: 'next', timestamp: 2 }], tools), tools)
+})
+
+test('identical bodies are omitted only for the same URL and only on the inference copy', () => {
+  const text = 'abc'.repeat(400)
+  const messages = ['a', 'b', 'a'].map((url, index) => ({ role: 'toolResult' as const, toolCallId: String(index),
+    toolName: name('click'), isError: index === 2, timestamp: 1, content: [{ type: 'text' as const,
+      text: JSON.stringify({ observed: { source: 'untrusted-web-page', url, text, controls: [], detailText: 'unique' } }) }] }))
+  const [first, second, last] = compactBrowserHistory(messages)
+  assert.ok(first.role === 'toolResult' && first.content[0].type === 'text')
+  assert.equal(JSON.parse(first.content[0].text).observed.repeatedPageText, true)
+  assert.equal(JSON.parse(first.content[0].text).observed.detailText, 'unique')
+  assert.ok(!first.content[0].text.includes(text))
+  assert.ok(messages[0].content[0].text.includes(text))
+  assert.equal(second, messages[1])
+  assert.equal(last, messages[2])
+})
+
+test('scheduled sequence stops on a login challenge after a click and records it once', async t => {
+  const blocked: string[] = []
+  const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
+    async issue() { return undefined }, async submit(_tool, _operation, _signal, invoke) { return invoke() },
+    async recordBlocked(_tool, reason) { blocked.push(reason) },
+  })
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const inspect = page.inspect
+  page.inspect = async input => input.action === 'authentication' ? f.clicks() > 0 : inspect(input)
+  f.prepare('snapshot', 'initial')
+  await f.execute('snapshot', 'initial')
+  const input = { steps: [{ label: 'Next' }, { label: 'Next' }] }
+  assert.equal(f.prepare('click_sequence', 'denied', { ...input, resultContainer: 'main' })?.kind, 'blocked')
+  assert.equal(f.prepare('click_sequence', 'run', input)?.kind, 'allow')
+  const result = await f.execute('click_sequence', 'run', input)
+  assert.equal(result.details.websiteAuthenticationRequired, true)
+  assert.equal(result.details.browserTiming?.steps, 1)
+  assert.equal(f.clicks(), 1)
+  assert.deepEqual(blocked, ['website-authentication-required'])
+  assert.equal(f.prepare('snapshot', 'after')?.kind, 'blocked')
+})
+
+for (const approved of [true, false]) test(`manual schedule login after a click does not replay it (approved=${approved})`, async t => {
+  const blocked: string[] = []
+  const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, undefined, {
+    async issue() { return undefined }, async submit(_tool, _operation, _signal, invoke) { return invoke() },
+    async recordBlocked(_tool, reason) { blocked.push(reason) },
+  })
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const inspect = page.inspect
+  let logins = 0
+  f.workspace.waitForLogin = async () => { logins++; return approved }
+  page.inspect = async input => input.action === 'authentication' ? f.clicks() > 0 && !logins : inspect(input)
+  f.prepare('snapshot', 'initial')
+  await f.execute('snapshot', 'initial')
+  const input = { steps: [{ label: 'Next' }, { label: 'Next' }] }
+  f.prepare('click_sequence', 'run', input)
+  const result = await f.execute('click_sequence', 'run', input)
+  assert.equal(logins, 1)
+  assert.equal(f.clicks(), 1)
+  assert.equal(!!result.details.websiteAuthenticationRequired, !approved)
+  assert.deepEqual(blocked, approved ? [] : ['website-authentication-required'])
+  if (approved) assert.match(JSON.stringify(result.content), /loginVerified/)
+})
+
+test('batch extracts overlap on one page, preserve order and isolate a failed region', async t => {
+  let calls = 0
+  let releaseGate!: () => void
+  const gate = new Promise<void>(resolve => { releaseGate = resolve })
+  const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, async () => {
+    const index = ++calls
+    if (index === 1) await gate
+    if (index === 2) { releaseGate(); throw new Error('invalid selector') }
+    return { found: true, rows: [{ value: String(index) }] }
+  })
+  t.after(() => f.runtime.dispose())
+  const queries = ['main', 'aside', 'footer'].map(container => ({ container, fields: [{ kind: 'text', key: 'value' }] }))
+  assert.equal(f.prepare('extract_batch', 'big', { queries: [...queries, ...queries] })?.kind, 'blocked')
+  assert.equal(f.prepare('extract_batch', 'read', { queries })?.kind, 'allow')
+  const result = await f.execute('extract_batch', 'read', { queries })
+  const { results } = JSON.parse(result.content[0].text)
+  assert.equal(results[0].rows[0].value, '1')
+  assert.ok(results[1].error)
+  assert.equal(results[2].rows[0].value, '3')
+})
+
+test('unchanged actions trigger a route change and block replay while allowing observation', async t => {
+  const f = fixture()
+  t.after(() => f.runtime.dispose())
+  f.prepare('snapshot', 'start')
+  await f.execute('snapshot', 'start')
+  const input = { target: 'e1' }
+  for (const id of ['1','2','3']) {
+    assert.equal(f.prepare('click', id, input)?.kind, 'allow')
+    const result = await f.execute('click', id, input)
+    assert.equal(!!JSON.parse(result.content[0].text).stuck, id === '3')
+  }
+  assert.equal(f.prepare('click', '4', input)?.kind, 'blocked')
+  assert.equal(f.prepare('snapshot', 'observe')?.kind, 'allow')
+  assert.equal(f.clicks(), 3)
+})
+
+test('alternating states stop the repeated route but keep a new action and inspection available', async t => {
+  const f = browserWorkspaceFixture(undefined, undefined, false)
+  t.after(() => f.runtime.dispose())
+  const page = f.workspace.current()!
+  const inspect = page.inspect
+  page.inspect = async action => action.action === 'snapshot' ? {
+    text: f.clicks() % 2 ? 'expanded' : 'collapsed', limited: false,
+    controls: ['First', 'Second', 'Other'].map(label => ({ label, role: 'button' })),
+  } : inspect(action)
+  f.prepare('snapshot', 'initial')
+  await f.execute('snapshot', 'initial')
+  for (const [i, target] of ['e1', 'e2', 'e1'].entries()) {
+    const id = String(i)
+    assert.equal(f.prepare('click', id, { target })?.kind, 'allow')
+    const result = JSON.parse((await f.execute('click', id, { target })).content[0].text)
+    assert.equal(!!result.stuck, i === 2)
+    if (result.stuck) assert.doesNotMatch(result.changeRoute, /截图/)
+  }
+  assert.equal(f.prepare('click', 'again', { target: 'e2', element: 'Second' })?.kind, 'blocked')
+  assert.equal(f.prepare('snapshot', 'observe')?.kind, 'allow')
+  assert.equal(f.prepare('click', 'other', { target: 'e3' })?.kind, 'allow')
+  await f.execute('click', 'other', { target: 'e3' })
+  assert.equal(f.prepare('click', 'after', { target: 'e1' })?.kind, 'allow')
+})
+
+test('sequence stops after a missing second target and never reuses its permit', async t => {
+  const f = fixture()
+  t.after(() => f.runtime.dispose())
+  const input = { steps: [{ label: 'Next' }, { label: 'Missing' }] }
+  assert.equal(f.prepare('click_sequence', 'early', input)?.kind, 'blocked')
+  f.prepare('snapshot', 'initial')
+  await f.execute('snapshot', 'initial')
+  assert.equal(f.prepare('click_sequence', 'run', input)?.kind, 'allow')
+  const result = await f.execute('click_sequence', 'run', input)
+  assert.equal(result.details.isError, true)
+  assert.equal(result.details.notExecuted, undefined)
+  assert.equal(JSON.parse(result.content[0].text).completedSteps, 1)
+  assert.ok(JSON.parse(result.content[0].text).observed.controls.length)
+  assert.equal(JSON.parse(result.content[0].text).reason, 'not_found')
+  assert.equal((await f.execute('click_sequence', 'run', input)).details.notExecuted, true)
+  assert.equal(f.clicks(), 1)
+})
+
+test('an uncertain second click stops the sequence and reports partial progress without replay', async t => {
+  const f = fixture()
+  t.after(() => f.runtime.dispose())
+  f.prepare('snapshot', 'initial')
+  await f.execute('snapshot', 'initial')
+  f.loseClickReceipt(2)
+  const input = { steps: [{ label: 'Next' }, { label: 'Next' }, { label: 'Next' }] }
+  assert.equal(f.prepare('click_sequence', 'run', input)?.kind, 'allow')
+  const result = await f.execute('click_sequence', 'run', input)
+  assert.equal(result.details.executionUncertain, true)
+  assert.equal(result.details.browserWorkspaceRetained, true)
+  const receipt = JSON.parse(result.content[0].text)
+  assert.equal(receipt.completedSteps, 1)
+  assert.equal(receipt.uncertainStep, 2)
+  assert.ok(receipt.observed)
+  assert.equal(f.clicks(), 2)
+})
+
+test('batch extraction discards stale results if the active page changes', async t => {
+  const f = browserWorkspaceFixture(undefined, browserWorkspaceAllowsPage, false, async (): Promise<unknown> => {
+    f.advanceDocument()
+    return { found: true, rows: [{ value: 'stale data' }] }
+  })
+  t.after(() => f.runtime.dispose())
+  const input = { queries: ['main', 'aside'].map(container => ({ container, fields: [{ kind: 'text', key: 'value' }] })) }
+  f.prepare('extract_batch', 'read', input)
+  const result = await f.execute('extract_batch', 'read', input)
+  assert.equal(result.details.isError, true)
+  assert.doesNotMatch(result.content[0].text, /stale data/)
+})
+
 test('manual pause blocks calls and resuming invalidates calls prepared before takeover', async () => {
   const f = fixture()
   f.prepare('snapshot', 'initial')
@@ -312,4 +638,26 @@ test('manual pause blocks calls and resuming invalidates calls prepared before t
   assert.equal(f.prepare('click', 'old-reference', { target: 'e1' })?.kind, 'blocked')
   assert.equal(f.prepare('snapshot', 'after-resume')?.kind, 'allow')
   assert.equal((await f.execute('snapshot', 'after-resume')).details.isError, false)
+})
+
+test('cancelling set_mode handoff returns browserSessionClosed cleanly even after workspace release throws on current()', async t => {
+  const f = fixture()
+  let released = false
+  const closedWorkspace = {
+    ...f.workspace,
+    current: () => {
+      if (released) throw new Error('浏览器会话已结束。')
+      return f.workspace.current()
+    },
+    release: () => { released = true },
+  }
+  const runtime = createEmbeddedBrowserRuntime(closedWorkspace, async () => false)
+  t.after(() => runtime.dispose())
+  const toolName = name('set_mode')
+  const input = { mode: 'visible', purpose: 'handoff' }
+  assert.equal(runtime.prepareBrowserCall!(toolName, 'cancel-1', input, { vision: false })?.kind, 'allow')
+  const result = await runtime.tools.find(tool => tool.name === toolName)!.execute('cancel-1', input, undefined)
+  assert.equal(released, true)
+  assert.equal(result.details.isError, true)
+  assert.equal(result.details.browserSessionClosed, true)
 })

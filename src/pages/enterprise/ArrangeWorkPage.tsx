@@ -21,6 +21,9 @@ import type { AttachmentImportSession, AttachmentView } from '../../shared/attac
 import { generalAssistant, GENERAL_ASSISTANT_ID } from '../../features/enterprise/general-assistant';
 import { useModelPreference } from '../../components/workspace/model-preference-scope';
 import { useTaskModel } from '../../features/enterprise/use-task-model';
+import { PanelRight } from 'lucide-react';
+import { BrowserWorkspacePanel, useBrowserWorkspace } from '../../components/enterprise/BrowserWorkspace';
+import { draftBrowserPrefix } from '../../shared/browser-workspace';
 
 interface Props {
   planningDraftId?: string;
@@ -93,6 +96,16 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
     setSettings(current => ({ ...current, ...patch }));
   };
   const isOrchestration = activeMode === 'auto' || activeMode === 'manual';
+  const [draftId] = useState(() => draftBrowserPrefix + crypto.randomUUID());
+  const browser = useBrowserWorkspace(activeMode === 'chat' && !planningDraftId ? draftId : undefined);
+  const browserOpen = browser.available && browser.open;
+  const browserToggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!browser.available) return;
+    return () => {
+      void window.electronAPI?.browserWorkspaceCommand?.({ taskId: draftId, command: { action: 'releaseLogin' } });
+    };
+  }, [draftId, browser.available]);
   const { capture: captureFeedback } = useOperationFeedback(`${workspace.attachmentScopeKey}:${activeMode}`);
   /** 正在淡出的目标画面。给「点了卡片但还没换页」这 200ms 用。 */
   const [leaving, setLeaving] = useState<ArrangeMode | null>(null);
@@ -203,7 +216,8 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
     : null);
 
   return (
-    <div className={`ent-arr ent-arr-mode-${activeMode}${planningDraftId ? ' ent-arr-restored' : ''}`}>
+    <>
+    <div hidden={browserOpen && browser.expanded} className={`ent-arr ent-arr-mode-${activeMode}${planningDraftId ? ' ent-arr-restored' : ''}`}>
       {!planningDraftId && <div className="ent-arr-workbench-head">
         <div className="ent-arr-mode-switch" role="tablist" aria-label="安排工作模式">
           <button
@@ -231,6 +245,9 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
             <button type="button" role="tab" aria-selected={activeMode === 'manual'} className={activeMode === 'manual' ? 'active' : undefined} onClick={() => go('manual')}>手动</button>
           </div>
         ) : null}
+        {browser.available && <button ref={browserToggle} type="button" className="ent-icon-btn ent-wk-inspector-trigger"
+          aria-label="浏览器工作区" title={browserOpen ? '收起浏览器' : '打开浏览器工作区'}
+          aria-expanded={browserOpen} onClick={browser.toggle}><PanelRight size={16} aria-hidden /></button>}
       </div>}
 
       <div className={`ent-arr-view${leaving ? ' leaving' : ''}`} key={`${activeMode}-${employeeId ?? ''}`}>
@@ -299,5 +316,8 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
       </div>
 
     </div>
+    {browserOpen && <BrowserWorkspacePanel taskId={draftId} browser={browser} obscured={false}
+      onClosed={() => browserToggle.current?.focus()} />}
+    </>
   );
 }

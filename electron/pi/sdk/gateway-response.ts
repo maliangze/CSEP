@@ -4,6 +4,7 @@ import { readApiDiagnostic, safeApiDiagnostic } from '../../common/platform/api-
 import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 import { gatewayDecision, gatewaySdkErrorBody, gatewaySdkStreamFailureMessage, type GatewayRetryMetadata } from '../../errors/gateway-response-error'
+import { ResponsesCallError, ResponsesCallStream, type ResponsesCallObservation } from './responses-call-id'
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024
 const errorEvents = new Set(['error', 'response.failed', 'response.error', 'response.cancelled', 'response.canceled'])
@@ -36,6 +37,7 @@ export interface GatewayResponseFailure {
   kind: 'http' | 'sse' | 'json' | 'incomplete'
   diagnostic: ApiDiagnostic
   disallowsRetry: boolean
+  retryable?: boolean
   metadata: GatewayRetryMetadata
 }
 
@@ -63,8 +65,11 @@ export async function guardGatewayResponse(response: Response, options: {
   signal?: AbortSignal | null
   sdkOverflow: (message: string) => boolean
   onFailure: (failure: GatewayResponseFailure) => void
+  onResponseEvent?: () => void
+  onCallIdObservation?: (observation: ResponsesCallObservation) => void
 }): Promise<Response> {
   const report = (kind: GatewayResponseFailure['kind'], diagnostic: ApiDiagnostic, evidence = diagnostic) => {
+    const retryable = diagnostic.retryable
     const decision = gatewayDecision(evidence, options.sdkOverflow)
     if (kind === 'incomplete' || (kind === 'json' && !decision.metadata.reasonCode)) decision.disallowsRetry = true
     const { request, disallowsRetry, metadata } = decision
@@ -74,7 +79,7 @@ export async function guardGatewayResponse(response: Response, options: {
       diagnostic.computeStatus = 429
       diagnostic.retryable ??= true
     }
-    try { options.onFailure({ kind, diagnostic, disallowsRetry, metadata }) } catch { /* Diagnostic observers do not own the stream. */ }
+    try { options.onFailure({ kind, diagnostic, disallowsRetry, retryable, metadata }) } catch { /* Diagnostic observers do not own the stream. */ }
     return decision
   }
   const streamError = (kind: 'sse' | 'json', diagnostic: ApiDiagnostic, evidence = diagnostic): Error => {
@@ -115,6 +120,7 @@ export async function guardGatewayResponse(response: Response, options: {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   const queue: string[] = []
+  const calls = new ResponsesCallStream(MAX_FRAME_BYTES, options.onCallIdObservation)
   let complete = false
   let sawTrailer = false
   let ended = false
@@ -159,6 +165,8 @@ export async function guardGatewayResponse(response: Response, options: {
         return
       }
       if (event.data.trim() === '[DONE]') { sawTrailer = true; return }
+      // Count even frames buffered by the call_id guard before the SDK can observe them.
+      options.onResponseEvent?.()
       if (terminal) {
         const status = nested.status
         if (complete || (status !== 'completed' && status !== 'incomplete') ||
@@ -174,7 +182,14 @@ export async function guardGatewayResponse(response: Response, options: {
       // preceding text in the same network chunk so that partial text is retained.
       const data = type.startsWith('response.') && type !== item.type
         ? JSON.stringify({ ...item, type }) : event.data
-      queue.push(`data: ${data.replace(/\n/g, '\ndata: ')}\n\n`)
+      try {
+        for (const frame of calls.accept(type, item, data, terminal, nested.output)) {
+          queue.push(`data: ${frame.replace(/\n/g, '\ndata: ')}\n\n`)
+        }
+      } catch (error) {
+        if (!(error instanceof ResponsesCallError)) throw error
+        failure = error
+      }
     },
   })
   const body = new ReadableStream<Uint8Array>({
@@ -214,6 +229,10 @@ export async function guardGatewayResponse(response: Response, options: {
             const embedded = safeApiDiagnostic({ headers: item.diagnosticHeaders ?? error.headers }, options.secrets)
             if (embedded?.headers) diagnostic.headers = { ...embedded.headers, ...diagnostic.headers }
             failure = streamError('sse', diagnostic)
+          } else if (failure instanceof ResponsesCallError) {
+            options.onCallIdObservation?.({ stage: 'error', callIdState: failure.state, outputIndex: failure.outputIndex,
+              itemId: failure.itemId, callId: failure.callId })
+            report('sse', { message: failure.message, httpStatus: response.status, retryable: false })
           } else if (failure) {
             const diagnostic = await readApiDiagnostic(new Response(null, { headers: response.headers }), 'gateway.responses', { secrets: options.secrets })
             report('incomplete', { ...diagnostic, httpStatus: response.status, message: 'SSE ended without a complete response',

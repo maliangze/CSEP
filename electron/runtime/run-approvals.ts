@@ -132,7 +132,9 @@ export class ToolApprovals {
             const withinDeadline = Date.now() < timestamp + timeoutMs
             this.resolve(request.requestId, withinDeadline, withinDeadline ? 'browser_handoff_detected' : 'timeout')
           }
-        } catch { /* Manual completion remains available if detection cannot confirm a result. */ }
+        } catch {
+          if (isEmbeddedBrowserHandoff(request)) this.resolve(request.requestId, false, 'browser_handoff_cancelled')
+        }
       })()
     })
   }
@@ -171,6 +173,7 @@ export class ToolApprovals {
       return false
     }
     if (Date.now() >= pending.request.expiresAt!) return this.resolve(response.requestId, false, 'timeout')
+    if (response.approved && isEmbeddedBrowserHandoff(pending.request) && isDetectedBrowserHandoff(pending.request)) return false
     return this.resolve(response.requestId, response.approved, response.reason ?? 'user_response')
   }
 

@@ -101,6 +101,21 @@ test('browser detection resolves only the originating handoff after delivery', a
   } finally { approvals.denyAll(); await unrelated }
 })
 
+test('embedded login accepts cancellation but only host detection can resume', async () => {
+  let requestId = ''
+  const approvals = new ToolApprovals({ onRequest: request => { requestId = request.requestId } })
+  const input = { ...handoff, input: { ...handoff.input, embedded: true } }
+  const source = new AbortController()
+  const pending = approvals.request(input, { signal: source.signal, waitForCompletion: () => new Promise(() => {}) })
+  assert.ok(requestId)
+  assert.equal(approvals.respond({ requestId, approved: true }), false)
+  assert.equal(approvals.respond({ requestId, approved: false }), true)
+  assert.equal(await pending, false)
+  assert.equal(await approvals.request(input, { signal: source.signal, waitForCompletion: async () => {} }), true)
+  assert.equal(await approvals.request(input, { signal: source.signal, waitForCompletion: async () => { throw new Error('closed') } }), false)
+  assert.equal(approvals.size, 0)
+})
+
 for (const outcome of ['manual', 'cancel', 'timeout'] as const) {
   test(`browser detection stops on ${outcome} and cannot resolve a second time`, async () => {
     const source = new AbortController()

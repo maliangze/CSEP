@@ -4,5 +4,5 @@ export const generatedRuntimeConfig = {
   "environment": "production",
   "sepBaseUrl": "https://sep.longdaoec.com/api",
   "gatewayUrl": "https://sep.longdaoec.com/api/gateway/v1",
-  "buildTime": "2026-12-01T07:40:59.172Z"
+  "buildTime": "2026-12-21T06:34:40.069Z"
 } as const

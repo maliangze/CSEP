@@ -1,6 +1,7 @@
 import { it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { guardGatewayResponse as guardResponse, type GatewayResponseFailure } from './gateway-response'
+import type { ResponsesCallObservation } from './responses-call-id'
 import { sdkContextOverflow } from './pi-coding-agent-adapter'
 import { runtimeFeedback } from '../../errors/runtime-feedback'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
@@ -93,6 +94,87 @@ for (const status of ['completed', 'incomplete']) {
     }
   })
 }
+
+it('rejects missing, conflicting and duplicate function call IDs without disclosing them', async () => {
+  const item = { type: 'function_call', id: 'fc_one', name: 'read', arguments: '{}' }
+  const valid = { ...item, call_id: 'private-id' }
+  const frame = (type: string, data: object) => 'data: ' + JSON.stringify({ type, ...data }) + '\n\n'
+  const added = frame('response.output_item.added', { output_index: 0, item: valid })
+  const end = frame('response.completed', { response: { status: 'completed', output: [] } })
+  for (const [index, body] of [
+    frame('response.output_item.done', { output_index: 0, item }),
+    added + frame('response.output_item.done', { output_index: 0, item: { ...item, call_id: 'other' } }),
+    added + frame('response.output_item.done', { output_index: 1, item: { ...valid, id: 'fc_two' } }),
+  ].entries()) {
+    const failures: GatewayResponseFailure[] = []
+    const observations: ResponsesCallObservation[] = []
+    const stream = await guardGatewayResponse(new Response(body + end, { headers }), {
+      onFailure: f => failures.push(f), onCallIdObservation: o => observations.push(o),
+    })
+    await assert.rejects(stream.text(), (error: Error) => /call_id/.test(error.message) && !error.message.includes('private-id'))
+    assert.equal(observations.at(-1)?.callIdState, ['missing', 'conflict', 'duplicate'][index])
+    assert.equal(failures.length, 1)
+    assert.doesNotMatch(JSON.stringify(failures), /private-id/)
+  }
+})
+
+it('drops unresolved calls and their argument frames without dropping text or terminal usage', async () => {
+  const observations: ResponsesCallObservation[] = []
+  const bad = { type: 'function_call', id: 'fc_missing', name: 'read', arguments: '{}' }
+  const message = { type: 'message', id: 'msg_one', content: [{ type: 'output_text', text: 'still useful' }] }
+  const events = [
+    { type: 'response.output_item.added', output_index: 0, item: bad },
+    { type: 'response.function_call_arguments.delta', output_index: 0, delta: 'discard me' },
+    { type: 'response.output_item.added', output_index: 1, item: { ...message, content: [] } },
+    { type: 'response.output_text.delta', output_index: 1, delta: 'still useful' },
+    { type: 'response.function_call_arguments.done', item_id: bad.id, arguments: 'discard me' },
+    { type: 'response.output_item.done', output_index: 0, item: bad },
+    { type: 'response.output_item.done', output_index: 1, item: message },
+    { type: 'response.completed', response: { status: 'completed', output: [bad, message], usage: { input_tokens: 10 } } },
+  ]
+  const stream = await guardGatewayResponse(new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''), { headers }),
+    { onFailure() { assert.fail() }, onCallIdObservation: o => observations.push(o) })
+  const wire = await stream.text()
+  assert.doesNotMatch(wire, /fc_missing|function_call|discard me/)
+  const frames = wire.trim().split('\n\n').map(frame => JSON.parse(frame.slice(6)))
+  assert.deepEqual(frames.slice(0, 3), [events[2], events[3], events[6]])
+  assert.deepEqual(frames[3].response, { status: 'completed', output: [message], usage: { input_tokens: 10 } })
+  assert.deepEqual(observations.map(o => o.stage), ['added', 'done', 'terminal', 'skipped'])
+})
+
+it('reports redacted call_id observations for upstream diagnosis', async () => {
+  const observations: ResponsesCallObservation[] = []
+  const item = { type: 'function_call', id: 'fc_one', name: 'read', arguments: '{}' }
+  const body = [
+    { type: 'response.output_item.added', output_index: 0, item },
+    { type: 'response.output_item.done', output_index: 0, item: { ...item, call_id: 'call_one' } },
+    { type: 'response.completed', response: { status: 'completed', output: [{ ...item, call_id: 'call_one' }] } },
+  ].map(event => `data: ${JSON.stringify(event)}\n\n`).join('')
+  const stream = await guardGatewayResponse(new Response(body, { headers }),
+    { onFailure() {}, onCallIdObservation: observation => observations.push(observation) })
+  await stream.text()
+  assert.deepEqual(observations.map(item => item.callIdState), ['missing', 'present', 'present'])
+  assert.equal(observations[1].callId, 'call_one')
+  assert.equal(observations[1].recovered, true)
+})
+
+it('matches late IDs by item identity across sparse parallel output indexes', async () => {
+  const first = { type: 'function_call', id: 'fc_first', name: 'read', arguments: '{}' }
+  const second = { ...first, id: 'fc_second' }
+  const events = [
+    { type: 'response.output_item.added', output_index: 3, item: first },
+    { type: 'response.output_item.added', output_index: 5, item: second },
+    { type: 'response.output_item.done', output_index: 5, item: second },
+    { type: 'response.output_item.done', output_index: 3, item: first },
+    { type: 'response.completed', response: { status: 'completed', output: [
+      { ...second, call_id: 'call_b' }, { ...first, call_id: 'call_a' },
+    ] } },
+  ]
+  const body = events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('')
+  const stream = await guardGatewayResponse(new Response(body, { headers }), { onFailure() {} })
+  const frames = (await stream.text()).trim().split('\n\n').map(frame => JSON.parse(frame.slice(6)))
+  assert.deepEqual(frames.slice(0, 4).map(frame => frame.item.call_id), ['call_a', 'call_b', 'call_b', 'call_a'])
+})
 
 it('uses the SSE name for missing delta types and preserves existing data types', async () => {
   const delta = 'event: response.output_text.delta\ndata: {"delta":"hello"}\n\n'

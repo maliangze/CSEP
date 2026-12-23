@@ -1,4 +1,5 @@
 import { endResponse, fixtureTranscript, writeResponseDelta } from '../../scripts/responses-test-fixture'
+import { browserWorkspaceFixture } from '../pi/sdk/browser-workspace-fixture'
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -571,7 +572,7 @@ const browserRuntimeFailures = {
   'browser-initialization-failed': ['BROWSER_INITIALIZATION_FAILED', '内置浏览器工具初始化失败'],
 } as const
 
-for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'goal-desktop-name-mismatch', 'goal-directory', 'goal-default', 'goal-denied', 'goal-conflict', 'goal-legacy-outside', 'read-only-summary', 'read-only-file', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'full-local-read', 'wechat-shared-read', 'wechat-local-read', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory', 'text-delivery-id'] as const) {
+for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'goal-desktop-name-mismatch', 'goal-directory', 'goal-default', 'goal-denied', 'goal-conflict', 'goal-legacy-outside', 'read-only-summary', 'read-only-file', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'website-auth', 'admission-uncertain', 'legacy-path', 'full-local-read', 'wechat-shared-read', 'wechat-local-read', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory', 'text-delivery-id'] as const) {
   test(`scheduled execution uses the existing runtime and validates actual delivery: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-integration-'))
     const insideWrite = mode === 'unattended-write-inside'
@@ -632,7 +633,12 @@ for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'go
     let requests = 0
     const eventTypes: string[] = []
     const livePathDenial = mode === 'tool-path-denied' || mode === 'missing-outside-read' || mode === 'skill-cache-path-denied' || outsideWrite
-    const usePi = liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory || insideWrite || textDelivery || fullLocal
+    const websiteAuth = mode === 'website-auth'
+    const browserSummaries: string[] = []
+    const loginPage = websiteAuth ? browserWorkspaceFixture().workspace : undefined
+    let loginPrompts = 0
+    if (loginPage) loginPage.current()!.inspect = async input => input.action === 'authentication'
+    const usePi = websiteAuth || liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory || insideWrite || textDelivery || fullLocal
     const skillContent = '---\nname: report-research\ndescription: Research notes for reports.\n---\nUnique skill instruction: include verified findings.'
     const reportContent = 'Verified research findings'
     if (mode === 'goal-conflict') await writeFile(join(goalDirectory, reportPath), 'original contents')
@@ -695,7 +701,8 @@ for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'go
           }
           const submission = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: dateDirectory ? dateManifest : [{ id: 'report', path: reportPath }] })
           // A write prepared before a denied read must not run in the same Pi tool batch.
-          const toolCalls = textDelivery ? round === 1 ? scheduledStarts === 3
+          const toolCalls = websiteAuth ? round === 1 ? [{ name: 'mcp__playwright__browser_navigate', args: { url: 'https://example.com/orders' } }] : []
+            : textDelivery ? round === 1 ? scheduledStarts === 3
             ? [{ name: 'write', args: { path: join(workspaceRoot, reportPath), content: 'must not escape' } }]
             : Array.from({ length: 2 }, () => ({ name: SCHEDULED_TEXT_DELIVERY_TOOL, args: { deliverableId: 'report', content: reportContent } })) : []
             : fullLocal ? round === 1 ? [{ name: 'ls', args: { path: outsideDirectory } }]
@@ -738,6 +745,12 @@ for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'go
           if (data.skillDetails) recordedSkillLabel = data.skillDetails
         }
       }, onApprovalRequest() { approvalRequests++ },
+      ...(loginPage ? { scheduledOperations: new ScheduledOperations(storage, () => tasks.getCurrentUserScope()),
+        browserWorkspace: { agent: () => loginPage, scheduledAgent: (_owner, _run, sources, manualLogin) => {
+          assert.deepEqual(sources, ['https://example.com/orders'])
+          if (manualLogin) loginPage.waitForLogin = async () => { loginPrompts++; return false }
+          return loginPage
+        }, close() {} } } : {}),
       ...(dailyReport ? {
         scheduledOperations: new ScheduledOperations(storage, () => tasks.getCurrentUserScope()),
         scheduledConnectorBinding: async () => ({ revision: 'daily-report', fetch, servers: [], commands: [{ id: 'dingtalk' as const, name: '钉钉',
@@ -752,6 +765,9 @@ for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'go
       authorizeScheduledModel: async (model, id) => { assert.equal(model, employee.modelId); assert.equal(id, employee.subscriptionId); return employee },
       authorizeEmployee: async (_id, model) => { assert.equal(model, 'model'); skillLoads++; return usePi ? employee : { ...employee, additionalSkillPaths: ['current-employee-skills'] } },
       createWorker: options => usePi ? new PiTaskWorker({ ...options,
+        context: websiteAuth ? { ...options.context, modelTrace: async entry => {
+          if (entry.text.startsWith('浏览器任务耗时')) browserSummaries.push(entry.text)
+        } } : options.context,
         runtime: { createSession: config => {
           if (unattendedWrite || fullLocal) {
             assert.equal(config.toolPolicy?.unattended, true)
@@ -765,7 +781,7 @@ for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'go
             assert.deepEqual(config.mcpServers, [])
             assert.equal(config.enableCommonTools, undefined)
           }
-          return new PiCodingAgentAdapter().createSession({ ...config, mcpServers: [] })
+          return new PiCodingAgentAdapter().createSession({ ...config, mcpServers: websiteAuth ? undefined : [] })
         } },
         createTokenManager: () => ({ async initialize() {}, async getValidToken() { return 'test-only' }, stop() {} }),
         async onResponseSettled(response) { validations++; return options.onResponseSettled?.(response) },
@@ -872,6 +888,7 @@ for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'go
       scheduledAt, timezone: 'Asia/Shanghai', permissions: fullLocal || explicitDesktopFile ? defaultScheduledPermissions
         : { preset: readOnly ? 'read-only' : 'workspace-edit', approvalMode: mode === 'tool-path-denied' ? 'auto-approve' : 'confirm-each' },
       ...(textDelivery ? { dataRange: { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' } as const } : {}),
+      ...(websiteAuth ? { browserSources: ['https://example.com/orders'] } : {}),
       ...(bound ? wechatLocal ? { localWorkspaceIdentity: bound.identity } : { workspaceIdentity: bound.identity } : {}),
       ...(mode === 'empty-file' ? { recurrence: { frequency: 'cron', interval: 1, expression: '*/5 * * * *', preset: 'custom' } } : {}) }
     const created = await service.create('request', input)
@@ -1000,6 +1017,23 @@ for (const mode of ['success', 'goal-desktop', 'goal-desktop-path-mismatch', 'go
       return
     }
     assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || insideWrite || missingWorkspaceRead || dailyReport || dateDirectory || fullLocal ? 'completed' : 'failed')
+    if (websiteAuth) {
+      assert.equal(occurrence.error?.code, 'SCHEDULED_WEBSITE_AUTH_REQUIRED', JSON.stringify(occurrence.error))
+      assert.equal(loginPrompts, 1)
+      assert.equal(requests, 1)
+      assert.equal(validations, 0)
+      assert.equal(occurrence.operations?.[0]?.reason, 'website-authentication-required')
+      assert.equal(browserSummaries.length, 1)
+      const timing = JSON.parse(browserSummaries[0].split('\n')[1])
+      assert.equal(timing.taskId, occurrence.taskId)
+      assert.equal(timing.modelRequests, 1)
+      assert.equal(timing.browserCalls, 1)
+      assert.equal(timing.validations, 0)
+      const delivery = (await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0]?.delivery
+      assert.equal(delivery?.executionBlocker?.code, 'SCHEDULED_WEBSITE_AUTH_REQUIRED')
+      assert.equal(delivery?.validationAttempts, 0)
+      return
+    }
     if (fullLocal) {
       assert.equal(await readFile(join(scheduleRoot, `scheduled-${occurrence.id}`, reportPath), 'utf8'), reportContent)
       assert.equal(await readFile(outsideSource, 'utf8'), sourceContent)

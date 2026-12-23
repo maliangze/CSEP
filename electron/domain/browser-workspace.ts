@@ -30,9 +30,14 @@ export interface BrowserWorkspaceOwner {
 }
 
 export type BrowserPageAction =
-  | { action: 'snapshot'; generation: string }
-  | { action: 'authentication' }
-  | { action: 'verify'; generation: string; index: number; submit?: boolean }
+  | { action: 'snapshot'; generation: string; clicked?: { generation: string; index: number }; waitForChange?: 'open' | 'search'
+      nextControl?: { label: string; role?: string; group?: string; writing: boolean; occurrence?: number; maskedContext?: string } }
+  | { action: 'marks'; generation: string }
+  | { action: 'authentication'; requireContent?: boolean }
+  | { action: 'readTable'; generation: string; table: string; pager?: string; page: number; prepareNext?: boolean }
+  | { action: 'waitForText'; text: string }
+  | { action: 'verify'; generation: string; index: number; submit?: boolean; preview?: boolean; sequence?: boolean; writingText?: boolean; downloadButton?: boolean }
+  | { action: 'matchesValue'; generation: string; index: number; value: string }
   | { action: 'verifyKey'; key: string }
   | { action: 'scroll'; container: string; direction?: 'up' | 'down' }
   | { action: 'extract'; container: string; item?: string; limit?: number; offset?: number;
@@ -41,6 +46,8 @@ export type BrowserPageAction =
 export interface BrowserPageTransport {
   send(message: object): void
   close(): void
+  suspend?(): boolean
+  resume?(signal: AbortSignal): boolean
   onmessage?: (message: object) => void
   onclose?: (reason?: string) => void
 }
@@ -55,15 +62,18 @@ export interface BrowserWorkspacePage {
   navigate(url: string, signal: AbortSignal, dispatch: () => Promise<void>): Promise<void>
   inspect(action: BrowserPageAction): Promise<unknown>
   download?(url: string, signal: AbortSignal): Promise<Uint8Array>
+  captureDownload?(signal: AbortSignal, dispatch: () => Promise<void>): Promise<Uint8Array>
 }
 
 export interface BrowserWorkspaceAgent {
-  beginOperation(signal: AbortSignal): Promise<{ signal: AbortSignal; pauseForReview(): boolean; finish(): void }>
+  beginOperation(signal: AbortSignal): Promise<{ signal: AbortSignal; finish(): void }>
   navigationError(url: string): string | undefined
   state(): BrowserWorkspaceState
   current(): BrowserWorkspacePage | undefined
   open(): BrowserWorkspacePage
   prepareLogin?(url?: string): void
+  waitForLogin?(signal: AbortSignal): Promise<boolean>
+  waitForHandoff?(signal: AbortSignal, source?: string): Promise<void>
   select(id: number): void
   close(id: number): void
   reveal(handoff: boolean): void
@@ -73,7 +83,8 @@ export interface BrowserWorkspaceAgent {
 }
 
 export interface BrowserWorkspaceRuntimePort {
+  beginConversationTurn?(owner: BrowserWorkspaceOwner, taskId: string): (completed?: boolean) => void
   agent(owner: BrowserWorkspaceOwner, taskId: string): BrowserWorkspaceAgent
-  scheduledAgent?(owner: BrowserWorkspaceOwner, runId: string, sources: readonly string[]): BrowserWorkspaceAgent
+  scheduledAgent?(owner: BrowserWorkspaceOwner, runId: string, sources: readonly string[], manualLogin?: boolean): BrowserWorkspaceAgent
   close(owner: BrowserWorkspaceOwner, taskId: string): void
 }

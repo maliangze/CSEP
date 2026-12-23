@@ -3,6 +3,7 @@ import { afterEach, beforeEach, test } from 'node:test'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MessageContent } from '../../components/enterprise/MessageContent'
+import { FeedbackProvider } from '../../components/feedback/FeedbackProvider'
 import { messageSummary } from './message-markdown'
 
 let previousReact: unknown
@@ -12,6 +13,26 @@ afterEach(() => { if (previousReact === undefined) Reflect.deleteProperty(global
 function render(content: string): string {
   return renderToStaticMarkup(React.createElement(MessageContent, { content }))
 }
+
+test('chat links preview registered workspace documents without exposing filesystem URLs', () => {
+  const file = { id: 'chat-file-0', name: '淘宝 书包.md', path: 'C:\\Work\\成果\\淘宝 书包.md', note: '' }
+  const documents = { taskId: 'chat', root: 'C:\\Work', files: [file,
+    { ...file, id: 'chat-file-1', path: 'C:\\WorkExtra\\outside.md' }] }
+  const content = [
+    '[打开淘宝书包](C:/Work/成果/淘宝%20书包.md)', '[相对路径](./成果/淘宝%20书包.md)',
+    '[编码路径](file:///C:/Work/%E6%88%90%E6%9E%9C/淘宝%20书包.md)',
+    '[越界](C:/WorkExtra/outside.md)', '[跳转](../成果/淘宝%20书包.md)',
+    '[未登记](成果/未登记.md)', '[远程](file://server/share/file.md)', '[网页](https://example.com)',
+  ].join(' ')
+  const html = renderToStaticMarkup(React.createElement(FeedbackProvider, { children:
+    React.createElement(MessageContent, { content, documents }) }))
+  assert.equal(html.match(/class="ent-document-link"/g)?.length, 3, html)
+  assert.match(html, /打开淘宝书包/)
+  assert.match(html, /<span>越界<\/span>.*<span>跳转<\/span>.*<span>未登记<\/span>.*<span>远程<\/span>/)
+  assert.match(html, /href="https:\/\/example.com"/)
+  assert.doesNotMatch(html, /C:|file:|chat-file-0/)
+  assert.doesNotMatch(render(content), /ent-document-link/)
+})
 
 test('Chinese punctuation beside strong markers renders in the reported reply', () => {
   const content = [

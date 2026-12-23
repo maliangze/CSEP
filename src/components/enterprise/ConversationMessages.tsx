@@ -64,6 +64,9 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
   const today = new Date(useLocalDayStart())
   const items = buildConversationReplies(work, preparing)
   const results = groupConversationResults(work, items, media)
+  const documents = useMemo(() => work.workDir && work.deliverables?.length
+    ? { taskId: work.id, root: work.workDir, files: work.deliverables } : undefined,
+  [work.id, work.workDir, work.deliverables])
   const byRun = new Map(runs.map(run => [run.runId, run]))
   const latestDrafts = new Map<string, number>()
   for (const [index, item] of items.entries()) {
@@ -121,7 +124,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
       </div> : null}
       {item.messages.filter(message => message.content.trim()).map(message => work.fromWechat
         ? <p key={message.id} className="ent-wechat-message" tabIndex={0} {...textCopyHandlers(showMenu, message.content)}>{message.content}</p>
-        : <MessageContent key={message.id} content={message.content} hideCadViewerLinks localResultPaths={localResultPaths} onCopyMenu={showMenu} />)}
+        : <MessageContent key={message.id} content={message.content} documents={documents} hideCadViewerLinks localResultPaths={localResultPaths} onCopyMenu={showMenu} />)}
       <ConversationResultCards taskId={work.id} results={replyResults} />
       {!item.active && item.runId && run?.diagnosticAvailable && onExportDiagnostic ?
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}

@@ -54,8 +54,11 @@ const workspaceBrowserActions = {
   wait_for: '让 AI 检查网页是否显示指定文字',
   scroll: '滚动当前网页',
   extract: '提取当前网页内容并让 AI 分析',
-  download: '下载当前网页链接的文件到本次工作成果',
+  extract_batch: '并行提取当前网页多个区域的内容',
+  collect_table: '翻页并采集当前网页表格供本次任务使用',
+  download: '访问文件链接或点击下载按钮并保存到本次工作成果',
   take_screenshot: '截取网页并保存到本次工作成果',
+  click_sequence: '批量点击或填写网页控件，网站可能立即读取',
 } as const
 
 export type WorkspaceBrowserAction = keyof typeof workspaceBrowserActions

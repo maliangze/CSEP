@@ -34,6 +34,8 @@ import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python
 import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
 import { PDF_EXPORT_TOOL } from './pi-managed-file-tools'
 import { queryXlsx } from '../../runtime/xlsx-analyzer'
+import { summarizeResponsesInput } from './responses-call-id'
+import { ToolBatch } from './pi-tool-batch'
 
 const readOnlyPolicy = {
   allowedTools: ['read', 'grep', 'find', 'ls'],
@@ -237,6 +239,31 @@ describe('provider thinking diagnostics', () => {
 })
 
 describe('SEP Responses request whitelist', () => {
+  it('summarizes request call IDs without retaining raw IDs', () => {
+    const summary = summarizeResponsesInput([
+      { type: 'function_call', call_id: 'call-a' },
+      { type: 'function_call_output', call_id: 'call-a' },
+      { type: 'function_call_output', call_id: 'orphan' },
+    ])
+    assert.equal(summary.functionCalls, 1)
+    assert.equal(summary.functionCallOutputs, 2)
+    assert.deepEqual(summary.unmatchedCallTraces, [])
+    assert.equal((summary.orphanOutputTraces as string[]).length, 1)
+    assert.equal(JSON.stringify(summary).includes('call-a'), false)
+    assert.equal(JSON.stringify(summary).includes('"orphan"'), false)
+  })
+  it('checks one-to-one function calls before sending, allowing parallel results in any order', () => {
+    const call = { type: 'function_call', call_id: 'private-id' }
+    const result = { type: 'function_call_output', call_id: call.call_id }
+    const input = [call, { ...call, call_id: 'second' }, { ...result, call_id: 'second' }, result]
+    assert.deepEqual(normalizeGatewayPayload({ input }), { model: undefined, input, store: false })
+    for (const invalid of [[result], [result, call], [call, call], [call, result, result], [call],
+      ...[null, undefined, '', ' ', 'undefined', 'null', 42].map(call_id => [{ ...call, call_id }, { ...result, call_id }])]) {
+      assert.throws(() => normalizeGatewayPayload({ input: invalid }),
+        (error: Error) => /call_id/.test(error.message) && !error.message.includes('private-id'))
+    }
+  })
+
   it('preserves protocol items and lets the gateway own reasoning, caching and output limits', () => {
     const base = { model: 'model', input: [{ role: 'user', content: 'Hello' }], stream: true, temperature: 0, tools: [] }
     assert.deepEqual(normalizeGatewayPayload({ ...base, store: true, max_output_tokens: 2048, include: ['reasoning.encrypted_content'],
@@ -472,6 +499,98 @@ async function mediaSession(
     restoreLog()
   }
 }
+
+it('bounds simultaneous sessions and skips cancelled or revoked reads while releasing slots', async () => {
+  const started: string[] = []
+  let release!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  const read = { name: 'read', label: 'read', description: '', parameters: {},
+    async execute(id: string) {
+      started.push(id)
+      await blocked
+      return { content: [], details: undefined }
+    } }
+  const mcp = { tools: [], permissions: new Map(), dispose: async () => {} }
+  let revoked = false
+  const sessions = [0, 1, 2].map(index => new ToolBatch().wrap([read], mcp, () => {
+    if (revoked && index === 2) throw new Error('expired')
+  })[0])
+  const running = sessions.slice(0, 2).flatMap((tool, i) =>
+    Array.from({ length: 4 }, (_, j) => tool.execute(i + '-' + j, {})))
+  const cancel = new AbortController()
+  const waiting = sessions[0].execute('cancelled', {}, cancel.signal)
+  const stale = sessions[2].execute('revoked', {})
+  assert.equal(started.length, 8)
+  cancel.abort()
+  await assert.rejects(waiting, { name: 'AbortError' })
+  revoked = true
+  release()
+  await Promise.all(running)
+  await assert.rejects(stale, /会话授权已失效/)
+  assert.equal(started.length, 8)
+  await sessions[0].execute('later', {})
+  assert.equal(started.at(-1), 'later')
+})
+
+it('only overlaps host-granted read-only connector tools and keeps confirmation mandatory', async () => {
+  const calls = ['first', 'second', 'third', 'last'].map(path => ({ name: 'dingtalk_reference', input: { path } }))
+  const traces: string[] = []
+  let active = 0, peak = 0
+  const { approvals } = await mediaSession({
+    modelTrace: async entry => { if (entry.text.startsWith('工具批次')) traces.push(entry.text) },
+    connectorBinding: { revision: 'test', servers: [], fetch, commands: [{ id: 'dingtalk', name: 'dingtalk',
+      instructions: { reference: 'help', schema: 'schema', execute: 'execute' },
+      reference: async () => {
+        peak = Math.max(peak, ++active)
+        await new Promise<void>(resolve => setImmediate(resolve))
+        active--
+        return 'help'
+      },
+      schema: async () => ({ text: '', isError: false }),
+      execute: async () => assert.fail('denied command must not execute'),
+    }] },
+  }, [{ ...calls[0], additionalCalls: calls.slice(1) },
+    { ...calls[0], additionalCalls: [{ name: 'dingtalk_execute', input: { args: ['fixture', 'write'] } }] }])
+  assert.equal(peak, 3)
+  assert.equal(approvals, 1)
+  assert.match(traces[1], /"serialTool":\s*"dingtalk_execute"/)
+})
+
+it('batches independent reads, preserves each Responses ID and isolates a missing file', async () => {
+  const traces: string[] = []
+  const read = (path: string) => ({ name: 'read', input: { path } })
+  const { bodies } = await mediaSession({
+    toolPolicy: { ...readOnlyPolicy, fileAccess: 'workspace' },
+    modelTrace: async entry => { if (entry.text.startsWith('工具批次')) traces.push(entry.text) },
+  }, { ...read('a.txt'), additionalCalls: ['missing.txt', 'b.txt', 'c.txt', 'd.txt'].map(read) }, undefined,
+  async root => { for (const name of ['a', 'b', 'c', 'd']) await writeFile(join(root, name + '.txt'), 'sample-' + name) })
+  assert.equal(bodies.length, 2)
+  const input = bodies[1].input as Array<{ type: string; call_id: string; output: unknown }>
+  const results = input.filter(item => item.type === 'function_call_output')
+  const ids = ['call-media', 'extra-1-1', 'extra-1-2', 'extra-1-3', 'extra-1-4']
+  assert.deepEqual(input.filter(item => item.type === 'function_call').map(item => item.call_id), ids)
+  assert.deepEqual(results.map(item => item.call_id), ids)
+  assert.match(JSON.stringify(results[0].output), /sample-a/)
+  assert.match(JSON.stringify(results[4].output), /sample-d/)
+  assert.equal(traces.length, 1)
+  assert.match(traces[0], /"peakConcurrency":\s*4/)
+  assert.match(traces[0], /"failedCount":\s*1/)
+  assert.doesNotMatch(traces[0], /missing\.txt|call-media|sample-a/)
+  assert.match(JSON.stringify(bodies[0].input), /同一轮/)
+})
+
+it('uses sequential dispatch when a batch includes a write', async () => {
+  const traces: string[] = []
+  const { bodies } = await mediaSession({
+    toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', fileAccess: 'workspace', allowedTools: ['read', 'write'] },
+    modelTrace: async entry => { if (entry.text.startsWith('工具批次')) traces.push(entry.text) },
+  }, { name: 'write', input: { path: 'report.txt', content: 'written-first' },
+    additionalCalls: [{ name: 'read', input: { path: 'report.txt' } }] })
+  assert.match(String(bodies[1].messages.filter(m => m.role === 'tool').at(-1)?.content), /written-first/)
+  assert.match(traces[0], /"peakConcurrency":\s*1/)
+  assert.match(traces[0], /"executedCount":\s*2/)
+  assert.match(traces[0], /"serialTool":\s*"write"/)
+})
 
 it('keeps normal tool registration but blocks dispatch when a bound turn is revoked', async () => {
   const result = await mediaSession({ assertToolCurrent() { throw new Error('binding revoked') } },
@@ -846,6 +965,9 @@ describe('browser instructions in real provider requests', () => {
           vision ? [snapshot, visual, snapshot] : undefined)
         assert.equal(approvals, 0)
         assert.equal(bodies[0].tools?.some(tool => tool.function.name === visual.name), vision === true)
+        assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_click_sequence'), true)
+        assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_extract_batch'), false)
+        assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_collect_table'), false)
         assert.equal(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_download'), false)
         if (vision) {
           assert.deepEqual(bodies.map(body => JSON.stringify(body.input).includes('data:image/jpeg;base64,/9j/2Q==')), [false, false, true, false],
@@ -854,10 +976,14 @@ describe('browser instructions in real provider requests', () => {
         }
       }
       const extract = { name: 'mcp__playwright__browser_extract', input: { container: 'main', fields: [{ key: 'value', kind: 'text' }] } }
+      const collection = await mediaSession({ ...overrides, executePython: async () => assert.fail(),
+        toolPolicy: { ...readOnlyPolicy, fileAccess: 'workspace', allowedTools: ['read', extract.name] } })
+      assert.equal(collection.bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_collect_table'), true)
       const automatic = await mediaSession({ ...overrides, vision: true, modelTrace: async entry => { traces.push(entry) },
         toolPolicy: { ...readOnlyPolicy, allowedTools: [...readOnlyPolicy.allowedTools, extract.name] } },
         [{ ...extract, additionalCalls: [{ ...extract, input: { ...extract.input, container: 'canvas' } }] }, snapshot])
       assert.equal(automatic.approvals, 0)
+      assert.equal(automatic.bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_extract_batch'), true)
       assert.deepEqual(automatic.bodies.map(body => JSON.stringify(body.input).split('data:image/jpeg;base64,/9j/2Q==').length - 1), [0, 2, 0])
       assert.doesNotMatch(JSON.stringify(traces), /\/9j\/2Q==/)
     } finally { await browserOwner.dispose() }

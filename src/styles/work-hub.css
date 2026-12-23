@@ -116,6 +116,9 @@
 .ent-work-excluded button { padding: 4px; border: 0; color: var(--ent-ink); background: none; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .ent-work-create { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
 .ent-work-create[hidden] { display: none; }
+.ent-work-create:not([hidden]):has(> .ent-browser-workspace) { display: flex; overflow: hidden; }
+.ent-work-create > .ent-arr[hidden] { display: none; }
+.ent-work-create:has(> .ent-browser-workspace) > .ent-arr { min-width: 0; flex: 1; overflow: auto; }
 .ent-work-create .ent-arr { min-height: 100%; }
 .ent-work-hub ::selection { color: var(--ent-ink); background: #ae383d26; }
 .ent-work-hub input { caret-color: var(--ent-brand, #ae383d); }

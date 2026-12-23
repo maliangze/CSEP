@@ -61,6 +61,7 @@ export interface PiTaskWorkerContext {
   toolPolicy?: PiAgentSessionConfig['toolPolicy']
   scheduledTextDeliverables?: PiAgentSessionConfig['scheduledTextDeliverables']
   scheduledConnectorDeliverables?: PiAgentSessionConfig['scheduledConnectorDeliverables']
+  scheduledBrowserPaths?: PiAgentSessionConfig['scheduledBrowserPaths']
   registerWrittenFile?: PiAgentSessionConfig['registerWrittenFile']
   registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument']
   beginNativeDelivery?: PiAgentSessionConfig['beginNativeDelivery']
@@ -239,6 +240,7 @@ export class PiTaskWorker {
         toolPolicy: this.context.toolPolicy,
         scheduledTextDeliverables: this.context.scheduledTextDeliverables,
         scheduledConnectorDeliverables: this.context.scheduledConnectorDeliverables,
+        scheduledBrowserPaths: this.context.scheduledBrowserPaths,
         registerWrittenFile: this.context.registerWrittenFile,
         registerCloudDocument: this.context.registerCloudDocument,
         beginNativeDelivery: this.context.beginNativeDelivery,
@@ -309,7 +311,9 @@ export class PiTaskWorker {
     }
 
     this.session = session
-    session.setDiagnostics?.({ runId: this.context.runId, taskTitle: this.context.taskTitle, tracePhase: this.context.tracePhase,
+    const timing = { taskId: this.context.taskId, modelRequests: 0, modelMs: 0, validationMs: 0, validations: 0,
+      browserCalls: 0, connectMs: 0, connections: 0, reuses: 0, actionMs: 0, downloadMs: 0, publishMs: 0, steps: 0 }
+    session.setDiagnostics?.({ timing, runId: this.context.runId, taskTitle: this.context.taskTitle, tracePhase: this.context.tracePhase,
       nodeTitle: this.context.nodeTitle, modelTrace: this.context.modelTrace, conversationProgress: this.context.conversationProgress })
     void this.context.modelTrace?.({ phase: '', kind: 'status', text: `Pi 会话：${session.sessionId}\n会话文件：${session.sessionFile ?? '未提供'}\n运行标识：${this.context.runId}` }).catch(() => undefined)
     const subscribe = this.sessionAdapter
@@ -398,7 +402,15 @@ export class PiTaskWorker {
         stage = 'response-settlement'
         // Delivery JSON must use the complete reply, not the redacted, bounded event projection.
         const validationStartedAt = Date.now()
-        const correction = await this.onResponseSettled?.(yielded ? { text: '', stopReason: 'stop' } : session.getSettledResponse?.() ?? this.settledResponse)
+        let correction
+        try {
+          correction = await this.onResponseSettled?.(yielded ? { text: '', stopReason: 'stop' } : session.getSettledResponse?.() ?? this.settledResponse)
+        } finally {
+          if (this.onResponseSettled) {
+            timing.validations++
+            timing.validationMs += Date.now() - validationStartedAt
+          }
+        }
         if (this.onResponseSettled) {
           const message = correction ? 'business validation failed' : 'business validation passed'
           log.info(message, { ...logContext, elapsedMs: Date.now() - validationStartedAt })
@@ -420,6 +432,12 @@ export class PiTaskWorker {
         ...(this.context.isolatedTextOnly ? {} : { error: failure instanceof Error ? `${failure.name}: ${failure.message}` : String(failure) }),
       })
       throw failure
+    } finally {
+      if (timing.browserCalls) {
+        const summary = { ...timing, runId: this.context.runId, totalMs: Date.now() - runStartedAt }
+        log.info('browser run timing', summary)
+        void this.context.modelTrace?.({ phase: '', kind: 'status', text: '浏览器任务耗时（毫秒）\n' + JSON.stringify(summary) }).catch(() => undefined)
+      }
     }
   }
 
