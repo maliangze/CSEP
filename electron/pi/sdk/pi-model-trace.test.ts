@@ -50,6 +50,20 @@ it('keeps Responses Python calls, orphaned outputs, images and encrypted reasoni
   assert.match(text, /run_python/)
 })
 
+it('omits nested Chat Completions data URLs including non-base64 and parameterized forms while keeping normal URLs', () => {
+  const text = modelPayloadText({ messages: [
+    { role: 'user', content: [
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,PRIVATE_CHAT_B64' } },
+      { type: 'image_url', image_url: { url: 'data:image/svg+xml,<svg>PRIVATE_SVG</svg>' } },
+      { type: 'image_url', image_url: { url: 'DATA:image/jpeg;charset=utf-8;base64,PRIVATE_UPPER' } },
+      { type: 'image_url', image_url: { url: 'https://example.com/public.png' } },
+    ] },
+  ] })
+  assert.doesNotMatch(text, /PRIVATE_/)
+  assert.equal((text.match(/\[image data omitted\]/g) ?? []).length, 3)
+  assert.match(text, /https:\/\/example\.com\/public\.png/)
+})
+
 it('omits Python source and output from model diagnostics', async () => {
   const call = { type: 'toolCall' as const, id: 'py-call', name: 'run_python', arguments: { code: 'PRIVATE_SOURCE' } }
   const assistant = { ...message(''), content: [call], stopReason: 'toolUse' as const }
