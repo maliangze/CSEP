@@ -39,7 +39,9 @@ export interface McpToolResult {
       collection?: import('./browser-table-collection').TableProgress }
     browserWorkspaceRetained?: true
     browserRateLimit?: { origin: string; trigger: 'http-429' | 'page-message' }; browserHttpStatus?: number; browserFailure?: BrowserToolFailure;
-    connectorFailure?: import('../../domain/connectors').ScheduledConnectorFailure }
+    connectorFailure?: import('../../domain/connectors').ScheduledConnectorFailure
+    scheduledReason?: import('../../domain/connectors').ConnectorCommandResult['scheduledReason']
+    deliveryConfirmation?: 'submitted' | 'confirmed' }
 }
 
 function safeText(text: string, config: McpServerConfig, maxLength?: number): string {

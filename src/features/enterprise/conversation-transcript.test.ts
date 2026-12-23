@@ -3,7 +3,8 @@ import * as assert from 'node:assert/strict'
 import { buildConversationReplies, buildConversationTranscript, selectConversationTranscriptEvent } from './conversation-transcript'
 import type { WorkItem, WorkMessage } from './types'
 import type { TaskExecutionEvent } from '../../shared/types'
-import { CONVERSATION_SCHEDULE_EVENT } from '../../shared/scheduled-creation'
+import { CONVERSATION_SCHEDULE_EVENT, CREATE_SCHEDULED_TASK_TOOL } from '../../shared/scheduled-creation'
+import { toolOperationText } from './tool-transcript'
 
 const event = (sequence: number, type: string, data: unknown, runId = 'run-a'): TaskExecutionEvent => ({
   taskId: 'task', runId, subscriptionId: 'employee', sequence, type, data, occurredAt: sequence,
@@ -18,6 +19,41 @@ test('the durable receipt replaces pending in the same run and ignores unvalidat
     event(4, CONVERSATION_SCHEDULE_EVENT, { status: 'pending' }, 'run-b'),
   ])
   assert.deepEqual(runs.map(run => run.scheduleReceipt), [created, { status: 'pending' }])
+})
+
+test('uses the task title from the active call and then the associated schedule receipt', () => {
+  const action = { toolId: 'schedule', toolName: CREATE_SCHEDULED_TASK_TOOL }
+  const events = [
+    event(1, 'tool_execution_end', { ...action, toolId: 'older', success: false, failureReason: 'invalid-arguments' }),
+    event(2, 'tool_execution_start', { ...action, toolDetail: { label: '创建定时任务「获取淘宝首页商品」' } }),
+    event(3, CONVERSATION_SCHEDULE_EVENT, { status: 'created', id: 'definition', title: '获取淘宝首页商品', nextRunAt: 100, timezone: 'Asia/Shanghai' }),
+    event(4, 'tool_execution_end', { ...action, success: true }),
+    event(5, 'tool_execution_end', { ...action, toolId: 'later', success: false }),
+  ]
+  const [live] = buildConversationTranscript(events.slice(0, 2))
+  assert.equal(toolOperationText(live.entries[1], live.entries[1].state), '正在创建定时任务「获取淘宝首页商品」')
+  const [history] = buildConversationTranscript(events)
+  assert.deepEqual(history.entries.map(entry => entry.state), ['failed', 'completed', 'failed'])
+  assert.equal(toolOperationText(history.entries[1], history.entries[1].state), '创建定时任务「获取淘宝首页商品」')
+  assert.equal(history.entries[0].issue, '工具参数有误。')
+})
+
+test('updates a linked call and keeps rejected approvals and unconfirmed outcomes distinct', () => {
+  const call = { toolId: 'write', toolName: 'write', toolDetail: { summary: '保存销售汇总表' } }
+  const events = [
+    event(1, 'tool_execution_start', call),
+    event(2, 'approval_requested', { toolId: 'write', requestId: 'approve' }),
+    event(3, 'approval_resolved', { requestId: 'approve', approved: false, reason: 'timeout' }),
+    event(4, 'tool_execution_end', { ...call, success: false }),
+    event(5, 'tool_execution_start', { toolId: 'send', toolName: 'dingtalk_execute', toolDetail: { sendTo: 'person', target: '张三' } }),
+    event(6, 'tool_execution_end', { toolId: 'send', success: false, failureReason: 'execution-uncertain' }),
+  ]
+  const [run] = buildConversationTranscript(events)
+  const [preselected] = buildConversationTranscript(events.flatMap(row => selectConversationTranscriptEvent(row) ?? []))
+  assert.deepEqual(run, preselected)
+  assert.deepEqual(run.entries.map(entry => entry.state), ['not-executed', 'unconfirmed'])
+  assert.equal(run.entries[0].issue, '确认超时，操作未执行。')
+  assert.equal(toolOperationText(run.entries[1], run.entries[1].state), '给张三发送消息，结果待核实')
 })
 
 test('orders public progress and tool rows and hides raw arguments, reasoning and reply text', () => {
@@ -90,7 +126,7 @@ test('approval decisions replace the matching waiting row without mixing request
   const runs = buildConversationTranscript([requested, quote, otherRun,
     event(4, 'approval_resolved', { requestId: 'upload', approved: true }),
     event(5, 'approval_resolved', { requestId: 'quote', approved: false, reason: 'timeout' })])
-  assert.deepEqual(runs[0]!.entries.map(entry => entry.state), ['completed', 'failed'])
+  assert.deepEqual(runs[0]!.entries.map(entry => entry.state), ['completed', 'not-executed'])
   assert.ok(runs[0]!.entries.every(entry => !entry.text.includes('等待')))
   assert.equal(runs[1]!.entries[0]!.state, 'waiting-user')
   assert.match(runs[1]!.entries[0]!.text, /等待/)

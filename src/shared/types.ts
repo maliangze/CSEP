@@ -733,6 +733,7 @@ export interface TaskExecutionEvent {
 
 export interface ToolAuthorizationRequest {
   requestId: string
+  toolCallId?: string
   taskId: string
   runId: string
   subscriptionId: string

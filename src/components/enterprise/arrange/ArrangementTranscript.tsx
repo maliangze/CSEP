@@ -1,4 +1,4 @@
-import { ArrowDown, Brain, CheckCircle2, ChevronDown, ChevronRight, FileOutput, LoaderCircle, RotateCcw, StopCircle, Wrench, XCircle } from 'lucide-react'
+import { ArrowDown, Brain, ChevronDown, ChevronRight, FileOutput, LoaderCircle, RotateCcw, StopCircle } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { SiliconEmployee, WorkItem } from '../../../features/enterprise/types'
 import { buildArrangementTranscript, type NodeTranscript, type TranscriptEntry } from '../../../features/enterprise/arrangement-transcript'
@@ -7,8 +7,8 @@ import { EmployeeFace } from '../EmployeeFace'
 import { DiagnosticExport } from '../DiagnosticExport'
 import { MessageContent } from '../MessageContent'
 import { StepStateChip } from '../atoms'
+import { WorkProcessOperation } from '../WorkProcessOperation'
 import type { ElectronAPI } from '../../../shared/ipc'
-import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../shared/python-tool'
 
 interface Props {
   work: WorkItem
@@ -51,7 +51,7 @@ export function ArrangementTranscriptView({ work, employees, nodes, loading = fa
   return <section className={`ent-arrangement-transcript${embedded ? ' embedded' : ''}`} aria-label="编排执行过程">
     <div className="ent-transcript-toolbar">
       <div className="ent-transcript-running" aria-label="正在执行的节点">
-        {work.scheduledOrigin && !work.isActive ? <span>{scheduledStatus ?? '正在核对执行结果'}</span>
+        {work.scheduledOrigin && !work.isActive ? <span>{scheduledStatus ?? '正在结束任务'}</span>
           : active.length ? <><LoaderCircle size={14} className="ent-spin" aria-hidden /><span>正在执行</span>
           {active.map(node => <button type="button" key={node.step.id} onClick={() => jump(node.step.id)}>{node.step.title}</button>)}</>
           : <span>{scheduledStatus ?? (work.status === 'completed' ? '全部工作已完成' : work.status === 'paused' ? '工作已终止' : work.status === 'failed' ? '工作已中断' : work.isActive ? '正在完成本次执行' : '等待执行')}</span>}
@@ -72,7 +72,7 @@ export function ArrangementTranscriptView({ work, employees, nodes, loading = fa
         {error ? <div className="ent-transcript-notice" role="alert">{error}<button type="button" className="ent-btn sm" onClick={onReload}><RotateCcw size={13} aria-hidden />重新读取</button></div> : null}
         {loading ? <p className="ent-hint" role="status">正在读取执行过程…</p> : null}
         {nodes.map(node => <NodeSection key={node.step.id} node={node} employee={employees.find(employee => employee.id === node.step.employeeId)}
-          scheduled={!!work.scheduledOrigin} taskId={work.id} files={work.deliverables.filter(file => file.nodeId === node.step.id)} onResults={onResults} onExportDiagnostic={onExportDiagnostic} />)}
+          taskId={work.id} files={work.deliverables.filter(file => file.nodeId === node.step.id)} onResults={onResults} onExportDiagnostic={onExportDiagnostic} />)}
         {!nodes.length && !loading ? <p className="ent-hint">尚未生成执行节点。</p> : null}
       </div>
     </div>
@@ -83,19 +83,17 @@ export function ArrangementTranscriptView({ work, employees, nodes, loading = fa
   </section>
 }
 
-function NodeSection({ node, employee, files, onResults, taskId, onExportDiagnostic, scheduled }: {
+function NodeSection({ node, employee, files, onResults, taskId, onExportDiagnostic }: {
   node: NodeTranscript; employee?: SiliconEmployee; files: WorkItem['deliverables']; onResults: () => void
-  taskId: string; scheduled: boolean; onExportDiagnostic?: ElectronAPI['exportWorkDiagnostic']
+  taskId: string; onExportDiagnostic?: ElectronAPI['exportWorkDiagnostic']
 }) {
-  const { step, entries } = node
-  const completion = scheduled ? '此工作节点已结束。' : '我已经完成工作。'
+  const { step, entries, resultSummary, failureReason } = node
   const active = step.state === 'running' || step.state === 'waiting-user'
   const phase = active ? 'active' : step.state
   const [choice, setChoice] = useState<{ state: string; open: boolean } | null>(null)
   const body = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
-  // Completion resets the default; token updates and approval waits preserve manual choices.
-  const open = choice?.state === phase ? choice.open : false
+  const open = choice?.state === phase ? choice.open : active
   useEffect(() => {
     if (open && active && follow.current && body.current) body.current.scrollTop = body.current.scrollHeight
   }, [entries, open, active])
@@ -107,7 +105,6 @@ function NodeSection({ node, employee, files, onResults, taskId, onExportDiagnos
       <span className="ent-transcript-node-name"><strong>{step.title}</strong><small>{step.employeeName}</small></span>
       <StepStateChip value={step.state} />
     </button>
-    {!open && step.state === 'done' ? <p className="ent-transcript-collapsed">{completion}{files.length ? ` · ${files.length} 个产物` : ''}</p> : null}
     {step.state === 'failed' && node.diagnosticRunId && onExportDiagnostic ? <DiagnosticExport key={node.diagnosticRunId}
       input={{ taskId, nodeId: step.id, nodeRunId: node.diagnosticRunId }} onExport={onExportDiagnostic} /> : null}
     <div id={`transcript-node-${step.id}`} ref={body} className="ent-transcript-node-body" hidden={!open} tabIndex={open ? 0 : -1}
@@ -115,40 +112,23 @@ function NodeSection({ node, employee, files, onResults, taskId, onExportDiagnos
         const el = body.current
         if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
       }}>
-      {entries.map(entry => <Entry key={entry.id} entry={entry} active={active} />)}
-      {step.state === 'done' ? <p className="ent-transcript-completed"><CheckCircle2 size={15} aria-hidden />{completion}</p>
-        : step.state === 'failed' ? <p className="ent-transcript-failed"><XCircle size={15} aria-hidden />当前节点执行失败，已产生的内容保留。</p>
-      : active ? <p className="ent-transcript-waiting" role="status"><LoaderCircle size={13} className="ent-spin" aria-hidden />{step.state === 'waiting-user' ? '等待你的确认' : entries.length ? '正在继续处理任务…' : '正在准备执行…'}</p> : null}
+      {entries.length > 0 && <ol className="ent-conversation-timeline">
+        {entries.map(entry => <Entry key={entry.id} entry={entry} active={active} />)}
+      </ol>}
+      {active ? <p className="ent-transcript-waiting" role="status"><LoaderCircle size={13} className="ent-spin" aria-hidden />{step.state === 'waiting-user' ? '等待你的确认' : entries.length ? '正在继续处理任务…' : '正在准备执行…'}</p> : null}
       {files.length ? <button type="button" className="ent-btn sm ghost" onClick={onResults}><FileOutput size={14} aria-hidden />查看 {files.length} 个产物</button> : null}
     </div>
+    {step.state === 'done' && resultSummary && <div className="ent-transcript-reply ent-transcript-node-result"><MessageContent content={resultSummary} /></div>}
+    {step.state === 'failed' && failureReason && <p className="ent-transcript-failed ent-transcript-node-result">{failureReason}</p>}
   </section>
 }
 
 function Entry({ entry, active }: { entry: TranscriptEntry; active: boolean }) {
-  if (entry.kind === 'thinking') return entry.text.length > 160
-    ? <details className="ent-transcript-thinking"><summary><Brain size={14} aria-hidden />思考过程<span>{entry.text.length} 字符</span></summary><p>{entry.text}</p></details>
-    : <div className="ent-transcript-thinking short"><span><Brain size={14} aria-hidden />思考过程</span><p>{entry.text}</p></div>
-  if (entry.kind === 'text') return <div className="ent-transcript-reply"><MessageContent content={entry.text} /></div>
-  const state = entry.kind === 'tool' ? entry.state === 'running' && !active ? 'interrupted' : entry.state : undefined
-  const script = entry.toolName === RUN_PYTHON_TOOL ? 'Python' : entry.toolName === RUN_POWERSHELL_TOOL ? 'PowerShell' : undefined
-  return <div className={`ent-transcript-operation ${state ?? ''}`}>
-    {state === 'failed' ? <XCircle size={14} aria-hidden /> : state === 'completed' ? <CheckCircle2 size={14} aria-hidden /> : <Wrench size={14} aria-hidden />}
-    <span>{script ? `${script} 脚本` : entry.text}{entry.toolName && !script ? <code>{entry.toolName}</code> : null}</span>
-    <small>{state === 'running' ? '进行中' : state === 'completed' ? '已完成' : state === 'failed' ? '失败' : state === 'interrupted' ? '已中断'
-      : state === 'unconfirmed' ? '待核实' : ''}{script && <ScriptCallElapsed start={entry.at} end={entry.endedAt} running={state === 'running'} />}</small>
-  </div>
-}
-
-function ScriptCallElapsed({ start, end, running }: { start: number; end?: number; running: boolean }) {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!running) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [running])
-  const seconds = Math.floor(((end ?? (running ? now : start)) - start) / 1000)
-  if (seconds < 120) return null
-  const duration = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
-    .map(part => String(part).padStart(2, '0')).join(':')
-  return <time className="ent-script-call-elapsed" dateTime={`PT${seconds}S`}>调用用时 {duration}</time>
+  if (entry.kind === 'thinking') return <li className="ent-transcript-message">
+    {entry.text.length > 160
+      ? <details className="ent-transcript-thinking"><summary><Brain size={14} aria-hidden />思考过程<span>{entry.text.length} 字符</span></summary><p>{entry.text}</p></details>
+      : <div className="ent-transcript-thinking short"><span><Brain size={14} aria-hidden />思考过程</span><p>{entry.text}</p></div>}
+  </li>
+  if (entry.kind === 'text') return <li className="ent-transcript-message ent-transcript-reply"><MessageContent content={entry.text} /></li>
+  return <WorkProcessOperation entry={entry} active={active} />
 }

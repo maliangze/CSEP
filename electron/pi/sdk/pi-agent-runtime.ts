@@ -103,7 +103,7 @@ export interface PiAgentSessionConfig {
   modelRequestAwareness?: boolean
   mcpServers?: readonly McpServerConfig[]
   getAccessToken: () => Promise<string>
-  authorizeTool: (request: Pick<import('../../../src/shared/types').ToolAuthorizationRequest, 'toolName' | 'input' | 'registeredTool' | 'summary'>,
+  authorizeTool: (request: Pick<import('../../../src/shared/types').ToolAuthorizationRequest, 'toolName' | 'input' | 'registeredTool' | 'summary' | 'toolCallId'>,
     detection?: import('../../domain/browser-handoff').BrowserHandoffDetection) => Promise<boolean>
   reportPolicyEvent?: (type: string, data: unknown) => Promise<void> | void
   scheduledTools?: import('../../domain/connectors').ScheduledToolExecution

@@ -184,6 +184,7 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
             ...(value.executionUncertain ? { executionUncertain: true as const } : {}), ...(value.notExecuted ? { notExecuted: true as const } : {}),
             ...(value.connectorFailure ? { connectorFailure: value.connectorFailure } : {}),
             ...(value.scheduledReason ? { scheduledReason: value.scheduledReason } : {}),
+            ...(value.delivery ? { deliveryConfirmation: value.delivery.confirmation } : {}),
             ...(value.scheduledAttachmentSha256 ? { scheduledAttachmentSha256: value.scheduledAttachmentSha256 } : {}) } });
     const execute = async (descriptor: ScheduledConnectorTool, callId: string, params: Record<string, unknown>, signal?: AbortSignal, prepared?: {
         binding: ConnectorBinding;
@@ -386,7 +387,9 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                     return result;
                 });
                 return { content: [{ type: 'text', text: outcome.text }], details: { serverName: 'connector', toolName: tool.name, isError: outcome.isError,
-                        ...(outcome.notExecuted ? { notExecuted: true as const } : {}), ...(outcome.executionUncertain ? { executionUncertain: true as const } : {}) } };
+                        ...(outcome.notExecuted ? { notExecuted: true as const } : {}), ...(outcome.executionUncertain ? { executionUncertain: true as const } : {}),
+                        ...(outcome.scheduledReason ? { scheduledReason: outcome.scheduledReason } : {}),
+                        ...(outcome.delivery ? { deliveryConfirmation: outcome.delivery.confirmation } : {}) } };
             } };
     });
     const tools = (binding.commands ?? []).flatMap(provider => {
@@ -404,7 +407,9 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                     let readOnly = false;
                     const response = (value: ConnectorCommandResult): McpToolResult => ({ content: [{ type: 'text', text: value.text }], details: { serverName: provider.id, toolName: name, isError: value.isError,
                             ...(scheduled && readOnly ? { scheduledReadOnly: true as const } : {}), ...(value.notExecuted ? { notExecuted: true as const } : {}),
-                            ...(value.executionUncertain ? { executionUncertain: true as const } : {}), ...(value.scheduledAttachmentSha256 ? { scheduledAttachmentSha256: value.scheduledAttachmentSha256 } : {}) } });
+                            ...(value.executionUncertain ? { executionUncertain: true as const } : {}), ...(value.scheduledAttachmentSha256 ? { scheduledAttachmentSha256: value.scheduledAttachmentSha256 } : {}),
+                            ...(value.scheduledReason ? { scheduledReason: value.scheduledReason } : {}),
+                            ...(value.delivery ? { deliveryConfirmation: value.delivery.confirmation } : {}) } });
                     try {
                         if (scheduled?.isActive && !await scheduled.isActive(signal)) throw new ScheduledConnectorError('cancelled');
                         let value: ConnectorCommandResult;
