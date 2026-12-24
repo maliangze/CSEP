@@ -21,6 +21,7 @@ export default function DocumentPreviewDialog(props: DocumentPreviewDialogProps)
   const requestRef = useRef(request)
   requestRef.current = request
   const draft = 'sessionId' in request
+  const wechat = 'wechatPreviewId' in request
   const { capture } = useOperationFeedback(previewKey)
   const dialog = useRef<HTMLDialogElement>(null)
   const close = useRef<HTMLButtonElement>(null)
@@ -43,7 +44,7 @@ export default function DocumentPreviewDialog(props: DocumentPreviewDialogProps)
     const failed = (message: string) => {
       if (!active || !notice.isCurrent()) return
       setError(message)
-      notice.show(message, 'error', `document-preview:${previewKey}:${attempt}`, true)
+      if (!wechat) notice.show(message, 'error', `document-preview:${previewKey}:${attempt}`, true)
     }
     setData(null); setError(null); setSection(0); setShowSource(false); setZoom(1); setCopied(false)
     void window.electronAPI.previewArrangementDocument(requestRef.current).then(result => {
@@ -52,7 +53,7 @@ export default function DocumentPreviewDialog(props: DocumentPreviewDialogProps)
       setData(result.data)
     }).catch(() => failed(operationFailure('documentPreview')))
     return () => { active = false }
-  }, [previewKey, attempt, capture])
+  }, [previewKey, attempt, capture, wechat])
   const content = data?.content
   const text = content?.kind === 'text' || content?.kind === 'markdown' ? content.text : ''
   const isHtmlFile = content?.kind === 'text' && data?.format.toLowerCase().replace(/^\./, '') === 'html'
@@ -73,9 +74,12 @@ export default function DocumentPreviewDialog(props: DocumentPreviewDialogProps)
   const commands = useFileMenuCommands(draft ? null : request, name, closePreview)
   const { showMenu, menu } = useContentCopy()
   return <dialog ref={dialog} className="document-preview-dialog" aria-label={`文档预览：${name}`} onCancel={event => { event.preventDefault(); closePreview() }}
-    onContextMenu={commands.length ? event => showMenu(event, commands) : undefined} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); else if (commands.length) showMenu(event, commands) }}
+    onContextMenu={commands.length ? event => showMenu(event, commands) : undefined} onKeyDown={event => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePreview() }
+      else if (commands.length) showMenu(event, commands)
+    }}
     onClick={event => { if (event.target === event.currentTarget) closePreview() }}>
-    <header className="document-preview-heading"><div><strong title={name}>{name}</strong><small>{draft ? '待发送附件' : 'attachmentId' in request ? '对话原附件' : 'fileId' in request ? data?.source === 'arrangement-output' ? '工作区原文件' : data ? '当前对话成果' : '产出文件' : data?.source === 'verified-original' ? '已核对原件' : data?.source === 'recovered-snapshot' ? '历史恢复版本' : '节点验收版本'}</small></div>
+    <header className="document-preview-heading"><div><strong title={name}>{name}</strong><small>{wechat ? '微信分享附件' : draft ? '待发送附件' : 'attachmentId' in request ? '对话原附件' : 'fileId' in request ? data?.source === 'arrangement-output' ? '工作区原文件' : data ? '当前对话成果' : '产出文件' : data?.source === 'verified-original' ? '已核对原件' : data?.source === 'recovered-snapshot' ? '历史恢复版本' : '节点验收版本'}</small></div>
       <div className="document-preview-actions">
         {commands.length > 0 ? <button type="button" title="文件操作" aria-label="文件操作" aria-haspopup="menu" onClick={event => showMenu(event, commands)}><Ellipsis size={17} aria-hidden /></button> : null}
         <button type="button" title="重新读取" aria-label="重新读取文档" onClick={() => setAttempt(value => value + 1)}><RotateCcw size={17} /></button>

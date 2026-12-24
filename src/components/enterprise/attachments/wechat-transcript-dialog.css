@@ -1,14 +1,86 @@
-.feedback-dialog.wechat-transcript-dialog { width: 640px; row-gap: 16px; }
-.wechat-transcript-dialog-body { min-width: 0; overflow: auto; overflow-wrap: anywhere; }
-.wechat-transcript-file-name { margin-block-start: 12px; font-weight: 600; }
-.wechat-transcript-text { margin: 8px 0 0; padding: 12px; max-height: min(30dvh, 280px); overflow: auto; border: 1px solid color-mix(in srgb, currentColor 24%, transparent); border-radius: 6px; font: inherit; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
-.wechat-transcript-dialog .feedback-actions { align-items: end; }
+.feedback-dialog.wechat-transcript-dialog {
+  --wechat-pad: 22px;
+  --wechat-line: color-mix(in srgb, currentColor 13%, transparent);
+  --wechat-muted: color-mix(in srgb, currentColor 78%, transparent);
+  --wechat-subtle: color-mix(in srgb, currentColor 5%, transparent);
+  --wechat-accent: var(--feedback-action-focus, #9e343b);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 0;
+  width: 744px;
+  max-height: min(84dvh, calc(100dvh - 32px));
+  padding: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.wechat-transcript-header { display: flex; align-items: center; gap: 12px; padding: 18px var(--wechat-pad); border-bottom: 1px solid var(--wechat-line); }
+.wechat-transcript-icon { display: grid; flex: 0 0 38px; height: 38px; place-items: center; border-radius: 8px; color: var(--wechat-accent); background: color-mix(in srgb, var(--wechat-accent) 9%, transparent); }
+.wechat-transcript-header .feedback-title { margin: 0; font-weight: 700; }
+.wechat-transcript-subtitle { margin: 3px 0 0; color: var(--wechat-muted); font-size: 12px; }
+.wechat-transcript-dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; min-height: 0; padding: 17px var(--wechat-pad) 20px; overflow: auto; }
+.wechat-transcript-section { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.wechat-transcript-section-title { display: flex; align-items: center; gap: 7px; margin: 0 0 9px; font-size: 13px; font-weight: 650; }
+.wechat-transcript-section-title svg { flex: none; }
+.wechat-transcript-count { min-width: 1.65em; padding-inline: 5px; border-radius: 999px; background: var(--wechat-subtle); color: var(--wechat-muted); font-size: 11px; line-height: 1.6; text-align: center; }
+.wechat-transcript-dialog .feedback-validation { margin: 0 0 9px; color: var(--wechat-accent); font-size: 12px; }
+.wechat-transcript-reader { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--wechat-line); border-radius: 8px; overflow: hidden; }
+.wechat-transcript-file-name { display: flex; align-items: center; gap: 7px; padding: 9px 13px; border-bottom: 1px solid var(--wechat-line); background: var(--wechat-subtle); color: var(--wechat-muted); font-size: 12px; }
+.wechat-transcript-file-name svg { flex: none; }
+.wechat-transcript-text, .wechat-transcript-files { min-height: 0; overflow-wrap: anywhere; }
+.wechat-transcript-text { font-size: 14px; line-height: 1.65; }
+.wechat-transcript-text:focus-visible, .wechat-transcript-files:focus-visible { outline: 2px solid var(--wechat-accent); outline-offset: -2px; }
+.wechat-transcript-message, .wechat-transcript-raw { padding: 13px 16px 15px; }
+.wechat-transcript-message + .wechat-transcript-message { border-top: 1px solid var(--wechat-line); }
+.wechat-transcript-byline { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 5px 12px; margin-bottom: 7px; }
+.wechat-transcript-byline strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 15px; font-weight: 700; line-height: 1.5; }
+.wechat-transcript-byline strong:focus { -webkit-line-clamp: unset; }
+.wechat-transcript-byline time { justify-self: start; max-width: 100%; padding: 2px 7px; border-radius: 5px; background: var(--wechat-subtle); color: var(--wechat-muted); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.wechat-transcript-message p, .wechat-transcript-raw { margin: 0; color: var(--wechat-muted); font: inherit; white-space: pre-wrap; }
+.wechat-transcript-files { margin: 0; padding: 0; list-style: none; }
+.wechat-transcript-files li { display: flex; align-items: flex-start; gap: 9px; min-width: 0; padding: 10px 0; }
+.wechat-transcript-files li + li { border-top: 1px solid var(--wechat-line); }
+.wechat-transcript-files li > div { min-width: 0; }
+.wechat-transcript-files li > div > strong { display: block; font-size: 13px; font-weight: 650; }
+.wechat-transcript-files li > div > small { display: block; margin-top: 2px; color: var(--wechat-muted); font-size: 12px; }
+.wechat-transcript-attachment-icon { display: grid; flex: 0 0 auto; width: 40px; height: 40px; place-items: center; border-radius: 7px; background: var(--wechat-subtle); color: var(--wechat-muted); }
+.wechat-transcript-attachment-icon.is-image { background: color-mix(in srgb, #499477 13%, transparent); }
+.wechat-transcript-attachment-icon.is-audio, .wechat-transcript-attachment-icon.is-video { background: color-mix(in srgb, var(--wechat-accent) 9%, transparent); }
+.wechat-transcript-thumbnail { flex: 0 0 40px; text-align: center; }
+.wechat-transcript-thumbnail button { border: 1px solid var(--wechat-line); padding: 0; overflow: hidden; }
+.wechat-transcript-thumbnail button:not(:disabled) { cursor: pointer; }
+.wechat-transcript-thumbnail img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.wechat-transcript-files .wechat-transcript-thumbnail > small { font-size: 10px; }
+.wechat-transcript-file-action { display: inline-flex; align-items: center; gap: 4px; min-height: 27px; margin-top: 4px; padding: 1px 5px; border: 0; border-radius: 4px; background: transparent; color: var(--wechat-accent); font: inherit; font-size: 12px; font-weight: 650; }
+.wechat-transcript-file-action:not(:disabled) { cursor: pointer; }
+.wechat-transcript-file-action:hover:not(:disabled), .wechat-transcript-thumbnail button:hover:not(:disabled) { background: var(--wechat-subtle); }
+.wechat-transcript-dialog :is(.wechat-transcript-file-action, .wechat-transcript-thumbnail button, .wechat-transcript-byline strong):focus-visible { outline: 2px solid var(--wechat-accent); outline-offset: 2px; }
+.wechat-transcript-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px 14px; padding: 13px var(--wechat-pad); border-top: 1px solid var(--wechat-line); }
+.wechat-transcript-privacy { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--wechat-muted); font-size: 12px; }
+.wechat-transcript-privacy svg { flex: none; }
+.wechat-transcript-dialog .feedback-actions { align-items: end; flex: 1 1 auto; }
+.wechat-transcript-dialog .feedback-actions button { min-width: 80px; padding-inline: 12px; }
 .wechat-transcript-dialog .feedback-field { margin: 0 auto 0 0; gap: 4px; min-width: 150px; }
-.wechat-transcript-dialog .feedback-field select { max-width: 100%; min-height: 36px; color: inherit; background: color-mix(in srgb, currentColor 6%, transparent); border: 1px solid color-mix(in srgb, currentColor 40%, transparent); border-radius: 6px; padding-inline: 10px; font: inherit; }
-.wechat-transcript-text:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-.wechat-transcript-files { margin: 6px 0 0; padding: 0; list-style: none; }
-.wechat-transcript-files li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 6px 0; }
-.wechat-transcript-files small { opacity: .8; white-space: nowrap; }
+.wechat-transcript-dialog .feedback-field select { max-width: 100%; min-height: 36px; color: inherit; background: var(--wechat-subtle); border: 1px solid var(--wechat-line); border-radius: 6px; padding-inline: 10px; font: inherit; }
+:root[data-theme='dark'] .wechat-transcript-dialog, .dark .wechat-transcript-dialog, :root:has(.ent-shell.dark) .wechat-transcript-dialog { color-scheme: dark; }
+@media (min-width: 641px) {
+  .wechat-transcript-dialog-body { overflow: hidden; }
+  .wechat-transcript-dialog-body.is-two-column { grid-template-columns: minmax(0, 1fr) minmax(0, 220px); }
+  .wechat-transcript-dialog-body.is-two-column .wechat-transcript-attachments { padding-inline-start: 16px; border-inline-start: 1px solid var(--wechat-line); }
+  .wechat-transcript-text, .wechat-transcript-files { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+}
+@media (max-width: 640px) {
+  .feedback-dialog.wechat-transcript-dialog { --wechat-pad: 16px; }
+  .wechat-transcript-dialog-body { grid-auto-rows: max-content; align-content: start; }
+  .wechat-transcript-byline { grid-template-columns: minmax(0, 1fr); }
+  .wechat-transcript-dialog-body.is-two-column .wechat-transcript-attachments { padding-top: 12px; border-top: 1px solid var(--wechat-line); }
+}
+@media (max-width: 440px) {
+  .wechat-transcript-privacy { flex-basis: 100%; }
+  .wechat-transcript-dialog .feedback-field { flex-basis: 100%; }
+}
+@media (max-height: 520px) {
+  .wechat-transcript-header, .wechat-transcript-dialog-body, .wechat-transcript-footer { padding-block: 10px; }
+}
 .wechat-share-pending { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-width: 0; min-height: 76px; padding: 12px 14px; border: 1px solid var(--ent-brand-border, #e9c4c5); border-inline-start: 4px solid var(--ent-brand, #ae383d); border-radius: 8px; color: var(--ent-ink, #302e34); background: var(--ent-brand-softer, #fcf5f4); }
 .wechat-share-pending-icon { display: grid; width: 40px; height: 40px; place-items: center; border-radius: 8px; color: var(--ent-brand-ink, #9e343b); background: var(--ent-brand-soft, #f8e9e9); }
 .wechat-share-pending-copy { min-width: 0; }
@@ -28,12 +100,4 @@
   .wechat-share-pending { grid-template-columns: 36px minmax(0, 1fr); gap: 10px; padding: 11px; }
   .wechat-share-pending-icon { width: 36px; height: 36px; }
   .wechat-share-pending-actions { grid-column: 2; justify-content: flex-start; flex-wrap: wrap; }
-}
-:root[data-theme='dark'] .wechat-transcript-dialog select, .dark .wechat-transcript-dialog select, :root:has(.ent-shell.dark) .wechat-transcript-dialog select { color-scheme: dark; }
-@media (max-height: 580px) {
-  .feedback-dialog.wechat-transcript-dialog { padding: 16px; row-gap: 12px; }
-  .wechat-transcript-text { max-height: min(18dvh, 100px); }
-}
-@media (max-width: 440px) {
-  .wechat-transcript-dialog .feedback-field { flex-basis: 100%; }
 }

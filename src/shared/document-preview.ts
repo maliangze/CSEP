@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { attachmentPreviewRequestSchema } from './attachment-contracts'
+import { attachmentPreviewRequestSchema, wechatShareFilePreviewRequestSchema } from './attachment-contracts'
 import { fileExtension, supportsDocumentFormat } from './document-formats'
 
 export const DOCUMENT_PREVIEW_FULL_FILE_MIB = 32
@@ -21,7 +21,7 @@ export const documentPreviewRequestSchema = z.union([resultDocumentRequestSchema
 }).strict()])
 export type DocumentPreviewRequest = z.infer<typeof documentPreviewRequestSchema>
 // Draft identities can read a preview, but cannot invoke result file operations.
-export const readableDocumentPreviewRequestSchema = z.union([documentPreviewRequestSchema, attachmentPreviewRequestSchema])
+export const readableDocumentPreviewRequestSchema = z.union([documentPreviewRequestSchema, attachmentPreviewRequestSchema, wechatShareFilePreviewRequestSchema])
 export type ReadableDocumentPreviewRequest = z.infer<typeof readableDocumentPreviewRequestSchema>
 
 const sectionSchema = z.object({ title: z.string(), html: z.string() }).strict()

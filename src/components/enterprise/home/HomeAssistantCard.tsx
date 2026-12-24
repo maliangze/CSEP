@@ -99,7 +99,7 @@ function LiveAssistant(props: Props & { editor: Editor }) {
     </section>}
     <AssistantForm {...props} attachment={{ attachments: composer.attachments, sessionId: composer.session?.sessionId, busy: composer.busy || share.busy, error: share.error || attachmentError,
       operations, select: () => { setAttachmentError(null); void composer.select() }, remove: id => { setAttachmentError(null); void composer.remove(id) } }} />
-    {share.preview && <WechatTranscriptDialog preview={share.preview} busy={share.busy} disabled={props.busy || composer.busy} onCancel={share.cancel} onAdd={share.add}
+    {share.preview && composer.session && <WechatTranscriptDialog key={share.preview.previewId} preview={share.preview} sessionId={composer.session.sessionId} busy={share.busy} disabled={props.busy || composer.busy} onCancel={share.cancel} onAdd={share.add}
       restoreFocus={() => document.querySelector<HTMLElement>('.sep-home-assistant [aria-label="工作需求"]')?.focus()} />}
   </>
 }

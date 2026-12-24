@@ -4,7 +4,7 @@ import { DocumentPreviewService } from './document-preview-service'
 import type { FinalDeliveryFile } from '../domain/arrangement-delivery'
 import type { DocumentPreviewContent } from '../../src/shared/document-preview'
 
-function fixture(overrides: Partial<Pick<ConstructorParameters<typeof DocumentPreviewService>[0], 'getDeliveryPath' | 'getConversationPath' | 'openFileDirectory' | 'readAttachment' | 'readAttachmentPreview' | 'writeCopy'>> = {}) {
+function fixture(overrides: Partial<Pick<ConstructorParameters<typeof DocumentPreviewService>[0], 'getDeliveryPath' | 'getConversationPath' | 'openFileDirectory' | 'readAttachment' | 'readAttachmentPreview' | 'readWechatDocument' | 'writeCopy'>> = {}) {
   let scope: { memberId: string; enterpriseId: string } | null = { memberId: 'member', enterpriseId: 'enterprise' }
   let status = 'completed'
   let hash = 'a'.repeat(64)
@@ -30,6 +30,32 @@ function fixture(overrides: Partial<Pick<ConstructorParameters<typeof DocumentPr
     defer: () => { release = () => undefined }, release: () => release?.(), opened }
 }
 const request = { taskId: 'task', nodeId: 'node', deliverableId: 'report' }
+
+test('WeChat document previews are read-only, not cached after close and recheck access after conversion', async () => {
+  const share = { sessionId: 'session', wechatPreviewId: '1f22fef6-8161-418d-9c51-ca3650e605ef', fileIndex: 0 }
+  let current = true
+  let reads = 0
+  const f = fixture({ readWechatDocument: async input => {
+    assert.deepEqual(input, share)
+    reads++
+    return {
+      name: 'notes.md', format: 'md', version: 'share-file', bytes: Buffer.from('# Share'),
+      validate: async () => { if (!current) throw new Error('SHARE_EXPIRED') },
+    }
+  } })
+  for (let i = 0; i < 2; i++) assert.deepEqual((await f.service.preview(share)).content, { kind: 'markdown', text: 'hello' })
+  assert.equal(f.counts().renders, 2)
+  await assert.rejects(f.service.preview({ ...share, fileIndex: -1 }))
+  await assert.rejects(f.service.openDirectory(share as never))
+  await assert.rejects(f.service.saveCopy(share as never, async () => assert.fail()))
+  assert.equal(reads, 2)
+  f.defer()
+  const pending = f.service.preview(share)
+  await new Promise(resolve => setImmediate(resolve))
+  current = false
+  f.release()
+  await assert.rejects(pending, /SHARE_EXPIRED/)
+})
 
 test('checks attachment availability and account again after slow conversion and on cache hits', async () => {
   const request = { sessionId: 'session', attachmentId: 'attachment', sha256: 'a'.repeat(64) }

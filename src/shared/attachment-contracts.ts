@@ -7,14 +7,25 @@ const sha256 = z.string().regex(/^[a-f0-9]{64}$/)
 export const ATTACHMENT_MAX_FILE_MIB = 90
 export const WECHAT_TRANSCRIPT_TEXT_LIMIT = 100_000
 export const WECHAT_SHARE_FILE_LIMIT = 32
+const wechatShareFileSchema = z.object({
+  displayName: z.string().min(1).max(255),
+  byteLength: z.number().int().positive(),
+  kind: z.enum(['image', 'video', 'audio', 'document', 'archive', 'other']),
+  preview: z.enum(['image', 'video', 'audio', 'document']).optional(),
+}).strict()
 export const wechatTranscriptPreviewSchema = z.object({
   previewId: safeId,
   displayName: z.string().min(1).max(255),
   text: z.string().max(WECHAT_TRANSCRIPT_TEXT_LIMIT),
   truncated: z.boolean(),
-  files: z.array(z.object({ displayName: z.string().min(1).max(255), byteLength: z.number().int().positive() }).strict()).max(WECHAT_SHARE_FILE_LIMIT),
+  files: z.array(wechatShareFileSchema).max(WECHAT_SHARE_FILE_LIMIT),
 }).strict().refine(value => value.text.length > 0 || value.files.length > 0)
 export type WechatTranscriptPreview = z.infer<typeof wechatTranscriptPreviewSchema>
+export type WechatShareFile = z.infer<typeof wechatShareFileSchema>
+export const wechatShareFilePreviewRequestSchema = z.object({
+  sessionId: safeId, wechatPreviewId: z.uuid(), fileIndex: z.number().int().min(0).max(WECHAT_SHARE_FILE_LIMIT - 1),
+}).strict()
+export type WechatShareFilePreviewRequest = z.infer<typeof wechatShareFilePreviewRequestSchema>
 export const wechatShareOwnerSchema = z.object({ enterpriseId: z.string().min(1).max(256), memberId: z.string().min(1).max(256) }).strict()
 export const wechatShareActionSchema = wechatShareOwnerSchema.extend({ shareId: z.uuid() })
 export const wechatSharePreviewInputSchema = wechatShareActionSchema.extend({ sessionId: safeId, composerId: safeId })

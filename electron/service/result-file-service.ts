@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { basename, dirname, extname, join } from 'node:path'
+import { ReadableStream } from 'node:stream/web'
 import { cadPreviewToolRequestSchema, canOpenResultFile, resultFileRequestSchema, resultFileReleaseSchema, resultMediaPreviewRequestSchema, type CadPreviewToolRequest, type CadPreviewToolResult, type ResultMediaPreviewRequest, type ResultFileOpenAction, type ResultFileRequest, type ResultFilePreview, type ResultArchiveStatus, type ResultSaveIntent } from '../../src/shared/result-files'
 import { createResultOpenCopy, saveResultCopy, type CommittedResultSave, type OpenResultFile, type ResultActionFile, type ResultFileStorePort } from '../data/result-file-store'
 import type { TaskOwnerScope } from '../data/scope-path'
@@ -9,11 +10,13 @@ import { alternateArchiveConfirmation, archiveFileName, ResultArchiveConfirmatio
 import type { ResultArchiveService } from './result-archive-service'
 import { logger } from '../common/logger'
 import type { CadgenInlineSession } from '../runtime/cadgen-inline-preview'
-import type { AttachmentRef } from '../../src/shared/attachment-contracts'
+import type { AttachmentRef, WechatShareFilePreviewRequest } from '../../src/shared/attachment-contracts'
 
 type SelectDestination = (name: string) => Promise<string | null>
+type WechatMedia = { mime: string; kind: 'image' | 'video' | 'audio'; size: number; validate(): Promise<void>; read(): Uint8Array }
 interface Options { scope: ScopeSource; store: ResultFileStorePort; reveal(path: string): void | Promise<void>; archive?: ResultArchiveService;
   attachmentPath?: (scope: TaskOwnerScope, file: AttachmentRef & { taskId: string }) => Promise<{ path: string; fallback: boolean }>
+  wechatMedia?: (file: WechatShareFilePreviewRequest) => Promise<WechatMedia>
   openCadApp?: (file: OpenResultFile, signal: AbortSignal, assert: () => void) => Promise<CadgenInlineSession | undefined> }
 interface Lease { scope: TaskOwnerScope; file: OpenResultFile; abort: AbortController; cadApp?: CadgenInlineSession; attachmentHash?: string }
 const cadAppUrl = /^sep-result:\/\/([a-f0-9]{64})\.cad-app\/index\.html$/
@@ -76,7 +79,7 @@ export class ResultFileService {
 
   async preview(raw: ResultMediaPreviewRequest): Promise<ResultFilePreview> {
     const input = resultMediaPreviewRequestSchema.parse(raw), scope = requireScope(this.options.scope), epoch = this.epoch
-    const file = await this.options.store.open(scope, input)
+    const file = 'wechatPreviewId' in input ? await this.openWechatMedia(input) : await this.options.store.open(scope, input)
     let url: string | undefined
     try {
       this.assert(scope, epoch)
@@ -95,6 +98,28 @@ export class ResultFileService {
       return { url, mime: file.mime, kind: file.kind,
         ...(lease.cadApp ? { cadApp: { url: `sep-result://${token}.cad-app/index.html`, toolResult: lease.cadApp.toolResult } } : {}) }
     } catch (error) { if (url) this.dispose(url); else await file.close(); throw error }
+  }
+
+  private async openWechatMedia(input: WechatShareFilePreviewRequest): Promise<OpenResultFile> {
+    const source = await this.options.wechatMedia?.(input)
+    if (!source) throw new AppError('NOT_FOUND')
+    return {
+      mime: source.mime, kind: source.kind, size: source.size, validate: source.validate,
+      stream(start, end, signal, validate) {
+        let offset = start
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            signal.throwIfAborted()
+            validate()
+            const next = Math.min(end + 1, offset + 256 * 1024)
+            controller.enqueue(new Uint8Array(source.read().subarray(offset, next)))
+            offset = next
+            if (offset > end) controller.close()
+          },
+        })
+      },
+      close: async () => undefined,
+    }
   }
 
   async cadPreviewTool(raw: CadPreviewToolRequest): Promise<CadPreviewToolResult> {

@@ -1,5 +1,5 @@
 import { documentPreviewRequestSchema, readableDocumentPreviewRequestSchema, supportsDocumentPreview, type DocumentPreview, type DocumentPreviewContent, type DocumentPreviewRequest, type ReadableDocumentPreviewRequest } from '../../src/shared/document-preview'
-import type { AttachmentPreviewRequest } from '../../src/shared/attachment-contracts'
+import type { AttachmentPreviewRequest, WechatShareFilePreviewRequest } from '../../src/shared/attachment-contracts'
 import type { FinalDeliveryFile } from '../domain/arrangement-delivery'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { AppError } from '../errors/app-error'
@@ -15,6 +15,7 @@ interface Options {
   readConversation?(scope: TaskOwnerScope, taskId: string, fileId: string): Promise<{ name: string; format: string; version: string; bytes: Uint8Array; source?: 'arrangement-output' } | null>
   readAttachment?(taskId: string, attachmentId: string, sha256: string): Promise<{ name: string; format: string; version: string; bytes: Uint8Array }>
   readAttachmentPreview?(input: AttachmentPreviewRequest): Promise<{ name: string; format: string; version: string; bytes: Uint8Array; validate(): Promise<void> }>
+  readWechatDocument?(input: WechatShareFilePreviewRequest): Promise<{ name: string; format: string; version: string; bytes: Uint8Array; validate(): Promise<void> }>
   writeCopy?(path: string, bytes: Uint8Array, format: string): Promise<void>
   render(format: string, bytes: Uint8Array, validate: () => void): Promise<DocumentPreviewContent>
   stop?: () => void
@@ -45,11 +46,12 @@ export class DocumentPreviewService {
       const current = requireScope(this.options.scope)
       if (epoch !== this.epoch || current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
     }
-    if ('attachmentId' in input) {
-      const file = await this.options.readAttachmentPreview?.(input)
+    const wechat = 'wechatPreviewId' in input
+    if (wechat || 'attachmentId' in input) {
+      const file = await (wechat ? this.options.readWechatDocument?.(input) : this.options.readAttachmentPreview?.(input))
       assert()
       if (!file) throw new AppError('NOT_FOUND')
-      const content = await this.convert(JSON.stringify([scope, input, file.format, file.version]), file.format, file.bytes, assert)
+      const content = await this.convert(JSON.stringify([scope, input, file.format, file.version]), file.format, file.bytes, assert, !wechat)
       await file.validate()
       assert()
       return { name: file.name, format: file.format, version: file.version, source: 'attachment', content }
@@ -145,7 +147,7 @@ export class DocumentPreviewService {
     return true
   }
 
-  private async convert(key: string, format: string, bytes: Uint8Array, assert: () => void): Promise<DocumentPreviewContent> {
+  private async convert(key: string, format: string, bytes: Uint8Array, assert: () => void, cacheResult = true): Promise<DocumentPreviewContent> {
     let content = this.cache.get(key)?.content
     if (content) {
       const entry = this.cache.get(key)!
@@ -161,7 +163,7 @@ export class DocumentPreviewService {
       try { content = await pending }
       finally { if (this.pending.get(key) === pending) this.pending.delete(key) }
       assert()
-      if (content.kind !== 'pdf' && !this.cache.has(key)) {
+      if (cacheResult && content.kind !== 'pdf' && !this.cache.has(key)) {
         const size = content.kind === 'html' ? content.sections.reduce((sum, section) => sum + section.html.length * 2, 0) : content.text.length * 2
         if (size <= CACHE_BYTES) {
           while (this.cacheBytes + size > CACHE_BYTES && this.cache.size) {

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { basename, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ReadableStream } from 'node:stream/web'
-import { stepPreviewMaxBytes, stepPreviewMime, type ResultFilePreview, type ResultFileRequest, type ResultMediaPreviewRequest, type ResultSaveIntent } from '../../src/shared/result-files'
+import { stepPreviewMaxBytes, stepPreviewMime, type ResultFilePreview, type ResultFileRequest, type StoredMediaPreviewRequest, type ResultSaveIntent } from '../../src/shared/result-files'
 import type { AttachmentPreviewRequest } from '../../src/shared/attachment-contracts'
 import type { TaskReadView } from '../../src/shared/types'
 import type { DocumentPreviewStore } from './document-preview-store'
@@ -40,7 +40,7 @@ export interface OpenResultFile {
   close(): Promise<void>
 }
 export interface ResultFileStorePort {
-  open(scope: TaskOwnerScope, input: ResultMediaPreviewRequest): Promise<OpenResultFile>
+  open(scope: TaskOwnerScope, input: StoredMediaPreviewRequest): Promise<OpenResultFile>
   revealPath(scope: TaskOwnerScope, input: ResultFileRequest): Promise<string>
   actionFile(scope: TaskOwnerScope, input: ResultFileRequest, videoSubscriptionId?: string): Promise<ResultActionFile>
   saveIntents?(scope: TaskOwnerScope, taskId: string, input?: ResultFileRequest): Promise<CommittedResultSave[]>
@@ -230,7 +230,7 @@ export class ResultFileStore implements ResultFileStorePort {
     }
 }
 
-  private async resolvePreview(scope: TaskOwnerScope, input: ResultMediaPreviewRequest) {
+  private async resolvePreview(scope: TaskOwnerScope, input: StoredMediaPreviewRequest) {
     if ('attachmentId' in input && this.attachmentPreview) {
       if ('taskId' in input) await this.task(scope, input.taskId)
       const attachment = await this.attachmentPreview(scope, input)
@@ -242,7 +242,7 @@ export class ResultFileStore implements ResultFileStorePort {
     return { ...file, mime: !file.verifiedBytes ? types[file.format] : undefined }
   }
 
-  async open(scope: TaskOwnerScope, input: ResultMediaPreviewRequest): Promise<OpenResultFile> {
+  async open(scope: TaskOwnerScope, input: StoredMediaPreviewRequest): Promise<OpenResultFile> {
     let handle: Awaited<ReturnType<typeof open>> | undefined
     try {
       const file = await this.resolvePreview(scope, input)
