@@ -97,7 +97,9 @@ test(releaseArchive ? 'exports Chinese Markdown and GFM tables from the release 
     const document = await getDocument({ data: new Uint8Array(await readFile(join(directory, 'report.pdf'))), useSystemFonts: true }).promise
     try {
       assert.equal(document.numPages, result.pages)
-      const text = (await (await document.getPage(1)).getTextContent()).items.map(item => item.str ?? '').join(' ')
+      // PDF.js text runs may include font-dependent spacing at run boundaries.
+      const text = (await (await document.getPage(1)).getTextContent()).items
+        .map(item => item.str ?? '').join(' ').replace(/\s+/gu, ' ').trim()
       assert.match(text, /PDF 导出回归/)
       assert.match(text, /收纳盒/)
       assert.match(text, /29\.90/)
