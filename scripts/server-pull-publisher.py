@@ -19,7 +19,9 @@ from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 import zipfile
 
-FEED = 'https://sep.longdaoec.com/sep-client/stable/'
+PUBLIC_ORIGIN = 'https://ai.yuutong.com'
+PUBLIC_PATH = '/sep-client/stable/'
+FEED = PUBLIC_ORIGIN + PUBLIC_PATH
 MANIFESTS = ['latest.yml', 'latest-mac.yml']
 POINTERS = MANIFESTS + ['client-release.json']
 CANCELLED = threading.Event()
@@ -112,7 +114,7 @@ def validate_plan(plan, request):
     version = plan['version']
     target_directory = release_directory(plan)
     require(target_directory == release_directory(request), 'release directory mismatch')
-    expected = {f'SEP-Client-{version}-{platform}.{ext}{suffix}' for platform, extensions in [('win-x64', ['exe']), ('mac-arm64', ['dmg', 'zip']), ('mac-x64', ['dmg', 'zip'])] for ext in extensions for suffix in ['', '.blockmap']}
+    expected = {f'yutong-{version}-{platform}.{ext}{suffix}' for platform, extensions in [('win-x64', ['exe']), ('mac-arm64', ['dmg', 'zip']), ('mac-x64', ['dmg', 'zip'])] for ext in extensions for suffix in ['', '.blockmap']}
     artifacts = plan.get('artifacts', [])
     require(len(artifacts) == 10 and {item['name'] for item in artifacts} == expected, 'incomplete installer set')
     connectors = plan.get('connectorArtifacts', [])
@@ -264,9 +266,9 @@ def validate_client_release(data, plan):
         ('macos-x64', 'mac-x64.dmg', 'macOS · Intel 芯片', 'x64', 'macOS 12 或更高版本'),
         ('windows-x64', 'win-x64.exe', 'Windows · 64 位', 'x64', 'Windows 10 64 位或更高版本'),
     ]:
-        name = f'SEP-Client-{version}-{suffix}'
-        url = FEED + target_directory + '/' + name
-        require(any(item['name'] == name and item['url'] == url for item in plan['artifacts']), 'website installer differs from verified plan')
+        name = f'yutong-{version}-{suffix}'
+        url = PUBLIC_PATH + target_directory + '/' + name
+        require(any(item['name'] == name and item['url'] == PUBLIC_ORIGIN + url for item in plan['artifacts']), 'website installer differs from verified plan')
         expected.append(dict(platform=platform, label=label, fileName=name, url=url, architecture=architecture, minimumOsVersion=minimum))
     require(value == dict(version=version, artifacts=expected), 'website catalog differs from verified plan')
     return value
@@ -276,7 +278,7 @@ def precheck_website_downloads(plan, payload):
     catalog = validate_client_release((payload / 'client-release.json').read_bytes(), plan)
     sizes = {item['name']: item['size'] for item in plan['artifacts']}
     for item in catalog['artifacts']:
-        with open_public(item['url'], 'HEAD') as response:
+        with open_public(PUBLIC_ORIGIN + item['url'], 'HEAD') as response:
             require(response.headers.get('Content-Length') == str(sizes[item['fileName']]), 'website installer missing or size mismatch')
 
 

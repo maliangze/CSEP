@@ -19,7 +19,7 @@ export function ResultFileOpenMenu({ file, name, preview, children }: {
     options.push({ action: 'open-with', label: '选择其他应用…', icon: AppWindow, description: '仅本次打开' })
   }
   if (!options.length) return children ?? null
-  if (preview) options.push({ action: 'preview', label: '在元机AI内预览', icon: Eye, separator: true })
+  if (preview) options.push({ action: 'preview', label: '在宇彤枢云内预览', icon: Eye, separator: true })
 
   const select = async ({ action }: Option) => {
     if (action === 'preview') { preview?.(); return }

@@ -6,11 +6,13 @@ import { mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, writeFile } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
 import { buildReleasePlan, collectRelease, copyReleaseFile, hashReleaseFile, validateReleaseIdentity } from './release-plan.mjs'
 import { initializeFixture, publishLocal, rollbackLocal, recoverLocal } from './local-release-store.mjs'
 import { verifyUpdateFeed } from './test-update-feed.mjs'
 
+const script = fileURLToPath(new URL('./publish-release.mjs', import.meta.url))
 const commit = 'a'.repeat(40)
 const digest = (data, algorithm, encoding = 'hex') => createHash(algorithm).update(data).digest(encoding)
 async function temporary(t) {
@@ -28,7 +30,7 @@ async function bundle(t, version = '0.1.3', channel = 'beta') {
     contents.set(name, bytes)
     await writeFile(join(directory, name), bytes)
   }
-  const prefix = `SEP-Client-${version}`
+  const prefix = `yutong-${version}`
   for (const suffix of ['win-x64.exe', 'mac-arm64.zip', 'mac-x64.zip', 'mac-arm64.dmg', 'mac-x64.dmg', 'win-x64.exe.blockmap']) {
     await add(`${prefix}-${suffix}`, `fixture:${channel}:${version}:${suffix}`)
   }
@@ -94,7 +96,7 @@ test('plan is read-only, binds commit and both build receipts, and orders manife
   assert.ok(!JSON.stringify(plan).includes(b.root))
   assert.deepEqual(await readdir(b.directory), before)
 })
-for (const name of ['SEP-Client-0.1.3-mac-arm64.dmg', 'SEP-Client-0.1.3-mac-x64.zip', 'SEP-Client-0.1.3-win-x64.exe.blockmap', 'latest.yml', 'release-builds.json']) {
+for (const name of ['yutong-0.1.3-mac-arm64.dmg', 'yutong-0.1.3-mac-x64.zip', 'yutong-0.1.3-win-x64.exe.blockmap', 'latest.yml', 'release-builds.json']) {
   test(`plan rejects incomplete bundle: ${name}`, async t => {
     const b = await bundle(t)
     await rm(join(b.directory, name))
@@ -103,13 +105,13 @@ for (const name of ['SEP-Client-0.1.3-mac-arm64.dmg', 'SEP-Client-0.1.3-mac-x64.
 }
 test('plan rejects source symlinks, stale installers, invalid metadata and hash tampering', async t => {
   const b = await bundle(t)
-  const name = 'SEP-Client-0.1.3-win-x64.exe'
+  const name = 'yutong-0.1.3-win-x64.exe'
   await writeFile(join(b.directory, name), 'corrupted')
   await assert.rejects(buildReleasePlan(options(b)))
   await writeFile(join(b.directory, name), b.contents.get(name))
-  await writeFile(join(b.directory, 'SEP-Client-0.1.2-win-x64.exe'), 'stale')
+  await writeFile(join(b.directory, 'yutong-0.1.2-win-x64.exe'), 'stale')
   await assert.rejects(buildReleasePlan(options(b)), /unexpected|stale/)
-  await rm(join(b.directory, 'SEP-Client-0.1.2-win-x64.exe'))
+  await rm(join(b.directory, 'yutong-0.1.2-win-x64.exe'))
   await rm(join(b.directory, name))
   await symlink(join(b.root, 'outside.exe'), join(b.directory, name))
   await writeFile(join(b.root, 'outside.exe'), b.contents.get(name))
@@ -169,7 +171,7 @@ test('publish streams immutable installers before any visible manifest and check
   await publishLocal({ ...options(b), fixture: feed, hook: async (event, name) => {
     events.push([event, name])
     if (event === 'before-manifest') {
-      for (const file of b.receipts.flatMap(receipt => receipt.files).filter(file => file.name.startsWith('SEP-Client-'))) {
+      for (const file of b.receipts.flatMap(receipt => receipt.files).filter(file => file.name.startsWith('yutong-'))) {
         assert.equal(digest(await readFile(join(feed, 'beta', file.name)), 'sha256'), file.sha256)
       }
     }
@@ -221,7 +223,7 @@ test('manual rollback restores previous manifests, preserves installers, and rej
   const record = await publishLocal({ ...options(b), fixture: feed })
   await rollbackLocal({ channel: 'beta', fixture: feed, record: record.id })
   assert.deepEqual(await feedState(feed), before)
-  assert.ok((await readdir(join(feed, 'beta'))).includes('SEP-Client-0.1.3-win-x64.exe'))
+  assert.ok((await readdir(join(feed, 'beta'))).includes('yutong-0.1.3-win-x64.exe'))
   await assert.rejects(rollbackLocal({ channel: 'beta', fixture: feed, record: record.id }))
   await assert.rejects(publishLocal({ ...options(b), fixture: feed }), /version|reuse/)
 })
@@ -240,10 +242,10 @@ test('publication lock rejects a competing operation instead of stealing the loc
   await first
 })
 test('unsafe CLI operations fail without leaking inputs or performing network actions', () => {
-  const script = new URL('./publish-release.mjs', import.meta.url)
   for (const args of [['publish', 'beta', '--source', 'secret-token'], ['plan', '__proto__'], ['init', '--fixture', 'https://secret.test']]) {
-    const result = spawnSync(process.execPath, [script.pathname, ...args], { encoding: 'utf8' })
-    assert.notEqual(result.status, 0)
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /^Local release operation failed\./)
     assert.ok(!result.stderr.includes('secret-token'))
     assert.ok(!result.stderr.includes('secret.test'))
   }
@@ -271,12 +273,12 @@ test('collector rejects symlink notes and stale native artifacts without creatin
   const notes = join(b.root, 'notes.md')
   await symlink(join(b.directory, 'RELEASE-NOTES-beta.md'), notes)
   await assert.rejects(collectRelease({ ...input, notes }), /regular|symbolic/)
-  await writeFile(join(input.mac, 'SEP-Client-0.1.2-mac-arm64.zip'), 'stale')
+  await writeFile(join(input.mac, 'yutong-0.1.2-mac-arm64.zip'), 'stale')
   await assert.rejects(collectRelease(input), /stale/)
 })
 test('collector copies optional macOS blockmaps and covers them in the plan and checksums', async t => {
   const b = await bundle(t)
-  const name = 'SEP-Client-0.1.3-mac-arm64.zip.blockmap'
+  const name = 'yutong-0.1.3-mac-arm64.zip.blockmap'
   b.contents.set(name, Buffer.from('optional-map'))
   b.receipts[0].files.push(b.descriptor(name))
   const input = await nativeInputs(b)
@@ -297,10 +299,10 @@ test('plan rejects invalid receipt JSON, oversized reports and incorrect checksu
   await assert.rejects(buildReleasePlan(options(b)), /SHA256SUMS/)
 })
 for (const [phase, location, name] of [
-  ['before-artifact', 'source', 'SEP-Client-0.1.3-win-x64.exe'],
+  ['before-artifact', 'source', 'yutong-0.1.3-win-x64.exe'],
   ['before-metadata', 'source', 'RELEASE-NOTES-beta.md'],
   ['before-manifest', 'source', 'latest.yml'],
-  ['before-manifest', 'feed', 'SEP-Client-0.1.3-win-x64.exe'],
+  ['before-manifest', 'feed', 'yutong-0.1.3-win-x64.exe'],
 ]) {
   test(`post-plan mutation at ${phase} of ${location}/${name} prevents publication`, async t => {
     const old = await bundle(t, '0.1.2')
@@ -341,7 +343,7 @@ test('rollback of the first release restores absent metadata and keeps installer
   const result = await rollbackLocal({ channel: 'beta', fixture: feed, record: record.id })
   assert.equal(result.status, 'rolled-back-local')
   assert.deepEqual(await feedState(feed), {})
-  assert.ok((await readdir(join(feed, 'beta'))).includes('SEP-Client-0.1.3-win-x64.exe'))
+  assert.ok((await readdir(join(feed, 'beta'))).includes('yutong-0.1.3-win-x64.exe'))
 })
 test('rollback refuses an older record after a newer version is published', async t => {
   const b = await bundle(t)
@@ -383,7 +385,6 @@ test('recovery rejects externally changed metadata and failed recovery remains b
 test('CLI init, collection, plan, publish, rollback and recovery stay local and redact snapshots', async t => {
   const b = await bundle(t)
   const input = await nativeInputs(b)
-  const script = new URL('./publish-release.mjs', import.meta.url).pathname
   const run = args => {
     const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, SEP_RELEASE_CHANNEL: 'beta' } })
     assert.equal(result.status, 0, result.stderr)
@@ -435,7 +436,6 @@ test('published fixture serves anonymous HTTP manifests and hashes, and rollback
   assert.ok(requests.every(request => request.authorization === undefined && request.cookie === undefined))
 })
 test('CLI rejects missing, duplicate and unsupported options and conflicting channel environment', () => {
-  const script = new URL('./publish-release.mjs', import.meta.url).pathname
   for (const args of [
     [], ['init'], ['plan', 'beta'], ['init', '--fixture'], ['init', '--fixture', '--fixture'],
     ['init', '--fixture', 'sensitive', '--fixture', 'duplicate'], ['init', '--unknown', 'sensitive'],
@@ -445,7 +445,8 @@ test('CLI rejects missing, duplicate and unsupported options and conflicting cha
     ['plan', 'stable', '--source', 'sensitive', '--commit', commit],
   ]) {
     const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, SEP_RELEASE_CHANNEL: 'beta' } })
-    assert.notEqual(result.status, 0)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /^Local release operation failed\./)
     assert.ok(!result.stderr.includes('sensitive'))
   }
 })
@@ -454,7 +455,6 @@ test('CLI defaults expected version to the local package without changing it', a
   const pkg = join(b.root, 'package.json')
   const bytes = JSON.stringify({ version: b.version })
   await writeFile(pkg, bytes)
-  const script = new URL('./publish-release.mjs', import.meta.url).pathname
   const result = spawnSync(process.execPath, [script, 'plan', 'beta', '--source', b.directory, '--commit', commit], {
     cwd: b.root, encoding: 'utf8', env: { ...process.env, SEP_RELEASE_CHANNEL: 'beta' },
   })
@@ -514,7 +514,7 @@ for (const suffix of ['win-x64.exe', 'win-x64.exe.blockmap', 'mac-arm64.dmg']) {
     await publishLocal({ ...options(old), fixture: feed })
     const record = await publishLocal({ ...options(b), fixture: feed })
     const before = await feedState(feed)
-    await rm(join(feed, 'beta', `SEP-Client-0.1.2-${suffix}`))
+    await rm(join(feed, 'beta', `yutong-0.1.2-${suffix}`))
     await assert.rejects(rollbackLocal({ channel: 'beta', fixture: feed, record: record.id }))
     assert.deepEqual(await feedState(feed), before)
     assert.equal(JSON.parse(await readFile(recordPath(feed, record), 'utf8')).status, 'published-local')

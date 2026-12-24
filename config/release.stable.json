@@ -1,6 +1,6 @@
 {
   "channel": "stable",
   "environment": "production",
-  "sepBaseUrl": "https://sep.longdaoec.com/api",
-  "gatewayUrl": "https://sep.longdaoec.com/api/gateway/v1"
+  "sepBaseUrl": "https://ai.yuutong.com/api",
+  "gatewayUrl": "https://ai.yuutong.com/api/gateway/v1"
 }

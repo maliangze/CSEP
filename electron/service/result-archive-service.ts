@@ -22,7 +22,7 @@ export class ResultArchiveService {
   async settings(): Promise<ResultArchiveSettings> {
     const owner = requireScope(this.scope), assert = this.assertOwner(owner)
     const configured = (await this.store.settings(owner)).at(-1)
-    const defaultPath = join(this.documents(), '元机AI', '生成文件')
+    const defaultPath = join(this.documents(), '宇彤枢云', '生成文件')
     const path = configured?.root ?? defaultPath
     const available = await this.store.available(path)
     assert()

@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
-  <key>CFBundleDisplayName</key><string>元机AI</string>
-  <key>CFBundleExecutable</key><string>YuanjiAIWechatShare</string>
-  <key>CFBundleIdentifier</key><string>cn.longdao.longsilicon.WechatShare</string>
+  <key>CFBundleDisplayName</key><string>宇彤枢云</string>
+  <key>CFBundleExecutable</key><string>YutongWechatShare</string>
+  <key>CFBundleIdentifier</key><string>com.yuutong.ai.WechatShare</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>YuanjiAIWechatShare</string>
+  <key>CFBundleName</key><string>YutongWechatShare</string>
   <key>CFBundlePackageType</key><string>XPC!</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
@@ -23,7 +23,7 @@
       </dict>
     </dict>
     <key>NSExtensionPointIdentifier</key><string>com.apple.share-services</string>
-    <key>NSExtensionPrincipalClass</key><string>YuanjiAIWechatShareViewController</string>
+    <key>NSExtensionPrincipalClass</key><string>YutongWechatShareViewController</string>
   </dict>
 </dict>
 </plist>

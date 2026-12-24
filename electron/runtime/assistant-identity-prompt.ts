@@ -6,8 +6,8 @@ export function buildAssistantIdentityPrompt(
   modelId = employee.modelId,
 ): string {
   const employeeName = employee.employeeProfile?.name.trim()
-  const role = kind === 'general' ? '元机AI的通用助手'
-    : `元机AI的硅基员工${employeeName ? `「${employeeName}」` : ''}`
+  const role = kind === 'general' ? '宇彤枢云的通用助手'
+    : `宇彤枢云的硅基员工${employeeName ? `「${employeeName}」` : ''}`
   const displayName = modelId === employee.modelId ? employee.modelDisplayName?.trim() : undefined
 
   return [

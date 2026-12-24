@@ -11,7 +11,7 @@ const resourceName = 'native-chat-sandbox'
 const blockedIdentity = {
   name: 'csep-native-chat-candidate',
   productName: 'CSEP Native Chat Candidate',
-  appId: 'cn.longdao.longsilicon.native-chat-candidate',
+  appId: 'com.yuutong.ai.native-chat-candidate',
 }
 export const blockedEntry = 'out/candidate-build-only.cjs'
 export const blockedSource = "throw new Error('This CSEP packaging candidate is not runnable.');\n"

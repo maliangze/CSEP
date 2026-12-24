@@ -12,7 +12,7 @@ assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535, 'Invalid debu
 assert.ok(Number.isInteger(mainPort) && mainPort >= 1024 && mainPort <= 65535 && mainPort !== port, 'Invalid inspector port')
 const endpoint = 'http://127.0.0.1:' + port
 const version = await (await fetch(endpoint + '/json/version', { signal: AbortSignal.timeout(5000) })).json()
-assert.match(version['User-Agent'], /longsilicon\/.*Electron\//, 'Endpoint must be the real sep-client')
+assert.match(version['User-Agent'], /yutong\/.*Electron\//, 'Endpoint must be the real sep-client')
 const output = join(PROJECT_ROOT, 'output', 'electron-debug-mcp', 'run-' + Date.now())
 await mkdir(output, { recursive: true })
 await ensureElectronDebugMcp()

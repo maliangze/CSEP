@@ -16,7 +16,7 @@ async function fixture(t) {
   for (const arch of ['arm64', 'x64']) {
     const files = []
     for (const ext of ['zip', 'dmg']) {
-      const url = `SEP-Client-1.2.3-mac-${arch}.${ext}`
+      const url = `yutong-1.2.3-mac-${arch}.${ext}`
       const bytes = Buffer.from(url)
       await writeFile(join(root, url), bytes)
       files.push({ url, size: bytes.length, sha512: createHash('sha512').update(bytes).digest('base64'), blockMapSize: 12 })
@@ -50,7 +50,7 @@ test('merged Mac output and Windows artifacts produce a complete three-platform 
   t.after(() => rm(output, { recursive: true, force: true }))
   const result = await execute(root, manifests)
   assert.equal(result.status, 0, result.stderr)
-  const url = 'SEP-Client-1.2.3-win-x64.exe'
+  const url = 'yutong-1.2.3-win-x64.exe'
   const bytes = Buffer.from(url)
   await writeFile(join(root, url), bytes)
   const windows = { version: '1.2.3', files: [{ url, size: bytes.length, sha512: createHash('sha512').update(bytes).digest('base64') }] }

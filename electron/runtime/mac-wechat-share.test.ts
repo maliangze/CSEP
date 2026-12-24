@@ -9,9 +9,9 @@ const id = 'a'.repeat(32)
 const zip = Buffer.from([0x50, 0x4b, 0x03, 0x04, ...new Array(24).fill(0)])
 
 test('Mac share URL accepts only the fixed one-time token shape', () => {
-  assert.equal(parseMacWechatShareUrl(`yuanji-wechat-share://receive/${id}`), id)
-  assert.equal(parseMacWechatShareUrl(`yuanji-wechat-share://receive/${id}?extra=1`), undefined)
-  assert.equal(parseMacWechatShareUrl('sep-import://skills/v1'), undefined)
+  assert.equal(parseMacWechatShareUrl(`yutong-wechat-share://receive/${id}`), id)
+  assert.equal(parseMacWechatShareUrl(`yutong-wechat-share://receive/${id}?extra=1`), undefined)
+  assert.equal(parseMacWechatShareUrl('sep-import://skills/v1?instanceId=sep-default&sessionId=session_1'), undefined)
 })
 
 test('Mac share receiver consumes and removes a valid staged archive', async t => {

@@ -1,7 +1,7 @@
 {
-  "name": "longsilicon",
+  "name": "yutong",
   "version": "0.5.25",
-  "description": "元机AI客户端",
+  "description": "宇彤枢云客户端",
   "type": "module",
   "main": "out/main/index.js",
   "scripts": {
@@ -175,23 +175,23 @@
     "undici": "6.20.1"
   },
   "build": {
-    "appId": "cn.longdao.longsilicon",
+    "appId": "com.yuutong.ai",
     "protocols": [
       {
-        "name": "SEP Skills Import",
+        "name": "宇彤枢云技能导入",
         "schemes": [
           "sep-import"
         ]
       },
       {
-        "name": "YuanjiAI WeChat Share",
+        "name": "宇彤枢云微信分享",
         "schemes": [
-          "yuanji-wechat-share"
+          "yutong-wechat-share"
         ]
       }
     ],
-    "productName": "元机AI",
-    "copyright": "Copyright © 2026 龙道集团",
+    "productName": "宇彤枢云",
+    "copyright": "Copyright © 2026 宇彤智能科技",
     "directories": {
       "output": "dist"
     },
@@ -219,7 +219,7 @@
       ]
     },
     "dmg": {
-      "icon": "build/icon.icns"
+      "icon": "build/desktop-icon.icns"
     },
     "win": {
       "icon": "build/desktop-icon.ico",
@@ -233,7 +233,9 @@
       ]
     },
     "nsis": {
-      "installerIcon": "build/icon.ico",
+      "guid": "564beeab-e016-50a6-afd2-1d1260aba9ef",
+      "installerIcon": "build/desktop-icon.ico",
+      "installerHeaderIcon": "build/desktop-icon.ico",
       "include": "build/windows-wechat-share.nsh"
     },
     "linux": {
@@ -334,7 +336,7 @@
     "beforePack": "scripts/speech-before-pack.cjs",
     "afterPack": "scripts/speech-after-pack.cjs",
     "afterSign": "scripts/office-after-sign.cjs",
-    "artifactName": "SEP-Client-${version}-${os}-${arch}.${ext}"
+    "artifactName": "yutong-${version}-${os}-${arch}.${ext}"
   },
   "allowScripts": {
     "@wecom/cli@1.3.4": false,

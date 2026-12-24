@@ -180,8 +180,8 @@ export async function recordReleaseBuild(channel, {
   requireValue(pkg?.version === manifest.version, 'manifest version must match current package version')
   const version = manifest.version
   const artifacts = platform === 'darwin'
-    ? ['x64', 'arm64'].flatMap(arch => ['dmg', 'zip'].map(ext => `SEP-Client-${version}-mac-${arch}.${ext}`))
-    : [`SEP-Client-${version}-win-x64.exe`]
+    ? ['x64', 'arm64'].flatMap(arch => ['dmg', 'zip'].map(ext => `yutong-${version}-mac-${arch}.${ext}`))
+    : [`yutong-${version}-win-x64.exe`]
   validateManifestReferences(manifest, artifacts, platform)
 
   async function fileNames() {

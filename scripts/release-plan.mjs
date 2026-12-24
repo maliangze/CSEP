@@ -103,7 +103,7 @@ export async function copyReleaseFile(source, target, file) {
   requireRelease(sameReleaseFile(await hashReleaseFile(target, file.name), file), 'copied release file hash mismatch')
 }
 export function requiredPlatformFiles(version, platform) {
-  const prefix = `SEP-Client-${version}`
+  const prefix = `yutong-${version}`
   return platform === 'darwin'
     ? ['arm64', 'x64'].flatMap(arch => ['dmg', 'zip'].map(ext => `${prefix}-mac-${arch}.${ext}`)).concat('latest-mac.yml')
     : [`${prefix}-win-x64.exe`, `${prefix}-win-x64.exe.blockmap`, 'latest.yml']

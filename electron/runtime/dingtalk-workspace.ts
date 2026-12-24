@@ -35,13 +35,13 @@ const authorizationErrors = {
   'status-command': '无法查询钉钉登录状态：登录组件未能完成状态查询，请重试连接。',
   'status-interrupted': '钉钉登录状态查询已中止或未在规定时间内完成，请重试连接。',
   'status-invalid': '钉钉登录组件返回的登录状态格式无效，请重试连接。',
-  'status-logged-out': '钉钉登录组件返回「未登录」，元机 AI 未建立连接，请重新授权。',
+  'status-logged-out': '钉钉登录组件返回「未登录」，宇彤枢云 未建立连接，请重新授权。',
   'status-unconfirmed': '钉钉登录组件无法确认本地登录状态，请重新连接。',
   'status-key-mismatch': '钉钉已保存的登录凭据与本机密钥不匹配，无法确认登录状态。',
   'status-key-missing': '钉钉本地登录密钥缺失，无法读取已保存的登录凭据。',
   'status-storage': '钉钉登录组件无法读取本地登录凭据，请检查系统安全存储后重试。',
   'status-refresh': '钉钉登录组件无法刷新登录凭据，请重新授权。',
-  save: '钉钉登录状态已确认，但元机 AI 无法保存连接记录，请检查客户端本地数据目录和系统安全存储。',
+  save: '钉钉登录状态已确认，但宇彤枢云 无法保存连接记录，请检查客户端本地数据目录和系统安全存储。',
 } as const
 type AuthorizationFailure = keyof typeof authorizationErrors
 

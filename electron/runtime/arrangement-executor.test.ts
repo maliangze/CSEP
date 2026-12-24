@@ -263,7 +263,7 @@ describe('TaskRuntime arrangement integration', () => {
       createWorker: options => {
         assert.equal(options.context.systemPrompt, `Instructions for ${options.context.modelId}`)
         const name = options.context.modelId === 'node-model-b' ? '制图专家' : '调研专家'
-        assert.ok(options.context.fixedSystemPrompt?.includes(`当前角色："元机AI的硅基员工「${name}」"`))
+        assert.ok(options.context.fixedSystemPrompt?.includes(`当前角色："宇彤枢云的硅基员工「${name}」"`))
         assert.ok(options.context.fixedSystemPrompt?.includes(`当前模型名称："${options.context.modelId}"`))
         assert.equal(options.context.vision, false)
         assert.equal(options.context.mediaTools, host)

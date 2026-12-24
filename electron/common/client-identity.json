@@ -1,0 +1,8 @@
+{
+  "name": "yutong",
+  "appId": "com.yuutong.ai",
+  "windowsInstallGuid": "564beeab-e016-50a6-afd2-1d1260aba9ef",
+  "windowsExecutable": "宇彤枢云.exe",
+  "skillImportProtocol": "sep-import",
+  "wechatShareProtocol": "yutong-wechat-share"
+}

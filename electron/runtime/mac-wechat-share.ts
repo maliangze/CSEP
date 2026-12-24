@@ -2,12 +2,15 @@ import { constants } from 'node:fs'
 import { lstat, open, readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
+import * as identity from '../common/client-identity.json'
 
 const token = /^[a-f0-9]{32}$/
+const activation = new RegExp(`^${identity.wechatShareProtocol}://receive/([a-f0-9]{32})$`)
 const lifetime = 2 * 60_000
 
 export function parseMacWechatShareUrl(raw: string): string | undefined {
-  return /^yuanji-wechat-share:\/\/receive\/([a-f0-9]{32})$/.exec(raw)?.[1]
+  const match = activation.exec(raw)
+  return match?.[0] === raw ? match[1] : undefined
 }
 
 async function privateInbox(directory: string): Promise<boolean> {

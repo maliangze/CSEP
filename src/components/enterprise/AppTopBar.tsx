@@ -24,7 +24,7 @@ export function AppTopBar({ actions, sidebarCollapsed, onToggleSidebar }: Props)
       </IconHint>
       <span className="ent-top-slogan">
         <span className="ent-top-slogan-text">
-          <strong>元机AI</strong><span className="sr-only">：</span>让智能流动，让组织生长
+          <strong>宇彤枢云</strong><span className="sr-only">：</span>让智能流动，让组织生长
         </span>
       </span>
       {actions ? <div className="ent-top-actions">{actions}</div> : null}

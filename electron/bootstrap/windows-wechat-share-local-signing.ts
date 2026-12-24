@@ -12,8 +12,8 @@ const jsign = { url: 'https://repo.maven.apache.org/maven2/net/jsign/jsign/7.6/j
 export const shareDigest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 export type SharePowerShell = (script: string, msix: string, environment?: Record<string, string>) => Promise<string>
-export const sharePublisher = 'CN=YuanjiAI Share Target Local Integration'
-export const sharePackageName = 'YuanjiAI.ShareTarget.Dev'
+export const sharePublisher = 'CN=Yutong Share Target Local Integration'
+export const sharePackageName = 'Yutong.ShareTarget.Dev'
 
 export class ShareSigningDownloadError extends Error {}
 
@@ -64,8 +64,8 @@ async function fetchTool({ url, size: expectedSize, digest }: typeof java, signa
 
 const signScript = String.raw`
   Add-Type -AssemblyName System.IO.Compression.FileSystem
-  $dir = $env:YUANJI_WECHAT_SHARE_WORK
-  $msix = $env:YUANJI_WECHAT_SHARE_MSIX
+  $dir = $env:YUTONG_WECHAT_SHARE_WORK
+  $msix = $env:YUTONG_WECHAT_SHARE_MSIX
   $archive = [IO.Compression.ZipFile]::OpenRead($msix)
   try {
     $entries = @($archive.Entries | Where-Object FullName -IEQ 'AppxManifest.xml')
@@ -83,7 +83,7 @@ const signScript = String.raw`
     $ids = $doc.SelectNodes('/a:Package/a:Identity', $ns)
     if ($ids.Count -ne 1 -or $ids[0].GetAttribute('Name') -cne '${sharePackageName}' -or
       $ids[0].GetAttribute('Publisher') -cne '${sharePublisher}' -or $ids[0].GetAttribute('ProcessorArchitecture') -cne 'x64' -or
-      $ids[0].GetAttribute('Version') -cne $env:YUANJI_WECHAT_SHARE_VERSION) { throw 'MSIX identity mismatch' }
+      $ids[0].GetAttribute('Version') -cne $env:YUTONG_WECHAT_SHARE_VERSION) { throw 'MSIX identity mismatch' }
   } finally { $archive.Dispose() }
   $tools = Join-Path $dir 'tools'
   [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tools 'java.zip'), $tools)
@@ -109,16 +109,16 @@ const signScript = String.raw`
     $now = [DateTimeOffset]::UtcNow
     $cert = $request.CreateSelfSigned($now.AddMinutes(-5), $now.AddDays(14))
     [IO.File]::WriteAllBytes($pfx, $cert.Export('Pfx', $password))
-    $env:YUANJI_WECHAT_SHARE_PFX_PASSWORD = $password
-    & $tool '-XX:-UsePerfData' '-jar' $jar sign --storetype PKCS12 --keystore $pfx --storepass env:YUANJI_WECHAT_SHARE_PFX_PASSWORD --alg SHA-256 $msix | Out-Null
+    $env:YUTONG_WECHAT_SHARE_PFX_PASSWORD = $password
+    & $tool '-XX:-UsePerfData' '-jar' $jar sign --storetype PKCS12 --keystore $pfx --storepass env:YUTONG_WECHAT_SHARE_PFX_PASSWORD --alg SHA-256 $msix | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'MSIX signing failed' }
     $s = Get-AuthenticodeSignature -LiteralPath $msix
     $field = $s.GetType().GetField('win32Error', [Reflection.BindingFlags]'Instance,NonPublic')
     if ($s.SignerCertificate.Thumbprint -cne $cert.Thumbprint -or ($s.Status -ne 'Valid' -and
       (-not $field -or ('{0:X8}' -f $field.GetValue($s)) -cne '800B0109'))) { throw 'MSIX signature verification failed' }
-    [IO.File]::WriteAllBytes((Join-Path $dir 'YuanjiAI.ShareTarget.cer'), $cert.Export('Cert'))
+    [IO.File]::WriteAllBytes((Join-Path $dir 'Yutong.ShareTarget.cer'), $cert.Export('Cert'))
   } finally {
-    Remove-Item Env:YUANJI_WECHAT_SHARE_PFX_PASSWORD -ErrorAction SilentlyContinue
+    Remove-Item Env:YUTONG_WECHAT_SHARE_PFX_PASSWORD -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
     if ($cert) { $cert.Dispose() }
     $random.Dispose()
@@ -160,14 +160,14 @@ export async function prepareLocallySignedShare(bytes: Buffer, version: string, 
   }
   process.once('exit', disposeOnExit)
   try {
-    const msix = join(dir, 'YuanjiAI.ShareTarget.msix')
-    const certificate = join(dir, 'YuanjiAI.ShareTarget.cer')
+    const msix = join(dir, 'Yutong.ShareTarget.msix')
+    const certificate = join(dir, 'Yutong.ShareTarget.cer')
     const toolsDir = join(dir, 'tools')
     await mkdir(toolsDir)
     await writeFile(msix, bytes, { flag: 'wx' })
     await writeFile(join(toolsDir, 'java.zip'), javaBytes, { flag: 'wx' })
     await writeFile(join(toolsDir, 'jsign.jar'), jarBytes, { flag: 'wx' })
-    await run(signScript, msix, { YUANJI_WECHAT_SHARE_WORK: dir, YUANJI_WECHAT_SHARE_VERSION: version })
+    await run(signScript, msix, { YUTONG_WECHAT_SHARE_WORK: dir, YUTONG_WECHAT_SHARE_VERSION: version })
     const cert = new X509Certificate(await readFile(certificate))
     const packageHash = shareDigest(await readFile(msix))
     const certificateHash = shareDigest(cert.raw)

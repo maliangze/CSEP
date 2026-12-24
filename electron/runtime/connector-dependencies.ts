@@ -1,7 +1,7 @@
 import type { ConnectorAssetStore } from '../data/connector-asset-store'
 import type { ConnectorDependencyPort, DependencyProgress } from '../domain/connector-dependencies'
 
-export const CONNECTOR_ASSET_ORIGIN = 'https://sep.longdaoec.com/sep-client/stable/connector-assets/'
+export const CONNECTOR_ASSET_ORIGIN = 'https://ai.yuutong.com/sep-client/stable/connector-assets/'
 
 interface Work {
   controller: AbortController

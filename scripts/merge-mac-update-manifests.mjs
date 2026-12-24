@@ -14,7 +14,7 @@ export async function mergeMacUpdateManifests(arm64File, x64File, output) {
     const manifest = parseManifest(await readBounded(createReadStream(source)), NAME)
     for (const file of manifest.files) {
       if (file.url !== basename(file.url)) throw new Error('Mac artifacts must be in the source directory root')
-      if (!['zip', 'dmg'].some(ext => file.url === `SEP-Client-${manifest.version}-mac-${arch}.${ext}`)) {
+      if (!['zip', 'dmg'].some(ext => file.url === `yutong-${manifest.version}-mac-${arch}.${ext}`)) {
         throw new Error(`Expected only macOS ${arch} artifacts in its manifest`)
       }
     }

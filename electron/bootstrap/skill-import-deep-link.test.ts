@@ -19,14 +19,14 @@ test('Windows share uses the existing single instance entry for cold and warm ac
   const coldId = 'a'.repeat(32), warmId = 'b'.repeat(32)
   const app = new FakeApp()
   const received: unknown[] = []
-  const entry = installSkillImportDeepLinks(app as never, { argv: [`--yuanji-wechat-share=${coldId}`], trustedInstances: new Set(['test']), focus() {}, windowsShare: true })
+  const entry = installSkillImportDeepLinks(app as never, { argv: [`--yutong-wechat-share=${coldId}`], trustedInstances: new Set(['test']), focus() {}, windowsShare: true })
   entry.attachWindowsShare((...args) => { received.push(args) })
-  app.emit('second-instance', {}, ['app', `yuanji-wechat-share://receive/${warmId}`, url('both')])
+  app.emit('second-instance', {}, ['app', `yutong-wechat-share://receive/${warmId}`, url('both')])
   assert.deepEqual(received, [[coldId, true], [warmId, false]])
   assert.equal(entry.hasPendingLinks(), true)
-  assert.equal(parseWindowsWechatShareArg(`yuanji-wechat-share://receive/${warmId}?path=file`), undefined)
+  assert.equal(parseWindowsWechatShareArg(`yutong-wechat-share://receive/${warmId}?path=file`), undefined)
   entry.dispose()
-  app.emit('second-instance', {}, ['app', `--yuanji-wechat-share=${coldId}`])
+  app.emit('second-instance', {}, ['app', `--yutong-wechat-share=${coldId}`])
   assert.equal(received.length, 2)
 })
 
@@ -37,10 +37,10 @@ test('Mac share URLs are delivered through cold and warm single-instance activat
   const entry = installSkillImportDeepLinks(app as never, {
     argv: [], trustedInstances: new Set(), focus() {}, macShare: true,
   })
-  app.emit('open-url', { preventDefault() {} }, `yuanji-wechat-share://receive/${coldId}`)
+  app.emit('open-url', { preventDefault() {} }, `yutong-wechat-share://receive/${coldId}`)
   entry.attachMacShare((...args) => { received.push(args) })
-  app.emit('open-url', { preventDefault() {} }, `yuanji-wechat-share://receive/${warmId}`)
-  app.emit('open-url', { preventDefault() {} }, `yuanji-wechat-share://receive/${'e'.repeat(32)}?path=/untrusted`)
+  app.emit('open-url', { preventDefault() {} }, `yutong-wechat-share://receive/${warmId}`)
+  app.emit('open-url', { preventDefault() {} }, `yutong-wechat-share://receive/${'e'.repeat(32)}?path=/untrusted`)
   assert.deepEqual(received, [[coldId, true], [warmId, false]])
   entry.dispose()
 })

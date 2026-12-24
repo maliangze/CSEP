@@ -68,7 +68,7 @@ test('archive opt-in is local to the current account and a dialog cannot commit 
   const f = await fixture(t)
   const initial = await f.archive.settings()
   assert.equal(initial.mode, 'off')
-  assert.equal(initial.path, join(f.temp, 'Documents', '元机AI', '生成文件'))
+  assert.equal(initial.path, join(f.temp, 'Documents', '宇彤枢云', '生成文件'))
   assert.equal(await f.archive.configure(async () => null), null)
   assert.equal((await f.archive.configure())?.mode, 'system')
   await assert.rejects(f.archive.configure(async () => { f.switchAccount('other'); return f.root }), { code: 'AUTH_REQUIRED' })

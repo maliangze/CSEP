@@ -15,14 +15,14 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.ApplicationModel.DataTransfer.ShareTarget;
 using Windows.Storage;
 
-[assembly: System.Reflection.AssemblyTitle("元机AI")]
+[assembly: System.Reflection.AssemblyTitle("宇彤枢云")]
 
 internal static class ShareTarget
 {
     private const int MaxArchive = 90 * 1024 * 1024;
-    private const string PipePrefix = "YuanjiAI.WechatShare.v1.";
+    private const string PipePrefix = "Yutong.WechatShare.v1.";
     private const string InvalidArchive = "未收到有效的微信聊天记录。请从微信重新分享。";
-    private const string DeliveryFailed = "元机AI未接收本次分享。请检查客户端是否已安装，或登录后重新分享。";
+    private const string DeliveryFailed = "宇彤枢云未接收本次分享。请检查客户端是否已安装，或登录后重新分享。";
     private const int MaxJournalBytes = 64 * 1024;
 
     private enum Stage
@@ -41,7 +41,7 @@ internal static class ShareTarget
         {
             var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (string.IsNullOrEmpty(root)) return;
-            var directory = Path.Combine(root, "YuanjiAI", "WechatShareDiagnostics");
+            var directory = Path.Combine(root, "Yutong", "WechatShareDiagnostics");
             Directory.CreateDirectory(directory);
             var line = Encoding.UTF8.GetBytes(DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture)
                 + " " + stage + " " + outcome + "\n");
@@ -122,7 +122,7 @@ internal static class ShareTarget
         using (var pipe = new NamedPipeServerStream(PipePrefix + id, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 65536, 65536, acl))
         {
             advance(Stage.PipeReady);
-            using (var launched = Process.Start(new ProcessStartInfo("yuanji-wechat-share://receive/" + id) { UseShellExecute = true })) { }
+            using (var launched = Process.Start(new ProcessStartInfo("yutong-wechat-share://receive/" + id) { UseShellExecute = true })) { }
             advance(Stage.LaunchRequested);
             await Task.Factory.FromAsync(pipe.BeginWaitForConnection, pipe.EndWaitForConnection, null);
             advance(Stage.ClientConnected);

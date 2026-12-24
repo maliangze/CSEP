@@ -4,20 +4,20 @@
          xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          IgnorableNamespaces="uap uap10 rescap">
-  <Identity Name="YuanjiAI.ShareTarget.Dev" Publisher="CN=YuanjiAI Share Target Local Integration" Version="1.0.1.0" ProcessorArchitecture="x64" />
+  <Identity Name="Yutong.ShareTarget.Dev" Publisher="CN=Yutong Share Target Local Integration" Version="1.0.1.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>元机AI 分享接收器</DisplayName>
-    <PublisherDisplayName>元机AI</PublisherDisplayName>
+    <DisplayName>宇彤枢云 分享接收器</DisplayName>
+    <PublisherDisplayName>宇彤枢云</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Resources><Resource Language="zh-CN" /></Resources>
   <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" /></Dependencies>
   <Applications>
-    <Application Id="Share" Executable="YuanjiAI.ShareTarget.exe" uap10:RuntimeBehavior="win32App" uap10:TrustLevel="mediumIL">
-      <uap:VisualElements AppListEntry="none" DisplayName="元机AI" Description="元机AI 分享接收器" BackgroundColor="transparent" Square44x44Logo="Assets\Square44x44Logo.png" Square150x150Logo="Assets\Square150x150Logo.png" />
+    <Application Id="Share" Executable="Yutong.ShareTarget.exe" uap10:RuntimeBehavior="win32App" uap10:TrustLevel="mediumIL">
+      <uap:VisualElements AppListEntry="none" DisplayName="宇彤枢云" Description="宇彤枢云 分享接收器" BackgroundColor="transparent" Square44x44Logo="Assets\Square44x44Logo.png" Square150x150Logo="Assets\Square150x150Logo.png" />
       <Extensions>
         <uap:Extension Category="windows.shareTarget">
-          <uap:ShareTarget Description="元机AI">
+          <uap:ShareTarget Description="宇彤枢云">
             <uap:SupportedFileTypes><uap:SupportsAnyFileType /></uap:SupportedFileTypes>
             <uap:DataFormat>StorageItems</uap:DataFormat>
             <uap:DataFormat>Text</uap:DataFormat>

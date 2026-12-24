@@ -2,7 +2,7 @@
 export const generatedRuntimeConfig = {
   "channel": "stable",
   "environment": "production",
-  "sepBaseUrl": "https://sep.longdaoec.com/api",
-  "gatewayUrl": "https://sep.longdaoec.com/api/gateway/v1",
-  "buildTime": "2026-12-21T06:34:40.069Z"
+  "sepBaseUrl": "https://ai.yuutong.com/api",
+  "gatewayUrl": "https://ai.yuutong.com/api/gateway/v1",
+  "buildTime": "2026-12-16T09:27:03.053Z"
 } as const

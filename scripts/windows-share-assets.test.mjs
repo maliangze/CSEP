@@ -9,11 +9,11 @@ import { strToU8, zipSync } from 'fflate'
 import { afterWindowsSharePack, verifyBundledWindowsShareTarget } from './windows-share-assets.mjs'
 import { buildWindowsWechatShareTarget } from './build-windows-wechat-share-target.mjs'
 
-const publisher = 'CN=YuanjiAI Share Target Local Integration'
+const publisher = 'CN=Yutong Share Target Local Integration'
 const manifest = await readFile(new URL('./windows-share-target/AppxManifest.xml', import.meta.url), 'utf8')
 const manifestVersion = manifest.match(/<Identity\b[^>]*\bVersion="([\d.]+)"/)?.[1]
 assert.ok(manifestVersion)
-const msixName = 'YuanjiAI.ShareTarget.msix'
+const msixName = 'Yutong.ShareTarget.msix'
 const signedFixture = (xml = manifest) => zipSync({ 'AppxManifest.xml': strToU8(xml), 'AppxSignature.p7x': strToU8('signature placeholder') })
 const signer = { manifest, status: 'Valid', code: '', subject: publisher, thumbprint: 'A'.repeat(40) }
 
@@ -55,7 +55,7 @@ test('copies exact signed bytes without a certificate for a trusted package', as
   const dest = join(output, 'resources', 'windows-share-target')
   assert.deepEqual(await readFile(join(dest, msixName)), Buffer.from(bytes))
   assert.equal(await readFile(join(dest, 'version.txt'), 'utf8'), `${manifestVersion}\n`)
-  await assert.rejects(readFile(join(dest, 'YuanjiAI.ShareTarget.cer')), { code: 'ENOENT' })
+  await assert.rejects(readFile(join(dest, 'Yutong.ShareTarget.cer')), { code: 'ENOENT' })
 })
 
 test('rejects a real unsigned ZIP fixture through Windows inspection', { skip: process.platform !== 'win32' }, async t => {
@@ -65,7 +65,7 @@ test('rejects a real unsigned ZIP fixture through Windows inspection', { skip: p
 
 test('rejects a different package identity reported by Windows inspection', async t => {
   const { context, env } = await fixture(t)
-  await assert.rejects(afterWindowsSharePack(context, { env, inspect: async () => ({ ...signer, manifest: manifest.replace('YuanjiAI.ShareTarget.Dev', 'Other.ShareTarget') }) }), /identity/)
+  await assert.rejects(afterWindowsSharePack(context, { env, inspect: async () => ({ ...signer, manifest: manifest.replace('Yutong.ShareTarget.Dev', 'Other.ShareTarget') }) }), /identity/)
 })
 
 test('never ships a digest mismatch or an untrusted signer without the matching certificate', async t => {
@@ -77,7 +77,7 @@ test('never ships a digest mismatch or an untrusted signer without the matching 
 })
 
 const unsignedFixture = (xml = manifest) => zipSync(Object.fromEntries([
-  ['AppxManifest.xml', xml], ['AppxBlockMap.xml', 'blockmap'], ['[Content_Types].xml', 'types'], ['YuanjiAI.ShareTarget.exe', 'receiver'],
+  ['AppxManifest.xml', xml], ['AppxBlockMap.xml', 'blockmap'], ['[Content_Types].xml', 'types'], ['Yutong.ShareTarget.exe', 'receiver'],
 ].map(([name, text]) => [name, strToU8(text)])))
 
 const inspectUnsigned = async (_file, _env, unsigned) => {
@@ -99,7 +99,7 @@ test('default Windows x64 build stages only the local signing inputs and verifie
   await assert.rejects(readdir(work), { code: 'ENOENT' })
   const resources = join(output, 'resources')
   const dest = join(resources, 'windows-share-target')
-  assert.deepEqual((await readdir(dest)).sort(), ['YuanjiAI.ShareTarget.unsigned.msix', 'unsigned-sha256.txt', 'version.txt'])
+  assert.deepEqual((await readdir(dest)).sort(), ['Yutong.ShareTarget.unsigned.msix', 'unsigned-sha256.txt', 'version.txt'])
   assert.deepEqual(await verifyBundledWindowsShareTarget(resources, options), {
     signed: false, version: manifestVersion, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
   })
@@ -111,7 +111,7 @@ test('default Windows x64 build stages only the local signing inputs and verifie
   await writeFile(join(dest, 'version.txt'), manifestVersion)
   await writeFile(join(dest, 'unsigned-sha256.txt'), 'a'.repeat(64))
   await assert.rejects(verifyBundledWindowsShareTarget(resources, options), /SHA-256 mismatch/)
-  await unlink(join(dest, 'YuanjiAI.ShareTarget.unsigned.msix'))
+  await unlink(join(dest, 'Yutong.ShareTarget.unsigned.msix'))
   await assert.rejects(verifyBundledWindowsShareTarget(resources, options), { code: 'ENOENT' })
 })
 
@@ -144,6 +144,12 @@ test('the packaging hook and the Windows release check both include the share ta
   assert.ok(pack >= 0 && pack < verify && verify < upload)
 })
 
+test('the Windows share receiver embeds the same ICO as the main executable', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  const compiler = await readFile(new URL('./build-windows-wechat-share-target.mjs', import.meta.url), 'utf8')
+  assert.ok(compiler.includes("`/win32icon:${join(root, '" + pkg.build.win.icon + "')}`"))
+})
+
 test('Electron Builder stages the real Windows receiver without an MSIX override', {
   skip: process.platform !== 'win32' || process.arch !== 'x64' || process.env.CSEP_TEST_WINDOWS_SHARE_BUILDER !== '1',
 }, async t => {
@@ -171,11 +177,11 @@ test('explicit local signing mode copies the unsigned candidate and its digest, 
   const { context, output, source, bytes } = await fixture(t, unsignedFixture())
   await afterWindowsSharePack(context, { env: { SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX: join(source, msixName) }, inspect: inspectUnsigned, build: unexpectedBuild })
   const dest = join(output, 'resources', 'windows-share-target')
-  assert.deepEqual(await readFile(join(dest, 'YuanjiAI.ShareTarget.unsigned.msix')), Buffer.from(bytes))
+  assert.deepEqual(await readFile(join(dest, 'Yutong.ShareTarget.unsigned.msix')), Buffer.from(bytes))
   assert.equal((await readFile(join(dest, 'unsigned-sha256.txt'), 'utf8')).trim(), createHash('sha256').update(bytes).digest('hex'))
   assert.equal((await readFile(join(dest, 'version.txt'), 'utf8')).trim(), manifestVersion)
   await assert.rejects(readFile(join(dest, msixName)), { code: 'ENOENT' })
-  await assert.rejects(readFile(join(dest, 'YuanjiAI.ShareTarget.cer')), { code: 'ENOENT' })
+  await assert.rejects(readFile(join(dest, 'Yutong.ShareTarget.cer')), { code: 'ENOENT' })
 })
 
 test('local signing refuses a signed candidate, a mismatched identity and conflicting configuration', async t => {

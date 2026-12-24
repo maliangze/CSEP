@@ -19,7 +19,7 @@ import {
 const scriptDirectory = dirname(fileURLToPath(import.meta.url))
 const fixtureRoot = join(scriptDirectory, 'fixtures/update-feed')
 const betaRoot = join(fixtureRoot, 'beta')
-const windowsName = 'SEP-Client-0.1.3-beta.1-win-x64.exe'
+const windowsName = 'yutong-0.1.3-beta.1-win-x64.exe'
 const betaWindows = yaml.load(await readFile(join(betaRoot, 'latest.yml'), 'utf8'))
 const betaMac = yaml.load(await readFile(join(betaRoot, 'latest-mac.yml'), 'utf8'))
 const httpOptions = { allowLocalHttp: true, timeoutMs: 2000 }
@@ -114,7 +114,7 @@ test('parser retains actual builder metadata and accepts normal SemVer prereleas
   assert.deepEqual(parseManifest(Buffer.from(encoded(manifest)), 'latest.yml'), manifest)
   const versioned = clone()
   versioned.version = '1.2.3-rc.0+build.01'
-  versioned.files[0].url = `SEP-Client-${versioned.version}-win-x64.exe`
+  versioned.files[0].url = `yutong-${versioned.version}-win-x64.exe`
   versioned.path = versioned.files[0].url
   assert.equal(parse(versioned).version, versioned.version)
 })
@@ -161,10 +161,10 @@ for (const [label, mutate, pattern] of [
   ['hex SHA512', m => { m.files[0].sha512 = 'a'.repeat(128) }, /sha512/],
   ['short SHA512', m => { m.files[0].sha512 = Buffer.alloc(32).toString('base64') }, /sha512/],
   ['noncanonical SHA512 padding', m => { m.files[0].sha512 = 'A'.repeat(85) + 'B==' }, /sha512/],
-  ['foreign version', m => { m.files[0].url = 'SEP-Client-9.9.9-win-x64.exe' }, /artifact name/],
+  ['foreign version', m => { m.files[0].url = 'yutong-9.9.9-win-x64.exe' }, /artifact name/],
   ['arbitrary name', m => { m.files[0].url = 'installer.exe' }, /artifact name/],
-  ['non-NSIS extension', m => { m.files[0].url = `SEP-Client-${m.version}-win-x64.zip` }, /NSIS/],
-  ['non-x64 Windows', m => { m.files[0].url = `SEP-Client-${m.version}-win-arm64.exe` }, /NSIS/],
+  ['non-NSIS extension', m => { m.files[0].url = `yutong-${m.version}-win-x64.zip` }, /NSIS/],
+  ['non-x64 Windows', m => { m.files[0].url = `yutong-${m.version}-win-arm64.exe` }, /NSIS/],
   ['foreign legacy path', m => { m.path = 'missing.exe' }, /path/],
   ['mismatched legacy hash', m => { m.sha512 = Buffer.alloc(64).toString('base64') }, /legacy sha512/],
   ['mismatched legacy size', m => { m.size = m.files[0].size + 1 }, /legacy size/],

@@ -206,11 +206,11 @@ for (const [initialGeneral, nextGeneral, supportsGeneralModel] of [[true, false,
     const nextAuthor = nextGeneral ? { kind: 'general' } : { kind: 'employee', subscriptionId: 'selected', name: '数据分析专家' }
     assert.deepEqual(storedRuns.map(run => run.replyAuthor), [firstAuthor, nextAuthor, nextAuthor])
     assert.equal(contexts[0].useNativeSystemPrompt, initialGeneral ? true : undefined)
-    assert.ok(contexts[0].fixedSystemPrompt?.includes(initialGeneral ? '当前角色："元机AI的通用助手"' : '当前角色："元机AI的硅基员工「文档专家」"'))
+    assert.ok(contexts[0].fixedSystemPrompt?.includes(initialGeneral ? '当前角色："宇彤枢云的通用助手"' : '当前角色："宇彤枢云的硅基员工「文档专家」"'))
     for (const context of contexts.slice(1)) {
       assert.equal(context.systemPrompt, nextGeneral ? undefined : 'Selected employee instructions')
       assert.equal(context.useNativeSystemPrompt, nextGeneral ? true : undefined)
-      assert.ok(context.fixedSystemPrompt?.includes(nextGeneral ? '当前角色："元机AI的通用助手"' : '当前角色："元机AI的硅基员工「数据分析专家」"'))
+      assert.ok(context.fixedSystemPrompt?.includes(nextGeneral ? '当前角色："宇彤枢云的通用助手"' : '当前角色："宇彤枢云的硅基员工「数据分析专家」"'))
       assert.doesNotMatch(context.fixedSystemPrompt ?? '', /文档专家/)
     }
     assert.equal(contexts[1].resumeSessionFile, join(contexts[0].sessionDir, 'session.jsonl'))

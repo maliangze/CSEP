@@ -97,7 +97,7 @@ for (const general of [false, true]) {
       for (const [index, request] of requests.entries()) {
         const system = request.messages.find(message => message.role === 'system' || message.role === 'developer')?.content
         assert.ok(typeof system === 'string')
-        const role = general ? '元机AI的通用助手' : '元机AI的硅基员工「市场分析专家（数据版）」'
+        const role = general ? '宇彤枢云的通用助手' : '宇彤枢云的硅基员工「市场分析专家（数据版）」'
         assert.ok(system.includes(`当前角色："${role}"`))
         assert.ok(system.includes(`当前模型名称："${index === 0 ? '模型甲' : 'model-b'}"`))
         assert.equal(system.split('## 当前身份与模型').length, 2)

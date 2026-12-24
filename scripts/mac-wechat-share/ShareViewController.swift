@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
-@objc(YuanjiAIWechatShareViewController)
+@objc(YutongWechatShareViewController)
 final class ShareViewController: NSViewController {
     private var started = false
 
@@ -38,7 +38,7 @@ final class ShareViewController: NSViewController {
             try data.write(to: destination, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
             let app = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            guard app.pathExtension == "app", let link = URL(string: "yuanji-wechat-share://receive/\(identifier)") else { throw ShareError.activationFailed }
+            guard app.pathExtension == "app", let link = URL(string: "yutong-wechat-share://receive/\(identifier)") else { throw ShareError.activationFailed }
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.addsToRecentItems = false
             delivered = await withCheckedContinuation { continuation in
@@ -57,7 +57,7 @@ final class ShareViewController: NSViewController {
         // Foundation's home directory may be redirected to the extension sandbox.
         guard let user = getpwuid(getuid()), let home = user.pointee.pw_dir else { throw ShareError.unavailable }
         let parent = URL(fileURLWithPath: String(cString: home), isDirectory: true)
-            .appendingPathComponent("Library/Application Support/YuanjiAI/WechatShare", isDirectory: true)
+            .appendingPathComponent("Library/Application Support/yutong/WechatShare", isDirectory: true)
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         let inbox = parent.appendingPathComponent("Inbox", isDirectory: true)
         if mkdir(inbox.path, 0o700) != 0 && errno != EEXIST { throw ShareError.unavailable }
@@ -122,7 +122,7 @@ private enum ShareError: LocalizedError {
         case .zipMissing: return "微信没有提供聊天归档 ZIP。请使用“合并转发”后重试。"
         case .invalidZip: return "收到的文件不是有效或可处理的 ZIP。"
         case .tooLarge: return "微信聊天归档超过 90 MiB，请减少消息数量后重试。"
-        case .activationFailed: return "无法打开元机AI。"
+        case .activationFailed: return "无法打开宇彤枢云。"
         case .unavailable: return "无法在本机暂存微信聊天归档。"
         }
     }

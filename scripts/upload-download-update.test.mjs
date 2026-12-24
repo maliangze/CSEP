@@ -52,7 +52,7 @@ test('private key is restored from canonical base64 without altering OpenSSH lin
 })
 
 test('both transfer methods get the pinned SSH configuration and credentials are removed after success or failure', async () => {
-  const env = { SEP_UPLOAD_HOST: 'example.com', SEP_UPLOAD_USER: 'root', SEP_UPLOAD_ROOT: '/tmp/public', SEP_UPLOAD_KNOWN_HOSTS: 'example.com ssh-ed25519 fixture', SEP_UPLOAD_SSH_KEY_BASE64: Buffer.from('-----BEGIN OPENSSH PRIVATE KEY-----\nfixture\n-----END OPENSSH PRIVATE KEY-----\n').toString('base64') }
+  const env = { SEP_UPLOAD_HOST: 'example.com', SEP_UPLOAD_USER: 'root', SEP_UPLOAD_ROOT: '/data/sep/downloads/client/stable', SEP_UPLOAD_KNOWN_HOSTS: 'example.com ssh-ed25519 fixture', SEP_UPLOAD_SSH_KEY_BASE64: Buffer.from('-----BEGIN OPENSSH PRIVATE KEY-----\nfixture\n-----END OPENSSH PRIVATE KEY-----\n').toString('base64') }
   let key
   const check = async context => {
     key = context.key
@@ -62,9 +62,14 @@ test('both transfer methods get the pinned SSH configuration and credentials are
   }
   await withSshContext(env, check)
   await assert.rejects(stat(key), { code: 'ENOENT' })
+  await withSshContext({ ...env, SEP_UPLOAD_ROOT: '/www/yutong/downloads/sep-client/stable/' }, context => {
+    assert.equal(context.root, '/www/yutong/downloads/sep-client/stable')
+  })
   await assert.rejects(withSshContext(env, async context => { await check(context); throw new Error('callback failure') }), /callback failure/)
   await assert.rejects(stat(key), { code: 'ENOENT' })
-  for (const override of [{ SEP_UPLOAD_HOST: 'bad\nhost' }, { SEP_UPLOAD_USER: 'bad user' }, { SEP_UPLOAD_ROOT: '/' }, { SEP_UPLOAD_PORT: '99999' }]) {
+  for (const override of [{ SEP_UPLOAD_HOST: 'bad\nhost' }, { SEP_UPLOAD_USER: 'bad user' }, { SEP_UPLOAD_ROOT: '/' },
+    { SEP_UPLOAD_ROOT: '/www/sep/downloads/sep-client/stable' }, { SEP_UPLOAD_ROOT: '/www/yutong/../sep-client/stable' },
+    { SEP_UPLOAD_ROOT: '/www/yutong/downloads/yutong-client/stable' }, { SEP_UPLOAD_PORT: '99999' }]) {
     await assert.rejects(withSshContext({ ...env, ...override }, () => assert.fail('unsafe SSH configuration accepted')))
   }
 })
@@ -104,9 +109,9 @@ test('SSH publication switches all three metadata files and restores them on ver
 test('SSH uploader rejects missing, stale or mismatched metadata before accessing SSH credentials', async t => {
   const prepared = await mkdtemp(join(tmpdir(), 'sep-upload-metadata-'))
   t.after(() => rm(prepared, { recursive: true, force: true }))
-  const version = '1.2.3', feed = 'https://sep.longdaoec.com/sep-client/stable/'
+  const version = '1.2.3', feed = 'https://ai.yuutong.com/sep-client/stable/'
   const artifacts = ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64.exe'].map(suffix => {
-    const name = `SEP-Client-${version}-${suffix}`
+    const name = `yutong-${version}-${suffix}`
     return { name, destination: `${version}/${name}`, url: `${feed}${version}/${name}` }
   })
   const plan = { schemaVersion: 1, channel: 'stable', version, feed, artifacts, publishLast: RELEASE_POINTER_NAMES }
@@ -117,8 +122,8 @@ test('SSH uploader rejects missing, stale or mismatched metadata before accessin
   await writeFile(join(prepared, 'client-release.json'), JSON.stringify({ ...catalog, version: '1.2.2' }))
   await assert.rejects(run, /catalog differs/)
   await writeFile(join(prepared, 'client-release.json'), JSON.stringify(catalog))
-  const files = suffixes => suffixes.map(suffix => ({ url: `${version}/SEP-Client-${version}-${suffix}`, size: 1, sha512: Buffer.alloc(64).toString('base64') }))
+  const files = suffixes => suffixes.map(suffix => ({ url: `${version}/yutong-${version}-${suffix}`, size: 1, sha512: Buffer.alloc(64).toString('base64') }))
   await writeFile(join(prepared, 'latest.yml'), JSON.stringify({ version, files: files(['win-x64.exe']) }))
-  await writeFile(join(prepared, 'latest-mac.yml'), JSON.stringify({ version: '1.2.4', files: ['arm64', 'x64'].map(arch => ({ url: `1.2.4/SEP-Client-1.2.4-mac-${arch}.zip`, size: 1, sha512: Buffer.alloc(64).toString('base64') })) }))
+  await writeFile(join(prepared, 'latest-mac.yml'), JSON.stringify({ version: '1.2.4', files: ['arm64', 'x64'].map(arch => ({ url: `1.2.4/yutong-1.2.4-mac-${arch}.zip`, size: 1, sha512: Buffer.alloc(64).toString('base64') })) }))
   await assert.rejects(run, /versions must match/)
 })

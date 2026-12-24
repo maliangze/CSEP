@@ -43,7 +43,7 @@ export function createMainWindow({ onClosed, onRestored, speech, showOnReady = t
     minHeight: 640,
     center: true,
     show: false,
-    title: '元机AI',
+    title: '宇彤枢云',
     icon: appIcon,
     backgroundColor: '#f7f8fc',
     autoHideMenuBar: true,

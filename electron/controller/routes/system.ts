@@ -98,7 +98,9 @@ export const systemRoutes = [
   }, { ...trusted, errorShape: 'ipc' }),
   route(INVOKE_CHANNELS.MARKETPLACE_OPEN, NO_INPUT, async () => {
     try {
-      await shell.openExternal('https://sep.longdaoec.com/marketplace')
+      const url = externalWebLink(new URL('/marketplace', config.SEP_WEB_BASE_URL).href)
+      if (!url) throw new Error('Invalid SEP Web URL')
+      await shell.openExternal(url)
     } catch (cause) {
       throw appError('SERVICE_UNAVAILABLE', { message: '无法打开员工市场，请重试', cause })
     }
