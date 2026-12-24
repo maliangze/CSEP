@@ -43,12 +43,24 @@ describe('knowledge contracts', () => {
     const request = { requestId, action: 'replaceDocument', kbId: 'kb', docId: 'doc', etag: '"revision-1"', idempotencyKey: requestId,
       file: { filename: '制度.md', bytes: new Uint8Array([65]) } }
     assert.ok(knowledgeRequestSchema.safeParse(request).success)
-    for (const file of [{ filename: '../secret.md', bytes: new Uint8Array([65]) }, { filename: `bad${String.fromCharCode(0)}.md`, bytes: new Uint8Array([65]) }, { filename: 'a.py', bytes: new Uint8Array([65]) }, { filename: 'a.md', bytes: new Uint8Array() }, { filename: 'a.md', bytes: new Uint8Array(10 * 1024 * 1024 + 1) }]) {
+    for (const file of [{ filename: '../secret.md', bytes: new Uint8Array([65]) }, { filename: `bad${String.fromCharCode(0)}.md`, bytes: new Uint8Array([65]) }, { filename: 'a.py', bytes: new Uint8Array([65]) }, { filename: 'a.md', bytes: new Uint8Array() }]) {
       assert.equal(knowledgeRequestSchema.safeParse({ ...request, file }).success, false)
     }
     assert.equal(knowledgeRequestSchema.safeParse({ requestId, action: 'getBase', kbId: `bad${String.fromCharCode(0)}id` }).success, false)
     assert.equal(knowledgeRequestSchema.safeParse({ ...request, etag: undefined }).success, false)
     assert.equal(knowledgeRequestSchema.safeParse({ ...request, idempotencyKey: 'x' }).success, false)
+  })
+  it('accepts exactly 100 MiB and rejects larger files for both document upload actions', () => {
+    const limit = 100 * 1024 * 1024
+    const bytes = new Uint8Array(limit + 1)
+    const base = { requestId, kbId: 'kb', idempotencyKey: requestId }
+    for (const request of [
+      { ...base, action: 'uploadDocument' },
+      { ...base, action: 'replaceDocument', docId: 'doc', etag: '"revision-1"' },
+    ]) {
+      assert.equal(knowledgeRequestSchema.safeParse({ ...request, file: { filename: 'guide.md', bytes: bytes.subarray(0, limit) } }).success, true)
+      assert.equal(knowledgeRequestSchema.safeParse({ ...request, file: { filename: 'guide.md', bytes } }).success, false)
+    }
   })
   it('keeps an active old version searchable when its replacement fails', () => {
     const doc = knowledgeDocumentSchema.parse({ id: 'doc', name: '制度.md', status: 'FAILED', searchable: true,
