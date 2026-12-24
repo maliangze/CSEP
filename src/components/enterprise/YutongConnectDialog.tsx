@@ -28,7 +28,10 @@ export function YutongConnectDialog({ busy, error, onConnect, onClose, restoreFo
           <img className="yutong-connect-logo" src={yutongLogo} alt="" />
           <div className="feedback-copy">
             <Dialog.Title className="feedback-title">连接宇彤云 OS</Dialog.Title>
-            <Dialog.Description className="feedback-description">使用具有数据读取权限的员工 API Key。仅授权查询部门，不修改数据。</Dialog.Description>
+            <Dialog.Description className="feedback-description">
+              使用具有数据读取权限的员工 API Key。仅授权查询部门，不修改数据。{' '}
+              <a className="yutong-key-link" href="http://dev.yuutong.cloud/ai/mcp/keys" target="_blank" rel="noopener noreferrer">获取 API Key</a>
+            </Dialog.Description>
             <label className="feedback-field">员工 API Key<input type="password" autoComplete="off" placeholder="ytos_…" required maxLength={512} spellCheck={false} autoCapitalize="none" disabled={busy} value={apiKey} onChange={event => { setApiKey(event.target.value); setValidation(undefined) }} /></label>
             {validation || error ? <p className="feedback-validation" role="alert">{validation || error}</p> : null}
             {busy ? <p className="github-verifying" role="status"><LoaderCircle size={14} className="spin" aria-hidden />正在验证宇彤云连接</p> : null}
