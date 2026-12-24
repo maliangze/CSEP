@@ -171,17 +171,26 @@ test('the home composer keeps normal file selection but no longer offers manual 
 })
 
 test('Windows shares preview locally, cancel safely and update only the existing home draft', async () => {
-  const page = await browser.newPage({ viewport: { width: 550, height: 500 } })
+  const page = await browser.newPage({ viewport: { width: 1100, height: 730 } })
   page.setDefaultTimeout(10_000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   try {
     await page.addInitScript(() => {
       const stats = window.shareFixture = { opened: 0, cancelled: 0, added: 0, sent: 0 }
+      const previews = window.shareFileFixture = { opened: [], released: [] }
+      const canvas = document.createElement('canvas')
+      canvas.width = 120; canvas.height = 70
+      const context = canvas.getContext('2d')
+      context.fillStyle = '#487d78'; context.fillRect(0, 0, canvas.width, canvas.height)
+      const image = canvas.toDataURL('image/png')
+      const longName = window.longWechatName = '超长微信昵称示例'.repeat(15) + '😀'
       const session = { sessionId: 'home-fixture', status: 'open', attachments: [] }
       let next
       let notify
-      window.fixtureShare = requiresOpen => {
+      let plain = false
+      window.fixtureShare = (requiresOpen, usePlainText = false) => {
+        plain = usePlainText
         next = { shareId: 'new-' + stats.opened, requiresOpen, expiresAt: Date.now() + 60_000 }
         notify?.()
       }
@@ -194,8 +203,30 @@ test('Windows shares preview locally, cancel safely and update only the existing
           if (input.sessionId !== session.sessionId || input.memberId !== 'member' || input.enterpriseId !== 'enterprise' || !input.composerId.startsWith('home-')) throw Error('incorrect draft owner')
           next = undefined
           stats.opened++
-          return { success: true, data: { previewId: 'preview-' + stats.opened, displayName: '微信聊天记录.txt', text: 'SYNTHETIC-SHARE-01\nSYNTHETIC-SHARE-02', truncated: false,
-            files: [{ displayName: '测试图.png', byteLength: 64 }, { displayName: '测试文档.pdf', byteLength: 480 }], expiresAt: Date.now() + 60_000 } }
+          const text = plain ? 'SYNTHETIC-SHARE-01\nSYNTHETIC-SHARE-02' :
+            longName + '\n2026年12月22日 14:19\n刚整理了两版首页布局。A 版突出主要操作，B 版把快捷入口集中到右侧。\n附件是评审要点，大家可以先看第 2 部分。\n\n周悦\n2026年12月22日 14:23\n收到。我们先用 A 版走一遍流程，再确认最终方案。'
+          return { success: true, data: { previewId: 'preview-' + stats.opened, displayName: '微信聊天记录.txt', text, truncated: false,
+            files: [
+              { displayName: '测试图.png', byteLength: 64, kind: 'image', preview: 'image' },
+              { displayName: '测试文档.pdf', byteLength: 480, kind: 'document', preview: 'document' },
+              { displayName: '短片.mp4', byteLength: 800, kind: 'video', preview: 'video' },
+              { displayName: '录音.m4a', byteLength: 280, kind: 'audio', preview: 'audio' },
+              { displayName: '打包.zip', byteLength: 300, kind: 'archive' },
+              { displayName: '数据.bin', byteLength: 150, kind: 'other' },
+            ], expiresAt: Date.now() + 60_000 } }
+        },
+        previewResultFile: async input => {
+          if (input.sessionId !== session.sessionId || !input.wechatPreviewId.startsWith('preview-')) throw Error('incorrect preview scope')
+          previews.opened.push(input.fileIndex)
+          if (input.fileIndex === 0) return { success: true, data: { url: image, mime: 'image/png', kind: 'image' } }
+          if (input.fileIndex === 2) return { success: true, data: { url: 'data:video/mp4;base64,YmFk', mime: 'video/mp4', kind: 'video' } }
+          return { success: false, error: { message: '音频无法读取' } }
+        },
+        releaseResultFilePreview: async ({ url }) => { previews.released.push(url); return { success: true } },
+        previewArrangementDocument: async input => {
+          if (input.sessionId !== session.sessionId || input.fileIndex !== 1 || !input.wechatPreviewId.startsWith('preview-')) throw Error('incorrect document scope')
+          previews.opened.push(input.fileIndex)
+          return { success: true, data: { name: '测试文档.pdf', format: 'pdf', content: { kind: 'text', text: '文档预览内容' } } }
         },
         finishWechatShare: async input => {
           if (!input.add) { if (input.previewId === 'preview-1') stats.cancelled++; return { success: true } }
@@ -233,26 +264,98 @@ test('Windows shares preview locally, cancel safely and update only the existing
     await open.waitFor()
     assert.equal(await dialog.count(), 0)
     await open.click()
-    await dialog.getByText('SYNTHETIC-SHARE-01 SYNTHETIC-SHARE-02').waitFor()
-    for (const name of ['测试图.png', '测试文档.pdf']) await dialog.getByRole('list', { name: '收到的附件' }).getByText(name, { exact: true }).waitFor()
+    const reader = dialog.getByRole('region', { name: '聊天正文' })
+    const messages = reader.getByRole('article')
+    await messages.first().waitFor()
+    assert.equal(await messages.count(), 2)
+    const sender = messages.first().locator('strong')
+    const name = await page.evaluate(() => window.longWechatName)
+    assert.equal(await sender.textContent(), name)
+    await page.waitForFunction(() => document.querySelector('.wechat-transcript-byline strong').tabIndex === 0)
+    assert.equal(await sender.getAttribute('title'), name)
+    const clippedHeight = (await sender.boundingBox()).height
+    await sender.focus()
+    assert.ok((await sender.boundingBox()).height > clippedHeight)
+    assert.equal(await messages.first().locator('time').getAttribute('datetime'), '2026-12-22T14:19')
+    const files = dialog.getByRole('list', { name: '收到的附件' })
+    for (const name of ['测试图.png', '测试文档.pdf', '短片.mp4', '录音.m4a', '打包.zip', '数据.bin']) await files.getByText(name, { exact: true }).waitFor()
+    assert.equal(await files.getByText('不支持预览', { exact: true }).count(), 2)
+    assert.ok((await files.boundingBox()).x > (await reader.boundingBox()).x + (await reader.boundingBox()).width)
+    const image = files.getByRole('button', { name: '查看图片：测试图.png' })
+    await image.locator('img').waitFor()
+    await image.locator('img').evaluate(node => node.decode())
+    assert.deepEqual(await page.evaluate(() => window.shareFileFixture.opened), [0])
+    await image.click()
+    const large = page.getByRole('dialog', { name: '图片预览：测试图.png' })
+    await large.getByRole('button', { name: '放大图片' }).click()
+    await page.keyboard.press('Escape')
+    await large.waitFor({ state: 'hidden' })
+    assert.equal(await image.evaluate(element => element === document.activeElement), true)
+    const documentPreview = page.getByRole('dialog', { name: '文档预览：测试文档.pdf' })
+    await files.getByRole('button', { name: '预览文档：测试文档.pdf' }).click()
+    await documentPreview.getByText('文档预览内容').waitFor()
+    await page.keyboard.press('Escape')
+    await documentPreview.waitFor({ state: 'hidden' })
+    await files.getByRole('button', { name: '预览视频：短片.mp4' }).click()
+    const video = page.getByRole('dialog', { name: '视频预览：短片.mp4' })
+    await video.getByText(/无法播放此视频|视频暂时无法播放/).waitFor()
+    await video.getByRole('button', { name: '关闭视频预览' }).click()
+    await files.getByRole('button', { name: '试听音频：录音.m4a' }).click()
+    const audio = page.getByRole('dialog', { name: '音频预览：录音.m4a' })
+    await audio.getByText('音频无法读取').waitFor()
+    await audio.getByRole('button', { name: '关闭音频预览' }).click()
+    assert.deepEqual(await page.evaluate(() => window.shareFileFixture.opened), [0, 1, 2, 3])
+    const output = process.env.SEP_PREVIEW_SCREENSHOTS
+    if (output) {
+      await mkdir(output, { recursive: true })
+      await page.screenshot({ path: resolve(output, 'wechat-transcript-light.png') })
+    }
     const cancel = dialog.getByRole('button', { name: '取消', exact: true })
-    assert.equal(await cancel.evaluate(element => document.activeElement === element), true)
-    await page.keyboard.press('Tab')
+    await sender.focus()
+    await page.keyboard.press('Shift+Tab')
+    assert.equal(await reader.evaluate(element => document.activeElement === element && getComputedStyle(element).outlineStyle === 'solid'), true)
     const add = dialog.getByRole('button', { name: '加入草稿' })
+    await cancel.focus()
+    await page.keyboard.press('Tab')
     assert.equal(await add.evaluate(element => window.getComputedStyle(element).outlineStyle), 'solid')
+    await page.setViewportSize({ width: 1100, height: 440 })
+    await reader.evaluate(element => { element.scrollTop = element.scrollHeight })
+    assert.ok(await reader.evaluate(element => element.scrollTop > 0))
+    assert.ok((await add.boundingBox()).y + (await add.boundingBox()).height < 440)
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
+    await page.waitForFunction(() => window.shareFileFixture.released.some(url => url.startsWith('data:image/png;')))
     assert.equal(await page.getByRole('button', { name: '移除 微信聊天记录.txt' }).count(), 0)
     assert.equal(await page.getByRole('button', { name: '移除 测试图.png' }).count(), 0)
+    await page.setViewportSize({ width: 390, height: 500 })
     await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; window.fixtureShare(false) })
     await dialog.waitFor()
+    assert.ok((await messages.first().locator('time').boundingBox()).y > (await sender.boundingBox()).y)
+    assert.ok((await files.boundingBox()).y > (await reader.boundingBox()).y)
+    assert.equal(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth), true)
+    assert.equal(await reader.evaluate(element => element.scrollHeight > element.clientHeight), false)
     assert.equal(await dialog.evaluate(element => window.getComputedStyle(element).backgroundColor), 'rgb(37, 37, 37)')
+    const body = dialog.locator('.wechat-transcript-dialog-body')
+    const beforeScroll = await add.boundingBox()
+    await body.evaluate(element => { element.scrollTop = element.scrollHeight })
+    assert.ok(await body.evaluate(element => element.scrollTop > 0))
+    assert.deepEqual(await add.boundingBox(), beforeScroll)
+    await body.evaluate(element => { element.scrollTop = 0 })
+    if (output) {
+      await page.setViewportSize({ width: 390, height: 760 })
+      await page.screenshot({ path: resolve(output, 'wechat-transcript-dark-narrow.png') })
+    }
     await page.keyboard.press('Tab')
     assert.equal(await add.evaluate(element => window.getComputedStyle(element).outlineStyle), 'solid')
     await add.click()
     for (const name of ['微信聊天记录.txt', '测试图.png', '测试文档.pdf']) await page.getByRole('button', { name: `移除 ${name}` }).waitFor()
     assert.equal(await editor.inputValue(), 'Keep my draft')
     assert.deepEqual(await page.evaluate(() => window.shareFixture), { opened: 2, cancelled: 1, added: 1, sent: 0 })
+    await page.evaluate(() => window.fixtureShare(false, true))
+    await reader.getByText('SYNTHETIC-SHARE-01 SYNTHETIC-SHARE-02').waitFor()
+    assert.equal(await messages.count(), 0)
+    await cancel.click()
+    await dialog.waitFor({ state: 'hidden' })
     assert.deepEqual(errors, [])
   } finally { await page.close() }
 })

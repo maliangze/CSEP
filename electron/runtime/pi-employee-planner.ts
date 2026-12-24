@@ -101,22 +101,14 @@ selectedExecution.scheduled 存在时，本次状态以定时执行记录为准�
           (error instanceof KnowledgeApiError && (error.isUnauthorized || error.statusCode === 499)) ||
           (error instanceof Error && error.name === 'AbortError')) throw error
       }
-      let names: string[] = []
-      let descriptionFailed = false
-      if (selection.mode === 'auto' && search?.describe) {
-        try { names = (await search.describe(selection.knowledgeBaseIds, signal)).map(item => item.name) }
-        catch (error) { checkFailure(error); descriptionFailed = true }
-      }
       assertActive()
-      const query = knowledgeRequest(input.userMessage, selection, names)
+      const query = knowledgeRequest(input.userMessage, selection)
       if (query) {
         let result = null
         try { if (search) result = await search(query, signal) }
         catch (error) { checkFailure(error) }
         assertActive()
         request += '\n\n' + formatKnowledgeContext(query.query, result)
-      } else if (descriptionFailed) {
-        request += '\n\n' + formatKnowledgeContext(input.userMessage, null)
       }
     }
     const materials: Pick<PiTaskWorkerOptions['context'], 'inputImages' | 'conversationAttachments' | 'vision'> = { vision: input.vision }

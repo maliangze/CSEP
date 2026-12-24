@@ -35,19 +35,12 @@ export interface ConnectorStdioServer {
   timeoutMs: number
 }
 
-/** Host-defined validation only; never supplied by MCP discovery or JSON configuration. */
-export interface ConnectorToolAdapter {
-  description: string
-  inputSchema: Record<string, unknown>
-  validate(input: Record<string, unknown>): boolean
-  result(value: unknown): Pick<ConnectorCommandResult, 'text' | 'isError'>
-}
-
 export interface ConnectorBinding {
   revision: string
   servers: readonly { name: string; transport: { type: 'streamable-http'; url: string }; enabledTools: string[] }[]
   remoteReadOnlyTools?: Readonly<Record<string, readonly string[]>>
-  remoteToolAdapters?: Readonly<Record<string, Readonly<Record<string, ConnectorToolAdapter>>>>
+  /** Host-defined translations of service-specific business errors in MCP results. */
+  remoteToolErrors?: Readonly<Record<string, (result: unknown) => string | undefined>>
   /** Exact plaintext endpoint exceptions supplied only by built-in host connectors. */
   remotePlainHttpEndpoints?: Readonly<Record<string, string>>
   remoteDeliveryReceipts?: Readonly<Record<string, Readonly<Record<string, (input: unknown, result: unknown) => ScheduledDeliveryReceipt | undefined>>>>

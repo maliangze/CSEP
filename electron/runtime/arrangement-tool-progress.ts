@@ -162,9 +162,9 @@ function describeArrangementTool(data: Record<string, unknown>, recipientName?: 
   const label = typeof toolLabel === 'string' && !/[:：](?:execute|schema|reference)$/i.test(toolLabel) ? displayText(toolLabel) : undefined
   const detail: ArrangementToolDetail = { ...(summary ? { summary } : {}), ...(label && label !== toolName ? { label } : {}) }
   if (toolName !== 'dingtalk_execute') return detail
-  if (!Array.isArray(input?.args) || !input.args.every(arg => typeof arg === 'string')) return {}
+  if (!Array.isArray(input?.args) || !input.args.every(arg => typeof arg === 'string')) return detail
   let args: string[]
-  try { args = normalizeConnectorJsonArgs(input.args) } catch { return {} }
+  try { args = normalizeConnectorJsonArgs(input.args) } catch { return detail }
   const decision = evaluateDingTalkCommand(input.args)
   if (decision?.kind === 'approval' && decision.summary.kind === 'dingtalk-message') {
     const target = displayName(decision.summary.target)
@@ -172,6 +172,14 @@ function describeArrangementTool(data: Record<string, unknown>, recipientName?: 
   }
   const flagIndex = args.findIndex(arg => arg.startsWith('-'))
   const path = args.slice(0, flagIndex === -1 ? args.length : flagIndex).join(' ')
+  if (path === 'chat message send') {
+    const send = matchDingTalkMessageSend(args)
+    const target = send?.person ? recipientName?.(send.person) : undefined
+    // The display fallback does not change how this command's delivery is confirmed.
+    if (summary && (!target || (summary.includes(target) && /发送|回复/.test(summary)))) return detail
+    return { label: target ? `给${target}发送消息` : '发送钉钉消息' }
+  }
+  if (path === 'chat message query-send-status') return summary ? detail : { label: DINGTALK_SEND_STATUS_ACTION }
   if (path === 'chat +messages-send') {
     const send = matchDingTalkMessageSend(args)
     if (!send) return { sendTo: 'recipient' }

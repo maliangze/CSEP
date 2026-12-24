@@ -1,4 +1,4 @@
-import { ArrowDown, Brain, ChevronDown, ChevronRight, FileOutput, LoaderCircle, RotateCcw, StopCircle } from 'lucide-react'
+import { ArrowDown, ChevronDown, ChevronRight, FileOutput, LoaderCircle, RotateCcw, StopCircle } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { SiliconEmployee, WorkItem } from '../../../features/enterprise/types'
 import { buildArrangementTranscript, type NodeTranscript, type TranscriptEntry } from '../../../features/enterprise/arrangement-transcript'
@@ -6,6 +6,7 @@ import { useArrangementTranscript } from '../../../features/enterprise/use-arran
 import { EmployeeFace } from '../EmployeeFace'
 import { DiagnosticExport } from '../DiagnosticExport'
 import { MessageContent } from '../MessageContent'
+import { ModelThinking } from '../ModelThinking'
 import { StepStateChip } from '../atoms'
 import { WorkProcessOperation } from '../WorkProcessOperation'
 import type { ElectronAPI } from '../../../shared/ipc'
@@ -124,11 +125,7 @@ function NodeSection({ node, employee, files, onResults, taskId, onExportDiagnos
 }
 
 function Entry({ entry, active }: { entry: TranscriptEntry; active: boolean }) {
-  if (entry.kind === 'thinking') return <li className="ent-transcript-message">
-    {entry.text.length > 160
-      ? <details className="ent-transcript-thinking"><summary><Brain size={14} aria-hidden />思考过程<span>{entry.text.length} 字符</span></summary><p>{entry.text}</p></details>
-      : <div className="ent-transcript-thinking short"><span><Brain size={14} aria-hidden />思考过程</span><p>{entry.text}</p></div>}
-  </li>
+  if (entry.kind === 'thinking') return <ModelThinking text={entry.text} />
   if (entry.kind === 'text') return <li className="ent-transcript-message ent-transcript-reply"><MessageContent content={entry.text} /></li>
   return <WorkProcessOperation entry={entry} active={active} />
 }

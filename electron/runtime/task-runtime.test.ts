@@ -21,7 +21,8 @@ import type { MediaHostTools, MediaRunPort } from '../domain/media-tools'
 import type { VideoHostTools, VideoRunPort } from '../domain/video-tools'
 import { ImageDownloadDeferredError } from '../domain/arrangement-media-runtime'
 import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
-import type { ToolAuthorizationRequest } from '../../src/shared/types'
+import type { TaskExecutionEvent, ToolAuthorizationRequest } from '../../src/shared/types'
+import { MODEL_THINKING_LANGUAGE_PROMPT } from '../common/model-thinking'
 import { scheduledFollowupFilePermission, type ScheduledDefinition, type ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import { SCHEDULE_QUERY_TOOL } from '../../src/shared/scheduled-management'
 
@@ -834,17 +835,18 @@ describe('conversation task lifecycle', () => {
     await manager.setCurrentUser('member-a', 'enterprise-a')
     const task = await manager.createTask('chat', 'first', undefined, 'employee-a')
     const employee: EmployeeRuntimeConfig = { subscriptionId: 'employee-a', modelId: 'model-a', gatewayUrl: 'http://gateway' }
-    const pushed: string[] = []
+    const pushed: TaskExecutionEvent[] = []
     const runtime = new TaskRuntime({
       taskManager: manager,
       taskRunStore: runStore,
       getRefreshToken: () => 'refresh-token',
       onAuthenticationRequired: () => {},
-      onEvent: event => pushed.push(event.type),
+      onEvent: event => pushed.push(event),
       onApprovalRequest: () => {},
       resolveEmployee: id => id === employee.subscriptionId ? employee : null,
       createWorker: options => ({
         async run() {
+          assert.ok(options.context.fixedSystemPrompt?.includes(MODEL_THINKING_LANGUAGE_PROMPT))
           const base = { taskId: options.context.taskId, runId: options.context.runId, subscriptionId: options.context.subscriptionId, occurredAt: Date.now() }
           await options.onEvent({ ...base, sequence: 1, type: 'agent_start', data: {} })
           await options.onEvent({ ...base, sequence: 2, type: 'text_delta', data: { text: 'answer' } })
@@ -855,6 +857,13 @@ describe('conversation task lifecycle', () => {
           await options.onEvent({ ...base, sequence: 7, type: 'tool_execution_start', data: { toolId: 'tool-3', toolName: 'edit', input: { path: 'updated.md' } } })
           await options.onEvent({ ...base, sequence: 8, type: 'tool_execution_end', data: { toolId: 'tool-3', toolName: 'edit', success: true } })
           await options.onEvent({ ...base, sequence: 9, type: 'agent_settled', data: {} })
+          await options.onEvent({ ...base, sequence: 10, type: 'message_end', data: { message: { role: 'assistant', content: [
+            { type: 'thinking', thinking: '检查目录。 Bearer private-value' },
+            { type: 'thinking', thinking: 'opaque-block', redacted: true },
+            { type: 'text', text: '最终回复' },
+          ] } } })
+          await options.onEvent({ ...base, sequence: 11, type: 'message_end',
+            data: { message: { role: 'assistant', content: [{ type: 'text', text: '没有思考内容的回复' }] } } })
         },
         async abort() {},
         async dispose() {},
@@ -864,10 +873,21 @@ describe('conversation task lifecycle', () => {
     await runtime.executeTask(task.id, { conversation: true })
     await waitFor(async () => (await manager.getTask(task.id))?.activeRunId === null)
     assert.deepEqual((await manager.getTask(task.id))?.files, ['secret.txt', 'updated.md'])
-    assert.deepEqual(pushed, ['text_delta', 'tool_execution_start', 'tool_execution_end', 'tool_execution_start', 'tool_execution_end', 'tool_execution_start', 'tool_execution_end'])
+    assert.deepEqual(pushed.map(event => event.type), ['text_delta', 'tool_execution_start', 'tool_execution_end',
+      'tool_execution_start', 'tool_execution_end', 'tool_execution_start', 'tool_execution_end', 'model_thinking'])
     const runs = await runStore.list({ memberId: 'member-a', enterpriseId: 'enterprise-a' }, task.id)
     const timeline = await runStore.events.getTimeline({ memberId: 'member-a', enterpriseId: 'enterprise-a' }, task.id, runs[0]!.id)
-    assert.deepEqual(timeline.map(event => event.type), ['agent_start', 'text_delta', 'tool_execution_start', 'tool_execution_end', 'tool_execution_start', 'tool_execution_end', 'tool_execution_start', 'tool_execution_end', 'agent_settled', 'run_completed'])
+    assert.deepEqual(timeline.map(event => event.type), ['agent_start', 'text_delta', 'tool_execution_start', 'tool_execution_end',
+      'tool_execution_start', 'tool_execution_end', 'tool_execution_start', 'tool_execution_end', 'agent_settled', 'message_end', 'message_end', 'run_completed'])
+    const service = new TaskService({
+      scope: { currentScope: () => manager.getCurrentUserScope() }, taskManager: manager, taskRunStore: runStore,
+      taskMetadataStore: new TaskMetadataStore(userData),
+      get employees(): never { throw new Error('Timeline must not access the employee directory') },
+      execution: async () => runtime,
+    })
+    const history = await service.timeline(task.id, runs[0]!.id)
+    assert.deepEqual(pushed.at(-1), { ...timeline[9], type: 'model_thinking', data: { text: '检查目录。 Bearer [redacted]' } })
+    assert.deepEqual(history.filter(event => event.type === 'model_thinking'), [pushed.at(-1)])
   })
 
   it('cancels an active conversation run while preserving its timeline', async () => {

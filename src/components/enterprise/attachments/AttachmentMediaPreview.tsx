@@ -2,18 +2,21 @@ import { AudioLines, Copy, LoaderCircle, Maximize, Play, RotateCcw, X, ZoomIn, Z
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AttachmentPreviewRequest } from '../../../shared/attachment-contracts'
 import { attachmentPreviewKind } from '../../../shared/attachment-media-formats'
+import type { ResultMediaPreviewRequest } from '../../../shared/result-files'
 import { useResultFilePreview } from '../../../features/enterprise/use-result-file-preview'
 import { imageCopyHandlers, useImagePreviewCopy, type ContentMenuCommand, type CopyMenuHandler } from '../../ContentCopyMenu'
 import { useFileMenuCommands } from '../../workspace/file-menu-actions'
 
-interface AttachmentMedia {
-  attachmentId: string
-  sha256: string
+interface AttachmentMediaDisplay {
   displayName: string
-  mediaType: string
   byteLength: number
   width?: number
   height?: number
+}
+interface AttachmentMedia extends AttachmentMediaDisplay {
+  attachmentId: string
+  sha256: string
+  mediaType: string
 }
 
 export function AttachmentMediaPreview({ attachment, source, className, onCopyMenu, commands }: {
@@ -85,7 +88,7 @@ function PlayableAttachment({ attachment, request, className, kind }: PreviewPro
   </>
 }
 
-function AttachmentPlayer({ attachment, request, kind, onClose }: { attachment: AttachmentMedia; request: AttachmentPreviewRequest; kind: 'video' | 'audio'; onClose: () => void }) {
+export function AttachmentPlayer({ attachment, request, kind, onClose }: { attachment: AttachmentMediaDisplay; request: ResultMediaPreviewRequest; kind: 'video' | 'audio'; onClose: () => void }) {
   const { preview, error, retry, fail } = useResultFilePreview(request)
   const kindLabel = kind === 'audio' ? '音频' : '视频'
   const controlsList = 'sessionId' in request ? 'nodownload' : undefined
@@ -113,13 +116,16 @@ function AttachmentDialog({ label, onClose, children, menuHandlers, compact }: {
   }, [])
   return <dialog ref={dialog} className={`ent-attachment-image-dialog${compact ? ' is-audio' : ''}`} aria-label={label}
     onCancel={event => { event.preventDefault(); onClose() }} onContextMenu={menuHandlers?.onContextMenu}
-    onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); else menuHandlers?.onKeyDown(event) }}
+    onKeyDown={event => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose() }
+      else menuHandlers?.onKeyDown(event)
+    }}
     onClick={event => { if (event.target === event.currentTarget) onClose() }}>
     {children}
   </dialog>
 }
 
-function AttachmentHeading({ attachment, kind, onClose, children }: { attachment: AttachmentMedia; kind: '图片' | '视频' | '音频'; onClose: () => void; children?: ReactNode }) {
+function AttachmentHeading({ attachment, kind, onClose, children }: { attachment: AttachmentMediaDisplay; kind: '图片' | '视频' | '音频'; onClose: () => void; children?: ReactNode }) {
   return <header className="ent-attachment-image-heading">
     <div><strong>{attachment.displayName}</strong><small>{attachment.width && attachment.height ? `${attachment.width} × ${attachment.height} · ` : ''}{formatAttachmentBytes(attachment.byteLength)}</small></div>
     <div className="ent-attachment-image-actions">
@@ -129,10 +135,10 @@ function AttachmentHeading({ attachment, kind, onClose, children }: { attachment
   </header>
 }
 
-function AttachmentImageDialog({ url, attachment, request, onClose, onError }: {
-  url: string; attachment: AttachmentMedia; request: AttachmentPreviewRequest; onClose: () => void; onError: () => void
+export function AttachmentImageDialog({ url, attachment, request, onClose, onError }: {
+  url: string; attachment: AttachmentMediaDisplay; request?: AttachmentPreviewRequest; onClose: () => void; onError: () => void
 }) {
-  const commands = useFileMenuCommands('taskId' in request ? request : null, attachment.displayName, onClose)
+  const commands = useFileMenuCommands(request && 'taskId' in request ? request : null, attachment.displayName, onClose)
   const { imageProps, copyButtonProps, menu, triggerProps } = useImagePreviewCopy(url, undefined, commands)
   const [zoom, setZoom] = useState(0)
   const [width, setWidth] = useState(attachment.width ?? 800)

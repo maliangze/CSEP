@@ -205,6 +205,24 @@ describe('SEP enabled model catalog', () => {
   })
 })
 
+describe('SEP enterprise model configuration', () => {
+  it('reads the authenticated enterprise session default', async () => {
+    let request: { url: string; authorization: string | null } | undefined
+    globalThis.fetch = async (input, init) => {
+      request = { url: String(input), authorization: new Headers(init?.headers).get('Authorization') }
+      return response({ defaultChatModel: 'gpt-6.2-sol', employeeDefaultModel: 'employee-default' })
+    }
+
+    assert.deepEqual(await api.getEnterpriseModelConfig('access'), { defaultChatModel: 'gpt-6.2-sol' })
+    assert.deepEqual(request, { url: `${config.SEP_BASE_URL}/enterprise/model-config`, authorization: 'Bearer access' })
+  })
+
+  it('rejects a response without a default chat model', async () => {
+    globalThis.fetch = async () => response({ allowedChatModels: ['gpt-6.2-sol'] })
+    await assert.rejects(api.getEnterpriseModelConfig('access'))
+  })
+})
+
 describe('SEP 2026-09-16 supplemental API contract', () => {
   it('reads organization and overview without enterpriseId or field remapping', async () => {
     const organization = { ...overview, departments: [], members: [{ id: 'member-1', userId: 'user-1', name: 'Member', departmentId: null, position: null, avatar: null }], grants: [] }

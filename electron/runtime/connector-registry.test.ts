@@ -44,8 +44,17 @@ test('CAD connector replaces a legacy enablement only after checking the fixed u
   assert.equal((await runtime.state(scope)).status, 'connected')
   assert.deepEqual(binding?.servers, [])
   assert.equal(binding?.commands?.[0]?.id, 'cad-toolbox')
+  const factories = Object.fromEntries(connectorIdSchema.options.map(id => [id, async (): Promise<ConnectorRuntimePort> => {
+    if (id === 'cad-toolbox') return runtime
+    throw new Error('not installed')
+  }])) as Record<ConnectorId, () => Promise<ConnectorRuntimePort>>
+  const registry = new ConnectorRegistry(factories)
+  const catalog = await registry.scheduledCatalog(scope, '.')
+  assert.deepEqual(catalog.catalog.connectors.map(connector => connector.id), ['cad-toolbox'])
+  assert.deepEqual(catalog.catalog.connectors[0]?.tools.map(tool => tool.name), ['cad_toolbox_reference', 'cad_toolbox_schema', 'cad_toolbox_execute'])
   await runtime.disconnect(scope)
   assert.equal(await runtime.binding(scope), undefined)
+  assert.deepEqual((await registry.scheduledCatalog(scope, '.')).catalog.connectors, [])
 })
 
 test('registry dispatches independent providers and refreshes a deterministic aggregate revision', async () => {

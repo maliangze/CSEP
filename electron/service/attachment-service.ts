@@ -1,5 +1,5 @@
 import type { AttachmentFolderPreview, AttachmentImportSession, AttachmentImportTarget, AttachmentPreview, AttachmentPreviewRequest, AttachmentRef, AttachmentView } from '../../src/shared/attachment-contracts'
-import { attachmentPreviewKind } from '../../src/shared/attachment-media-formats'
+import { attachmentAudioVideoType, attachmentPreviewKind } from '../../src/shared/attachment-media-formats'
 import { attachmentDocumentFormat, DOCUMENT_PREVIEW_FULL_FILE_BYTES } from '../../src/shared/document-preview'
 import { DOCUMENT_PREVIEW_FAILURES } from '../errors/document-preview-error'
 import type { InputSnapshotRef as SharedInputSnapshotRef } from '../../src/shared/attachment-contracts'
@@ -17,9 +17,9 @@ import type { AttachmentStorageAction } from '../../src/shared/attachment-contra
 import { inspectMediaImage } from '../data/media-image'
 import { AppError } from '../errors/app-error'
 import { attachmentImportLimits, skippedAttachmentName, referenceAttachmentSelectionSchema, referenceTextLimit, type ReferenceAttachmentSelection, type ReferenceMaterials } from '../../src/shared/attachment-contracts'
-import { attachmentSpreadsheetFormat, type SpreadsheetFormat } from '../../src/shared/document-formats'
+import { attachmentSpreadsheetFormat, documentMediaType, fileExtension, type SpreadsheetFormat } from '../../src/shared/document-formats'
 import { assertAttachmentFolderEntry, scanAttachmentFolder, type AttachmentFolderEntry } from '../data/attachment-folder'
-import type { WechatShareOwner, WechatTranscriptPreview } from '../../src/shared/attachment-contracts'
+import type { WechatShareFile, WechatShareFilePreviewRequest, WechatShareOwner, WechatTranscriptPreview } from '../../src/shared/attachment-contracts'
 import { WechatShareInbox } from './wechat-share-inbox'
 
 
@@ -147,6 +147,27 @@ function uniqueWechatDisplayNames(files: Array<{ displayName: string; bytes: Buf
     used.add(displayName.normalize('NFC').toLowerCase())
     return displayName === file.displayName ? file : { ...file, displayName }
   })
+}
+
+function describeWechatFile(file: { displayName: string; bytes: Buffer }): WechatShareFile {
+  const { displayName, bytes } = file
+  const byteLength = bytes.byteLength
+  const extension = fileExtension(displayName)
+  const media = attachmentPreviewKind(attachmentAudioVideoType(`.${extension}`) ?? '')
+  const kind = (preview: NonNullable<WechatShareFile['preview']>) => ({ displayName, byteLength, kind: preview, preview })
+  if (media === 'video' || media === 'audio') return kind(media)
+  if (/^(?:avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp)$/.test(extension)) {
+    const mime = documentMediaType(extension)
+    return mime && attachmentPreviewKind(mime) === 'image' && looksLikeSupportedImage(bytes)
+      ? kind('image') : { displayName, byteLength, kind: 'image' }
+  }
+  if (attachmentDocumentFormat(displayName)) return extension === 'xlsx' || byteLength <= DOCUMENT_PREVIEW_FULL_FILE_BYTES
+    ? kind('document') : { displayName, byteLength, kind: 'document' }
+  if (/^(?:avi|flv|m4v|mpeg|mpg|3gp|wmv)$/.test(extension)) return { displayName, byteLength, kind: 'video' }
+  if (/^(?:amr|ape|opus|wma)$/.test(extension)) return { displayName, byteLength, kind: 'audio' }
+  if (/^(?:7z|bz2|gz|rar|tar|xz|zip)$/.test(extension)) return { displayName, byteLength, kind: 'archive' }
+  if (/^(?:odt|odp|ppt|rtf|wps)$/.test(extension)) return { displayName, byteLength, kind: 'document' }
+  return { displayName, byteLength, kind: 'other' }
 }
 
 export type InputSnapshotRef = SharedInputSnapshotRef
@@ -294,7 +315,7 @@ export class AttachmentService {
     this.wechatPreviews.clear()
     const { files: archivedFiles, ...transcript } = parsed
     const files = uniqueWechatDisplayNames(archivedFiles.map(normalizeWechatImageName))
-    const data = { ...transcript, previewId: randomUUID(), files: files.map(file => ({ displayName: file.displayName, byteLength: file.bytes.byteLength })) }
+    const data = { ...transcript, previewId: randomUUID(), files: files.map(describeWechatFile) }
     const expiresAt = Date.now() + 120_000
     const record = { scope, data, expiresAt, files, confirming: false }
     this.wechatPreviews.set(input.sessionId, record)
@@ -302,6 +323,43 @@ export class AttachmentService {
       if (this.wechatPreviews.get(input.sessionId) === record) this.wechatPreviews.delete(input.sessionId)
     }, expiresAt - Date.now()).unref()
     return { ...data, expiresAt }
+  }
+
+  private async accessWechatShareFile(input: WechatShareFilePreviewRequest) {
+    const scope = this.currentScope(), epoch = this.epoch
+    const read = () => {
+      if (epoch !== this.epoch || !this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
+      const record = this.wechatPreviews.get(input.sessionId)
+      if (!record || record.data.previewId !== input.wechatPreviewId || record.expiresAt <= Date.now() || record.confirming ||
+          !this.sameOwner(scope, record.scope)) throw new Error('WECHAT_TRANSCRIPT_EXPIRED')
+      const file = record.files[input.fileIndex], info = record.data.files[input.fileIndex]
+      if (!file || !info) throw new AppError('NOT_FOUND')
+      return { file, info }
+    }
+    const validate = async () => {
+      await this.openWechatTranscriptSession(scope, epoch, input.sessionId)
+      read()
+    }
+    await validate()
+    return { read, validate }
+  }
+
+  async resolveWechatMediaPreview(input: WechatShareFilePreviewRequest) {
+    const { read, validate } = await this.accessWechatShareFile(input)
+    const { info } = read()
+    const extension = fileExtension(info.displayName)
+    const mime = info.preview === 'image' ? documentMediaType(extension) : attachmentAudioVideoType(`.${extension}`)
+    const kind = mime && attachmentPreviewKind(mime)
+    if (!mime || !kind || kind !== info.preview) throw new Error('ATTACHMENT_PREVIEW_UNSUPPORTED')
+    return { mime, kind, size: info.byteLength, validate, read: () => read().file.bytes }
+  }
+
+  async readWechatDocumentPreview(input: WechatShareFilePreviewRequest) {
+    const { read, validate } = await this.accessWechatShareFile(input)
+    const { file, info } = read()
+    const format = attachmentDocumentFormat(file.displayName)
+    if (!format || info.preview !== 'document') throw new Error('ATTACHMENT_PREVIEW_UNSUPPORTED')
+    return { name: file.displayName, version: `${input.wechatPreviewId}:${input.fileIndex}`, format, bytes: file.bytes, validate }
   }
 
   async confirmWechatShare(input: WechatShareOwner & { sessionId: string; composerId: string; previewId: string }): Promise<AttachmentImportSession | undefined> {

@@ -313,6 +313,7 @@ const electronAPI = {
   getPlatformEmployeeCatalog: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_PLATFORM_EMPLOYEE_CATALOG),
   getEmployeeStatus: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_EMPLOYEE_STATUS),
   getEnabledModels: scope => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_ENABLED_MODELS, scope),
+  getEnterpriseModelConfig: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_ENTERPRISE_MODEL_CONFIG),
   getEnterpriseOrganization: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_ORGANIZATION),
   getClientProfile: () => ipcRenderer.invoke(INVOKE_CHANNELS.PROFILE_GET),
   getAccountProfile: () => ipcRenderer.invoke(INVOKE_CHANNELS.ACCOUNT_GET),

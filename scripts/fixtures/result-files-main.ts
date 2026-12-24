@@ -175,7 +175,7 @@ void app.whenReady().then(async () => {
   ipcMain.handle('result-test:attachments', () => imported)
   const revealCalls: unknown[] = []
   invoke('reveal', async (input: Parameters<typeof service.reveal>[0]) => { revealCalls.push(input); await service.reveal(input) })
-  invoke('document-preview', async (input: Parameters<typeof documentService.preview>[0]) => 'attachmentId' in input ? documentService.preview(input)
+  invoke('document-preview', async (input: Parameters<typeof documentService.preview>[0]) => 'attachmentId' in input || 'wechatPreviewId' in input ? documentService.preview(input)
     : service.withFile(input, async file => ({
       name: file.name, format: 'md', version: file.version, source: 'verified-original', content: { kind: 'markdown', text: await readFile(file.path, 'utf8') },
     })))

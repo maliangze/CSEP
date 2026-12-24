@@ -9,14 +9,16 @@ import { standaloneApproval, trackToolTranscript, type ProcessEntry } from './to
 import type { WorkItem, WorkMessage } from './types'
 
 export interface ConversationProcessEntry extends ProcessEntry {
-  kind: 'commentary' | 'tool' | 'status'
+  kind: 'commentary' | 'thinking' | 'tool' | 'status'
 }
 
 export function selectConversationTranscriptEvent(event: TaskExecutionEvent): TaskExecutionEvent | null {
   if (['thinking_delta', 'text_delta', 'turn_start', 'message_end', 'turn_end'].includes(event.type)) return null
   const data = event.data && typeof event.data === 'object' ? event.data as Record<string, unknown> : {}
-  if (event.type === 'model_commentary') return typeof data.text === 'string' && data.text.trim()
-    ? { ...event, data: { text: data.text.trim().slice(0, 1200) } } : null
+  if (event.type === 'model_commentary' || event.type === 'model_thinking') {
+    const text = typeof data.text === 'string' ? data.text.trim() : ''
+    return text ? { ...event, data: { text: text.slice(0, event.type === 'model_thinking' ? 8_192 : 1200) } } : null
+  }
   const selected = selectTranscriptEvent(event)
   if (selected && event.type === 'tool_execution_start' && data.toolName === 'read') {
     const selectedData = selected.data as Record<string, unknown>
@@ -101,8 +103,9 @@ export function buildConversationTranscript(source: readonly TaskExecutionEvent[
       continue
     }
     const append = (entry: ConversationProcessEntry) => { run.entries.push(entry); runs.set(runId, run) }
-    if (type === 'model_commentary' && typeof data.text === 'string') {
-      append({ id: `${runId}:${event.sequence}:commentary`, kind: 'commentary', text: data.text, at })
+    if ((type === 'model_commentary' || type === 'model_thinking') && typeof data.text === 'string') {
+      const kind = type === 'model_thinking' ? 'thinking' : 'commentary'
+      append({ id: `${runId}:${event.sequence}:${kind}`, kind, text: data.text, at })
     } else if (type === 'tool_execution_update' && typeof data.toolId === 'string') {
       const entry = tools.get(runId, data.toolId)
       const { data: progress } = localMediaProgressSchema.safeParse(data.progress)

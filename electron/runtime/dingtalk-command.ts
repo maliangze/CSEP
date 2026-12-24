@@ -111,6 +111,13 @@ export function matchDingTalkReadCommand(args: string[]): { path: string; fields
 }
 
 export function matchDingTalkMessageSend(args: string[]): { group?: string; person?: string; action: '发送消息' | '发送文件' } | undefined {
+  if (args[0] !== 'chat') return
+  if (args[1] === 'message' && args[2] === 'send') {
+    const fields = readFlags(args.slice(3), ['--open-dingtalk-id', '--content'], ['--idempotency-key'])
+    if (fields) return { person: fields.get('--open-dingtalk-id'), action: '发送消息' }
+    return
+  }
+  if (args[1] !== '+messages-send') return
   const fields = readFlags(args.slice(2), [], ['--text', '--file', '--identity', '--msg-type', '--group', '--open-dingtalk-id'],
     ['--wait-delivery'], { '--as': '--identity', '--chat-id': '--group' })
   if (!fields) return

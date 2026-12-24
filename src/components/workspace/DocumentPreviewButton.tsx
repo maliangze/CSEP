@@ -5,7 +5,7 @@ import { operationFailure } from '../../shared/arrangement-feedback'
 import { supportsDocumentPreview, type ReadableDocumentPreviewRequest } from '../../shared/document-preview'
 import type { DocumentPreviewDialogProps } from './DocumentPreviewDialog'
 
-type TriggerProps = { name: string; format: string; version?: string; className?: string; linkText?: string; iconOnly?: boolean; wrapTrigger?: (trigger: ReactNode, show: () => void) => ReactNode }
+type TriggerProps = { name: string; format: string; version?: string; className?: string; linkText?: string; iconOnly?: boolean; disabled?: boolean; wrapTrigger?: (trigger: ReactNode, show: () => void) => ReactNode }
 type Props = ReadableDocumentPreviewRequest & TriggerProps
 
 class PreviewBoundary extends Component<{ children: ReactNode; onClose(): void; onFailure(): void }, { failed: boolean }> {
@@ -20,14 +20,15 @@ class PreviewBoundary extends Component<{ children: ReactNode; onClose(): void; 
 
 export function DocumentPreviewButton(props: Props) {
   if (!supportsDocumentPreview(props.format)) return null
-  const request: ReadableDocumentPreviewRequest = 'sessionId' in props ? { sessionId: props.sessionId, attachmentId: props.attachmentId, sha256: props.sha256 }
+  const request: ReadableDocumentPreviewRequest = 'wechatPreviewId' in props ? { sessionId: props.sessionId, wechatPreviewId: props.wechatPreviewId, fileIndex: props.fileIndex }
+    : 'sessionId' in props ? { sessionId: props.sessionId, attachmentId: props.attachmentId, sha256: props.sha256 }
     : 'attachmentId' in props ? { taskId: props.taskId, attachmentId: props.attachmentId, sha256: props.sha256 }
       : 'fileId' in props ? { taskId: props.taskId, fileId: props.fileId } : { taskId: props.taskId, nodeId: props.nodeId, deliverableId: props.deliverableId }
   const previewKey = JSON.stringify([request, props.version])
   return <PreviewTrigger {...props} key={previewKey} previewKey={previewKey} request={request} />
 }
 
-function PreviewTrigger({ previewKey, request, name, version, className, linkText, iconOnly, wrapTrigger }: TriggerProps & { previewKey: string; request: ReadableDocumentPreviewRequest }) {
+function PreviewTrigger({ previewKey, request, name, version, className, linkText, iconOnly, disabled, wrapTrigger }: TriggerProps & { previewKey: string; request: ReadableDocumentPreviewRequest }) {
   const { capture } = useOperationFeedback(previewKey)
   const trigger = useRef<HTMLButtonElement>(null)
   const [Dialog, setDialog] = useState<ComponentType<DocumentPreviewDialogProps> | null>(null)
@@ -48,9 +49,9 @@ function PreviewTrigger({ previewKey, request, name, version, className, linkTex
     } catch { if (notice.isCurrent()) { setError(true); notice.show(operationFailure('documentPreview')) } }
     finally { if (notice.isCurrent()) setLoading(false) }
   }
-  const openPreview = () => { if (!loading) void show() }
+  const openPreview = () => { if (!loading && !disabled) void show() }
   const label = `${error ? '重试预览文档' : '预览文档'}：${name}`
-  const button = <button ref={trigger} type="button" className={className ?? 'ent-btn sm'} title={label} aria-label={label} disabled={loading} onClick={openPreview}>
+  const button = <button ref={trigger} type="button" className={className ?? 'ent-btn sm'} title={label} aria-label={label} disabled={loading || disabled} onClick={openPreview}>
       {loading ? <LoaderCircle size={14} className="animate-spin" aria-hidden /> : <Eye size={iconOnly ? 18 : 14} aria-hidden />}{!iconOnly && <span>{linkText ?? (error ? '重试' : '预览')}</span>}
     </button>
   return <>

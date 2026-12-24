@@ -49,6 +49,31 @@ test('issues opaque media URLs and serves bounded GET, HEAD and byte ranges', as
   await service.release({ url: preview.url })
 })
 
+test('opens WeChat attachment media and rejects invalid preview requests', async () => {
+  const request = { sessionId: 'session', wechatPreviewId: '98852318-acb3-4f70-a91f-5edd10670085', fileIndex: 0 }
+  const bytes = new TextEncoder().encode('0123456789')
+  const service = new ResultFileService({
+    scope: { currentScope: () => ({ memberId: 'member', enterpriseId: 'enterprise' }) },
+    store: {
+      async open() { assert.fail('WeChat attachments must use their own media source') },
+      async revealPath() { assert.fail('preview must not reveal a file') },
+      async actionFile() { assert.fail('preview must not open a file') },
+    },
+    reveal: () => undefined,
+    async wechatMedia(input) {
+      assert.deepEqual(input, request)
+      return { mime: 'video/mp4', kind: 'video', size: bytes.length, validate: async () => undefined, read: () => bytes }
+    },
+  })
+  await assert.rejects(service.preview({ ...request, fileIndex: -1 }), { name: 'ZodError' })
+  const preview = await service.preview(request)
+  assert.equal(preview.kind, 'video')
+  const response = await service.handle(new Request(preview.url, { headers: { Range: 'bytes=2-5' } }))
+  assert.equal(response.status, 206)
+  assert.equal(await response.text(), '2345')
+  await service.release({ url: preview.url })
+})
+
 test('release and authentication cleanup revoke media access and close handles', async () => {
   const f = fixture(), preview = await f.service.preview(input)
   await f.service.release({ url: preview.url })

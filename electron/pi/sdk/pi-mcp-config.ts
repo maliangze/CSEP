@@ -6,7 +6,7 @@ import type { McpServerConfig } from './pi-agent-runtime'
 const MAX_CONFIG_BYTES = 256_000
 export const YUTONG_HTTP_ENDPOINT = 'http://dev.yuutong.cloud/ai/mcp/open'
 const stringMap = z.record(z.string(), z.string())
-const toolNames = z.array(z.string().min(1).max(128)).max(128)
+export const mcpToolNamesSchema = z.array(z.string().min(1).max(128)).max(128)
 const transportSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('stdio'), command: z.string().min(1),
@@ -29,7 +29,7 @@ const transportSchema = z.discriminatedUnion('type', [
 const serversSchema = z.array(z.object({
   name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,19}$/).refine(name => !name.includes('__')),
   transport: transportSchema,
-  enabledTools: toolNames.optional(), autoApproveTools: toolNames.optional(),
+  enabledTools: mcpToolNamesSchema.optional(), autoApproveTools: mcpToolNamesSchema.optional(),
   timeoutMs: z.number().int().min(100).max(120_000).optional(),
 }).strict()).max(16).superRefine((servers, context) => {
   if (new Set(servers.map(server => server.name)).size !== servers.length) {
@@ -42,13 +42,13 @@ const serversSchema = z.array(z.object({
   }
 })
 
-function allowedTransport({ name, transport, enabledTools, autoApproveTools }: McpServerConfig, allowYutongHttp: boolean): boolean {
+function allowedTransport({ name, transport, autoApproveTools }: McpServerConfig, allowYutongHttp: boolean): boolean {
   if (transport.type === 'stdio') return true
   const url = new URL(transport.url)
   if (url.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return true
   // Only the authenticated built-in connector can opt into the documented HTTP endpoint.
   return allowYutongHttp && name === 'yutong' && transport.url === YUTONG_HTTP_ENDPOINT && !transport.headers &&
-    enabledTools?.length === 1 && enabledTools[0] === 'queryDepartments' && !autoApproveTools?.length
+    !autoApproveTools?.length
 }
 
 export function parseMcpServers(input: unknown, allowYutongHttp = false): McpServerConfig[] {

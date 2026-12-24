@@ -186,7 +186,7 @@
 .ent-transcript-thinking > summary, .ent-transcript-thinking.short > span { display: flex; align-items: center; gap: 7px; min-height: 22px; font-size: 12px; }
 .ent-transcript-thinking > summary { cursor: pointer; }
 .ent-transcript-thinking > summary > span { margin-left: auto; color: var(--ent-ink-3); font-size: 11px; }
-.ent-transcript-thinking p { margin: 8px 0 0; max-height: 360px; overflow-y: auto; overscroll-behavior-y: auto; white-space: pre-wrap; line-height: 1.8; }
+.ent-transcript-thinking p { margin: 8px 0 0; max-height: 360px; overflow-y: auto; overscroll-behavior-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
 .ent-transcript-reply { margin-bottom: 16px; min-width: 0; }
 .ent-transcript-reply .ent-markdown { max-width: 100%; }
 .ent-transcript-reply .ent-markdown :is(h1, h2, h3) { font-size: 15px; line-height: 1.6; }

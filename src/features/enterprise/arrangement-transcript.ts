@@ -59,7 +59,7 @@ function snapshotThinking(data: Record<string, unknown>): string {
   if (message.role !== 'assistant' || !Array.isArray(message.content)) return ''
   return message.content.flatMap(value => {
     const block = record(value)
-    return block.type === 'thinking' && typeof block.thinking === 'string' ? [block.thinking] : []
+    return block.type === 'thinking' && block.redacted !== true && typeof block.thinking === 'string' ? [block.thinking] : []
   }).join('\n').trim()
 }
 
@@ -225,6 +225,7 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
   }
   for (const retry of activeRetries.values()) retry.entry.text = formatRuntimeRetryMessage(retry.data)
   return result.map(node => ({ ...node, entries: node.entries.flatMap(entry => {
+    if (entry.kind === 'thinking' && !entry.text.trim()) return []
     if (entry.kind !== 'text') return [entry]
     const text = visibleModelText(entry.text)
     return text ? [{ ...entry, text }] : []

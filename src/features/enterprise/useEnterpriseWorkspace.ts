@@ -685,8 +685,8 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     });
     const unsubscribePi = api.onPiEvent(event => {
       if (!active || deletedTaskIds.has(event.taskId)) return;
-      // The selected arrangement detail owns its high-frequency transcript subscription.
-      if (event.type === 'arrangement_node_progress' || event.type === 'thinking_delta') return;
+      // Work details subscribe to transcript events directly.
+      if (event.type === 'arrangement_node_progress' || event.type === 'thinking_delta' || event.type === 'model_thinking') return;
       recordArrangementEvent(event);
       latestRunByTask.current.set(event.taskId, event.runId);
       const key = runtimeKey(event.taskId, event.runId);

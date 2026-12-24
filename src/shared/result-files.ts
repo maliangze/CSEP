@@ -9,7 +9,7 @@ export const externalResultReceiptSchema = z.object({
 }).strict()
 export type ExternalResultReceipt = z.infer<typeof externalResultReceiptSchema>
 import { documentPreviewRequestSchema } from './document-preview'
-import { attachmentPreviewRequestSchema } from './attachment-contracts'
+import { attachmentPreviewRequestSchema, wechatShareFilePreviewRequestSchema } from './attachment-contracts'
 
 const localId = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/)
 export const localMediaReceiptSchema = z.object({
@@ -29,7 +29,9 @@ export const resultFileRequestSchema = z.union([
 ])
 export type ResultFileRequest = z.infer<typeof resultFileRequestSchema>
 const inlineCadPreviewRequest = z.object({ taskId: localId, fileId: localId, inlineCad: z.literal(true) }).strict()
-export const resultMediaPreviewRequestSchema = z.union([resultFileRequestSchema, attachmentPreviewRequestSchema, inlineCadPreviewRequest])
+const storedMediaPreviewRequestSchema = z.union([resultFileRequestSchema, attachmentPreviewRequestSchema, inlineCadPreviewRequest])
+export type StoredMediaPreviewRequest = z.infer<typeof storedMediaPreviewRequestSchema>
+export const resultMediaPreviewRequestSchema = z.union([storedMediaPreviewRequestSchema, wechatShareFilePreviewRequestSchema])
 export type ResultMediaPreviewRequest = z.infer<typeof resultMediaPreviewRequestSchema>
 export const resultFileActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.enum(['open', 'open-with', 'copy-path', 'save-as', 'retry-archive']), file: resultFileRequestSchema }).strict(),

@@ -17,7 +17,6 @@ export type KnowledgeSearchPort = ((request: KnowledgeSearchRequest, signal?: Ab
 export function knowledgeRequest(
   prompt: string,
   selection: KnowledgeSelection | undefined,
-  trustedNames: readonly string[] = [],
   plannedQuery?: string,
 ): KnowledgeSearchRequest | null {
   if (!selection || selection.mode === 'none' || selection.knowledgeBaseIds.length === 0) return null
@@ -32,12 +31,10 @@ export function knowledgeRequest(
     }
   }
   const query = (plannedQuery ?? prompt).trim().slice(0, 1000).trimEnd()
-  if (/(?:不要|无需|不用|不使用).{0,16}(?:知识库|内部资料|knowledge\s*base|internal\s+(?:data|docs?))/i.test(prompt)) return null
   if (!query) return null
-  const needsKnowledge = plannedQuery !== undefined ||
-    /知识库|内部资料|企业资料|公司制度|员工手册|企业规定|内部数据|业务数据|报销标准|内部政策|根据.{0,20}(制度|资料|文档)|依据.{0,20}(制度|资料|文档)|knowledge\s*base|internal\s+(policy|data|documents?)|company\s+policy|employee\s+handbook|according\s+to\s+(the\s+)?document/i.test(prompt) ||
-    trustedNames.some(name => name.trim().length > 0 && prompt.toLocaleLowerCase().includes(name.trim().toLocaleLowerCase()))
-  return needsKnowledge ? { query, knowledgeBaseIds: [...selection.knowledgeBaseIds], topK: 5 } : null
+  // A selected knowledge base is an explicit request to retrieve for every turn.
+  // Do not gate retrieval on client-side intent or keyword heuristics.
+  return { query, knowledgeBaseIds: [...selection.knowledgeBaseIds], topK: 5 }
 }
 
 const OPEN_MARKER = '<sep-knowledge-context>'

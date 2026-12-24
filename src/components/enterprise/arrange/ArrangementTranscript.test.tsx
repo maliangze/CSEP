@@ -51,6 +51,8 @@ describe('arrangement process interface', () => {
   it('collapses long thinking, decorates tools and never renders submission JSON', () => {
     const events = [
       { eventType: 'thinking_delta', text: 'Thinking '.repeat(30) },
+      { eventType: 'turn_start' },
+      { eventType: 'thinking_delta', text: '   ' },
       { eventType: 'text_delta', text: '{"nodeId":"a","finalDeliverables":[]}' },
       { eventType: 'tool_execution_start', toolId: 'read', toolName: 'read',
         input: { path: 'private-dir/report.md' } },
@@ -60,6 +62,7 @@ describe('arrangement process interface', () => {
       type: 'arrangement_node_progress', data: { ...data, nodeId: 'a', nodeRunId: 'run-a' } }))
     const html = render(events)
     assert.match(html, /<details class="ent-transcript-thinking">/)
+    assert.equal((html.match(/思考过程/g) ?? []).length, 1)
     assert.doesNotMatch(html, /<details[^>]*open|finalDeliverables|nodeId/)
     assert.match(html, /<strong>正在读取文件<\/strong>/)
     assert.match(html, /class="ent-conversation-arguments" id="[^"]+" hidden=""><code>read<\/code><span>调用参数<\/span><pre>[\s\S]*?（已隐藏）/)
