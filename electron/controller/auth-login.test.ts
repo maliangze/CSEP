@@ -43,7 +43,7 @@ function setup(options: { saveFails?: boolean; saveFailureReason?: 'accounts_rea
     '../../common/platform/platform-api': {
       AuthApiError,
       getAllPlatformEmployees: (token: string) => { assert.equal(token, 'fixture-access'); return read },
-      getEmployeeStatus: () => read, getEnabledModels: () => read, getEnterpriseOrganization: () => read, getEmployeeSkills: () => read, previewSkill: () => read,
+      getEmployeeStatus: () => read, getEnabledModels: () => read, getEnterpriseModelConfig: () => read, getEnterpriseOrganization: () => read, getEmployeeSkills: () => read, previewSkill: () => read,
       login: async () => {
       if (options.loginFails) throw new Error('login rejected')
       return response
@@ -163,7 +163,7 @@ describe('login background recovery', () => {
   for (const channel of [
     INVOKE_CHANNELS.AUTH_GET_INSTANCES, INVOKE_CHANNELS.AUTH_GET_EMPLOYEE_STATUS,
     INVOKE_CHANNELS.AUTH_GET_PLATFORM_EMPLOYEE_CATALOG,
-    INVOKE_CHANNELS.AUTH_GET_ORGANIZATION, INVOKE_CHANNELS.AUTH_GET_ENABLED_MODELS,
+    INVOKE_CHANNELS.AUTH_GET_ORGANIZATION, INVOKE_CHANNELS.AUTH_GET_ENABLED_MODELS, INVOKE_CHANNELS.AUTH_GET_ENTERPRISE_MODEL_CONFIG,
     INVOKE_CHANNELS.SUBSCRIPTION_GET_SKILLS, INVOKE_CHANNELS.SUBSCRIPTION_PREVIEW_SKILL,
   ]) {
     it(`${channel} ignores an old session failure and still invalidates the current session`, async () => {
@@ -195,6 +195,24 @@ describe('login background recovery', () => {
     const rejected = assert.rejects(old.read(channel, 'general'), AuthenticationRequiredError)
     old.changeSession()
     old.resolveRead([])
+    await rejected
+    assert.ok(!old.calls.includes('invalidate'))
+  })
+
+  it('returns the enterprise default only to the session that requested it', async () => {
+    const channel = INVOKE_CHANNELS.AUTH_GET_ENTERPRISE_MODEL_CONFIG
+    const data = { defaultChatModel: 'enterprise-default' }
+    const current = setup()
+    const result = current.read(channel)
+    current.resolveRead(data)
+    assert.deepEqual(await result, { success: true, data })
+    assert.equal(current.inputSchema(channel).safeParse({ enterpriseId: 'other' }).success, false)
+
+    const old = setup()
+    const rejected = assert.rejects(old.read(channel), AuthenticationRequiredError)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    old.changeSession()
+    old.resolveRead(data)
     await rejected
     assert.ok(!old.calls.includes('invalidate'))
   })

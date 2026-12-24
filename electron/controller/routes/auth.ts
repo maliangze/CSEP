@@ -6,7 +6,7 @@
  */
 import { app, safeStorage } from 'electron'
 import { z } from 'zod'
-import { AuthApiError, getAllPlatformEmployees, getEmployeeSkills, getEmployeeStatus, getEnabledModels, getEnterpriseOrganization, login, previewSkill } from '../../common/platform/platform-api'
+import { AuthApiError, getAllPlatformEmployees, getEmployeeSkills, getEmployeeStatus, getEnabledModels, getEnterpriseModelConfig, getEnterpriseOrganization, login, previewSkill } from '../../common/platform/platform-api'
 import { AuthenticationRequiredError } from '../../common/platform/authentication-required-error'
 import { LoginFeedbackError } from '../../common/platform/login-error'
 import { getDeviceFingerprint } from '../../common/platform/device-fingerprint'
@@ -254,6 +254,24 @@ export const authRoutes = [
       throw error
     }
   }),
+
+  route(INVOKE_CHANNELS.AUTH_GET_ENTERPRISE_MODEL_CONFIG, NO_INPUT, async ctx => {
+    const { authSession } = ctx.backend
+    const revision = authSession.getSessionRevision()
+    try {
+      const accessToken = await authSession.getValidAccessToken()
+      if (revision !== authSession.getSessionRevision()) throw new AuthenticationRequiredError()
+      const data = await getEnterpriseModelConfig(accessToken)
+      if (revision !== authSession.getSessionRevision()) throw new AuthenticationRequiredError()
+      return { success: true, data }
+    } catch (error) {
+      if (revision === authSession.getSessionRevision() &&
+        (error instanceof AuthenticationRequiredError || (error instanceof AuthApiError && error.isUnauthorized))) {
+        ctx.backend.invalidateAuthentication()
+      }
+      throw error
+    }
+  }, { trustedMainFrame: true }),
 
   route(INVOKE_CHANNELS.SUBSCRIPTION_GET_SKILLS, z.string().trim().min(1).max(256), async (ctx, employeeId) => {
     const revision = ctx.backend.authSession.getSessionRevision()

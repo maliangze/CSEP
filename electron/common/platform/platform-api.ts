@@ -215,6 +215,7 @@ type AuthApiResource =
   | 'employee-directory'
   | 'employee-access-requests'
   | 'model-catalog'
+  | 'model-config'
 
 export class AuthApiError extends Error {
   constructor(
@@ -272,7 +273,7 @@ function platformFetch(input: string, init: RequestInit, resource: AuthApiResour
 }
 
 async function getJson<T>(path: string, accessToken: string, resource: AuthApiResource, signal?: AbortSignal): Promise<T> {
-  const boundedRead = ['notifications', 'skills', 'subscriptions', 'model-catalog'].includes(resource)
+  const boundedRead = ['notifications', 'skills', 'subscriptions', 'model-catalog', 'model-config'].includes(resource)
   const requestSignal = resource === 'notifications' ? signal ?? AbortSignal.timeout(15_000) : signal
   const failTransport = (error: unknown): never => {
     if (boundedRead && !signal?.aborted && (error instanceof TypeError || isTransportTimeout(error))) {
@@ -419,6 +420,15 @@ export async function getSubscriptions(accessToken: string): Promise<Subscriptio
 /** SEP's enabled platform models provide display and billing metadata; employee authorization remains separate. */
 export async function getEnabledModels(accessToken: string): Promise<ModelCatalogEntry[]> {
   return modelCatalogSchema.parse(await getJson<unknown>('/models/enabled', accessToken, 'model-catalog'))
+}
+
+const enterpriseModelConfigSchema = z.object({
+  defaultChatModel: z.string().trim().min(1),
+})
+
+/** Read the enterprise session default used by the platform model-preference policy. */
+export async function getEnterpriseModelConfig(accessToken: string): Promise<z.infer<typeof enterpriseModelConfigSchema>> {
+  return enterpriseModelConfigSchema.parse(await getJson<unknown>('/enterprise/model-config', accessToken, 'model-config'))
 }
 
 /** Negotiate model-decided media specifications independently from employee skill artifacts. */

@@ -181,7 +181,13 @@ test('skill adjustments and scheduled creation submit the saved default until ex
     const catalog = ['first', 'preferred', 'next-default', 'catalog-only'].map(modelId => ({ modelId, displayName: modelId, billingMultiplier: '1', discountLabel: '', isFree: false }));
     const session = new SkillRewriteSession();
     const noop = () => {};
-    window.electronAPI = { getDefaultWorkspaceDirectory: async () => ({ success: false }) };
+    window.enterpriseDefault = null;
+    window.electronAPI = {
+      getDefaultWorkspaceDirectory: async () => ({ success: false }),
+      getEnterpriseModelConfig: async () => window.enterpriseDefault
+        ? { success: true, data: { defaultChatModel: window.enterpriseDefault } }
+        : { success: false },
+    };
     window.testModels = { scheduled: [], skill: [] };
     function ScheduleFixture() {
       const [route, setRoute] = React.useState({ name: 'scheduled' });
@@ -210,6 +216,26 @@ test('skill adjustments and scheduled creation submit the saved default until ex
   const scheduleModel = schedule.getByRole('combobox', { name: '模型', exact: true })
   const skillModel = skill.getByRole('combobox', { name: '模型', exact: true })
   const settingsModels = await settings.locator('option:not([value=""])').evaluateAll(items => items.map(item => item.value))
+  const systemOption = settings.locator('option[value=""]')
+  assert.match(await skillModel.textContent(), /first/)
+  const setEnterpriseDefault = modelId => page.evaluate(value => {
+    window.enterpriseDefault = value
+    window.dispatchEvent(new Event('focus'))
+  }, modelId)
+  await setEnterpriseDefault('next-default')
+  await page.waitForFunction(() => document.querySelector('#client-default-model').selectedOptions[0].textContent.includes('next-default'))
+  assert.match(await scheduleModel.textContent(), /next-default/)
+  assert.match(await skillModel.textContent(), /next-default/)
+  await setEnterpriseDefault('catalog-only')
+  await page.waitForFunction(() => document.querySelector('#client-default-model').selectedOptions[0].textContent.includes('catalog-only'))
+  assert.match(await skillModel.textContent(), /first/)
+  await settings.selectOption('preferred')
+  await setEnterpriseDefault('next-default')
+  assert.match(await skillModel.textContent(), /preferred/)
+  await settings.selectOption('')
+  await page.waitForFunction(() => document.querySelector('#client-default-model').selectedOptions[0].textContent.includes('next-default'))
+  assert.match(await systemOption.textContent(), /跟随系统默认/)
+  assert.match(await skillModel.textContent(), /next-default/)
   await settings.selectOption('preferred')
   const assertModelChoices = async (trigger) => {
     await trigger.click()

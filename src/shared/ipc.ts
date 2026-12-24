@@ -186,6 +186,10 @@ export interface ModelCatalogResult extends IpcCommandResult {
   data?: ModelCatalogEntry[]
 }
 
+export interface EnterpriseModelConfigResult extends IpcCommandResult {
+  data?: { defaultChatModel: string }
+}
+
 export interface ComputeCenterOverview {
   allowance: ComputeAllowance
   wallet: PersonalWallet
@@ -482,6 +486,7 @@ export interface ElectronAPI {
   getEmployeeStatus: () => Promise<EmployeeStatusResult>
   getEnterpriseOrganization: () => Promise<OrganizationResult>
   getEnabledModels: (scope?: 'general') => Promise<ModelCatalogResult>
+  getEnterpriseModelConfig: () => Promise<EnterpriseModelConfigResult>
   getClientProfile: () => Promise<ClientProfileResult>
   getAccountProfile: () => Promise<AccountSettingsResult<AccountProfile>>
   updateAccountName: (input: AccountNameInput) => Promise<AccountSettingsResult<AccountProfile>>
