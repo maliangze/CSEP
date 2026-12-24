@@ -14,6 +14,7 @@ import { readDevelopmentWindowsScriptPins, supportsWindowsScriptLifecycle, windo
 import type { ScriptEngine, StagedScriptBroker } from './windows-script-broker'
 
 const owner = { taskId: 'work', scopeKey: 'owner' }
+const mockLease = async () => async () => {}
 
 for (const [engine, access, background] of [
   ['python', 'staged', false], ['powershell', 'staged', false],
@@ -28,7 +29,7 @@ for (const [engine, access, background] of [
   const turn = new AbortController()
   const launched = scriptJobDeferred<void>(), complete = scriptJobDeferred<void>(), delivered = scriptJobDeferred<string>()
   let startCount = 0, gaveOutput = 0, scopeCurrent = true
-  const backend = bindConversationScriptBackend({ async allocateActiveScriptStaging() { return { root, assertActive() {
+  const backend = bindConversationScriptBackend({ acquireDirectScriptLease: mockLease, async allocateActiveScriptStaging() { return { root, assertActive() {
     assert.ok(scopeCurrent, 'revoked owner')
   } } } }, async (actualEngine, _source, layout, assertActive, signal, mode, timeout, lifecycle) => {
     assert.equal(++startCount, 1)
@@ -69,6 +70,35 @@ for (const [engine, access, background] of [
   scopeCurrent = false
 })
 
+it('keeps a successful exit but records failed delivery if output validation fails before collection', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'csep-job-invalid-output-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const root = join(home, 'stage')
+  let starts = 0, summaries = 0, collected = 0
+  const backend = bindConversationScriptBackend({ async allocateActiveScriptStaging() { return { root, assertActive() {} } } },
+    async (_engine, _code, layout, _assert, _signal, _access, _timeout, lifecycle) => {
+      starts++
+      lifecycle!.started()
+      await rm(layout.outputs, { recursive: true })
+      lifecycle!.exited()
+      return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
+    }, 'python', true)
+  const script = backend({ policy: runtimeFileToolPolicy(undefined, home), signal: new AbortController().signal, assertCurrent() {} })!
+  const prepared = await script.prepareJob!({ code: 'report', assertJobCurrent() {}, async visitOutputs() { collected++ } })
+  const finished = scriptJobDeferred<ScriptJobSnapshot>()
+  const jobs = new ScriptJobManager({ onChange: job => { if (job.endedAt !== undefined) finished.resolve(job) } })
+  const request = { ...owner, runId: 'turn', callId: 'once', engine: 'python', purpose: 'report', background: true,
+    assertEligible() {}, async summarize() { summaries++; return true }, ...prepared }
+  await jobs.submit(request)
+  const job = await finished.promise
+  await jobs.submit(request)
+  assert.equal(job.execution?.exitCode, 0)
+  assert.equal(job.delivery?.result.status, 'failed')
+  assert.equal(job.continuation, undefined)
+  assert.deepEqual([starts, collected, summaries], [1, 0, 0])
+  await assert.rejects(lstat(root), { code: 'ENOENT' })
+})
+
 it('admits both native file modes without widening the underlying execution policy', () => {
   const cwd = tmpdir()
   const manager = { async allocateActiveScriptStaging(): Promise<never> { assert.fail('unexpected staging') } }
@@ -95,7 +125,7 @@ it('serializes full-local interpreters across engines, and fences unverified ter
   const started = scriptJobDeferred<void>(), complete = scriptJobDeferred<void>()
   const launches: string[] = []
   let nextRoot = 0
-  const authority = { async allocateActiveScriptStaging() { return { root: join(home, String(++nextRoot)), assertActive() {} } } }
+  const authority = { acquireDirectScriptLease: mockLease, async allocateActiveScriptStaging() { return { root: join(home, String(++nextRoot)), assertActive() {} } } }
   const launch: StagedScriptBroker = async (engine, code, _layout, _assert, _signal, access) => {
     launches.push(`${engine}:${code}:${access}`)
     if (code === 'wait') { started.resolve(); await complete.promise }
@@ -104,6 +134,8 @@ it('serializes full-local interpreters across engines, and fences unverified ter
   }
   const policy = runtimeFileToolPolicy(undefined, home, { desktopConversation: true })
   const turn = { policy: { ...policy, fileAccess: 'local' as const }, signal: new AbortController().signal, assertCurrent() {} }
+  const unavailable = bindConversationScriptBackend({ allocateActiveScriptStaging: authority.allocateActiveScriptStaging }, launch, 'python')(turn)!
+  await assert.rejects(unavailable('', 'no-lease'), /Cannot reserve/)
   const python = bindConversationScriptBackend(authority, launch, 'python', true)(turn)!
   const powershell = bindConversationScriptBackend(authority, launch, 'powershell', true)(turn)!
   const first = python('', 'wait')
@@ -147,7 +179,7 @@ for (const engine of ['python', 'powershell'] as const) it(`hands off one real W
   const turn = new AbortController()
   let launches = 0
   const outputs: string[] = []
-  const backend = bindConversationScriptBackend({ async allocateActiveScriptStaging() { return { root, assertActive() {} } } }, (...args) => {
+  const backend = bindConversationScriptBackend({ acquireDirectScriptLease: mockLease, async allocateActiveScriptStaging() { return { root, assertActive() {} } } }, (...args) => {
     launches++
     return broker(...args)
   }, engine, true)

@@ -605,6 +605,8 @@ ${general ? '' : `员工资料：${JSON.stringify(employee)}`}
 任务需求：${JSON.stringify({ goal: input.goal, scheduledContext: scheduledPlanningContext(input) })}`
 }
 export function allowsScheduledNativeScriptPolicy(policy: ScheduledNativeScriptPolicy, input: Pick<ScheduleInput, 'permissions' | 'localWorkspaceIdentity'>): boolean {
-  return !input.localWorkspaceIdentity && (input.permissions.preset === 'workspace-edit' ||
+  if (input.localWorkspaceIdentity) return false
+  if (policy === 'mac-direct-v1') return hasScheduledFullFileAccess(input.permissions)
+  return (policy === 'windows-v1' || policy === 'mac-staged-v1') && (input.permissions.preset === 'workspace-edit' ||
     policy === 'windows-v1' && hasScheduledFullFileAccess(input.permissions))
 }

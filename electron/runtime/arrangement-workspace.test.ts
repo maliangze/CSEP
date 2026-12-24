@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TaskStatus } from '../../src/shared/types'
-import { evaluateToolCall } from '../../pi-extension/guard'
+import { evaluateToolCall, managedFileWriteAccess } from '../../pi-extension/guard'
 import type { Subscription } from '../common/platform/platform-api'
 import { ArrangementDraftStore } from '../data/arrangement-draft-store'
 import { ArrangementCheckpointStore } from '../data/arrangement-checkpoint-store'
@@ -72,8 +72,9 @@ for (const { manual, invalidDelivery } of [{ manual: false, invalidDelivery: fal
           const artifact = join(context.workspaceDir, `${nodeId}-result.txt`)
           assert.ok(context.toolPolicy)
           assert.equal(evaluateToolCall('write', { path: artifact }, context.toolPolicy).allowed, true)
-          assert.equal(evaluateToolCall('read', { path: artifact }, context.toolPolicy).allowed, true)
-          assert.equal(evaluateToolCall('write', { path: join(root, 'outside.txt') }, context.toolPolicy).allowed, false)
+          const outside = join(root, 'outside.txt')
+          assert.equal(managedFileWriteAccess(outside, context.toolPolicy), null)
+          assert.equal(managedFileWriteAccess(outside, context.toolPolicy, { allowSinglePathApproval: true })?.requiresApproval, true)
           if (nodeId === 'report') {
             assert.equal(await readFile(join(context.workspaceDir, 'research-result.txt'), 'utf8'), 'research result')
             assert.ok(context.fixedSystemPrompt?.includes('research-result.txt'))
@@ -86,6 +87,9 @@ for (const { manual, invalidDelivery } of [{ manual: false, invalidDelivery: fal
           })
           for (let validation = 0; validation < 8; validation++) {
             if (invalidDelivery && validation === 7) await writeFile(artifact, `${nodeId} result`, 'utf8')
+            if (!invalidDelivery || validation === 7) {
+              assert.equal(evaluateToolCall('read', { path: artifact }, context.toolPolicy).allowed, true)
+            }
             assert.equal((await manager.getTask(context.taskId))?.status, TaskStatus.RUNNING)
             const checkpoint = await checkpoints.get(scope, context.taskId)
             assert.equal(checkpoint?.state.status, 'running')

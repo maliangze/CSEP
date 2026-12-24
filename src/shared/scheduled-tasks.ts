@@ -102,6 +102,24 @@ export const scheduledActionResultSchema = z.object({
 }).strict()
 export type ScheduledActionResult = z.infer<typeof scheduledActionResultSchema>
 export const scheduledDingTalkActionLabels = {
+  'report +inbox-list': '查询收件日志',
+  'report inbox list': '查询收件日志',
+  'report +outbox-list': '查询发件日志',
+  'report outbox list': '查询发件日志',
+  'report entry get': '读取日志详情',
+  'report entry stats': '读取日志已读统计',
+  'report +report-latest': '读取最近日志',
+  'report +template-search': '搜索日志模板',
+  'report template list': '列出日志模板',
+  'report template get': '读取日志模板',
+  'contact dept list-children': '列出钉钉子部门',
+  'contact dept list-members': '列出钉钉部门成员',
+  'calendar event list': '查询钉钉日程',
+  'calendar book list': '列出钉钉日历',
+  'calendar book get': '读取钉钉日历',
+  'todo task list': '查询钉钉待办',
+  'todo task list-sub': '查询钉钉子待办',
+  'todo comment list': '查询钉钉待办评论',
   'aitable base search': '搜索 AI 表格',
   'aitable base list': '列出 AI 表格',
   'aitable base get': '读取 AI 表格',
@@ -268,7 +286,8 @@ export type ScheduledAssessmentItem = NonNullable<z.infer<typeof scheduledAssess
 const outcomeId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
 const outcomeTool = z.string().regex(/^[a-zA-Z0-9_]{1,120}$/u)
 export const scheduledCompletionRequirementsSchema = z.array(z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('query'), id: outcomeId, tool: outcomeTool, action: assessmentText.optional() }).strict(),
+  z.object({ kind: z.literal('query'), id: outcomeId, tool: outcomeTool, action: assessmentText.optional(),
+    args: z.array(z.string().max(64000)).min(1).max(128).optional() }).strict(),
   z.object({ kind: z.literal('action'), id: outcomeId, tool: outcomeTool, action: assessmentText, target: assessmentText,
     attachment: z.object({ nodeId: outcomeId.optional(), deliverableId: outcomeId }).strict().optional(),
     when: z.object({ queryId: outcomeId, path: z.array(z.string().min(1).max(128)).max(16),
@@ -328,7 +347,7 @@ export const scheduledIssueSchema = z.object({ code: z.string(), message: z.stri
   outcomeUncertain: z.literal(true).optional(),
 }).strict()
 export type ScheduledIssue = z.infer<typeof scheduledIssueSchema>
-export const scheduledNativeScriptPolicySchema = z.enum(['windows-v1', 'mac-staged-v1'])
+export const scheduledNativeScriptPolicySchema = z.enum(['windows-v1', 'mac-staged-v1', 'mac-direct-v1'])
 export type ScheduledNativeScriptPolicy = z.infer<typeof scheduledNativeScriptPolicySchema>
 export interface ScheduledDefinition {
   outputRequirements?: ScheduledOutputRequirement[]

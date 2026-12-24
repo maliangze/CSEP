@@ -18,6 +18,7 @@ describe('bundled Playwright MCP', () => {
     assert.ok(server.transport.args?.includes('msedge'))
     assert.ok(server.transport.args?.includes('--isolated'))
     assert.ok(server.transport.args?.includes('--headless'))
+    assert.ok(server.transport.args?.includes('--sandbox'))
     assert.ok(server.transport.args?.includes('--image-responses'))
     assert.ok(server.transport.args?.includes('omit'))
     assert.ok(!server.transport.args?.includes('--no-sandbox'))

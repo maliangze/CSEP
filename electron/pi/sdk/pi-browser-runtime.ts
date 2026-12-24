@@ -312,7 +312,7 @@ export class BrowserModeSession {
     try {
       const profile = profileRoot ? await withTimeout(prepareBrowserProfile(profileRoot, channel), 5_000, 'Prepare browser profile') : undefined
       signal.throwIfAborted()
-      const options = { channel, headless: false, timeout: launchTimeoutMs }
+      const options = { channel, headless: false, timeout: launchTimeoutMs, chromiumSandbox: true }
       let savedCookies: Awaited<ReturnType<BrowserContext['cookies']>> | undefined
       if (profile && this.unattended) {
         // Read the profile offline; the scheduled browser never loads its pages or workers.
@@ -366,13 +366,15 @@ export class BrowserModeSession {
       this.context = context
       this.visibilityApplied = applied
       const openedContext = context
+      const onPageClosed = () => {
+        if (this.context !== openedContext || openedContext.pages().length) return
+        this.lost = true
+        void this.closeResources().catch(() => undefined)
+      }
+      // Persistent contexts may already have a startup tab before the first page event.
+      for (const page of openedContext.pages()) page.once('close', onPageClosed)
       openedContext.on('page', page => {
-        page.once('close', () => {
-          if (this.context === openedContext && !openedContext.pages().length) {
-            this.lost = true
-            void this.closeResources().catch(() => undefined)
-          }
-        })
+        page.once('close', onPageClosed)
         if (this.mode !== 'background') return
         // New popup windows use the same process; do not recreate their pages.
         void window!.setVisible(false).then(ok => { this.visibilityApplied = ok }).catch(() => { this.visibilityApplied = false })
@@ -433,6 +435,8 @@ export class BrowserModeSession {
 
   async close(): Promise<void> {
     await this.closeResources()
+    this.mode = 'background'
+    this.visibilityApplied = false
     this.lost = false
   }
 

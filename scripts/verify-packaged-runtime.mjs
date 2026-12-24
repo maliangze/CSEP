@@ -173,7 +173,7 @@ if (production === 'true') {
   assert.ok(canvas.toBuffer('image/png').length > 0)
   const mail = await taskRequire('mailparser').simpleParser('Subject: Probe\\r\\n\\r\\nPackaged mail')
   assert.equal(mail.text.trim(), 'Packaged mail')
-  assert.equal(typeof (await packagedImport('@earendil-works/pi-ai/api/openai-completions')).streamSimple, 'function')
+  assert.equal(typeof (await packagedImport('@earendil-works/pi-ai/api/openai-responses')).streamSimple, 'function')
   const threads = taskRequire('node:worker_threads')
   // Same compatibility setup as the main process before its lazy Pi import.
   threads.markAsUncloneable ??= () => {}

@@ -181,7 +181,8 @@ export class AttachmentService {
       const validate = this.taskAttachmentGuard(scope, signal)
       validate()
       const { bytes } = await this.readTaskAttachment(taskId, ref.attachmentId, ref.sha256, {
-        mediaType: PDF_MEDIA_TYPE, typeError: 'Choose a PDF attachment.', maxBytes: ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES,
+        accepts: item => item.mediaType === PDF_MEDIA_TYPE, typeError: 'Choose a PDF attachment.',
+        maxBytes: ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES, sizeError: 'This PDF exceeds the 20 MiB page rendering limit.',
       })
       validate()
       const result = await runPdfPage(bytes, page, signal, validate)

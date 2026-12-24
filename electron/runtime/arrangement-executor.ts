@@ -88,7 +88,7 @@ interface NodeScriptBackends {
 }
 
 export interface ArrangementExecutionOptions {
-  scheduledScripts?: NodeScriptBackends & { invalidate: (error: Error) => void }
+  scheduledScripts?: NodeScriptBackends & { invalidate: (error: Error) => void; macDirect?: true }
   interactiveScripts?: NodeScriptBackends
   remainingScheduledTime?: () => number
   scheduledTools?: import('../domain/connectors').ScheduledToolExecution
@@ -563,7 +563,14 @@ export class ArrangementExecutor {
     let worker: TaskWorkerPort | null = null
     const localOnly = plan.scheduledOrigin?.localOnly === true
     const scheduledScripts = plan.scheduledOrigin && !localOnly ? this.options.scheduledScripts : undefined
-    const scripts = plan.scheduledOrigin ? scheduledScripts : plan.permissions.preset === 'workspace-edit' ? this.options.interactiveScripts : undefined
+    const interactive = this.options.interactiveScripts
+    const direct = !plan.scheduledOrigin && plan.permissions.preset === 'full-local' && this.options.fullFileAccess === true
+    const scripts = plan.scheduledOrigin ? scheduledScripts : plan.permissions.preset === 'workspace-edit' ? interactive :
+      direct && interactive && (interactive.python?.directArrangement || interactive.powershell?.directArrangement) ? {
+        assertCurrent: interactive.assertCurrent,
+        python: interactive.python?.directArrangement ? interactive.python : undefined,
+        powershell: interactive.powershell?.directArrangement ? interactive.powershell : undefined,
+      } : undefined
     const scriptNode = scripts ? new AbortController() : undefined
     let scriptWorkerSettled = false
     const checkControl = () => { this.checkExecutionControl(); signal.throwIfAborted(); scriptNode?.signal.throwIfAborted() }
@@ -771,7 +778,7 @@ export class ArrangementExecutor {
         originalFiles: undefined as ReturnType<typeof runtimeOriginalFiles>['bindings'] | undefined }
       const originals = runtimeOriginalFiles(toolPolicy, attachmentInputs?.attachments ?? [])
       toolPolicy.originalFiles = originals.bindings
-      const scriptsAllowed = plan.scheduledOrigin ? allowsScheduledNativeScripts(toolPolicy) : toolPolicy.fileAccess === 'workspace' &&
+      const scriptsAllowed = plan.scheduledOrigin ? allowsScheduledNativeScripts(toolPolicy) : toolPolicy.fileAccess === (direct ? 'local' : 'workspace') &&
         toolPolicy.allowedTools.includes('read') && toolPolicy.allowedTools.includes('write') && !toolPolicy.allowedPaths.length && !toolPolicy.deniedPaths.length
       const scriptLifetime = scripts && scriptNode && scriptsAllowed ? {
         signal: AbortSignal.any([signal, scriptNode.signal]),
@@ -784,6 +791,7 @@ export class ArrangementExecutor {
       scriptLifetime?.assertCurrent()
       const scriptTimeout = { remainingScheduledTime: plan.scheduledOrigin ? this.options.remainingScheduledTime : undefined }
       const scriptTurn = scripts && scriptLifetime && scriptNode && { ...scriptLifetime, ...scriptTimeout, policy: toolPolicy,
+        directEntry: direct ? 'arrangement' as const : scheduledScripts?.macDirect && scheduledFullFileAccess ? 'scheduled' as const : undefined,
         onReapUnknown() {
           const error = new Error('Could not confirm that the native script process stopped.')
             scheduledScripts?.invalidate(error)
@@ -791,6 +799,7 @@ export class ArrangementExecutor {
         } }
       const executePython = scriptTurn && scripts?.python?.(scriptTurn)
       const executePowerShell = scriptTurn && scripts?.powershell?.(scriptTurn)
+      if (scheduledScripts?.macDirect && !executePython && !executePowerShell) throw new ScheduledPathDeniedError()
       prompt += originals.prompt
       const workspaceXlsx = plan.scheduledOrigin && toolPolicy.allowedTools.includes('read') ? this.options.workspaceXlsx : undefined
       if (plan.scheduledOrigin && toolPolicy.allowedTools.includes('read')) {

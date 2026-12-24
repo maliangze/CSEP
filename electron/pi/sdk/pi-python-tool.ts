@@ -120,8 +120,8 @@ function scriptFileTool(defineTool: PiDefineTool, config: PiAgentSessionConfig, 
     name: toolName,
     label: `运行 ${language}`,
     executionMode: 'sequential',
-    description: `Run ${language} in a temporary workspace using ${isPython ? 'the bundled runtime' : 'Windows PowerShell'}. Use ordinary file APIs and use scratch/ for intermediate files. ${limitations} Check the execution result and save receipt before claiming delivery.` +
-      (canRead ? ' Import permitted files with inputs and permitted workspace directories with inputDirs as editable {path,name} copies under inputs/<name>. Directories preserve bytes. Changes to imported copies are not written back.' +
+    description: `Run ${language} in a temporary workspace using ${isPython ? 'the bundled runtime' : process.platform === 'darwin' ? 'bundled PowerShell 7 on macOS (no Windows-only modules or APIs)' : 'Windows PowerShell'}. Use ordinary file APIs and use scratch/ for intermediate files. ${limitations} Check the execution result and save receipt before claiming delivery.` +
+      (canRead ? ' Import permitted files with inputs and permitted directories with inputDirs as {path,name} copies under inputs/<name>. Treat inputs as read-only. Copy files to scratch/ for editing and write final files under outputs/. Directories preserve bytes. Changes to copies are not written back.' +
         (skillAlias && !config.disableSkills ? ' Use inputDirs with an advertised @skill/<name> alias to copy an approved package, or append a package-root-relative subdirectory. Do not pass the parent skill cache or ask the user to re-upload approved files.' : '') +
         (isPython ? ' Use inputs mode raw for original bytes. Legacy Office inputs or mode office-compat use uncompressed ZIP copies.' : ' PowerShell imports files as original bytes.') : ' This run cannot import host files.') +
       (canWrite ? ` Use this instead of write for new UTF-8 files larger than 128 KiB. Generate the content in ${language} or use an authorized input rather than embedding a large payload in code. This does not grant permission to overwrite existing files.` : '') +

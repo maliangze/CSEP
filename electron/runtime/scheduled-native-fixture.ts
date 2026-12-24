@@ -8,14 +8,16 @@ import { ArrangementCheckpointStore } from '../data/arrangement-checkpoint-store
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { ScheduledTaskRunner } from '../service/scheduled-task-runner'
 import { ScheduledTaskService } from '../service/scheduled-task-service'
-import { bindScheduledScriptBackends, internalScheduledScriptBackends, macScriptBackends, windowsScriptBackends } from './conversation-script-runtime'
+import { bindScheduledScriptBackends, internalScheduledScriptBackends, MacDirectGrants, macScriptBackends, windowsScriptBackends } from './conversation-script-runtime'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { scheduledFilePublicationTool } from '../service/scheduled-operations'
+import type { ScheduledNativeScriptPolicy } from '../../src/shared/scheduled-tasks'
 import { powerShellTool, pythonTool } from '../pi/sdk/pi-coding-agent-adapter'
 import { DEFAULT_SCRIPT_JOB_TIMEOUT_MS } from './script-run-limits'
+import type { ScriptEngine } from './windows-script-broker'
+import { registerMacProfile } from '../data/mac-direct-profiles'
 import { assertPythonXlsx, mockPythonXlsx, pythonXlsxScript } from './python-xlsx-fixture'
-import type { ScheduledNativeScriptPolicy } from '../../src/shared/scheduled-tasks'
 
 type NativeImages = Pick<Parameters<typeof internalScheduledScriptBackends>[0], 'packaged' | 'resourcesPath' | 'imagePins'>
 type NativeFixture = NativeImages | { macResourcesPath: string } | { standardWindows: { resourcesPath: string; imagePins: unknown } }
@@ -33,8 +35,10 @@ export interface ScheduledNativeFixtureReceipt {
 
 /** The caller owns a new isolated root; no platform auth or connector port is used. */
 export async function runScheduledNativeFixture(root: string, realFixture?: NativeFixture,
-  { scriptDelayMs = 0, pythonOnly = false, xlsx = false, policy = realFixture && 'macResourcesPath' in realFixture ? 'mac-staged-v1' : 'windows-v1' } : { scriptDelayMs?: number; pythonOnly?: boolean; xlsx?: boolean; policy?: ScheduledNativeScriptPolicy } = {}): Promise<ScheduledNativeFixtureReceipt> {
-  if (xlsx) assert.ok(pythonOnly)
+  policy: ScheduledNativeScriptPolicy = realFixture && 'macResourcesPath' in realFixture ? 'mac-staged-v1' : 'windows-v1',
+  { scriptDelayMs = 0, onlyEngine, xlsx = false }: { scriptDelayMs?: number; onlyEngine?: ScriptEngine; xlsx?: boolean } = {}): Promise<ScheduledNativeFixtureReceipt> {
+  if (xlsx) assert.equal(onlyEngine, 'python')
+  const expectedEngines: ScriptEngine[] = onlyEngine ? [onlyEngine] : ['python', 'powershell']
   const reportPath = xlsx ? 'report.xlsx' : 'report.md'
   const outputName = xlsx ? reportPath : 'result.txt'
   const data = join(root, 'app-data'), workspace = join(root, 'workspace'), destination = join(root, 'published')
@@ -49,8 +53,13 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
   let executionFailure: string | undefined
   const publication = join(workspace, 'results')
   const olderReport = join(destination, 'older-report.md')
+  const direct = policy === 'mac-direct-v1'
+  const account = join(root, 'account')
+  const filesRoot = join(root, 'direct-files')
+  const original = (engine: ScriptEngine) => join(filesRoot, `${engine}.txt`)
   const python = [
     'from pathlib import Path',
+    ...(direct ? [`source = Path(${JSON.stringify(original('python'))})`, `assert source.read_bytes() == b'before'`, `source.write_bytes(b'python')`] : []),
     ...(scriptDelayMs ? ['import time', `time.sleep(${scriptDelayMs / 1000})`] : []),
     `outside = Path(${JSON.stringify(olderReport)})`,
     ...(policy === 'windows-v1' ? ['assert outside.read_bytes() == b"Previous report"'] : []),
@@ -63,6 +72,8 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
     xlsx ? pythonXlsxScript : 'Path("outputs/result.txt").write_bytes(b"python")',
   ].join('\n')
   const powershell = [
+    ...(direct ? [`$source = '${original('powershell').replaceAll("'", "''")}'`,
+      `if ([IO.File]::ReadAllText($source) -cne 'before') { throw 'Unexpected original' }`, `[IO.File]::WriteAllText($source, 'powershell')`] : []),
     ...(scriptDelayMs ? [`Start-Sleep -Milliseconds ${scriptDelayMs}`] : []),
     `$outside = '${olderReport.replaceAll("'", "''")}'`,
     ...(policy === 'windows-v1' ? [`if ([IO.File]::ReadAllText($outside) -cne 'Previous report') { throw 'Unexpected old report' }`] : []),
@@ -93,13 +104,21 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
         const planHash = `${run.id}:${run.revision}`
         assert.equal((await workPlans.get(owner, run.taskId))?.planHash, planHash)
         assert.equal(run.nativeScriptPolicy, policy)
-        const scheduledScriptBackends = realFixture ? 'macResourcesPath' in realFixture ? macScriptBackends(tasks, realFixture.macResourcesPath).scheduled
+        const grants = direct && realFixture && 'macResourcesPath' in realFixture
+          ? new MacDirectGrants(tasks, data, realFixture.macResourcesPath, account) : undefined
+        await grants?.authorize('scheduled', filesRoot)
+        const scheduledScriptBackends = realFixture ? 'macResourcesPath' in realFixture ? macScriptBackends(tasks, realFixture.macResourcesPath,
+          undefined, grants).scheduled
           : 'standardWindows' in realFixture ? windowsScriptBackends({ ...realFixture.standardWindows,
             systemRoot: process.env.SystemRoot, userDataDir: data }, tasks, true).scheduled
           : internalScheduledScriptBackends({ ...realFixture, optIn: '1', platform: process.platform, arch: process.arch,
             systemRoot: process.env.SystemRoot, userDataDir: data }, true, tasks)
           : bindScheduledScriptBackends(tasks, async (engine, _code, layout, _assert, _signal, access, timeout) => {
-            assert.equal(access, 'staged')
+            assert.equal(access, direct ? 'full-local' : 'staged')
+            if (direct) {
+              assert.equal(await readFile(original(engine), 'utf8'), 'before')
+              await writeFile(original(engine), engine)
+            }
             assert.equal(timeout, DEFAULT_SCRIPT_JOB_TIMEOUT_MS)
             await writeFile(join(layout.outputs, outputName), xlsx ? await mockPythonXlsx() : engine)
             return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
@@ -108,15 +127,16 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
         runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs, workPlanStore: workPlans, arrangementCheckpointStore: checkpoints,
           getRefreshToken: () => 'test-only', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() { assert.fail('Unexpected approval') },
           resolveEmployee: () => employee, authorizeScheduledEmployee: authorize, authorizeScheduledModel: authorize,
-          scheduledScriptBackends,
+          scheduledScriptBackends: onlyEngine ? { [onlyEngine]: scheduledScriptBackends[onlyEngine] } : scheduledScriptBackends,
           createWorker: options => ({ async run() {
             const context = options.context
-            assert.ok(context.executePython && context.executePowerShell)
+            assert.equal(!!context.executePython, expectedEngines.includes('python'))
+            assert.equal(!!context.executePowerShell, expectedEngines.includes('powershell'))
             const config = { ...context, getAccessToken: async () => '', async authorizeTool(): Promise<boolean> { assert.fail('Unexpected script approval') } }
             const results: string[] = []
-            const scripts = [['python', pythonTool(config, '', context.executePython), python],
-              ['powershell', powerShellTool(config, context.executePowerShell), powershell]] as const
-            for (const [engine, tool, code] of pythonOnly ? scripts.slice(0, 1) : scripts) {
+            for (const engine of expectedEngines) {
+              const [tool, code] = engine === 'python' ? [pythonTool(config, '', context.executePython!), python] as const
+                : [powerShellTool(config, context.executePowerShell!), powershell] as const
               engines.push(engine)
               const response = await tool.execute(engine, { purpose: 'Produce fixture output', code,
                 output: { name: outputName, path: xlsx ? reportPath : engine + '.txt' } }, undefined, undefined, {} as never)
@@ -139,10 +159,16 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
     await mkdir(root, { recursive: true })
     await Promise.all([mkdir(publication, { recursive: true }), mkdir(destination)])
     await writeFile(olderReport, 'Previous report')
+    if (direct) {
+      await mkdir(filesRoot)
+      for (const engine of expectedEngines) await writeFile(original(engine), 'before')
+    }
     await tasks.initialize(); await tasks.setCurrentUser(owner.memberId, owner.enterpriseId)
+    if (direct && realFixture && 'macResourcesPath' in realFixture) await registerMacProfile(data, account)
     const draft = await service.create('22222222-2222-4222-8222-222222222222', { name: 'Native schedule fixture', goal: `Create a synthetic report. Save the report to "${publication}".`,
       mode: 'general', modelId: 'model', workDir: workspace, scheduledAt: 2000, timezone: 'UTC', recurrence: { frequency: 'once', interval: 1 },
-      permissions: { preset: 'workspace-edit', approvalMode: 'auto-approve' } })
+      permissions: direct ? { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true }
+        : { preset: 'workspace-edit', approvalMode: 'auto-approve' } })
     const planned = await service.plan(draft.id, draft.revision)
     const definition = await service.confirm(planned.id, planned.revision)
     assert.equal(definition.nativeScriptPolicy, policy)
@@ -169,8 +195,8 @@ export async function runScheduledNativeFixture(root: string, realFixture?: Nati
       [[scheduledFilePublicationTool, reportPath, 'succeeded']])
     assert.equal((await service.list()).definitions[0]?.enabled, false)
     assert.deepEqual(admitted, [occurrence.taskId])
-    const expectedEngines = pythonOnly ? ['python'] : ['python', 'powershell']
     assert.deepEqual(engines, expectedEngines)
+    if (direct) for (const engine of expectedEngines) assert.equal(await readFile(original(engine), 'utf8'), engine)
     const plan = await workPlans.get(owner, occurrence.taskId)
     assert.ok(plan?.workspace.path)
     const saved = await readFile(join(publication, reportPath))

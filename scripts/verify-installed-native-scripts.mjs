@@ -4,6 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { checkWindowsInstall } from './stable-native-script-build.mjs'
+import { prepareStageSamples, stageSamples } from './windows-stage-fixture.mjs'
 import { nativeScriptAdmission } from '../electron/bootstrap/native-script-admission.ts'
 import { windowsScriptBackends } from '../electron/runtime/conversation-script-runtime.ts'
 import { runtimeFileToolPolicy } from '../electron/runtime/file-tool-policy.ts'
@@ -58,7 +59,8 @@ for (const engine of ['python', 'powershell']) {
     const stage = allocate()
     const marker = join(stage, 'execution-copy', 'outputs', output)
     const controller = new AbortController()
-    const code = `${write}\n${python ? 'import time; time.sleep(60)' : 'Start-Sleep -Seconds 60'}`
+    const prepare = status === 'cancelled' ? prepareStageSamples(engine) : ''
+    const code = `${prepare}\n${write}\n${python ? 'import time; time.sleep(60)' : 'Start-Sleep -Seconds 60'}`
     const phases = []
     const finished = runStagedScript({ root: stage, inputs, signal: controller.signal,
       launch: (layout, signal) => launch(engine, code, layout, () => {}, signal, 'staged', status === 'cancelled' ? 45_000 : 5_000,
@@ -69,8 +71,22 @@ for (const engine of ['python', 'powershell']) {
       try {
         for (let i = 0; i < 300; i++) {
           assert.equal(await Promise.race([finished, delay(50)]), undefined, `${engine} returned before cancellation`)
-          if (await lstat(marker).catch(error => { if (error.code !== 'ENOENT') throw error })) break
+          const bytes = await readFile(marker).catch(error => { if (error.code !== 'ENOENT') throw error })
+          if (bytes?.equals(expected)) break
         }
+        assert.deepEqual(await readFile(marker), expected)
+        const samples = stageSamples(stage)
+        await samples.verify()
+        const peer = python ? 'powershell' : 'python'
+        const peerRoot = allocate()
+        const { execution: check } = await runStagedScript({ root: peerRoot,
+          launch: (layout, signal) => launch(peer, samples.check(peer), layout, () => {}, signal, 'staged', 15_000),
+          collect() {},
+        })
+        assert.equal(check.status, 'finished')
+        assert.equal(check.exitCode, 0, `${peer} peer deletion check failed: ${check.stderr}`)
+        await assert.rejects(lstat(peerRoot), { code: 'ENOENT' })
+        await samples.verify()
         assert.deepEqual(await readFile(marker), expected)
       } finally { controller.abort(); await finished }
     }
@@ -79,11 +95,15 @@ for (const engine of ['python', 'powershell']) {
     assert.deepEqual(phases, ['started', 'exited'])
     await assert.rejects(lstat(stage), { code: 'ENOENT' })
   }
-  console.log(`Verified installed ${engine}: delivery, unsuccessful exit, cancellation and timeout.`)
+  console.log(`Verified installed ${engine}: delivery, unsuccessful exit, stage ownership, cancellation and timeout.`)
 }
 const scheduled = await runScheduledNativeFixture(root, { standardWindows: images })
 assert.deepEqual(scheduled.engines, ['python', 'powershell'])
 assert.equal(scheduled.attempts, 1)
+const xlsx = await runScheduledNativeFixture(join(root, 'scheduled-xlsx'), { standardWindows: images }, undefined,
+  { xlsx: true, onlyEngine: 'python' })
+assert.equal(xlsx.published, 'report.xlsx')
+assert.equal(xlsx.attempts, 1)
 await checkWindowsInstall(app, pkg, receipt)
 // Keep failed runs for the disposable desktop's diagnostics, especially if termination is uncertain.
 await rm(root, { recursive: true })

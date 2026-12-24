@@ -40,7 +40,8 @@ export interface ScriptJobExecutionContext {
   started: () => void
   exited: () => void
   reapUnknown: () => void
-  reaped: (execution: ScriptExecutionResult) => void
+  reapedFailed: () => void
+  reaped: (execution: ScriptExecutionResult, expectsDelivery?: boolean) => void
   isBackground: () => boolean
   delivered: (result: PythonExportResult, receipt?: string) => void
   collecting: (phase: NonNullable<ScriptJobView['collection']>) => void
@@ -280,7 +281,7 @@ export class ScriptJobManager {
     // Yield so a synchronous rejection cannot strand queued entries during drain().
     await Promise.resolve()
     const request = entry.request!
-    let started = false, unknown = false, recovered: ScriptExecutionResult | undefined
+    let started = false, unknown = false, reapedFailed = false, recovered: ScriptExecutionResult | undefined
     try {
       entry.controller.signal.throwIfAborted()
       request.assertEligible()
@@ -289,7 +290,16 @@ export class ScriptJobManager {
       request.assertEligible()
       const execution = await request.run({ signal: entry.controller.signal, timeoutMs: entry.snapshot.timeoutMs,
         reapUnknown: () => { unknown = true },
-        reaped: result => { recovered = result; entry.exited = true; clearTimeout(entry.timer) },
+        reapedFailed: () => { reapedFailed = true; entry.exited = true; clearTimeout(entry.timer) },
+        reaped: (result, expectsDelivery) => {
+          recovered = result
+          entry.exited = true
+          clearTimeout(entry.timer)
+          // Layout or scope checks can fail before the collector reports its receipt.
+          if (expectsDelivery && result.status === 'finished' && result.exitCode === 0) {
+            entry.delivery ??= { result: { status: 'failed', files: [] } }
+          }
+        },
         isBackground: () => entry.snapshot.background,
         collecting: phase => { if (entry.snapshot.collection !== phase && !entry.controller.signal.aborted) this.update(entry, { collection: phase }) },
         delivered: (result, receipt) => { entry.delivery = { result: structuredClone(result), receipt } },
@@ -306,7 +316,7 @@ export class ScriptJobManager {
       this.finish(entry, state, execution)
     } catch {
       // A runner that actually started but cannot prove reaping must not claim cancellation.
-      this.finish(entry, unknown || (started && !recovered) ? 'unknown' : recovered
+      this.finish(entry, unknown || (started && !recovered && !reapedFailed) ? 'unknown' : reapedFailed ? 'failed' : recovered
         ? recovered.status === 'finished' && recovered.exitCode !== 0 ? 'failed' : recovered.status
         : entry.controller.signal.aborted ? 'cancelled' : 'failed', recovered)
     }

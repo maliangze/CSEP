@@ -1,12 +1,13 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { zipSync } from 'fflate'
 
 const manifest = JSON.parse(await readFile(new URL('../resources/python-runtime/manifest.json', import.meta.url), 'utf8'))
 const devResources = fileURLToPath(new URL('../node_modules/.cache/csep-python-wasi/', import.meta.url))
+const devRetryDelayMs = 30 * 60_000
 const python = { ...manifest.python,
   url: `https://github.com/brettcannon/cpython-wasi-build/releases/download/v${manifest.python.version}/${manifest.python.archive}` }
 
@@ -25,9 +26,20 @@ export function verifyPythonArchive(spec, bytes) {
   }
 }
 
-export async function pythonArchiveBytes(spec, cache) {
+export async function pythonArchiveBytes(spec, cache, { archiveDirectory, timeoutMs = 120_000, download = fetch } = {}) {
   if (cache) return readFile(join(cache, spec.archive))
-  const response = await fetch(spec.url, { signal: AbortSignal.timeout(120_000) })
+  const archive = archiveDirectory && join(archiveDirectory, `${spec.sha256}-${spec.archive}`)
+  if (archive) {
+    try {
+      const bytes = await readFile(archive)
+      verifyPythonArchive(spec, bytes)
+      return bytes
+    } catch (error) {
+      if (error.code && error.code !== 'ENOENT') throw error
+      // Missing or corrupt cached archives are downloaded and verified again.
+    }
+  }
+  const response = await download(spec.url, { signal: AbortSignal.timeout(timeoutMs) })
   if (!response.ok || !response.body) throw new Error(`Cannot download ${spec.archive}: HTTP ${response.status}`)
   const chunks = []
   let length = 0
@@ -36,7 +48,21 @@ export async function pythonArchiveBytes(spec, cache) {
     if (length > spec.size) throw new Error(`Python archive exceeded locked size: ${spec.archive}`)
     chunks.push(chunk)
   }
-  return Buffer.concat(chunks, length)
+  const bytes = Buffer.concat(chunks, length)
+  if (archive) {
+    verifyPythonArchive(spec, bytes)
+    await mkdir(archiveDirectory, { recursive: true })
+    const root = await realpath(archiveDirectory)
+    const temporary = await mkdtemp(join(root, '.download-'))
+    try {
+      const file = join(temporary, spec.archive)
+      await writeFile(file, bytes)
+      await rename(file, archive)
+    } finally {
+      await cleanupPythonStage(temporary, root)
+    }
+  }
+  return bytes
 }
 
 function run(file, args, options = {}) {
@@ -89,7 +115,7 @@ async function standardLibrary(root, entries, prefix = '') {
   }
 }
 
-export async function stagePythonRuntime(resources, target, cache = process.env.SEP_PYTHON_ARCHIVE_DIR) {
+export async function stagePythonRuntime(resources, target, cache = process.env.SEP_PYTHON_ARCHIVE_DIR, options = {}) {
   const spec = pythonRelease(target)
   if (!spec) throw new Error(`Unsupported bundled Python target: ${target}`)
   await mkdir(resources, { recursive: true })
@@ -97,7 +123,8 @@ export async function stagePythonRuntime(resources, target, cache = process.env.
   const stage = await mkdtemp(join(root, '.python-stage-'))
   try {
     const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : '/usr/bin/tar'
-    const [wasmtimeBytes, pythonBytes] = await Promise.all([pythonArchiveBytes(spec, cache), pythonArchiveBytes(spec.python, cache)])
+    const downloads = [pythonArchiveBytes(spec, cache, options), pythonArchiveBytes(spec.python, cache, options)]
+    const [wasmtimeBytes, pythonBytes] = await Promise.all(downloads)
     const wasmDir = join(stage, 'wasi-python')
     const payload = join(stage, 'payload')
     await Promise.all([mkdir(wasmDir), mkdir(payload)])
@@ -121,6 +148,27 @@ export async function stagePythonRuntime(resources, target, cache = process.env.
     await writeFile(join(payload, 'python315.zip'), zipSync(entries, { level: 0, mtime: new Date('2000-01-01T12:00:00Z') }))
     const destination = join(root, 'python-runtime')
     if (target === `${process.platform}-${process.arch}`) smokePythonRuntime(root, target, payload, join(wasmtime, spec.executable))
+    if (options.archiveDirectory) {
+      if (await developmentRuntimeReady(destination, target, spec)) return destination
+      await writeFile(join(payload, 'CSEP-RUNTIME.json'), JSON.stringify({ target, ...spec }, null, 2) + '\n', { flag: 'wx' })
+      const previous = join(stage, 'previous')
+      let replaced = false
+      try {
+        await rename(destination, previous)
+        replaced = true
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
+      try {
+        await rename(payload, destination)
+      } catch (error) {
+        if (await developmentRuntimeReady(destination, target, spec)) return destination
+        if (replaced) await rename(previous, destination)
+        throw error
+      }
+      process.stdout.write(`Bundled WASI Python ${spec.python.version} / Wasmtime ${spec.version} (${target})\n`)
+      return destination
+    }
     await mkdir(destination)
     try {
       for (const filename of await readdir(payload)) await copyFile(join(payload, filename), join(destination, filename))
@@ -138,6 +186,48 @@ export async function stagePythonRuntime(resources, target, cache = process.env.
   }
 }
 
+async function developmentRuntimeReady(staged, target, spec) {
+  try {
+    const cached = JSON.parse(await readFile(join(staged, 'CSEP-RUNTIME.json'), 'utf8'))
+    const files = [spec.executable, 'python.wasm', 'python315.zip']
+    return cached.target === target && cached.sha256 === spec.sha256 && cached.python?.sha256 === spec.python.sha256
+      && (await Promise.all(files.map(file => lstat(join(staged, file))))).every(file => file.isFile() && file.size > 0)
+  } catch { return false }
+}
+
+export async function prepareDevelopmentPythonRuntime(resources, target, {
+  prepare = stagePythonRuntime,
+  now = Date.now,
+  force = false,
+  report = message => process.stderr.write(`${message}\n`),
+} = {}) {
+  const spec = pythonRelease(target)
+  if (!spec || await developmentRuntimeReady(join(resources, 'python-runtime'), target, spec)) return
+  const identity = JSON.stringify([target, spec.sha256, spec.python.sha256])
+  const failurePath = join(resources, '.python-dev-failure.json')
+  try {
+    const failure = JSON.parse(await readFile(failurePath, 'utf8'))
+    const elapsed = now() - failure.time
+    if (!force && failure.identity === identity && elapsed >= 0 && elapsed < devRetryDelayMs) {
+      report('Python setup is waiting after a failed attempt; run npm run dev:python to retry now.')
+      return
+    }
+  } catch { /* No recent failed attempt. */ }
+  try {
+    await prepare(resources, target, process.env.SEP_PYTHON_ARCHIVE_DIR, {
+      archiveDirectory: join(resources, 'archives'), timeoutMs: force ? 120_000 : 10_000,
+    })
+  } catch (error) {
+    if (force) throw error
+    report(`Python is unavailable in this dev launch: ${error.message}. Run npm run dev:python to retry.`)
+    await mkdir(resources, { recursive: true })
+      .then(() => writeFile(failurePath, JSON.stringify({ identity, time: now() })))
+      .catch(() => {})
+    return
+  }
+  await rm(failurePath, { force: true }).catch(() => {})
+}
+
 export async function afterPythonRuntimePack(context) {
   const platform = context.electronPlatformName
   if (platform !== 'win32' && platform !== 'darwin') return
@@ -152,21 +242,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const [command, resources] = process.argv.slice(2)
   const target = `${process.platform}-${process.arch}`
   if (command === '--dev' && !resources) {
-    const spec = pythonRelease(target)
-    const staged = join(devResources, 'python-runtime')
-    if (spec && !process.env.SEP_PYTHON_DEV_RESOURCES) {
-      try {
-        const cached = await readFile(join(staged, 'CSEP-RUNTIME.json'), 'utf8').then(JSON.parse).catch(() => undefined)
-        if (!cached || cached.sha256 !== spec.sha256 || cached.python?.sha256 !== spec.python.sha256) {
-          await stagePythonRuntime(devResources, target)
-        }
-      } catch (error) {
-        process.stderr.write(`Python is unavailable in this dev launch: ${error.message}\n`)
-      }
-    }
+    if (!process.env.SEP_PYTHON_DEV_RESOURCES) await prepareDevelopmentPythonRuntime(devResources, target)
+  } else if (command === '--dev-prepare' && !resources) {
+    if (!pythonRelease(target)) throw new Error(`Unsupported bundled Python target: ${target}`)
+    await prepareDevelopmentPythonRuntime(devResources, target, { force: true })
   } else {
     if (!resources || process.argv.length !== 4 || !['--stage', '--smoke'].includes(command)) {
-      throw new Error('Usage: node scripts/python-runtime-packaging.mjs --dev | --stage|--smoke <resources-directory>')
+      throw new Error('Usage: node scripts/python-runtime-packaging.mjs --dev|--dev-prepare | --stage|--smoke <resources-directory>')
     }
     if (command === '--stage') await stagePythonRuntime(resolve(resources), target)
     else process.stdout.write(`Verified ${smokePythonRuntime(resolve(resources), target)}\n`)

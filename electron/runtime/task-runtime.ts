@@ -1166,6 +1166,9 @@ export class TaskRuntime {
       const grant = queued.scheduledNativeAdmission
       const backends = this.scheduledScriptBackends
       const origin = plan.scheduledOrigin
+      if (grant?.macDirect && (!origin?.fullFileAccess || plan.permissions.preset !== 'full-local' || !queued.remainingScheduledTime)) {
+        throw new Error('Missing scheduled macOS direct script authorization.')
+      }
       const interactiveScripts = (this.conversationPythonBackend || this.conversationPowerShellBackend) && !origin && !task.scheduledOrigin && !task.wechatOrigin &&
         scope && plan.owner.memberId === scope.memberId && plan.owner.enterpriseId === scope.enterpriseId ? {
           python: this.conversationPythonBackend,
@@ -1177,9 +1180,11 @@ export class TaskRuntime {
         task.scheduledOrigin.definitionId === origin.definitionId && scope?.memberId === grant.owner.memberId && scope.enterpriseId === grant.owner.enterpriseId &&
         plan.owner.memberId === scope.memberId && plan.owner.enterpriseId === scope.enterpriseId ? {
           ...backends,
+          macDirect: grant.macDirect,
           assertCurrent: this.taskManager.captureCurrentScopeAssertion(),
           invalidate: (error: Error) => { this.scheduledScriptFailure ??= error },
         } : undefined
+      if (grant?.macDirect && !scheduledScripts) throw new Error('Invalid scheduled macOS direct script admission.')
       if (scheduledScripts) {
         const assertOwner = scheduledScripts.assertCurrent
         scheduledScripts.assertCurrent = () => {

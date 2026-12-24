@@ -171,7 +171,7 @@ test('the home composer keeps normal file selection but no longer offers manual 
 })
 
 test('Windows shares preview locally, cancel safely and update only the existing home draft', async () => {
-  const page = await browser.newPage({ viewport: { width: 550, height: 500 } })
+  const page = await browser.newPage({ viewport: { width: 1100, height: 730 } })
   page.setDefaultTimeout(10_000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
@@ -181,7 +181,9 @@ test('Windows shares preview locally, cancel safely and update only the existing
       const session = { sessionId: 'home-fixture', status: 'open', attachments: [] }
       let next
       let notify
-      window.fixtureShare = requiresOpen => {
+      let plain = false
+      window.fixtureShare = (requiresOpen, usePlainText = false) => {
+        plain = usePlainText
         next = { shareId: 'new-' + stats.opened, requiresOpen, expiresAt: Date.now() + 60_000 }
         notify?.()
       }
@@ -194,7 +196,9 @@ test('Windows shares preview locally, cancel safely and update only the existing
           if (input.sessionId !== session.sessionId || input.memberId !== 'member' || input.enterpriseId !== 'enterprise' || !input.composerId.startsWith('home-')) throw Error('incorrect draft owner')
           next = undefined
           stats.opened++
-          return { success: true, data: { previewId: 'preview-' + stats.opened, displayName: '微信聊天记录.txt', text: 'SYNTHETIC-SHARE-01\nSYNTHETIC-SHARE-02', truncated: false,
+          const text = plain ? 'SYNTHETIC-SHARE-01\nSYNTHETIC-SHARE-02' :
+            '顾宁\n2026年12月22日 14:19\n刚整理了两版首页布局。A 版突出主要操作，B 版把快捷入口集中到右侧。\n附件是评审要点，大家可以先看第 2 部分。\n\n周悦\n2026年12月22日 14:23\n收到。我们先用 A 版走一遍流程，再确认最终方案。'
+          return { success: true, data: { previewId: 'preview-' + stats.opened, displayName: '微信聊天记录.txt', text, truncated: false,
             files: [{ displayName: '测试图.png', byteLength: 64 }, { displayName: '测试文档.pdf', byteLength: 480 }], expiresAt: Date.now() + 60_000 } }
         },
         finishWechatShare: async input => {
@@ -233,26 +237,67 @@ test('Windows shares preview locally, cancel safely and update only the existing
     await open.waitFor()
     assert.equal(await dialog.count(), 0)
     await open.click()
-    await dialog.getByText('SYNTHETIC-SHARE-01 SYNTHETIC-SHARE-02').waitFor()
-    for (const name of ['测试图.png', '测试文档.pdf']) await dialog.getByRole('list', { name: '收到的附件' }).getByText(name, { exact: true }).waitFor()
+    const reader = dialog.getByRole('region', { name: '聊天正文' })
+    const messages = reader.getByRole('article')
+    await messages.first().waitFor()
+    assert.equal(await messages.count(), 2)
+    assert.equal(await messages.first().locator('strong').textContent(), '顾宁')
+    assert.equal(await messages.first().locator('time').getAttribute('datetime'), '2026-12-22T14:19')
+    const files = dialog.getByRole('list', { name: '收到的附件' })
+    for (const name of ['测试图.png', '测试文档.pdf']) await files.getByText(name, { exact: true }).waitFor()
+    assert.ok((await files.boundingBox()).x > (await reader.boundingBox()).x + (await reader.boundingBox()).width)
+    const output = process.env.SEP_PREVIEW_SCREENSHOTS
+    if (output) {
+      await mkdir(output, { recursive: true })
+      await page.screenshot({ path: resolve(output, 'wechat-transcript-light.png') })
+    }
     const cancel = dialog.getByRole('button', { name: '取消', exact: true })
     assert.equal(await cancel.evaluate(element => document.activeElement === element), true)
+    await page.keyboard.press('Shift+Tab')
+    assert.equal(await files.evaluate(element => document.activeElement === element), true)
+    await page.keyboard.press('Shift+Tab')
+    assert.equal(await reader.evaluate(element => document.activeElement === element && getComputedStyle(element).outlineStyle === 'solid'), true)
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
     await page.keyboard.press('Tab')
     const add = dialog.getByRole('button', { name: '加入草稿' })
     assert.equal(await add.evaluate(element => window.getComputedStyle(element).outlineStyle), 'solid')
+    await page.setViewportSize({ width: 1100, height: 440 })
+    await reader.evaluate(element => { element.scrollTop = element.scrollHeight })
+    assert.ok(await reader.evaluate(element => element.scrollTop > 0))
+    assert.ok((await add.boundingBox()).y + (await add.boundingBox()).height < 440)
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
     assert.equal(await page.getByRole('button', { name: '移除 微信聊天记录.txt' }).count(), 0)
     assert.equal(await page.getByRole('button', { name: '移除 测试图.png' }).count(), 0)
+    await page.setViewportSize({ width: 390, height: 500 })
     await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; window.fixtureShare(false) })
     await dialog.waitFor()
+    assert.ok((await files.boundingBox()).y > (await reader.boundingBox()).y)
+    assert.equal(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth), true)
+    assert.equal(await reader.evaluate(element => element.scrollHeight > element.clientHeight), false)
     assert.equal(await dialog.evaluate(element => window.getComputedStyle(element).backgroundColor), 'rgb(37, 37, 37)')
+    const body = dialog.locator('.wechat-transcript-dialog-body')
+    const beforeScroll = await add.boundingBox()
+    await body.evaluate(element => { element.scrollTop = element.scrollHeight })
+    assert.ok(await body.evaluate(element => element.scrollTop > 0))
+    assert.deepEqual(await add.boundingBox(), beforeScroll)
+    await body.evaluate(element => { element.scrollTop = 0 })
+    if (output) {
+      await page.setViewportSize({ width: 390, height: 760 })
+      await page.screenshot({ path: resolve(output, 'wechat-transcript-dark-narrow.png') })
+    }
     await page.keyboard.press('Tab')
     assert.equal(await add.evaluate(element => window.getComputedStyle(element).outlineStyle), 'solid')
     await add.click()
     for (const name of ['微信聊天记录.txt', '测试图.png', '测试文档.pdf']) await page.getByRole('button', { name: `移除 ${name}` }).waitFor()
     assert.equal(await editor.inputValue(), 'Keep my draft')
     assert.deepEqual(await page.evaluate(() => window.shareFixture), { opened: 2, cancelled: 1, added: 1, sent: 0 })
+    await page.evaluate(() => window.fixtureShare(false, true))
+    await reader.getByText('SYNTHETIC-SHARE-01 SYNTHETIC-SHARE-02').waitFor()
+    assert.equal(await messages.count(), 0)
+    await cancel.click()
+    await dialog.waitFor({ state: 'hidden' })
     assert.deepEqual(errors, [])
   } finally { await page.close() }
 })

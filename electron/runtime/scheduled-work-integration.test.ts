@@ -119,6 +119,29 @@ test('native scheduled scripts require a matching host grant and expire with the
   }
 })
 
+test('scheduled staging rechecks the live budget and never retries an expired launch', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sched-budget-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let remaining = 31_000, calls = 0, unknown = 0, next = 0
+  const { python } = bindScheduledScriptBackends({ async allocateActiveScriptStaging() {
+    return { root: join(root, String(++next)), assertActive() {} }
+  } }, async (_engine, _code, _layout, _assert, _signal, _access, timeout, _lifecycle, budget) => {
+    calls++
+    assert.equal(timeout, 1000)
+    remaining = 30_000
+    assert.equal(budget?.(), remaining)
+    return { state: 'not-started', error: new Error('expired during preparation') }
+  })
+  const run = python({ assertCurrent() {}, signal: new AbortController().signal, remainingScheduledTime: () => remaining,
+    onReapUnknown() { unknown++ }, policy: { workspaceDir: root, allowedPaths: [], deniedPaths: [], allowedTools: ['read', 'write'],
+      approvalMode: 'auto-approve', commandPolicy: 'disabled', fileAccess: 'workspace', unattended: true,
+      preset: 'workspace-edit', scheduledPermissionPreset: 'workspace-edit' } })!
+  await assert.rejects(run('', 'pass', undefined, { timeoutMs: 60_000 }), /expired during preparation/)
+  await assert.rejects(run('', 'pass'), /剩余时间不足/)
+  assert.equal(calls, 1)
+  assert.equal(unknown, 0)
+})
+
 async function scheduledWindowsFixture(fixture: string | undefined) {
   if (!fixture) return undefined
   assert.ok(isAbsolute(fixture) && process.platform === 'win32' && process.arch === 'x64')
@@ -137,7 +160,7 @@ test('a one-time scheduled occurrence supplies the exact host grant and is not d
     if (longScripts) t.diagnostic(`Running ${longScripts === 'python' ? 'Python' : 'both interpreters'} through the Windows broker for 125 seconds each.`)
   }
   await runScheduledNativeFixture(root, await scheduledWindowsFixture(fixture),
-    { scriptDelayMs: longScripts ? 125_000 : 0, pythonOnly: longScripts === 'python' })
+    undefined, { scriptDelayMs: longScripts ? 125_000 : 0, onlyEngine: longScripts === 'python' ? 'python' : undefined })
 })
 
 test('a scheduled Python script registers and publishes its XLSX output once', async t => {
@@ -146,14 +169,28 @@ test('a scheduled Python script registers and publishes its XLSX output once', a
   const fixture = await scheduledWindowsFixture(process.env.CSEP_TEST_SCHEDULED_NATIVE_FIXTURE)
   if (!fixture) t.after(() => rm(root, { recursive: true, force: true }))
   else t.diagnostic(`Windows broker XLSX evidence: ${root}`)
-  const receipt = await runScheduledNativeFixture(join(root, 'new'), fixture, { xlsx: true, pythonOnly: true })
+  const receipt = await runScheduledNativeFixture(join(root, 'new'), fixture, 'windows-v1', { xlsx: true, onlyEngine: 'python' })
   assert.equal(receipt.published, 'report.xlsx')
+})
+
+test('a macOS direct schedule supplies the occurrence grant and publishes once across recovery', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-mac-direct-occurrence-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await runScheduledNativeFixture(root, undefined, 'mac-direct-v1')
 })
 
 test('a macOS staged schedule supplies the exact host grant and publishes once', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-mac-native-occurrence-')))
   t.after(() => rm(root, { recursive: true, force: true }))
-  await runScheduledNativeFixture(root, undefined, { policy: 'mac-staged-v1' })
+  await runScheduledNativeFixture(root, undefined, 'mac-staged-v1')
+})
+
+for (const onlyEngine of ['python', 'powershell'] as const) test(`a macOS schedule with only ${onlyEngine} publishes once across recovery`, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-mac-single-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const receipt = await runScheduledNativeFixture(root, undefined, 'mac-staged-v1', { onlyEngine })
+  assert.deepEqual(receipt.engines, [onlyEngine])
+  assert.equal(receipt.attempts, 1)
 })
 
 for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat', 'text-only', 'unclassified'] as const) test(mode === 'text-only'

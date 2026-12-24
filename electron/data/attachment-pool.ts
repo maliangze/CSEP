@@ -117,6 +117,26 @@ export class AttachmentPool {
   }
   private path(entry: Entry) { return join(entry.location, entry.hash, 'source') }
   private exportPath(copy: z.infer<typeof exported>) { return join(copy.location, 'exports', copy.folder, copy.name) }
+  /** Only inspect the captured ledger. Never recover transactions or visit user originals here. */
+  storageRoots(scope: TaskOwnerScope, text: string): Set<string> {
+    const index = indexSchema.parse(JSON.parse(text))
+    const roots = this.locations(scope, index)
+    if (index.custom) roots.add(index.custom)
+    return roots
+  }
+  private locations(scope: TaskOwnerScope, index: Index) {
+    const locations = new Set([...index.records, ...index.exports].map(row => row.location))
+    for (const row of index.records) {
+      if (row.retired.some(path => !relative(path, row.location)) || (!row.stored && row.retired.length)) throw new Error('ATTACHMENT_INDEX_INVALID')
+      for (const path of row.retired) locations.add(path)
+    }
+    for (const location of locations) {
+      if (location !== join(this.home(scope), 'files') && location !== this.root(scope, { ...index, custom: dirname(dirname(location)) })) {
+        throw new Error('ATTACHMENT_INDEX_INVALID')
+      }
+    }
+    return locations
+  }
   /** Older ledgers use the original profile spelling even after Electron switches drives. */
   private async restoreDefaultLocations(scope: TaskOwnerScope, index: Index): Promise<void> {
     const profile = this.paths.userDataDir
@@ -147,16 +167,7 @@ export class AttachmentPool {
         index = { version: 1, options: attachmentStorageOptions.parse({}), records: [], exports: [] }
       }
       await this.restoreDefaultLocations(scope, index)
-      const locations = [...index.records, ...index.exports].map(row => row.location)
-      for (const row of index.records) {
-        if (row.retired.some(path => !relative(path, row.location)) || (!row.stored && row.retired.length)) throw new Error('ATTACHMENT_INDEX_INVALID')
-        locations.push(...row.retired)
-      }
-      for (const location of locations) {
-        if (location !== join(this.home(scope), 'files') && location !== this.root(scope, { ...index, custom: dirname(dirname(location)) })) {
-          throw new Error('ATTACHMENT_INDEX_INVALID')
-        }
-      }
+      this.locations(scope, index)
       const layout = await new StorageLayout(this.paths).read(scope)
       if (layout) Object.defineProperty(index, 'managed', { value: layout.paths.attachments })
       // Old snapshots are counted in place, never put on the eviction or relocation lists.

@@ -43,6 +43,18 @@ async function invoke(tool: ReturnType<typeof pythonTool>, input: unknown, id = 
   return JSON.parse(item.text) as { export: PythonExportResult; exportReceipt?: string; jobId?: string; mode?: string }
 }
 
+test('both script tools use scratch for edits and hide background controls without a job service', async t => {
+  const { config, fake, workspaceDir } = await fixture(t, false)
+  config.toolPolicy = runtimeFileToolPolicy(undefined, workspaceDir, { desktopConversation: true })
+  const execute: ConversationScriptExecution = Object.assign(fake, { prepareJob: async () => assert.fail('unexpected job') })
+  for (const tool of [pythonTool(config, '', execute), powerShellTool(config, execute)]) {
+    assert.match(tool.description, /Treat inputs as read-only.*scratch\//)
+    assert.doesNotMatch(tool.description, /as editable|run_in_background/)
+    assert.equal('run_in_background' in tool.parameters.properties, false)
+    assert.equal('summarize_after' in tool.parameters.properties, false)
+  }
+})
+
 test('attached script timeouts match authorization, obey the scheduled budget and never submit a background job', async t => {
   const { config } = await fixture(t, false)
   let remaining = 4 * 60 * 60_000

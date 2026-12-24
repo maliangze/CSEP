@@ -107,6 +107,7 @@ import { videoSubmissionRejected } from '../domain/video-media'
 import { isMediaSubmissionUnconfirmed, mediaReplayJobs } from '../../src/shared/media-retry'
 import { mediaGenerationState } from '../../src/shared/media-execution'
 import { prepareUserDataDirectory, ScopePath } from '../data/scope-path'
+import { registerMacProfile } from '../data/mac-direct-profiles'
 import { DocumentPreviewService } from '../service/document-preview-service'
 import { DocumentPreviewStore, writeWordCopy } from '../data/document-preview-store'
 import type { DocumentPreviewRuntime } from '../runtime/document-preview-runtime'
@@ -128,7 +129,7 @@ import { runtimeFileToolPolicy } from '../runtime/file-tool-policy'
 import { ScheduledWorkSource } from '../service/scheduled-work-source'
 import { validateArrangementNodes, type ArrangementDraft, type RequestedTaskPermissionPolicy } from '../domain/arrangement-plan'
 import type { ArrangementWorkPlan, ScheduledNativeScriptPolicy } from '../../src/shared/scheduled-tasks'
-import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission, newScheduleScriptPolicy, windowsScriptJobsAdmitted } from './native-script-admission'
+import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission, nativeScriptJobsAdmitted, newScheduleScriptPolicy } from './native-script-admission'
 
 declare const __SEP_NATIVE_CHAT_SCRIPT_IMAGES__: unknown
 declare const __SEP_STANDARD_SCRIPT_IMAGES__: unknown
@@ -1103,7 +1104,8 @@ class BackendRuntime {
   }
 
   private scriptJobsEnabled(): boolean {
-    return windowsScriptJobsAdmitted({ platform: process.platform, arch: process.arch,
+    return nativeScriptJobsAdmitted({ packaged: app.isPackaged, platform: process.platform, arch: process.arch,
+      resourcesPath: process.env.SEP_NATIVE_SCRIPT_DEV_RESOURCES,
       jobsOptIn: process.env.SEP_INTERNAL_SCRIPT_JOBS })
   }
 
@@ -1265,6 +1267,9 @@ export type Backend = BackendRuntime
  */
 export async function createBackend(options: BackendOptions): Promise<Backend> {
   const userDataDir = await prepareUserDataDirectory(options.userDataDir)
+  if (process.platform === 'darwin') {
+    await registerMacProfile(userDataDir).catch(() => log.warn('macOS direct script profile registration unavailable'))
+  }
   const backend = new BackendRuntime({ ...options, userDataDir })
   await backend.taskManager.initialize()
   // 不记 userData 路径：里面有用户目录名（第 5.3 节）。

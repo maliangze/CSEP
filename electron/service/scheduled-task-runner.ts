@@ -15,7 +15,7 @@ import type { TaskRunStore } from '../data/task-run-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { arrangementNodeWorkContractSchema, effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
 import { isTaskExecutionStatus } from '../domain/task-state-machine'
-import { allowsScheduledNativeScriptPolicy, classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledExecutionBlocker, scheduledGoalDestination, scheduledGoalDestinationIssue, scheduledGoalFilenameIssue, scheduledReadOnlyOutputDenied, scheduledReadOnlyOutputIssue, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
+import { allowsScheduledNativeScriptPolicy, classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledGoalDestination, scheduledGoalDestinationIssue, scheduledGoalFilenameIssue, scheduledReadOnlyOutputDenied, scheduledReadOnlyOutputIssue, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
 import { BeforeScheduledAdmissionError, type ScheduledRunnerPort } from './scheduled-dispatcher'
 import { logger } from '../common/logger'
@@ -227,7 +227,10 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
         ...runLogFields(run),
       })
       const scheduledNativeAdmission = policy && run.nativeScriptPolicy === policy && allowsScheduledNativeScriptPolicy(policy, run.input)
-        ? { owner: scope, taskId: run.taskId, planHash: `${run.id}:${run.revision}` } : undefined
+        ? { owner: scope, taskId: run.taskId, planHash: `${run.id}:${run.revision}`,
+          ...(policy === 'mac-direct-v1' ? { macDirect: true as const } : {}) } : undefined
+      if (run.nativeScriptPolicy === 'mac-direct-v1' && (!scheduledNativeAdmission?.macDirect || !remainingScheduledTime ||
+          run.plan.kind === 'arrangement' && run.plan.source)) throw new ScheduledPathDeniedError()
       await runtime.executeTask(run.taskId, { beforeAdmission: guard, scheduledNativeAdmission, remainingScheduledTime })
       log.info('========== [SCHEDULED TASK] EXISTING RUNTIME ACCEPTED ==========', {
         ...runLogFields(run),
@@ -353,7 +356,10 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     if (task.status === 'paused' && !task.activeRunId && checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'waiting-user') {
       const recovery = checkpoint.state.nodes.find(node => node.status === 'failed' && !node.delivery?.correctionStopped &&
         node.delivery?.executionBlocker)?.delivery?.executionBlocker
-      if (recovery) return { state: 'interrupted', error: scheduledExecutionBlocker(recovery, 'interrupted') }
+      if (recovery) {
+        const issue: ScheduledIssue = { code: recovery.code, message: recovery.message, action: 'fail', outcomeUncertain: true }
+        return { state: 'interrupted', error: issue }
+      }
     }
     if (task.status === 'failed') {
       const blocked = checkpoint?.state.nodes[0]?.delivery?.issues.find(issue => issue.code === 'INPUT_REQUIRED')
@@ -362,7 +368,10 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       const accessIssue = [scheduledPathDenied, scheduledSkillUnavailable].find(issue => failedNodes.some(node => node.delivery?.firstIssue?.code === issue.code))
       if (accessIssue) return { state: 'failed', error: classifyScheduledError(new ScheduledPathDeniedError(accessIssue)) }
       const executionBlocker = failedNodes.find(node => node.delivery?.executionBlocker)?.delivery?.executionBlocker
-      if (executionBlocker && !blocked) return { state: 'failed', error: scheduledExecutionBlocker(executionBlocker, 'failed') }
+      if (executionBlocker && !blocked) {
+        const issue: ScheduledIssue = { code: executionBlocker.code, message: executionBlocker.message, action: 'fail' }
+        return { state: 'failed', error: issue }
+      }
       const first = failedNodes[0]?.delivery?.firstIssue
       if (first && !blocked) {
         const issue: ScheduledIssue = { code: first.code, message: `交付验收未通过。首次失败：${first.message}`, action: 'fail' }

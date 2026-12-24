@@ -144,8 +144,7 @@ export class ScheduledOperations {
       const run = occurrence(data)
       const definition = data.definitions.find(item => item.id === origin.definitionId)
       if (!currentOwner() || signal?.aborted || !run || run.stopReason || !['launching', 'running'].includes(run.status) ||
-          !definition || !scheduledEffectsAuthorized(run, definition) ||
-          run.operations?.some(item => item.reason === 'website-authentication-required')) return undefined
+          !definition || !scheduledEffectsAuthorized(run, definition)) return undefined
       if (tool === WECHAT_SEND_TOOL && (run.input.mode === 'empty-text' || definition.input.mode === 'empty-text' ||
           !run.wechatIntent || run.input.goal !== definition.input.goal || JSON.stringify(run.wechatIntent) !== JSON.stringify(definition.wechatIntent))) return undefined
       return run
@@ -171,28 +170,26 @@ export class ScheduledOperations {
       if (item.kind === 'file' && intent.file && scheduledWechatFileTargets(run.plan, intent.file).some(target => target.nodeId === item.nodeId && target.fileId === item.fileId)) return run
       return undefined
     }
-    const recordQuery: NonNullable<ScheduledToolExecution['recordQuery']> = async (tool, action, result, signal) => {
+    const recordQuery: NonNullable<ScheduledToolExecution['recordQuery']> = async (tool, action, result, signal, args) => {
       if (!currentOwner() || signal?.aborted) return
-      if (tool === 'dingtalk_execute' && !action?.startsWith('aitable record ') && action !== 'aitable psql') return
-      const snapshot = active(await this.repository.read(scope), signal)
-      const requirements = snapshot?.plan?.completionRequirements ?? []
-      const queries = requirements.filter(item => item.kind === 'query' && item.tool === tool && (!item.action || item.action === action))
-      if (!queries.length) return
-      if (result.isError || result.notExecuted || result.executionUncertain || result.connectorFailure || !result.text.trim()) {
-        await this.repository.update(scope, data => {
-          const run = active(data, signal)
-          if (run?.queryEvidence) run.queryEvidence = run.queryEvidence.filter(entry => !queries.some(query => query.id === entry.id))
-        })
-        return
-      }
       let json: unknown
       try { json = JSON.parse(result.text) } catch { /* Plain text cannot satisfy a structured condition. */ }
-      const key = createHash('sha256').update(JSON.stringify([tool, action, result.text])).digest('hex')
+      const invocation = JSON.stringify(args)
+      const key = createHash('sha256').update(JSON.stringify([tool, action, args, result.text])).digest('hex')
       await this.repository.update(scope, data => {
         const run = active(data, signal)
         if (!run) return
+        const requirements = run.plan?.completionRequirements ?? []
+        const queries = requirements.filter(item => item.kind === 'query' && item.tool === tool &&
+          (!item.action || item.action === action) && (!item.args || JSON.stringify(item.args) === invocation))
+        // A call may resolve only one unambiguous plan item. Repeating it cannot fill another slot.
+        if (queries.length !== 1) return
+        const query = queries[0]
         const evidence = run.queryEvidence ??= []
-        const query = queries.find(item => !evidence.some(entry => entry.id === item.id)) ?? queries[0]
+        if (result.isError || result.notExecuted || result.executionUncertain || result.connectorFailure || !result.text.trim()) {
+          run.queryEvidence = evidence.filter(entry => entry.id !== query.id)
+          return
+        }
         const conditions = requirements.flatMap(item => {
           if (item.kind !== 'action' || item.when?.queryId !== query.id) return []
           const met = evaluateCondition(json, item.when)

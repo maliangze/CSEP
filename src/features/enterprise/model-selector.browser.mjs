@@ -333,7 +333,7 @@ test('scheduled creation keeps sidebar details collapsed by default while showin
         return { success: true, data };
       },
     };
-    const employees = [{ id: 'employee', name: 'Researcher', assignedToMe: true, availability: 'ready', allowedModels: ['model'] }];
+    const employees = [{ id: 'employee', name: 'Researcher', roleName: 'Research', intro: '', assignedToMe: true, availability: 'ready', allowedModels: ['model'] }];
     function Fixture() {
       const [route, setRoute] = React.useState({ name: 'scheduled' });
       window.showTask = () => setRoute({ name: 'scheduled', taskId: 'report', view: 'configuration' });
@@ -362,7 +362,7 @@ test('scheduled creation keeps sidebar details collapsed by default while showin
   const progressEntry = nav.getByRole('button', { name: '创建进度', exact: true })
   const expand = nav.getByRole('button', { name: '展开创建进度明细' })
   const collapse = nav.getByRole('button', { name: '收起创建进度明细' })
-  await page.getByText('默认执行：通用助手').waitFor()
+  await page.getByLabel('执行方式', { exact: true }).waitFor()
   await page.getByRole('button', { name: 'D:/default/Reports', exact: true }).waitFor()
   await page.getByLabel('定时任务工作内容').fill('每日统计')
   await page.getByRole('button', { name: '创建并启用定时任务' }).click()

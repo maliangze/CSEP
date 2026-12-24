@@ -23,10 +23,17 @@ const pathInput = z.object({ path: z.string().min(1).max(256) }).strict();
 const remoteInput = z.object({ tool: z.string().min(1).max(120), args: z.record(z.string(), z.unknown()) }).strict();
 const toolPrefix = (id: string): string => id.replaceAll('-', '_');
 function queryAction(provider: ConnectorCommandBinding, args: string[]): string | undefined {
+    if (provider.scheduledQueryAction) return provider.scheduledQueryAction(args);
     const known = provider.scheduledOperation?.(args)?.dingTalkAction;
     if (known || provider.id === 'dingtalk') return known;
     const end = args.findIndex(arg => arg.startsWith('-'));
     return args.slice(0, end < 0 ? 2 : Math.min(end, 2)).join(' ') || undefined;
+}
+
+function recordCommandQuery(scheduled: ScheduledToolExecution | undefined, provider: ConnectorCommandBinding, tool: string, args: string[], result: ConnectorCommandResult, signal?: AbortSignal): Promise<void> | undefined {
+    const evidence = provider.scheduledQueryComplete && !provider.scheduledQueryComplete(args, result)
+        ? { ...result, isError: true } : result;
+    return scheduled?.recordQuery?.(tool, queryAction(provider, args), evidence, signal, args);
 }
 export function connectorWorkspaceOutput(config: Pick<PiAgentSessionConfig,
   'workspaceDir' | 'toolPolicy' | 'registerWrittenFile' | 'scheduledTools' | 'assertToolCurrent' | 'scheduledConnectorDeliverables' | 'scheduledBrowserPaths'>,
@@ -269,7 +276,7 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
             let value: ConnectorCommandResult;
             if (readOnly) {
                 value = await invoke();
-                await scheduled.recordQuery?.(descriptor.name, queryAction(provider, args), value, signal);
+                await recordCommandQuery(scheduled, provider, descriptor.name, args, value, signal);
             } else {
                 preparation.throwIfAborted();
                 const operation = provider.scheduledOperation?.(args) ?? { identity: ['command', descriptor.connectorId, args] };
@@ -425,7 +432,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                                     (operation.diagnostic === true && value.scheduledReason === 'diagnostic-rejected'));
                             } else {
                                 value = await provider.execute(args, workspaceDir, signal, undefined, provider.requiresWorkspaceOutput || provider.optionalWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' || provider.id === 'wecom' ? mailFiles : undefined);
-                                if (readOnly) await scheduled?.recordQuery?.(name, queryAction(provider, args), value, signal);
+                                if (readOnly) await recordCommandQuery(scheduled, provider, name, args, value, signal);
                             }
                         } else {
                             const parsed = pathInput.safeParse(params);

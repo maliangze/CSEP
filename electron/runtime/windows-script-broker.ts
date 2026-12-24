@@ -7,7 +7,7 @@ import { copyPythonBytes, scanPythonTree } from '../data/python-file-tree'
 import { readPythonFile } from './python-runtime'
 import type { ScriptExecutionResult } from './script-execution'
 import type { StagedScriptLaunch, StagedScriptLayout } from './staged-script-runtime'
-import { validScriptJobTimeout } from './script-run-limits'
+import { boundedScriptTimeout, validScriptJobTimeout } from './script-run-limits'
 
 export type ScriptEngine = 'python' | 'powershell'
 export type ScriptFileAccess = 'staged' | 'full-local'
@@ -16,7 +16,8 @@ export interface ScriptBrokerLifecycle {
   exited: () => void
 }
 export type StagedScriptBroker = (engine: ScriptEngine, code: string, layout: StagedScriptLayout, assertActive: () => void,
-  signal?: AbortSignal, access?: ScriptFileAccess, timeoutMs?: number, lifecycle?: ScriptBrokerLifecycle) => Promise<StagedScriptLaunch>
+  signal?: AbortSignal, access?: ScriptFileAccess, timeoutMs?: number, lifecycle?: ScriptBrokerLifecycle,
+  remainingScheduledTime?: () => number) => Promise<StagedScriptLaunch>
 
 const invoke = promisify(execFile)
 const brokerName = 'csep-script-broker.exe'
@@ -34,7 +35,7 @@ const terminalSchema = z.strictObject({
   stdout: z.string().max(4 * Math.ceil(captureLimit / 3)), stderr: z.string().max(4 * Math.ceil(captureLimit / 3)), truncated: z.boolean(),
 })
 const refusalSchema = z.strictObject({
-  ...replyIdentity, status: z.literal('not-started'), reason: z.enum(['elevated-host', 'host-integrity']),
+  ...replyIdentity, status: z.literal('not-started'), reason: z.enum(['elevated-host', 'host-integrity', 'direct-busy']),
 })
 const phaseSchema = z.strictObject({ ...replyIdentity, phase: z.enum(['started', 'exited']) })
 
@@ -89,6 +90,12 @@ export function decodeScriptBrokerReply(wire: string, run: string, engine: Scrip
     const refusal = refusalSchema.safeParse(value)
     if (!refusal.success) return { state: 'reaped', execution: decodeTerminal(terminalSchema.parse(value), run, engine, access) }
     if (!matchesReply(refusal.data, run, engine, access)) throw unknownTerminal()
+    if (refusal.data.reason === 'direct-busy') {
+      if (access !== 'full-local') throw unknownTerminal()
+      const error = new Error('Another full-local script is still active. Check its status before retrying.')
+      error.name = 'NativeScriptDirectBusy'
+      return { state: 'not-started', error }
+    }
     const error = new Error(refusal.data.reason === 'elevated-host'
       ? 'Native scripts cannot start in an elevated session. Reopen the client without administrator privileges.'
       : 'Native scripts require a standard Windows desktop session. Reopen the client from that session.')
@@ -142,11 +149,12 @@ export class ScriptBrokerStream {
 
 export function windowsScriptBroker(options: { resourcesPath: string; imagePins: unknown; systemRoot?: string; userDataDir: string }): StagedScriptBroker {
   const root = join(options.resourcesPath, 'native-chat-sandbox')
-  return async (engine, code, layout, assertActive, signal, access = 'staged', timeoutMs, lifecycle) => {
+  return async (engine, code, layout, assertActive, signal, access = 'staged', timeoutMs, lifecycle, remainingScheduledTime) => {
     const { systemRoot, userDataDir } = options
     let executable: string
     try {
       signal?.throwIfAborted()
+      if (remainingScheduledTime) timeoutMs ??= 60_000
       if (timeoutMs !== undefined && (!validScriptJobTimeout(timeoutMs) || !supportsWindowsScriptDeadline(options.imagePins))) throw resourceUnavailable()
       if (lifecycle && !supportsWindowsScriptLifecycle(options.imagePins)) throw resourceUnavailable()
       if (!systemRoot || !isAbsolute(systemRoot) || !isAbsolute(root) || !isAbsolute(userDataDir)) throw resourceUnavailable()
@@ -159,6 +167,7 @@ export function windowsScriptBroker(options: { resourcesPath: string; imagePins:
       if (!/^[a-f0-9]{32}$/u.test(run)) throw resourceUnavailable()
       await writeFile(join(layout.root, engine === 'python' ? 'program.py' : 'program.ps1'),
         engine === 'python' ? code : '\ufeff' + code, { flag: 'wx' })
+      if (timeoutMs !== undefined) timeoutMs = boundedScriptTimeout(timeoutMs, remainingScheduledTime)
       assertActive()
       signal?.throwIfAborted()
     } catch (error) { return { state: 'not-started', error } }
@@ -166,18 +175,25 @@ export function windowsScriptBroker(options: { resourcesPath: string; imagePins:
     let cancelWrite: Promise<unknown> | undefined
     const cancel = () => { cancelWrite = writeFile(join(layout.root, 'host-cancel'), '', { flag: 'wx' }).catch(() => {}) }
     signal?.addEventListener('abort', cancel, { once: true })
+    let failedToSpawn = false
     try {
       // The broker owns the execution scope and observes parent stdin disconnect. The interpreter inherits neither control stream.
       const invocation = invoke(executable, ['launch', engine, ...(access === 'full-local' ? [access] : []), ...(lifecycle ? ['--lifecycle'] : []),
         ...(timeoutMs === undefined ? [] : ['--timeout-ms', String(timeoutMs)])], { cwd: layout.root, windowsHide: true, timeout: (timeoutMs ?? 60_000) + 30_000,
         maxBuffer: 64 * 1024, env: { SystemRoot: systemRoot, WINDIR: systemRoot, PATH: '', TEMP: layout.scratch, TMP: layout.scratch,
           CSEP_SCRIPT_USER_DATA: userDataDir } })
+      // A rejected execFile alone can also mean timeout or failure after starting the broker.
+      let spawned = false
+      invocation.child.once('spawn', () => { spawned = true })
+      invocation.child.once('error', () => { failedToSpawn = !spawned && invocation.child.pid === undefined })
       const stream = lifecycle && new ScriptBrokerStream(run, engine, access, lifecycle)
       if (stream) invocation.child.stdout?.on('data', (chunk: Buffer) => stream.push(chunk))
       const { stdout } = await invocation
       return stream ? stream.finish() : decodeScriptBrokerReply(stdout, run, engine, access)
-    } catch { return { state: 'reap-unknown', error: unknownTerminal() } }
-    finally {
+    } catch {
+      if (failedToSpawn) return { state: 'not-started', error: resourceUnavailable() }
+      return { state: 'reap-unknown', error: unknownTerminal() }
+    } finally {
       signal?.removeEventListener('abort', cancel)
       await cancelWrite
     }

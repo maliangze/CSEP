@@ -33,7 +33,7 @@ import { silentTaskNotifier, type TaskNotifier } from './task-notifier'
 import { wechatTaskOrigin } from '../domain/wechat-inbox'
 import { nativeJournalProofSchema, nativePlanDigest, nativePlanSchema, nativeReceiptDigest, nativeReceiptSchema, type NativePublicationBinding, type NativePublicationJournal, type NativePublicationPlan, type NativePublicationReceipt } from '../domain/native-publication'
 import { NativePublicationIndex } from '../data/native-publication-index'
-import { ScriptStagingStore, type ScriptStagingLease, type VerifyScriptStageStop } from '../data/script-staging-store'
+import { ScriptStagingStore, type DirectRecordWriter, type ScriptStagingLease, type VerifyScriptStageStop } from '../data/script-staging-store'
 
 const log = logger.child('task-manager')
 
@@ -103,6 +103,7 @@ export class TaskManager {
    * 属于上一个 scope（C8）。clearCurrentUser 是同步的，所以世代号也必须同步递增。
    */
   private generation = 0
+  private scopeLifetime?: AbortController
   private lifecycleAuditCursor = 0
   private readonly lifecycleMissingSince = new Map<string, { runId: string | null; since: number }>()
 
@@ -146,9 +147,7 @@ export class TaskManager {
     // 在途的 commit 恢复执行后会拿新 scope 的 tasks 去覆盖旧 scope 的文件
     // ——旧 scope 的数据被写成新 scope 的内容，新 scope 的内存状态又被回滚。
     await this.serialize(async () => {
-      this.generation += 1
-      const generation = this.generation
-      this.currentUser = null
+      const generation = this.invalidateCurrentScope()
       this.currentWorkspaceNames = undefined
       this.tasks.clear()
       this.hiddenTaskIds.clear()
@@ -276,9 +275,17 @@ export class TaskManager {
     this.notifyTaskListUpdate()
   }
 
-  clearCurrentUser(): void {
-    this.generation += 1
+  private invalidateCurrentScope(): number {
+    const generation = ++this.generation
     this.currentUser = null
+    const previous = this.scopeLifetime
+    this.scopeLifetime = undefined
+    previous?.abort()
+    return generation
+  }
+
+  clearCurrentUser(): void {
+    this.invalidateCurrentScope()
     this.currentWorkspaceNames = undefined
     this.tasks.clear()
     this.hiddenTaskIds.clear()
@@ -293,6 +300,12 @@ export class TaskManager {
 
   getCurrentUserScope(): TaskOwnerScope | null {
     return this.currentUser ? { ...this.currentUser } : null
+  }
+
+  captureCurrentScopeSignal(): AbortSignal {
+    if (!this.currentUser) throw new TaskScopeError()
+    this.scopeLifetime ??= new AbortController()
+    return this.scopeLifetime.signal
   }
 
   captureCurrentScopeAssertion(): () => void {
@@ -310,6 +323,12 @@ export class TaskManager {
     const root = await this.scriptStaging.allocateActiveRoot(scope)
     assertActive()
     return { root, assertActive }
+  }
+
+  async acquireDirectScriptLease(root: string, encode?: DirectRecordWriter): Promise<() => Promise<void>> {
+    const scope = this.currentUser
+    if (!scope) throw new TaskScopeError()
+    return this.scriptStaging.acquireDirectLease(scope, root, encode)
   }
 
   /** Only an internal backend with a trusted recovery verifier may create recoverable staging leases. */

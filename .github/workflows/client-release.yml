@@ -42,6 +42,11 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
+      - name: Require the Windows installation gate for publication
+        if: (github.event_name == 'push' || inputs.publish == true) && vars.SEP_WINDOWS_NATIVE_DESKTOP != 'enabled'
+        run: |
+          echo '::error::Configure the disposable Windows validation desktop before publishing. Packaging-only runs remain available.'
+          exit 1
       - name: Validate same-version rebuild options
         if: inputs.rebuild && (inputs.publish != true || inputs.transfer != 'server-pull')
         run: exit 1
@@ -83,7 +88,7 @@ jobs:
       - name: Verify script workbook delivery
         run: >-
           node --import tsx --test --test-concurrency=1
-          --test-name-pattern="ordinary arrangement only within its existing workspace scope: workspace|scheduled Python script registers"
+          --test-name-pattern="ordinary arrangement grant: workspace|scheduled Python script registers"
           electron/runtime/arrangement-executor.test.ts electron/runtime/scheduled-work-integration.test.ts
       - run: npm run test:updates
 
@@ -335,6 +340,10 @@ jobs:
       - run: npm run package:ci:stable:win
         env:
           SEP_WINDOWS_BUILD_RECEIPT: ${{ runner.temp }}/native-windows.json
+      - name: Export and read back a PDF from the packaged application
+        env:
+          SEP_TEST_PDF_APP_ASAR: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources/app.asar
+        run: npm run test:pdf-export:electron
       - name: Bind the installer to the standard application and native images
         id: native-receipt
         shell: pwsh
@@ -342,10 +351,6 @@ jobs:
           $receipt = Get-Content -LiteralPath "$env:RUNNER_TEMP/native-windows.json" -Raw | ConvertFrom-Json
           if ($receipt.installer -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing installer digest' }
           "sha256=$($receipt.installer)" >> $env:GITHUB_OUTPUT
-      - name: Export and read back a PDF from the packaged application
-        env:
-          SEP_TEST_PDF_APP_ASAR: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources/app.asar
-        run: npm run test:pdf-export:electron
       - name: Verify bundled Windows WeChat share target
         run: node scripts/windows-share-assets.mjs --verify "${{ github.workspace }}/dist/local/stable/win-unpacked/resources"
       - name: Exercise bundled Python (Windows)
@@ -375,6 +380,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
+
       - uses: actions/upload-artifact@v4
         with:
           name: sep-native-windows-receipt
@@ -414,7 +420,7 @@ jobs:
           $pkg = Get-Content -Raw -LiteralPath package.json | ConvertFrom-Json
           $receipt = Get-Content -Raw -LiteralPath candidate-receipt/native-windows.json | ConvertFrom-Json
           $installer = Get-Item -LiteralPath "candidate-win/SEP-Client-$($pkg.version)-win-x64.exe"
-          if ($env:EXPECTED_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or $receipt.installer -cne $env:EXPECTED_SHA256 -or (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash -ine $env:EXPECTED_SHA256) { throw 'Installer mismatch' }
+          if ($env:EXPECTED_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or $receipt.installer -cne $env:EXPECTED_SHA256 -or (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash -ne $env:EXPECTED_SHA256) { throw 'Installer mismatch' }
           $app = Join-Path $env:LOCALAPPDATA 'Programs/sep-native-validation'
           $profileDir = Join-Path $env:APPDATA $pkg.build.productName
           $packageProfile = Join-Path $env:APPDATA $pkg.name
@@ -447,8 +453,7 @@ jobs:
       always() && needs.validate.result == 'success'
       && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
       && needs['build-mac'].result == 'success' && needs['build-win'].result == 'success'
-      && (needs['verify-win-native'].result == 'success'
-      || (vars.SEP_WINDOWS_NATIVE_DESKTOP != 'enabled' && needs['verify-win-native'].result == 'skipped'))
+      && (needs['verify-win-native'].result == 'success' || (needs['verify-win-native'].result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.publish != true))
     runs-on: ubuntu-latest
     environment:
       name: ${{ (github.event_name == 'push' || inputs.publish == true) && 'sep-download-production' || 'sep-download-validation' }}

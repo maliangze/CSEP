@@ -6,7 +6,7 @@ import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { parseCandidatePins, stageCandidateResources, verifyStandardProbePackage } from './package-native-chat-candidate.mjs'
+import { parseCandidatePins, stageCandidateResources, verifyStandardProbePackage } from './native-chat-candidate.mjs'
 import { prepareStandardWindowsScriptResources } from './prepare-windows-script-resources.mjs'
 
 const root = resolve(import.meta.dirname, '..')

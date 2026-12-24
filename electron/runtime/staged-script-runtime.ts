@@ -41,9 +41,10 @@ export interface PreparedStagedScript {
 }
 
 /** Supplied by the trusted backend, never inferred from the interpreter's exit code. */
-export type StagedScriptLaunch =
+export type StagedScriptLaunch = { retainStage?: true } & (
   | { state: 'reaped'; execution: ScriptExecutionResult }
-  | { state: 'not-started' | 'reap-unknown'; error: unknown }
+  | { state: 'not-started' | 'reap-unknown' | 'reaped-failed'; error: unknown }
+)
 
 const log = logger.child('staged-script-runtime')
 const denied = () => new PythonFileError('PATH_DENIED', 'Script staging path is invalid, denied by task policy, or has changed.')
@@ -135,6 +136,7 @@ function stagedExecution(layout: StagedScriptLayout, verifyRoot: () => Promise<v
         state = 'reap-unknown'
         const launched = await launch(layout, signal, recovery)
         state = launched.state
+        retainStage ||= launched.retainStage
         if (launched.state !== 'reaped') throw launched.error
         const { execution } = launched
         const output = await withSuccessfulScriptOutput(execution, signal, async () => {

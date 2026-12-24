@@ -57,6 +57,11 @@ export class StorageLayout {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
       throw new Error('STORAGE_LAYOUT_UNAVAILABLE')
     }
+    return this.parse(scope, text)
+  }
+
+  /** Validate an already captured snapshot without reopening the configuration file. */
+  parse(scope: TaskOwnerScope, text: string) {
     let layout: Layout
     try { layout = layoutSchema.parse(JSON.parse(text)) } catch { throw new Error('STORAGE_LAYOUT_INVALID') }
     const paths = this.directories(scope, layout.root, layout.overrides)

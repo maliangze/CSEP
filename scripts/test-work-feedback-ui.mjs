@@ -8,7 +8,6 @@ import { chromium } from 'playwright-core'
 
 const origin = process.env.SEP_PREVIEW_ORIGIN ?? 'http://127.0.0.1:5184'
 const referenceUploadOnly = process.argv.includes('--reference-upload-only')
-const scheduleOnly = process.argv.includes('--schedule-only')
 const imageTrackingOnly = process.argv.includes('--image-tracking-only')
 const reducedDialogsOnly = process.argv.includes('--reduced-dialogs-only')
 const billingOnly = process.argv.includes('--billing-only')
@@ -23,14 +22,13 @@ const {FeedbackProvider,useFeedback}=await import('/components/feedback/Feedback
 const {useEnterpriseWorkspace}=await import('/features/enterprise/useEnterpriseWorkspace.ts');
 const {MediaArtifactsPanel}=await import('/components/workspace/MediaArtifactsPanel.tsx');
 const {ToolApprovalDialog}=await import('/components/ToolApprovalDialog.tsx');
-const {CREATE_SCHEDULED_TASK_TOOL}=await import('/shared/scheduled-creation.ts');
 const {MEDIA_BILLING_APPROVAL}=await import('/shared/media-billing-approval.ts');
 const {InlineFileApproval,InlineFileApprovals,isInlineFileApproval}=await import('/components/enterprise/InlineFileApproval.tsx');
 const {default:DocumentPreviewDialog}=await import('/components/workspace/DocumentPreviewDialog.tsx');
 const task={id:'task-a',title:'工作名称',prompt:'测试',status:'completed',createdAt:1,updatedAt:1,completedAt:2,activeRunId:null,ownerId:'member',ownerEnterpriseId:'enterprise',subscriptionId:'sub',files:[],logs:[],workType:{state:'resolved',kind:'conversation'}};
 const asset={localAssetId:'asset-a',taskId:'task-a',source:'output',status:'SAVED',mime:'image/png',width:20,height:20};
 const job={jobId:'job-a',taskId:'task-a',profileId:'profile',operation:'generate',parameters:{aspectRatio:'1:1',count:1},generationStatus:'FAILED',trackingStatus:'STOPPED',saveStatus:'PENDING',billingStatus:null,error:'NETWORK_TIMEOUT',assets:[],createdAt:1,updatedAt:1};
-window.calls={rename:0,delete:0,stop:0,approve:0,deny:0,revise:0,export:0};window.mode='actions';
+window.calls={rename:0,delete:0,stop:0,approve:0,deny:0,export:0};window.mode='actions';
 window.electronAPI={
 getEnterpriseOrganization:async()=>({success:true,data:{enterprise:{id:'enterprise',name:'企业',logo:null},departments:[],members:[],grants:[],employees:[]}}),
 listSkillLibrary:async()=>({success:true,data:[]}),getAllTasks:async()=>({success:true,tasks:[task]}),getTask:async()=>({success:true,task}),getTaskMessages:async()=>({success:true,messages:[]}),
@@ -48,15 +46,13 @@ exportMediaAsset:async()=>{window.calls.export++;return {success:true,cancelled:
 function Harness(){const workspace=useEnterpriseWorkspace({userId:'member',userName:'用户',enterpriseId:'enterprise',enterpriseName:'企业',instances:[],employeeStatuses:[]});
 window.workspace=workspace;window.feedback=useFeedback();const [mode,setMode]=React.useState('actions');const [approval,setApproval]=React.useState(null);window.setMode=setMode;window.setApproval=setApproval;
 const approve=React.useCallback(()=>{window.calls.approve++;setApproval(null)},[]);const deny=React.useCallback(()=>{window.calls.deny++;setApproval(null)},[]);
-const revise=React.useCallback(()=>{window.calls.revise++;setApproval(null)},[]);
 const inline=approval&&isInlineFileApproval(approval.toolName);
 return React.createElement('main',null,
 mode==='billing'?['image','video'].map(kind=>React.createElement('button',{key:kind,onClick:()=>{const now=Date.now();setApproval({toolName:MEDIA_BILLING_APPROVAL,registeredTool:true,requestId:'billing-'+kind,timestamp:now,expiresAt:now+60000,input:{kind,amount:'1.250000',currency:'CNY',quoteExpiresAt:now+60000,...(kind==='image'?{operation:'generate',count:2}:{operation:'video-to-video',durationSeconds:5})}})}},kind==='image'?'打开图片计费确认':'打开视频计费确认')):null,
-mode==='schedule'?React.createElement('button',{onClick:()=>setApproval({toolName:CREATE_SCHEDULED_TASK_TOOL,requestId:'schedule-review',expiresAt:Date.now()+60_000,input:{title:'每日销售统计',goal:'读取钉钉 AI 表格「销售1」，汇总销售数据。通过钉钉发送文档给示例收件人。'+(window.longSchedule?'\n\n'+('核实数据与发送权限。'.repeat(10)+'\n\n').repeat(55):'\n\n核实数据范围、异常记录与收件人权限；不重复发送结果不确定的内容。')+'\n\nDeliverables:\n- 销售统计文档',timezone:'Asia/Shanghai',firstRunAt:Date.UTC(2026,10,27,10,5),recurrence:'5 18 * * *',executor:'通用助手'}})},'打开定时任务确认'):null,
 mode==='actions'?React.createElement('div',null,React.createElement('button',{onClick:()=>workspace.renameWork('task-a')},'重命名'),React.createElement('button',{onClick:()=>workspace.deleteWork('task-a')},'删除工作'),React.createElement('button',{onClick:()=>workspace.stopWork('task-a','用户终止')},'终止工作')):null,
 mode==='media'?React.createElement(MediaArtifactsPanel,{taskId:'task-a'}):null,
 mode==='document'?React.createElement(DocumentPreviewDialog,{request:{taskId:'task-a',nodeId:'node',deliverableId:'doc'},name:'测试文档',onClose:()=>setMode('actions')}):null,
-inline?React.createElement(InlineFileApprovals.Provider,{value:{requests:[approval],resolve:(id,accepted)=>{if(id===approval.requestId)(accepted?approve:deny)()}}},React.createElement(InlineFileApproval,{taskId:'task-a'})):approval?React.createElement(ToolApprovalDialog,{request:approval,onApprove:approve,onDeny:deny,onReviseScheduleTime:revise}):null);}
+inline?React.createElement(InlineFileApprovals.Provider,{value:{requests:[approval],resolve:(id,accepted)=>{if(id===approval.requestId)(accepted?approve:deny)()}}},React.createElement(InlineFileApproval,{taskId:'task-a'})):approval?React.createElement(ToolApprovalDialog,{request:approval,onApprove:approve,onDeny:deny}):null);}
 createRoot(document.getElementById('root')).render(React.createElement(React.StrictMode,null,React.createElement(FeedbackProvider,null,React.createElement(Harness))));
 </script></body></html>`
 const browser = await chromium.launch({ channel: process.env.SEP_BROWSER_CHANNEL || 'chrome', headless: true })
@@ -181,68 +177,6 @@ try {
       assert.deepEqual(errors, [])
       await page.close()
       continue
-    }
-
-    if (!referenceUploadOnly) {
-      for (const theme of ['light', 'dark']) {
-        await reset()
-        await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.setMode('schedule') }, theme)
-        const trigger = page.getByRole('button', { name: '打开定时任务确认' })
-        const dialog = page.getByRole('dialog', { name: '创建并启用定时任务？' })
-        const focused = page.locator(':focus')
-        const cancel = dialog.getByRole('button', { name: '取消', exact: true })
-        const facts = dialog.getByRole('region', { name: '执行安排' })
-        const details = dialog.getByRole('region', { name: '完整执行说明' })
-        await trigger.press('Enter')
-        await dialog.and(focused).waitFor()
-        assert.equal(await dialog.evaluate(element => window.getComputedStyle(element).outlineStyle), 'none')
-        if (process.env.SEP_SCHEDULE_SCREENSHOT_DIR) {
-          await dialog.screenshot({ path: join(process.env.SEP_SCHEDULE_SCREENSHOT_DIR, `schedule-${theme}-${width}.png`) })
-        }
-        await page.keyboard.press('Enter')
-        await frames()
-        assert.deepEqual(await page.evaluate(() => [window.calls.approve, window.calls.deny, window.calls.revise]), [0, 0, 0])
-        await page.keyboard.press('Tab')
-        await facts.and(focused).waitFor()
-        await page.keyboard.press('Tab')
-        await details.and(focused).waitFor()
-        await page.keyboard.press('Tab')
-        await cancel.and(focused).waitFor()
-        assert.notEqual(await cancel.evaluate(element => window.getComputedStyle(element).outlineStyle), 'none')
-        await page.keyboard.press('Escape')
-        await dialog.waitFor({ state: 'hidden' })
-        await page.waitForFunction(() => window.calls.deny === 1)
-        await trigger.and(focused).waitFor()
-        await page.evaluate(() => { window.longSchedule = true })
-        await trigger.click()
-        await dialog.and(focused).waitFor()
-        assert.match(await facts.innerText(), /预计首次执行\s*2026年11月27日 18:05/)
-        assert.match(await facts.innerText(), /每天 18:05/)
-        assert.match(await details.innerText(), /示例收件人/)
-        assert.match(await details.innerText(), /交付成果\s*- 销售统计文档$/)
-        const left = await facts.boundingBox()
-        const right = await details.boundingBox()
-        if (width > 540) assert.ok(left.x < right.x && left.y === right.y)
-        else assert.ok(left.x === right.x && left.y < right.y)
-        assert.equal(await dialog.evaluate(element => element.scrollWidth > element.clientWidth), false)
-        const footer = dialog.locator('footer')
-        const before = await footer.boundingBox()
-        const scrollable = width > 540 ? details : dialog.locator('.feedback-review-body')
-        assert.equal(await scrollable.evaluate(element => {
-          element.scrollTop = element.scrollHeight
-          return element.scrollTop > 0
-        }), true)
-        assert.deepEqual(await footer.boundingBox(), before)
-        await dialog.getByRole('button', { name: '修改时间' }).click()
-        await page.waitForFunction(() => window.calls.revise === 1)
-        assert.equal(await page.evaluate(() => window.calls.approve), 0)
-        await trigger.click()
-        await dialog.getByRole('button', { name: '创建并启用' }).click()
-        await page.waitForFunction(() => window.calls.approve === 1)
-        assert.deepEqual(errors, [])
-        checks++
-      }
-      if (scheduleOnly) { await page.close(); continue }
     }
 
     await reset()

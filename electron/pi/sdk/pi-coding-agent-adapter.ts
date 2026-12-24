@@ -584,7 +584,7 @@ export function sessionToolOptions(
   scheduledTextDelivery = false,
   powerShellEnabled = false,
   scriptJobsEnabled = false,
-  workspaceXlsx = false,
+  spreadsheetsEnabled = false,
   spreadsheetConversionEnabled = false,
 ): { tools?: string[]; noTools?: 'all' } {
   if (disableTools) return { noTools: 'all' }
@@ -600,7 +600,7 @@ export function sessionToolOptions(
     ...registeredMediaNames,
     ...registeredVideoNames,
     ...(attachmentsEnabled ? [CONVERSATION_ATTACHMENT_TOOL] : []),
-    ...(workspaceXlsx ? [XLSX_FILE_TOOL] : []),
+    ...(spreadsheetsEnabled ? [XLSX_FILE_TOOL] : []),
     ...(spreadsheetConversionEnabled ? [SPREADSHEET_CONVERT_TOOL] : []),
     ...(pdfExportEnabled(toolPolicy) ? [PDF_EXPORT_TOOL] : []),
     ...(localMediaEnabled ? [LOCAL_MEDIA_TOOL] : []),
@@ -1147,7 +1147,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       }
       if (toolName === XLSX_FILE_TOOL) {
         return workspaceXlsxEnabled(config) && pi.getActiveTools().includes(toolName)
-          ? { block: false } : { block: true, reason: 'Workspace XLSX analysis is unavailable.' }
+          ? { block: false } : { block: true, reason: 'Spreadsheet reading is unavailable under this file policy.' }
       }
       if (toolName === SPREADSHEET_CONVERT_TOOL) {
         return spreadsheetConvertEnabled(config) && pi.getActiveTools().includes(toolName)

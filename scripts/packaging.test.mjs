@@ -78,9 +78,9 @@ test('release assembles once and gates production access and upload for each run
     const evaluate = value => runInNewContext(value.replace(/^\$\{\{\s*|\s*\}\}$/g, ''), context, { timeout: 1000 })
     assert.equal(evaluate(job.if), true)
     context.needs['verify-win-native'].result = 'skipped'
-    assert.equal(evaluate(job.if), false)
+    assert.equal(evaluate(job.if), !expected)
     context.vars.SEP_WINDOWS_NATIVE_DESKTOP = ''
-    assert.equal(evaluate(job.if), true)
+    assert.equal(evaluate(job.if), !expected)
     context.vars.SEP_WINDOWS_NATIVE_DESKTOP = 'enabled'
     context.needs['verify-win-native'].result = 'success'
     assert.equal(evaluate(job.environment.name), expected ? 'sep-download-production' : 'sep-download-validation')
@@ -113,6 +113,11 @@ test('Windows release validates the same installed NSIS payload before publishin
   assert.match(install.run, /verify-installed-native-scripts\.mjs[\s\S]*MainWindowHandle[\s\S]*Responding/)
   assert.match(install.run, /\$client = Start-Process [^\n]*-WindowStyle Normal/)
   assert.match(install.run, /Test-Path -LiteralPath \$profileDir[\s\S]*\$install = Start-Process/)
+  const preflight = jobs.validate.steps.find(step => step.name === 'Require the Windows installation gate for publication')
+  for (const [event_name, publish, enabled, reject] of [['push', false, '', true], ['workflow_dispatch', true, '', true],
+    ['workflow_dispatch', false, '', false], ['push', false, 'enabled', false]]) {
+    assert.equal(runInNewContext(preflight.if, { github: { event_name }, inputs: { publish }, vars: { SEP_WINDOWS_NATIVE_DESKTOP: enabled } }), reject)
+  }
   assert.equal(install['continue-on-error'], undefined)
   const check = jobs.publish.steps.findIndex(step => step.run?.includes('sha256sum --check --strict'))
   assert.ok(check >= 0 && check < jobs.publish.steps.findIndex(step => step.name === 'Merge platform artifacts'))
@@ -275,7 +280,35 @@ test('macOS native evidence requires one complete passing run for both engines',
     'bundled macOS PowerShell delivers staged output but cannot read host samples, bind listeners or spawn children',
     'macOS python connects directly to a loopback service',
     'macOS powershell connects directly to a loopback service',
+    'verified macOS python edits originals across directories without a directory grant',
+    'verified macOS powershell edits originals across directories without a directory grant',
     'macOS native interpreters publish a new scheduled report once',
+    'macOS direct scheduled interpreters update their originals and publish once',
+    'native macOS direct journals confirm the same boot across profiles',
+    'native macOS rejects read-only direct grants and preflight without modifying originals',
+    'native macOS python modifies a direct original while protecting private files',
+    'native macOS powershell modifies a direct original while protecting private files',
+    'macOS python direct arrangement cancelled keeps original edits without publishing',
+    'macOS python direct arrangement revoked keeps original edits without publishing',
+    'macOS python direct arrangement logout keeps original edits without publishing',
+    'macOS python direct arrangement root-replaced keeps original edits without publishing',
+    'macOS python direct arrangement storage-changed keeps original edits without publishing',
+    'macOS python direct arrangement permission-lost keeps original edits without publishing',
+    'macOS python direct arrangement timed-out keeps original edits without publishing',
+    'macOS powershell direct arrangement cancelled keeps original edits without publishing',
+    'macOS powershell direct arrangement revoked keeps original edits without publishing',
+    'macOS powershell direct arrangement logout keeps original edits without publishing',
+    'macOS powershell direct arrangement root-replaced keeps original edits without publishing',
+    'macOS powershell direct arrangement storage-changed keeps original edits without publishing',
+    'macOS powershell direct arrangement permission-lost keeps original edits without publishing',
+    'macOS powershell direct arrangement timed-out keeps original edits without publishing',
+    'native macOS cancels tar and waits for close before cleanup',
+    'native macOS python hands off one running script and delivers once',
+    'native macOS powershell hands off one running script and delivers once',
+    'verified macOS full-local python hands off and delivers once',
+    'verified macOS full-local powershell hands off and delivers once',
+    'native macOS python refuses an expired schedule after extraction',
+    'native macOS powershell refuses an expired schedule after extraction',
     'native macOS python is stopped on timeout and never publishes partial output',
     'native macOS powershell is stopped on timeout and never publishes partial output',
     'native macOS python reaps an explicitly cancelled script without delivering output',

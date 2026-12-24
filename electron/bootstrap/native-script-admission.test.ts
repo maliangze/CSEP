@@ -1,12 +1,13 @@
 import * as assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
-import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission, newScheduleScriptPolicy, windowsScriptJobsAdmitted } from './native-script-admission'
+import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission, nativeScriptJobsAdmitted, newScheduleScriptPolicy } from './native-script-admission'
 
 test('compatibility releases only issue policies understood by the previous schedule reader', () => {
   assert.equal(newScheduleScriptPolicy(undefined), undefined)
   assert.equal(newScheduleScriptPolicy('windows-v1'), 'windows-v1')
   assert.equal(newScheduleScriptPolicy('mac-staged-v1'), undefined)
+  assert.equal(newScheduleScriptPolicy('mac-direct-v1'), undefined)
 })
 
 const pins = { version: 1, files: {} }
@@ -26,11 +27,32 @@ test('ordinary builds cannot enable native scripts through the inherited candida
 })
 
 test('Windows x64 background jobs default to enabled in packaged and development builds', () => {
-  const input = { platform: 'win32', arch: 'x64' }
-  assert.equal(windowsScriptJobsAdmitted(input), true)
-  assert.equal(windowsScriptJobsAdmitted({ ...input, jobsOptIn: '1' }), true)
-  for (const rejected of [{ jobsOptIn: '0' }, { arch: 'arm64' }, { platform: 'darwin' }, { platform: 'linux' }]) {
-    assert.equal(windowsScriptJobsAdmitted({ ...input, ...rejected }), false)
+  for (const packaged of [true, false]) {
+    const input = { packaged, platform: 'win32', arch: 'x64' }
+    assert.equal(nativeScriptJobsAdmitted(input), true)
+    assert.equal(nativeScriptJobsAdmitted({ ...input, jobsOptIn: '1' }), true)
+    for (const rejected of [{ jobsOptIn: '0' }, { arch: 'arm64' }, { platform: 'linux' }]) {
+      assert.equal(nativeScriptJobsAdmitted({ ...input, ...rejected }), false)
+    }
+  }
+})
+
+test('macOS packages enable background jobs by default on both supported architectures', () => {
+  for (const arch of ['arm64', 'x64']) {
+    const input = { packaged: true, platform: 'darwin', arch }
+    assert.equal(nativeScriptJobsAdmitted(input), true)
+    assert.equal(nativeScriptJobsAdmitted({ ...input, jobsOptIn: '0' }), false)
+  }
+  assert.equal(nativeScriptJobsAdmitted({ packaged: true, platform: 'darwin', arch: 'ia32', jobsOptIn: '1' }), false)
+})
+
+test('macOS development background jobs require an explicit development resource path and opt-in', () => {
+  const input = { packaged: false, platform: 'darwin', arch: 'arm64',
+    resourcesPath: resolve('mac-dev'), jobsOptIn: '1' }
+  for (const arch of ['arm64', 'x64']) assert.equal(nativeScriptJobsAdmitted({ ...input, arch }), true)
+  for (const rejected of [{ arch: 'ia32' }, { jobsOptIn: undefined }, { jobsOptIn: '0' },
+    { resourcesPath: undefined }, { resourcesPath: 'relative' }]) {
+    assert.equal(nativeScriptJobsAdmitted({ ...input, ...rejected }), false)
   }
 })
 

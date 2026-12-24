@@ -54,6 +54,22 @@ test('packaging excludes CLI payloads and the trusted manifest is produced befor
   assert.doesNotMatch(hook, /afterDingTalkPack|afterFeishuPack|afterWecomPack/)
 })
 
+test('database packaging rejects invalid offline input without fetching or staging an executable', async t => {
+  const { databaseRelease, prepareDatabase } = await import('./database-assets.mjs')
+  const root = await mkdtemp(join(process.env.CSEP_TEST_TEMP ?? tmpdir(), 'database-archive-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const output = join(root, 'output')
+  const request = () => assert.fail('An explicit local input must not silently fall back to the network')
+  const [name, size] = databaseRelease.targets['win32-x64']
+  await assert.rejects(prepareDatabase(output, 'win32', 'x64', request, 'relative'), /must be absolute/)
+  await assert.rejects(prepareDatabase(output, 'win32', 'x64', request, root), { code: 'ENOENT' })
+  await writeFile(join(root, name), 'too short')
+  await assert.rejects(prepareDatabase(output, 'win32', 'x64', request, root), /file or size/)
+  await writeFile(join(root, name), Buffer.alloc(size))
+  await assert.rejects(prepareDatabase(output, 'win32', 'x64', request, root), /checksum mismatch/)
+  await assert.rejects(readFile(join(output, 'db-mcp-server.exe')), { code: 'ENOENT' })
+})
+
 test('CAD bundle includes Python and wheels and signs native wheel entries with an updated RECORD', async t => {
   const { zipSync, strToU8 } = await import('fflate')
   const root = await mkdtemp(join(process.env.CSEP_TEST_TEMP ?? tmpdir(), 'cadgen-bundle-'))

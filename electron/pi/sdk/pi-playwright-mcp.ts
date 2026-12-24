@@ -92,7 +92,7 @@ export function createPlaywrightMcpServer(platform: NodeJS.Platform = process.pl
       command: process.execPath,
       // Reuse Electron's Node runtime; no globally installed Node/npx required.
       env: { ELECTRON_RUN_AS_NODE: '1' },
-      args: [cli, '--browser', platform === 'win32' ? 'msedge' : 'chrome', '--headless',
+      args: [cli, '--browser', platform === 'win32' ? 'msedge' : 'chrome', '--headless', '--sandbox',
         '--isolated', '--image-responses', 'omit', '--snapshot-mode', 'full',
         '--timeout-navigation', '20000', '--timeout-action', '5000'],
     },

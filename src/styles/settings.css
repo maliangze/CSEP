@@ -89,6 +89,11 @@
 .ent-settings-label { display: grid; min-width: 0; gap: 6px; }
 .ent-settings-label strong { font-size: var(--ent-fs-nav); font-weight: 600; }
 .ent-settings-label span { color: var(--ent-ink-3); font-size: var(--ent-fs-body); }
+.ent-mac-wechat-share-guide { display: grid; gap: 18px; min-width: 0; padding: 22px 0; color: var(--ent-ink-2); font-size: var(--ent-fs-body); line-height: 1.6; overflow-wrap: anywhere; }
+.ent-mac-wechat-share-guide h4 { margin: 0; color: var(--ent-ink); font-size: var(--ent-fs-nav); font-weight: 600; }
+.ent-mac-wechat-share-guide :is(p, ol) { margin: 6px 0 0; }
+.ent-mac-wechat-share-guide ol { padding-inline-start: 1.5em; list-style: decimal; }
+.ent-mac-wechat-share-guide li + li { margin-top: 4px; }
 .ent-account-block { display: grid; gap: 16px; padding: 18px 0; min-width: 0; overflow-wrap: anywhere; }
 .ent-settings-profile-row + .ent-account-block, .ent-account-logout { border-top: 1px solid var(--ent-line-soft); }
 .ent-account-form, .ent-account-email { display: grid; gap: 8px; justify-items: start; min-width: 0; }

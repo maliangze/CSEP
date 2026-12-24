@@ -1,12 +1,14 @@
 import * as assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { unlinkSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile, lstat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { bindConversationPythonBackend, bindConversationScriptBackend, developmentScriptBackends, internalConversationScriptBackends, internalScheduledScriptBackends } from './conversation-script-runtime'
+import { bindConversationPythonBackend, bindConversationScriptBackend, developmentScriptBackends, internalConversationScriptBackends, internalScheduledScriptBackends, windowsScriptBackends } from './conversation-script-runtime'
 import { runtimeFileToolPolicy } from './file-tool-policy'
+import { boundedScriptTimeout, SCRIPT_CLEANUP_RESERVE_MS } from './script-run-limits'
 import type { TaskToolPolicy } from './run-types'
 import { decodeScriptBrokerReply, decodeScriptBrokerTerminal, readDevelopmentWindowsScriptPins, ScriptBrokerStream, supportsWindowsScriptDeadline, supportsWindowsScriptLifecycle, verifyScriptBrokerResources, windowsScriptBroker } from './windows-script-broker'
 
@@ -102,13 +104,33 @@ it('does not select native execution for a turn with explicit managed path rules
   }
 })
 
+it('enables Windows direct arrangements only with existing storage and effective local access', async () => {
+  const options = { resourcesPath: tmpdir(), userDataDir: tmpdir(), imagePins: {} }
+  const manager = { async allocateActiveScriptStaging() { return assert.fail('unexpected staging') } }
+  const unsupported = windowsScriptBackends(options, manager, false)
+  const backends = windowsScriptBackends(options, { ...manager, async acquireDirectScriptLease() { return async () => {} } }, true)
+  for (const engine of ['python', 'powershell'] as const) {
+    assert.equal(unsupported.conversation[engine].directArrangement, undefined)
+    assert.equal(backends.conversation[engine].directArrangement, true)
+    assert.equal(backends.scheduled![engine].directArrangement, undefined)
+    const policy = { ...runtimeFileToolPolicy(undefined, tmpdir()), fileAccess: 'local' as const }
+    const turn = { policy, directEntry: 'arrangement' as const, signal: new AbortController().signal, assertCurrent() {} }
+    assert.ok(backends.conversation[engine](turn))
+    assert.equal(backends.conversation[engine]({ ...turn, policy: { ...policy, confirmFileWrites: true } }), undefined)
+    const execute = backends.conversation[engine](turn)!
+    policy.deniedPaths = ['blocked']
+    await assert.rejects(execute('', 'pass'), /policy changed/)
+  }
+})
+
 it('passes full-local to the broker only for effective, confirmed desktop access', async t => {
   const parent = await mkdtemp(join(await realpath(tmpdir()), 'csep-script-access-'))
   let number = 0
   const launched: Array<string | undefined> = []
   t.after(() => rm(parent, { recursive: true, force: true }))
   const backend = bindConversationPythonBackend(
-    { async allocateActiveScriptStaging() { return { root: join(parent, `stage-${++number}`), assertActive() {} } } },
+    { acquireDirectScriptLease: async () => async () => {},
+      async allocateActiveScriptStaging() { return { root: join(parent, `stage-${++number}`), assertActive() {} } } },
     async (_engine, _code, _layout, _assertActive, _signal, access) => {
       launched.push(access)
       return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
@@ -162,6 +184,11 @@ it('only accepts a broker refusal bound to the current run, engine and access mo
     assert.match(String(result.error), new RegExp(name))
   }
   assert.equal(reply({ ...refusal, access: 'full-local' }, 'full-local').state, 'not-started')
+  const busy = { ...refusal, reason: 'direct-busy' }
+  assert.equal(reply(busy).state, 'reap-unknown')
+  const direct = reply({ ...busy, access: 'full-local' }, 'full-local')
+  assert.equal(direct.state, 'not-started')
+  assert.equal((direct.error as Error).name, 'NativeScriptDirectBusy')
   assert.equal(reply(refusal, 'full-local').state, 'reap-unknown')
   for (const extra of [{ access: 'full-local' }, { run: 'b'.repeat(32) }, { engine: 'powershell' }, { version: 2 }, { reason: 'other' }, { stderr: '' }]) {
     assert.equal(reply({ ...refusal, ...extra }).state, 'reap-unknown')
@@ -171,6 +198,61 @@ it('only accepts a broker refusal bound to the current run, engine and access mo
     assert.equal(decodeScriptBrokerReply(invalid, run, 'python', 'staged').state, 'reap-unknown')
   }
   assert.equal(decodeScriptBrokerReply(frame({ stdout: Buffer.from(wire).toString('base64') }), run, 'python', 'staged').state, 'reaped')
+})
+
+it('never extends script time and refuses invalid or exhausted scheduled budgets', () => {
+  for (const timeout of [0, -1, 1.5, NaN, Infinity, 7_200_001]) {
+    assert.throws(() => boundedScriptTimeout(timeout), /deadline/)
+    assert.throws(() => boundedScriptTimeout(timeout, () => 120_000), /deadline/)
+  }
+  assert.equal(boundedScriptTimeout(7_200_000), 7_200_000)
+  assert.equal(boundedScriptTimeout(9000), 9000)
+  assert.equal(boundedScriptTimeout(9000, () => 120_000), 9000)
+  assert.equal(boundedScriptTimeout(9000, () => SCRIPT_CLEANUP_RESERVE_MS + 42.5), 42)
+  for (const remaining of [NaN, Infinity, -Infinity, SCRIPT_CLEANUP_RESERVE_MS, 0]) {
+    assert.throws(() => boundedScriptTimeout(9000, () => remaining), /剩余时间不足/)
+  }
+})
+
+it('reports not-started when the verified Windows broker disappears before spawn', async t => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'csep-missing-broker-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const root = join(dir, 'native-chat-sandbox'), stage = join(dir, run)
+  const broker = join(root, 'csep-script-broker.exe')
+  await mkdir(join(root, 'python'), { recursive: true })
+  await mkdir(stage)
+  await writeFile(broker, 'broker')
+  await writeFile(join(root, 'python', 'python.exe'), 'python')
+  const imagePins = { version: 3, files: { 'csep-script-broker.exe': digest('broker'), 'python/python.exe': digest('python') } }
+  const launch = windowsScriptBroker({ resourcesPath: dir, imagePins, systemRoot: dir, userDataDir: dir })
+  let checks = 0
+  const events: string[] = []
+  const result = await launch('powershell', 'exit 0', { root: stage, work: stage, scratch: stage, inputs: stage, outputs: stage },
+    () => { if (++checks === 2) unlinkSync(broker) }, undefined, 'full-local', 5000,
+    { started: () => events.push('started'), exited: () => events.push('exited') })
+  assert.equal(checks, 2)
+  assert.deepEqual(events, [])
+  assert.equal(result.state, 'not-started')
+  assert.match(String(result.error), /resources are unavailable/)
+})
+
+it('rechecks the scheduled deadline after Windows resource verification and source staging', async t => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'csep-budget-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const root = join(dir, 'native-chat-sandbox'), stage = join(dir, run)
+  await mkdir(join(root, 'python'), { recursive: true })
+  await mkdir(stage)
+  await writeFile(join(root, 'csep-script-broker.exe'), 'broker')
+  await writeFile(join(root, 'python', 'python.exe'), 'python')
+  const imagePins = { version: 3, files: { 'csep-script-broker.exe': digest('broker'), 'python/python.exe': digest('python') } }
+  const launch = windowsScriptBroker({ resourcesPath: dir, imagePins, systemRoot: dir, userDataDir: dir })
+  for (const [engine, file] of [['python', 'program.py'], ['powershell', 'program.ps1']] as const) {
+    const result = await launch(engine, 'pass', { root: stage, work: stage, scratch: stage, inputs: stage, outputs: stage },
+      () => {}, undefined, 'staged', 9000, undefined, () => SCRIPT_CLEANUP_RESERVE_MS)
+    assert.equal(result.state, 'not-started')
+    assert.match(String(result.error), /剩余时间不足/)
+    assert.ok((await readFile(join(stage, file), 'utf8')).endsWith('pass'))
+  }
 })
 
 it('checks complete pinned contents and rejects missing or changed resources before staging source', async t => {
@@ -212,6 +294,59 @@ it('checks complete pinned contents and rejects missing or changed resources bef
 
 const devResources = process.env.SEP_WINDOWS_NATIVE_SCRIPT_TEST_RESOURCES
 const windowsResourcesUnavailable = !devResources || process.platform !== 'win32' || process.arch !== 'x64'
+
+it('Windows full-local brokers exclude both engines until cancellation without blocking staged runs', {
+  skip: process.env.SEP_WINDOWS_SCRIPT_MUTEX_TEST !== '1', timeout: 150_000,
+}, async t => {
+  assert.ok(!windowsResourcesUnavailable, 'Expected Windows x64 and prepared native resources.')
+  const userDataDir = await mkdtemp(join(await realpath(tmpdir()), 'csep-mutex-'))
+  const imagePins = await readDevelopmentWindowsScriptPins(devResources!)
+  const launch = windowsScriptBroker({ resourcesPath: devResources!, imagePins, userDataDir, systemRoot: process.env.SystemRoot })
+  let sequence = 0, uncertain = false
+  t.after(async () => { if (!uncertain) await rm(userDataDir, { recursive: true, force: true }) })
+  const execute = async (engine: 'python' | 'powershell', access: 'full-local' | 'staged', code: string, signal?: AbortSignal) => {
+    const root = join(userDataDir, 'script-staging', 'v1', 'b'.repeat(64), 'active', String(++sequence).padStart(32, '0'))
+    const work = join(root, 'execution-copy')
+    const layout = { root, work, inputs: join(work, 'inputs'), outputs: join(work, 'outputs'), scratch: join(work, 'scratch') }
+    await Promise.all([layout.inputs, layout.outputs, layout.scratch].map(path => mkdir(path, { recursive: true })))
+    try {
+      const result = await launch(engine, code, layout, () => {}, signal, access, 60_000)
+      if (result.state === 'reap-unknown') uncertain = true
+      return result
+    } catch (error) { uncertain = true; throw error }
+  }
+  const marker = join(userDataDir, 'script-staging', 'v1', 'b'.repeat(64), 'active', '1'.padStart(32, '0'), 'execution-copy', 'scratch', 'started')
+  const controller = new AbortController()
+  const owner = execute('powershell', 'full-local',
+    "$ErrorActionPreference='Stop'; New-Item -Path scratch/started -ItemType File | Out-Null; Start-Sleep -Seconds 90", controller.signal)
+  const checkPython = async (access: 'full-local' | 'staged') => {
+    const reply = await execute('python', access, "print('ready')")
+    assert.equal(reply.state, 'reaped', 'error' in reply ? String(reply.error) : undefined)
+    assert.equal(reply.execution.exitCode, 0)
+    assert.equal(reply.execution.stdout.trim(), 'ready')
+  }
+  try {
+    for (let i = 0; i < 300; i++) {
+      const early = await Promise.race([owner, delay(50)])
+      if (early) assert.fail('error' in early ? String(early.error) : `Owner exited early: ${early.execution.status}`)
+      if ((await lstat(marker).catch(() => undefined))?.isFile()) break
+    }
+    assert.ok((await lstat(marker)).isFile())
+    for (const engine of ['python', 'powershell'] as const) {
+      const refused = await execute(engine, 'full-local', 'exit')
+      assert.equal(refused.state, 'not-started')
+      assert.ok(refused.error instanceof Error && refused.error.name === 'NativeScriptDirectBusy')
+    }
+    await checkPython('staged')
+  } finally {
+    controller.abort()
+    await owner
+  }
+  const stopped = await owner
+  assert.equal(stopped.state, 'reaped')
+  assert.equal(stopped.execution.status, 'cancelled')
+  await checkPython('full-local')
+})
 
 it('a restricted Windows host reports a pre-launch refusal for both engines without collecting output', {
   skip: windowsResourcesUnavailable || process.env.SEP_WINDOWS_NATIVE_SCRIPT_RESTRICTED_HOST_TEST !== '1',
@@ -331,6 +466,58 @@ Copy-Item -LiteralPath 'inputs/sample.txt' -Destination 'outputs/${output}'
     async visitOutputs(directory) { delivered = await readFile(join(directory, output)) } })
   assert.equal(result.exitCode, 0, result.stderr)
   assert.deepEqual(delivered, expected)
+})
+
+for (const engine of ['python', 'powershell'] as const) it(`Windows ${engine} edits originals across directories with approved arrangement access`, {
+  skip: windowsResourcesUnavailable,
+}, async t => {
+  const userDataDir = await mkdtemp(join(await realpath(tmpdir()), 'csep-win-direct-'))
+  t.after(() => rm(userDataDir, { recursive: true, force: true }))
+  const active = join(userDataDir, 'script-staging', 'v1', 'b'.repeat(64), 'active')
+  const root = join(active, run)
+  await mkdir(active, { recursive: true })
+  const originals: string[] = []
+  for (const directory of ['first', 'second']) {
+    const folder = join(userDataDir, directory)
+    await mkdir(folder)
+    const file = join(folder, 'original.txt')
+    await writeFile(file, 'before')
+    originals.push(file)
+  }
+  let leased = false
+  const manager = {
+    async allocateActiveScriptStaging() { return { root, assertActive() {} } },
+    async acquireDirectScriptLease(stage: string) {
+      assert.equal(stage, root)
+      assert.equal(leased, false)
+      leased = true
+      return async () => { leased = false }
+    },
+  }
+  const { conversation } = await developmentScriptBackends('windows', {
+    resourcesPath: devResources!, userDataDir, systemRoot: process.env.SystemRoot,
+  }, manager)
+  const backend = conversation[engine]
+  assert.equal(backend?.directArrangement, true)
+  const policy = { ...runtimeFileToolPolicy(undefined, userDataDir), fileAccess: 'local' as const }
+  const execute = backend?.({ policy, directEntry: 'arrangement', assertCurrent() {}, signal: new AbortController().signal })
+  assert.ok(execute)
+  const code = engine === 'python' ? `
+from pathlib import Path
+for name in ${JSON.stringify(originals)}:
+    path = Path(name)
+    path.write_bytes(path.read_bytes() + b'-after')
+` : `
+$ErrorActionPreference = 'Stop'
+foreach ($path in @(${originals.map(file => "'" + file.replaceAll("'", "''") + "'").join(',')})) {
+  [IO.File]::WriteAllText($path, [IO.File]::ReadAllText($path) + '-after')
+}
+`
+  const result = await execute('', code)
+  assert.equal(result.exitCode, 0, result.stderr)
+  for (const file of originals) assert.equal(await readFile(file, 'utf8'), 'before-after')
+  assert.equal(leased, false)
+  await assert.rejects(lstat(root), { code: 'ENOENT' })
 })
 
 for (const engine of ['python', 'powershell'] as const) it(`validates nested staged input paths over MAX_PATH before launching ${engine}`, {

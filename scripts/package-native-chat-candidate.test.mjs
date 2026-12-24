@@ -7,12 +7,13 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import {
   blockedEntry, blockedSource, candidateBuilderProject, candidatePackConfig, parseCandidatePins, stageCandidateResources,
   internalEntry, internalSource, scheduledSmokeSource, verifyCandidatePackage, verifyCandidateResources,
   standardProbePackConfig, verifyStandardProbePackage,
-} from './package-native-chat-candidate.mjs'
+} from './native-chat-candidate.mjs'
 import { prepareWindowsScriptResources } from './prepare-windows-script-resources.mjs'
 
 const files = {
@@ -23,6 +24,11 @@ const files = {
 const pins = { version: 1, files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [
   name, createHash('sha256').update(bytes).digest('hex'),
 ])) }
+
+test('candidate CLI reports invalid arguments with a failure status', async () => {
+  const cli = fileURLToPath(new URL('./package-native-chat-candidate.mjs', import.meta.url))
+  await assert.rejects(promisify(execFile)(process.execPath, [cli]), { code: 1, stderr: /Usage: node scripts\/package-native-chat-candidate\.mjs/ })
+})
 
 async function fixture(t) {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'csep-native-candidate-test-'))

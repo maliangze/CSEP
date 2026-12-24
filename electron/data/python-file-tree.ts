@@ -51,6 +51,21 @@ export async function pythonDirectory(path: string, create = false): Promise<Big
   return info
 }
 
+export async function inspectPythonFile(path: string, limit: number) {
+  const before = await lstat(path, { bigint: true })
+  if (!before.isFile() || before.nlink !== 1n || before.ino === 0n || before.size > limit) throw new Error('Unsupported Python file or size exceeds the limit.')
+  const handle = await open(path, constants.O_RDONLY | noFollow)
+  try {
+    const info = await handle.stat({ bigint: true })
+    if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino || info.nlink !== 1n || info.size > limit || await realpath(path) !== path) throw new Error('Python file changed.')
+    const buffer = Buffer.alloc(Number(info.size) + 1)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    const after = await handle.stat({ bigint: true })
+    if (BigInt(bytesRead) !== info.size || after.mtimeNs !== info.mtimeNs || after.ctimeNs !== info.ctimeNs) throw new Error('Python file changed.')
+    return { info: after, bytes: buffer.subarray(0, bytesRead) }
+  } finally { await handle.close() }
+}
+
 export interface PythonTreeFile { path: string; parts: string[]; stat: BigIntStats }
 
 interface VerifiedInputEntry { readonly sha256: string; readonly byteLength: number }

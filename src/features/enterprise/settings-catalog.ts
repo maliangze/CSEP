@@ -37,7 +37,7 @@ const SETTINGS_PAGES: readonly SettingsPage[] = [
     { id: 'speech', title: '语音输入', keywords: '允许语音输入 麦克风 权限 系统 设置 microphone' },
   ] },
   { id: 'wechat-share', title: '微信分享', group: '个人', sections: [
-    { id: 'wechat-share', title: '微信聊天记录分享', keywords: '微信 聊天记录 分享 Windows 入口 安装 证书 wechat' },
+    { id: 'wechat-share', title: '微信聊天记录分享', keywords: '微信 聊天记录 分享 Windows 入口 安装 证书 wechat macOS 访达 Finder 登录项与扩展 共享扩展 合并转发' },
   ] },
 ]
 

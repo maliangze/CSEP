@@ -26,6 +26,9 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 const illegal = /[<>:"/\\|?*\p{Cc}]/u
 const segment = z.string().min(1).refine(value => !illegal.test(value) && !/[. ]$/.test(value))
 const settingsSchema = z.array(z.object({ root: absolute, system: z.boolean(), since: z.number().nonnegative() }).strict())
+export function archiveStorageRoots(text: string): string[] {
+  return settingsSchema.parse(JSON.parse(text)).map(item => item.root)
+}
 const failureSchema = z.enum(['space', 'unwritable', 'location', 'unsupported', 'source', 'reconnect'])
 export type ResultArchiveFailureReason = z.infer<typeof failureSchema>
 const entrySchema = z.object({ root: absolute, day, folder: segment, target: segment.nullable(), version: z.string(), name: segment,

@@ -565,7 +565,7 @@ export class ConversationExecutor {
         listWechatResults: scheduledWechatResults?.list,
         creations: this.options.scheduledCreationManagement,
         readOnly: readOnlySchedules, hasUncreatedConversationSchedule: hasUncreatedScheduleContext,
-        context: { key: `${taskId}:${queued.messageId ?? 'initial'}`, modelId: employee.modelId,
+        context: { key: `${taskId}:${queued.messageId ?? runId}`, modelId: employee.modelId,
           subscriptionId: employee.subscriptionId, workDir: workDir ?? undefined },
         conversationIds: async () => {
           const ids = new Set(scheduledFollowup ? [scheduledFollowup.definitionId] : [])
@@ -642,7 +642,9 @@ export class ConversationExecutor {
         if (!isActiveTurn()) throw new Error('The script chat turn is no longer active.')
       } : undefined
       const scriptTurn = assertScriptChat && !scheduleDraftTurn
-        ? { policy: toolPolicy, signal: mediaSignal, assertCurrent: assertScriptChat } : undefined
+        ? { policy: toolPolicy, signal: mediaSignal, assertCurrent: assertScriptChat,
+          directEntry: !fixture && !wechat && !wecom && !queued.scriptSummary && queued.arrangement?.mode === 'conversation' &&
+            !queued.arrangement.scheduledOrigin && toolPolicy?.fileAccess === 'local' ? 'conversation' as const : undefined } : undefined
       let scheduleContextActive = false
       const scheduleContextScriptTurn = assertScriptChat && scheduleDraftTurn && conversationSchedule && !fixture && toolPolicy?.fileAccess === 'workspace'
         ? { policy: toolPolicy, signal: mediaSignal, assertCurrent: () => {

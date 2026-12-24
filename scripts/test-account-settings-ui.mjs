@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { chromium } from 'playwright-core'
+import { tsImport } from 'tsx/esm/api'
 import { createServer } from 'vite'
 
 const output = process.env.CSEP_ACCOUNT_UI_OUTPUT
@@ -11,12 +12,14 @@ await mkdir(output, { recursive: true })
 const modules = await realpath(resolve('node_modules'))
 const serve = process.argv.includes('--serve')
 let html = ''
+const { default: previewConfig } = await tsImport('../vite.preview.config.ts', import.meta.url)
 const server = await createServer({
-  configFile: resolve('vite.preview.config.ts'),
+  ...previewConfig,
+  configFile: false, // Avoid Vite's temporary config bundle inside the checkout.
   cacheDir: join(output, 'vite-cache'),
   logLevel: 'error',
   server: { host: '127.0.0.1', port: serve ? 5188 : 0, strictPort: false, fs: { allow: [resolve('.'), modules, output] } },
-  plugins: [{ name: 'account-settings-fixture', configureServer(vite) {
+  plugins: [...previewConfig.plugins, { name: 'account-settings-fixture', configureServer(vite) {
     vite.middlewares.use('/__account-test', (_request, response) => {
       response.setHeader('Content-Type', 'text/html; charset=utf-8')
       response.end(html)
@@ -38,7 +41,8 @@ try {
     const {FeedbackProvider}=await import('/components/feedback/FeedbackProvider.tsx');
     const {ProfileSettingsDialog}=await import('/components/enterprise/ProfileSettingsDialog.tsx');
     const initial = { id:'example', name:'示例用户', email:'example@example.test', role:'USER', emailVerifiedAt:null };
-    const state=window.accountFixture={ profile:initial, verify:0, email:0, password:0, logout:0, shareStarts:0 };
+    const params = new URLSearchParams(location.search);
+    const state=window.accountFixture={ profile:initial, verify:0, email:0, password:0, logout:0, shareStarts:0, shareStatusReads:0 };
     const share = (status, message, extra) => ({ status, message, installed:false, certificateAvailable:false, localSigning:true, ...extra });
     const disabledShare = share('disabled','微信分享入口尚未启用。');
     state.share = disabledShare;
@@ -49,6 +53,7 @@ try {
     };
     const data = data => ({success:true,data:structuredClone(data)});
     window.electronAPI={
+      platform:params.has('mac')?'darwin':'win32',
       getDefaultWorkspaceDirectory:async()=>data(null),
       getAccountProfile:async()=>data(state.profile),
       updateAccountName:async({name})=>data(state.profile={...state.profile,name}),
@@ -56,7 +61,7 @@ try {
       changeAccountEmail:async()=>{state.email++;return data({message:'已向新邮箱发送确认邮件'});},
       changeAccountPassword:async({currentPassword})=>{state.password++;return currentPassword==='wrong'?{success:false,error:{message:'当前密码不正确'}}:data({message:'密码已修改',computePasswordSync:'PENDING'});},
       openForgotPassword:async()=>({success:true}),
-      getWindowsWechatShareStatus:async()=>data(state.share),
+      getWindowsWechatShareStatus:async()=>{state.shareStatusReads++;return data(state.share);},
       enableWindowsWechatShare:async()=>{
         state.shareStarts++;
         state.shareProgress({phase:'downloading',receivedBytes:12000000,totalBytes:46431500});
@@ -66,7 +71,7 @@ try {
     function Fixture(){
       const [profile,setProfile]=React.useState({ user:{...initial,avatar:null}, enterprise:null });
       const update=React.useCallback(user=>setProfile(current=>({...current,user:{...current.user,...user}})),[]);
-      const dark=new URLSearchParams(location.search).has('dark');
+      const dark=params.has('dark');
       return React.createElement('div',{className:'ent-shell'+(dark?' dark':''), 'data-theme':dark?'dark':'light'},
         React.createElement(ProfileSettingsDialog,{profile,userName:profile.user.name,canManage:false,uploading:null,error:null,sidebarCollapsed:false,
           onToggleSidebar:()=>{},onUploadAvatar:async()=>{},onUploadLogo:async()=>{},onRefresh:async()=>{},onProfile:update,onLogout:async()=>{state.logout++;},onClose:()=>{},models:[]}));
@@ -82,7 +87,8 @@ try {
     const page = await browser.newPage({ viewport })
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
-    await page.goto(`${previewUrl}${theme === 'dark' ? '?dark' : ''}`)
+    const themeQuery = theme === 'dark' ? '?dark' : ''
+    await page.goto(`${previewUrl}${themeQuery}`)
     const nav = name => page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name, exact: true })
     const count = key => page.evaluate(key => window.accountFixture[key], key)
     const screenshot = async name => {
@@ -174,8 +180,29 @@ try {
     await button('退出登录').click()
     await page.waitForFunction(() => window.accountFixture.logout === 1)
     assert.deepEqual(errors, [])
-    await page.close()
     console.log(`PASS account settings (${theme}, ${viewport.width}×${viewport.height})`)
+
+    await page.goto(`${previewUrl}?mac${theme === 'dark' ? '&dark' : ''}`)
+    await nav('微信分享').click()
+    const guide = page.getByRole('region', { name: '微信聊天记录分享', exact: true })
+    await guide.getByRole('heading', { name: '首次启用' }).waitFor()
+    await guide.getByText('「系统设置 → 通用 → 登录项与扩展」', { exact: true }).waitFor()
+    await guide.getByText(/访达（Finder）.*共享 → 编辑扩展/).waitFor()
+    await guide.getByRole('heading', { name: '转发微信聊天记录' }).waitFor()
+    await guide.getByText('「合并转发」', { exact: true }).waitFor()
+    await guide.getByText(/转发到其他应用/).first().waitFor()
+    await guide.getByText('「加入草稿」', { exact: true }).waitFor()
+    assert.equal(await guide.getByRole('button').count(), 0)
+    assert.equal(await count('shareStatusReads'), 0)
+    assert.equal(await count('shareStarts'), 0)
+    await screenshot('wechat-share-mac')
+    await search.fill('macOS 共享扩展')
+    await page.getByRole('heading', { name: '微信分享 / 微信聊天记录分享' }).waitFor()
+    await page.getByRole('heading', { name: '首次启用' }).waitFor()
+    assert.equal(await count('shareStatusReads'), 0)
+    assert.deepEqual(errors, [])
+    await page.close()
+    console.log(`PASS macOS WeChat share guide (${theme}, ${viewport.width}×${viewport.height})`)
   }
 } catch (error) {
   console.error(error)

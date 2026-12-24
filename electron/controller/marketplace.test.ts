@@ -49,7 +49,7 @@ function setup(open: (url: string) => Promise<void>, channel: string = INVOKE_CH
   return route
 }
 
-test('marketplace opens only the fixed URL from the trusted main frame without reading credentials or tasks', async () => {
+test('marketplace opens the configured SEP web page only from the trusted main frame without reading credentials or tasks', async () => {
   const calls: string[] = []
   const route = setup(async url => { calls.push(url) })
   assert.equal(route.trustedMainFrame, true)
@@ -61,7 +61,16 @@ test('marketplace opens only the fixed URL from the trusted main frame without r
   const context = new Proxy({}, { get: () => assert.fail('Must not access credentials or task services') })
   const result = await route.handle(context as never, undefined as never)
   assert.deepEqual(result, { success: true })
-  assert.deepEqual(calls, ['https://sep.longdaoec.com/marketplace'])
+  assert.deepEqual(calls, ['https://sep.example.test/marketplace'])
+})
+
+test('marketplace does not open invalid or credential-bearing SEP web URLs', async () => {
+  for (const base of ['file:///private', 'https://user:password@sep.example.test', 'invalid']) {
+    let calls = 0
+    const route = setup(async () => { calls++ }, INVOKE_CHANNELS.MARKETPLACE_OPEN, base)
+    await assert.rejects(() => Promise.resolve(route.handle({} as never, undefined as never)), { code: 'SERVICE_UNAVAILABLE' })
+    assert.equal(calls, 0)
+  }
 })
 
 test('marketplace opening failure has a readable error without exposing OS details', async () => {

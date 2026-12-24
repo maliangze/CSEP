@@ -1,11 +1,16 @@
 import { strict as assert } from 'node:assert'
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { setLogSink } from '../common/logger'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { ScriptStageRecoveryTarget, VerifyScriptStageStop } from '../data/script-staging-store'
 import { runStagedScript } from './staged-script-runtime'
 import { TaskManager } from './task-manager'
+import { bindConversationScriptBackend } from './conversation-script-runtime'
+import { runtimeFileToolPolicy } from './file-tool-policy'
 
 const done = { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } as const
 const owner = { member: 'member', enterprise: 'enterprise' }
@@ -223,6 +228,147 @@ test('active-only staging is retained after unconfirmed teardown and is not scan
   await activate(create(verify))
   assert.equal(await readFile(join(staging.root, 'execution-copy', 'outputs', 'partial.bin'), 'utf8'), 'unpublished')
   assert.deepEqual(await readdir(dirname(dirname(staging.root))), ['active'])
+})
+
+test('direct scripts retain an unconfirmed stop across restarts and account changes, independently of staged runs', async t => {
+  const { home, create, activate, live } = await fixture(t)
+  const calls: string[] = []
+  const policy = runtimeFileToolPolicy(undefined, home, { desktopConversation: true })
+  const execute = (manager: TaskManager, local = true) => bindConversationScriptBackend(manager, async (_engine, code) => {
+    calls.push(code)
+    if (code === 'refused') return { state: 'not-started', error: new Error('refused') }
+    if (code === 'lost') throw new Error('lost reply')
+    return { state: 'reaped', execution: done }
+  }, 'python')({ policy: local ? { ...policy, fileAccess: 'local' } : policy, signal: new AbortController().signal, assertCurrent() {} })!
+  await assert.rejects(execute(live)('', 'refused'), /refused/)
+  await execute(live)('', 'success')
+  await assert.rejects(execute(live)('', 'lost'), /lost reply/)
+  const restarted = create()
+  await activate(restarted)
+  await assert.rejects(execute(restarted)('', 'retry'), /could not be confirmed stopped/)
+  await activate(restarted, 'second-member')
+  await assert.rejects(execute(restarted)('', 'other'), /could not be confirmed stopped/)
+  await execute(restarted, false)('', 'isolated')
+  assert.deepEqual(calls, ['refused', 'success', 'lost', 'isolated'])
+})
+
+for (const replace of [false, true]) test(`failed direct journal sync rolls back only its own file (replacement=${replace})`, async t => {
+  const { live, home } = await fixture(t)
+  const stage = await live.allocateActiveScriptStaging()
+  const file = join(home, 'script-staging', 'v1', 'direct-pending-v1.json')
+  const sample = await open(join(home, 'sample'), 'wx')
+  const prototype = Object.getPrototypeOf(sample) as typeof sample
+  await sample.close()
+  const sync = t.mock.method(prototype, 'sync', async () => {
+    if (replace) {
+      await rename(file, `${file}.old`)
+      await writeFile(file, 'other run', { flag: 'wx' })
+    }
+    throw new Error('simulated disk error')
+  })
+  try { await assert.rejects(live.acquireDirectScriptLease(stage.root), /simulated disk error/) }
+  finally { sync.mock.restore() }
+  if (replace) {
+    assert.equal(await readFile(file, 'utf8'), 'other run')
+    await assert.rejects(live.acquireDirectScriptLease(stage.root), { code: 'EEXIST' })
+  } else {
+    await missing(file)
+    const release = await live.acquireDirectScriptLease(stage.root)
+    await release()
+    await missing(file)
+  }
+})
+
+test('a failed direct release retains the matching stage, preserves success and fences only direct runs', async t => {
+  const { live, home } = await fixture(t)
+  let root = '', launches = 0, deliveries = 0, warnings = 0
+  const authority = {
+    allocateActiveScriptStaging: () => live.allocateActiveScriptStaging(),
+    async acquireDirectScriptLease(path: string) {
+      root = path
+      await live.acquireDirectScriptLease(path)
+      return async () => { throw new Error('release failed') }
+    },
+  }
+  t.after(setLogSink(record => {
+    if (record.scope !== 'script-runtime') return
+    warnings++
+    throw new Error('diagnostic sink failed')
+  }))
+  const policy = runtimeFileToolPolicy(undefined, home, { desktopConversation: true })
+  const backend = bindConversationScriptBackend(authority, async () => {
+    launches++
+    return { state: 'reaped', execution: done }
+  }, 'powershell')
+  const turn = { policy, signal: new AbortController().signal, assertCurrent() {} }
+  const direct = backend({ ...turn, policy: { ...policy, fileAccess: 'local' } })!
+  const result = await direct('', 'once', undefined, { async visitOutputs() { deliveries++ } })
+  assert.equal(result.status, 'finished')
+  assert.equal(deliveries, 1)
+  assert.equal(warnings, 1)
+  assert.ok((await lstat(root)).isDirectory())
+  assert.equal(JSON.parse(await readFile(join(home, 'script-staging', 'v1', 'direct-pending-v1.json'), 'utf8')).id, basename(root))
+  await assert.rejects(direct('', 'blocked'), /could not be confirmed stopped/)
+  assert.equal((await backend(turn)!('', 'staged')).status, 'finished')
+  assert.equal(launches, 2)
+})
+
+test('a changed direct lease is not removed even if its contents match the prior lease', async t => {
+  const { live, home } = await fixture(t)
+  const stage = await live.allocateActiveScriptStaging()
+  const release = await live.acquireDirectScriptLease(stage.root)
+  const lock = join(home, 'script-staging', 'v1', 'direct-pending-v1.json')
+  const record = await readFile(lock)
+  await rename(lock, `${lock}.old`)
+  await writeFile(lock, record)
+  await assert.rejects(release(), /lease changed/)
+  assert.deepEqual(await readFile(lock), record)
+  await assert.rejects(live.acquireDirectScriptLease(stage.root), { code: 'EEXIST' })
+})
+
+test('offline Windows review requires an older matching run and never replays or removes its staged files', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { live, home } = await fixture(t)
+  const stage = await live.allocateActiveScriptStaging()
+  await mkdir(stage.root)
+  const sample = join(stage.root, 'unpublished')
+  await writeFile(sample, 'partial')
+  await live.acquireDirectScriptLease(stage.root)
+  const id = basename(stage.root), root = join(home, 'script-staging', 'v1')
+  const pending = join(root, 'direct-pending-v1.json'), archived = join(root, `direct-reviewed-${id}.json`)
+  const original = await readFile(pending)
+  const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const invoke = (...args: string[]) => promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', ...args], { windowsHide: true, timeout: 30_000 })
+  const review = (...args: string[]) => invoke('-File', resolve('scripts/review-windows-direct-script.ps1'), '-UserDataDir', home, ...args)
+  const inspection = await review().catch((error: unknown) => {
+    if (error instanceof Error && error.message.includes('Use the original non-elevated desktop account')) return undefined
+    throw error
+  })
+  if (!inspection) {
+    await assert.rejects(review('-ReviewedRun', id), /non-elevated desktop account/)
+    assert.deepEqual(await readFile(pending), original)
+    t.skip('Elevated host refused; archiving requires a non-elevated Windows desktop.')
+    return
+  }
+  assert.deepEqual(JSON.parse(inspection.stdout), { run: id, priorBoot: false, action: 'inspect-only' })
+  await assert.rejects(review('-ReviewedRun', id), /restart Windows/)
+  assert.deepEqual(await readFile(pending), original)
+  // Backdate only the disposable fixture to exercise prior-boot handling without a system restart.
+  await invoke('-Command', `$ErrorActionPreference='Stop'; $date=[datetime]'2001-01-01'; ` +
+    `[IO.File]::SetCreationTimeUtc('${pending.replaceAll("'", "''")}', $date); [IO.File]::SetLastWriteTimeUtc('${pending.replaceAll("'", "''")}', $date); ` +
+    `[IO.Directory]::SetCreationTimeUtc('${stage.root.replaceAll("'", "''")}', $date)`)
+  await assert.rejects(review('-ReviewedRun', '0'.repeat(32)), /matching run/)
+  await writeFile(archived, 'previous review', { flag: 'wx' })
+  await assert.rejects(review('-ReviewedRun', id))
+  assert.equal(await readFile(archived, 'utf8'), 'previous review')
+  assert.deepEqual(await readFile(pending), original)
+  await rm(archived)
+  assert.deepEqual(JSON.parse((await review('-ReviewedRun', id)).stdout), { run: id, action: 'archived', outcome: 'unknown' })
+  await missing(pending)
+  assert.deepEqual(await readFile(archived), original)
+  assert.equal(await readFile(sample, 'utf8'), 'partial')
+  await assert.rejects(review('-ReviewedRun', id), /Missing or invalid/)
 })
 
 test('active-only staging rejects previous-account launches and collection after an account switch', async t => {

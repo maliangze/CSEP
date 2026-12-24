@@ -1,13 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { constants, lstatSync } from 'node:fs'
-import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from 'node:fs/promises'
+import { lstatSync } from 'node:fs'
+import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { PYTHON_FILE_LIMIT } from '../../src/shared/python-tool'
 import { applicationResourcesDirectory } from '../data/application-resources'
 import { redactText } from '../common/redact'
 import { withSuccessfulScriptOutput, type ScriptExecutionResult } from './script-execution'
-import { copyScriptInputDirectory, pythonPathPart, pythonScratchOverBudget, pythonTreeBudget, scanPythonTree, PythonFileError, type ScriptInputDirectory } from '../data/python-file-tree'
+import { copyScriptInputDirectory, inspectPythonFile, pythonPathPart, pythonScratchOverBudget, pythonTreeBudget, scanPythonTree, PythonFileError, type ScriptInputDirectory } from '../data/python-file-tree'
 
 export const PYTHON_CODE_LIMIT = 64 * 1024
 export const PYTHON_TIMEOUT_SECONDS = 60
@@ -67,20 +67,7 @@ function wasiFailure(result: ScriptExecutionResult): PythonResult['wasiFailure']
   if (/^ModuleNotFoundError: No module named /m.test(result.stderr)) return 'MODULE_UNAVAILABLE'
 }
 
-export async function inspectPythonFile(path: string, limit: number) {
-  const before = await lstat(path, { bigint: true })
-  if (!before.isFile() || before.nlink !== 1n || before.ino === 0n || before.size > limit) throw new Error('Unsupported Python file or size exceeds the limit.')
-  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
-  try {
-    const info = await handle.stat({ bigint: true })
-    if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino || info.nlink !== 1n || info.size > limit || await realpath(path) !== path) throw new Error('Python file changed.')
-    const buffer = Buffer.alloc(Number(info.size) + 1)
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-    const after = await handle.stat({ bigint: true })
-    if (BigInt(bytesRead) !== info.size || after.mtimeNs !== info.mtimeNs || after.ctimeNs !== info.ctimeNs) throw new Error('Python file changed.')
-    return { info: after, bytes: buffer.subarray(0, bytesRead) }
-  } finally { await handle.close() }
-}
+export { inspectPythonFile }
 
 export async function readPythonFile(path: string, limit: number): Promise<Buffer> {
   return (await inspectPythonFile(path, limit)).bytes
@@ -159,8 +146,18 @@ async function executePython(executable: string, cwd: string, work: string, lib:
   { cwd, env, signal, timeoutMs, input: code })
 }
 
+export class ScriptNotStartedError extends Error {
+  constructor() { super('Could not start the script runtime.') }
+}
+
+/** Raised only after the process has closed; the caller may safely discard the stage. */
+export class ReapedWorkspaceError extends PythonFileError {
+  constructor() { super('WORKSPACE_LIMIT_EXCEEDED', 'Script temporary workspace exceeds its runtime budget or could not be checked.') }
+}
+
 export async function runPythonProcess(executable: string, args: string[], options: {
   cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; timeoutMs: number; input?: string
+  lifecycle?: { started: () => void; exited: () => void }
 }): Promise<PythonResult> {
   const { cwd, env, signal, timeoutMs, input } = options
   signal?.throwIfAborted()
@@ -170,7 +167,7 @@ export async function runPythonProcess(executable: string, args: string[], optio
   })
   const stdout = boundedOutput(child.stdout), stderr = boundedOutput(child.stderr)
   let status: PythonResult['status'] = 'finished'
-  let diskError: PythonFileError | undefined
+  let diskError = false
   const stop = (reason: 'timed-out' | 'cancelled') => {
     if (status !== 'finished') return
     status = reason
@@ -185,7 +182,7 @@ export async function runPythonProcess(executable: string, args: string[], optio
     checking = true
     const limit = () => {
       if (monitor.signal.aborted || status !== 'finished') return
-      diskError = new PythonFileError('WORKSPACE_LIMIT_EXCEEDED', 'Python temporary workspace exceeds its runtime budget or could not be checked.')
+      diskError = true
       stop('cancelled')
     }
     void pythonScratchOverBudget(cwd, monitor.signal).then(over => { if (over) limit() }, limit).finally(() => { checking = false })
@@ -193,9 +190,18 @@ export async function runPythonProcess(executable: string, args: string[], optio
   let drain: ReturnType<typeof setTimeout> | undefined
   try {
     const exitCode = await new Promise<number | null>((resolve, reject) => {
-      child.once('error', () => reject(new Error('Could not start the Python runtime.')))
+      const lifecycle = options.lifecycle
+      let spawned = false
+      child.once('spawn', () => {
+        spawned = true
+        try { lifecycle?.started() } catch { stop('cancelled') }
+      })
+      child.once('error', () => {
+        reject(!spawned && child.pid === undefined ? new ScriptNotStartedError() : new Error('Script process failed.'))
+      })
       child.once('close', resolve)
       child.once('exit', code => {
+        try { lifecycle?.exited() } catch { /* The terminal result still takes precedence. */ }
         // Descendants can retain inherited output handles after the interpreter exits.
         clearTimeout(timer)
         drain = setTimeout(() => {
@@ -210,8 +216,8 @@ export async function runPythonProcess(executable: string, args: string[], optio
     })
     clearInterval(watchdog)
     monitor.abort()
-    if (diskError || (status === 'finished' && await pythonScratchOverBudget(cwd, signal ?? new AbortController().signal))) {
-      throw diskError ?? new PythonFileError('WORKSPACE_LIMIT_EXCEEDED', 'Python temporary workspace exceeds its runtime budget.')
+    if (diskError || (status === 'finished' && await pythonScratchOverBudget(cwd, signal ?? new AbortController().signal).catch(() => true))) {
+      throw new ReapedWorkspaceError()
     }
     const out = stdout(), err = stderr()
     const terminationSignal = status === 'finished' && exitCode === null ? child.signalCode : null

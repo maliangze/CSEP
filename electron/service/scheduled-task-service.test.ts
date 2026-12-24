@@ -295,12 +295,57 @@ test('native policy is assigned only to new candidate two-tier definitions and i
   const retimed = await candidate.service.edit(created.id, created.revision, { ...input, scheduledAt: 4000 })
   assert.equal(retimed.nativeScriptPolicy, 'windows-v1')
   const changed = await candidate.service.edit(retimed.id, retimed.revision, fullLocal)
-  assert.equal(changed.nativeScriptPolicy, 'windows-v1')
+  assert.equal(changed.nativeScriptPolicy, undefined)
   const unauthorizedFullLocal: ScheduleInput = { ...input, permissions: { preset: 'full-local', approvalMode: 'confirm-each' } }
   const unauthorized = await candidate.service.edit(changed.id, changed.revision, unauthorizedFullLocal)
   assert.equal(unauthorized.nativeScriptPolicy, undefined)
   assert.equal((await candidate.service.edit(unauthorized.id, unauthorized.revision, input)).nativeScriptPolicy, undefined)
   assert.equal((await candidate.service.create('unauthorized-full-local', unauthorizedFullLocal)).nativeScriptPolicy, undefined)
+})
+
+test('retry cannot inherit expanded direct access from a later confirmed definition', async t => {
+  const h = harness({ async inspect() { return { state: 'failed' } } }, { nativeScriptsForNewDefinitions: async () => 'windows-v1' })
+  t.after(() => h.service.stop())
+  await enable(h, 'workspace-before-direct')
+  await h.service.scan()
+  await h.service.scan()
+  const source = h.data.occurrences[0]!
+  assert.equal(source.status, 'failed')
+  const current = h.data.definitions[0]!
+  const edited = await h.service.edit(current.id, current.revision, { ...input, scheduledAt: 5000, permissions: defaultScheduledPermissions })
+  const planned = await h.service.plan(edited.id, edited.revision)
+  const enabled = await h.service.confirm(planned.id, planned.revision)
+  assert.equal(enabled.nativeScriptPolicy, undefined)
+  await h.service.resume()
+  await assert.rejects(h.service.retryFailedRun(source.id), { code: 'INVALID_STATE', message: scheduledRetryMessages.retryAccessExpanded })
+  assert.deepEqual(h.data.occurrences, [source])
+})
+
+test('retry does not acquire new native rights or restore a revoked grant', async t => {
+  for (const missing of ['source', 'definition', 'read-only']) {
+    const h = harness({ async inspect() { return { state: 'failed' } } }, { nativeScriptsForNewDefinitions: async () => 'windows-v1' })
+    t.after(() => h.service.stop())
+    await enable(h, missing)
+    await h.service.scan()
+    await h.service.scan()
+    const source = h.data.occurrences[0]!
+    const definition = h.data.definitions[0]!
+    if (missing === 'definition') delete definition.nativeScriptPolicy
+    else delete source.nativeScriptPolicy
+    if (missing === 'read-only') source.input.permissions = { preset: 'read-only', approvalMode: 'confirm-each' }
+    definition.revision++
+    definition.pausedAt = 2000
+    await h.service.resume()
+    if (missing === 'read-only') {
+      await assert.rejects(h.service.retryFailedRun(source.id), { message: scheduledRetryMessages.retryAccessExpanded })
+      assert.equal(h.data.occurrences.length, 1)
+    } else {
+      const retry = await h.service.retryFailedRun(source.id)
+      const run = h.data.occurrences.find(item => item.id === retry)
+      assert.ok(run)
+      assert.equal(run.nativeScriptPolicy, undefined)
+    }
+  }
 })
 
 for (const permissions of [input.permissions, defaultScheduledPermissions]) {
@@ -347,14 +392,29 @@ test('macOS native scheduling grants staged workspace access only, without upgra
   assert.equal((await h.service.edit(revoked.id, revoked.revision, input)).nativeScriptPolicy, undefined)
 })
 
-for (const policy of [undefined, 'windows-v1', 'mac-staged-v1'] as const) {
+test('macOS direct schedules require separate unattended authorization and do not regain it after narrowing', async t => {
+  const h = harness({}, { nativeScriptsForNewDefinitions: async () => 'mac-direct-v1' })
+  t.after(() => h.service.stop())
+  const full = { ...input, permissions: defaultScheduledPermissions }
+  assert.equal((await h.service.create('workspace-only', input)).nativeScriptPolicy, undefined)
+  assert.equal((await h.service.create('unconfirmed-direct', { ...input, permissions: { preset: 'full-local', approvalMode: 'confirm-each' } })).nativeScriptPolicy, undefined)
+  const saved = await h.service.create('mac-direct', full)
+  assert.equal(saved.nativeScriptPolicy, 'mac-direct-v1')
+  const retimed = await h.service.edit(saved.id, saved.revision, { ...full, scheduledAt: 3000 })
+  assert.equal(retimed.nativeScriptPolicy, 'mac-direct-v1')
+  const narrowed = await h.service.edit(saved.id, retimed.revision, input)
+  assert.equal(narrowed.nativeScriptPolicy, undefined)
+  assert.equal((await h.service.edit(saved.id, narrowed.revision, full)).nativeScriptPolicy, undefined)
+})
+
+for (const policy of [undefined, 'windows-v1', 'mac-staged-v1', 'mac-direct-v1'] as const) {
   test(`scheduled policy snapshot survives reload and manual retry (${policy ?? 'legacy'})`, async t => {
     const folder = await mkdtemp(join(tmpdir(), 'csep-scheduled-policy-'))
     const repository = new ScheduledTaskStore(folder)
     const scope = { memberId: 'm', enterpriseId: 'e' }
     const h = harness({ async inspect() { return { state: 'failed' } } }, { repository, nativeScriptsForNewDefinitions: async () => policy })
     t.after(async () => { h.service.stop(); await rm(folder, { recursive: true, force: true }) })
-    await enable(h, 'snapshot', { ...input, workDir: folder })
+    await enable(h, 'snapshot', { ...input, workDir: folder, ...(policy === 'mac-direct-v1' ? { permissions: defaultScheduledPermissions } : {}) })
     await h.service.scan()
     await h.service.scan()
     const reloaded = await new ScheduledTaskStore(folder).read(scope)

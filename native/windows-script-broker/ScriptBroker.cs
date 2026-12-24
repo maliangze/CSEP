@@ -6,6 +6,7 @@ using System.IO.Pipes;
 using System.Reflection;
 using System.Security.Principal;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
@@ -35,6 +36,14 @@ internal static partial class ScriptBroker {
                     return RejectBeforeLaunch(launch, args[1], fullLocal, "elevated-host");
                 if (Integrity(identity.Token) != "S-1-16-8192")
                     return RejectBeforeLaunch(launch, args[1], fullLocal, "host-integrity");
+                if (launch && fullLocal) {
+                    // Hold the guard until the desktop worker and its job have drained, even if the client disconnects.
+                    using (var guard = TryReserveDirectScript(identity.User)) {
+                        if (guard == null) return RejectBeforeLaunch(true, args[1], true, "direct-busy");
+                        try { return LaunchWorker(new Layout(args[1]), args[1], true, lifecycle, timeout); }
+                        finally { guard.ReleaseMutex(); }
+                    }
+                }
             }
             var layout = new Layout(args[1]);
             return launch ? LaunchWorker(layout, args[1], fullLocal, lifecycle, timeout) : RunWorker(layout, args[1], fullLocal, lifecycle, timeout);
@@ -42,6 +51,14 @@ internal static partial class ScriptBroker {
             Console.Error.WriteLine("Script broker: " + error.Message);
             return 1;
         }
+    }
+
+    private static Mutex TryReserveDirectScript(SecurityIdentifier user) {
+        bool created;
+        var guard = new Mutex(true, @"Global\CSEP.DirectScript.v1." + user.Value, out created);
+        if (created) return guard;
+        guard.Dispose();
+        return null;
     }
 
     // Only the outer broker can certify that no worker or interpreter was created.

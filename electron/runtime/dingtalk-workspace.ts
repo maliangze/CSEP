@@ -9,7 +9,7 @@ import { connectorStorageMessage } from '../errors/connector-storage-error'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { ConnectorInputError, type ConnectorBinding, type ConnectorRuntimePort, type ConnectorCommandResult, type ConnectorCommandBinding } from '../domain/connectors'
 import { logger } from '../common/logger'
-import { runDingTalk, validateDingTalkArgs, evaluateDingTalkCommand, isScheduledDingTalkReadOnly, describeScheduledDingTalkOperation, dingTalkFailureReason, dingTalkSchemaArgs, DINGTALK_PRODUCTS, type DingTalkRunner } from './dingtalk-command'
+import { runDingTalk, validateDingTalkArgs, evaluateDingTalkCommand, isScheduledDingTalkReadOnly, scheduledDingTalkQueryAction, scheduledDingTalkQueryComplete, describeScheduledDingTalkOperation, dingTalkFailureReason, dingTalkSchemaArgs, DINGTALK_PRODUCTS, type DingTalkRunner } from './dingtalk-command'
 
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
 const commandDefinition = { id: 'dingtalk', name: '钉钉', instructions: {
@@ -302,6 +302,8 @@ export class DingTalkWorkspaceRuntime implements ConnectorRuntimePort {
         },
         evaluateCommand: evaluateDingTalkCommand,
         isScheduledReadOnly: isScheduledDingTalkReadOnly,
+        scheduledQueryAction: scheduledDingTalkQueryAction,
+        scheduledQueryComplete: scheduledDingTalkQueryComplete,
         scheduledOperation: args => describeScheduledDingTalkOperation(args, record.revision),
         execute: async (args, workspaceDir, source, scheduled) => {
           const argv = validateDingTalkArgs(args)

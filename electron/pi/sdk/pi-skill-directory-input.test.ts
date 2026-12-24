@@ -110,6 +110,40 @@ test('unattended skill subdirectories resolve by alias and policy rejects invali
   assert.equal(python.calls(), 1)
 })
 
+test('Python and PowerShell stage ordinary external directories according to the active file policy', async t => {
+  const f = await fixture(t)
+  const external = join(f.profile, 'external', 'scripts')
+  const source = join(external, 'helpers', 'data.txt')
+  await mkdir(dirname(source), { recursive: true })
+  await writeFile(source, 'original contents')
+  f.policy.allowedTools = ['read', 'write']
+
+  for (const engine of ['python', 'powershell'] as const) {
+    await t.test(engine, async () => {
+      f.policy.fileAccess = 'local'
+      f.policy.deniedPaths = []
+      const tool = f.tool(engine, async inputs => {
+        const copy = join(inputs, 'skill', 'helpers', 'data.txt')
+        assert.equal(await readFile(copy, 'utf8'), 'original contents')
+        await writeFile(copy, 'changed copy')
+      })
+      const result = await tool.invoke(external)
+      assert.equal(result.execution?.exitCode, 0, JSON.stringify(result))
+      assert.equal(await readFile(source, 'utf8'), 'original contents')
+
+      f.policy.fileAccess = 'workspace'
+      assert.equal((await tool.invoke(external)).export.error.code, 'PATH_DENIED')
+      f.policy.fileAccess = 'local'
+      for (const denied of [external, source]) {
+        f.policy.deniedPaths = [denied]
+        if (engine === 'python') assert.equal((await tool.invoke(external)).export.error.code, 'PATH_DENIED')
+        else await assert.rejects(tool.invoke(external), /PowerShell is not available under this task policy/)
+      }
+      assert.equal(tool.calls(), 1)
+    })
+  }
+})
+
 test('changed package bytes, substituted manifests and redirected directories are never executed', async t => {
   const f = await fixture(t)
   const python = f.tool('python', async () => assert.fail('Do not launch with stale inputs'))

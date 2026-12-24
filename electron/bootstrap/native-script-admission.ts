@@ -28,11 +28,18 @@ export function macNativePythonAdmitted(options: { packaged: boolean; platform: 
   return options.packaged && options.platform === 'darwin' && (options.arch === 'arm64' || options.arch === 'x64')
 }
 
-export function windowsScriptJobsAdmitted(options: {
+export function nativeScriptJobsAdmitted(options: {
+  packaged: boolean
   platform: string
   arch: string
   jobsOptIn?: string
+  resourcesPath?: string
 }): boolean {
+  if (options.platform === 'darwin') {
+    if (options.arch !== 'arm64' && options.arch !== 'x64') return false
+    return options.packaged ? options.jobsOptIn !== '0' : options.jobsOptIn === '1' &&
+      !!options.resourcesPath && isAbsolute(options.resourcesPath)
+  }
   return options.platform === 'win32' && options.arch === 'x64' && options.jobsOptIn !== '0'
 }
 

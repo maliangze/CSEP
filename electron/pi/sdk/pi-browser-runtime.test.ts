@@ -233,7 +233,7 @@ describe('background browser and manual window', () => {
   it('reports a failed launch without invoking the MCP browser action', async t => {
     const require = createRequire(import.meta.url)
     const { chromium } = createRequire(require.resolve('@playwright/mcp/package.json'))('playwright-core') as typeof import('playwright-core')
-    t.mock.method(chromium, 'launchServer', async () => { throw new Error('channel unavailable') })
+    const launch = t.mock.method(chromium, 'launchServer', async () => { throw new Error('channel unavailable') })
     const runtime = await createHostMcpRuntime([], tmpdir(), true)
     t.after(() => runtime.dispose())
     const call = t.mock.method(Client.prototype, 'callTool', async () => { throw new Error('must not run') })
@@ -243,6 +243,8 @@ describe('background browser and manual window', () => {
       assert.equal(result.details.executionUncertain, undefined)
     }
     assert.equal(call.mock.callCount(), 0)
+    assert.ok(launch.mock.callCount() >= 2)
+    for (const attempt of launch.mock.calls) assert.equal(attempt.arguments[0]?.chromiumSandbox, true)
   })
 
   it('keeps MCP timeouts uncertain and does not label a subsequent closed-session result as another timeout', async t => {
@@ -527,7 +529,10 @@ describe('background browser and manual window', () => {
     } finally { await runtime?.dispose(); await source.close(); await target.close() }
   })
 
-  it('persists website state by default across conversations and restarts without sharing tabs or other accounts', { timeout: 90_000 }, async () => {
+  it('persists website state by default across conversations and restarts without sharing tabs or other accounts', { timeout: 90_000 }, async t => {
+    const require = createRequire(import.meta.url)
+    const { chromium } = createRequire(require.resolve('@playwright/mcp/package.json'))('playwright-core') as typeof import('playwright-core')
+    const launchProfile = t.mock.method(chromium, 'launchPersistentContext')
     const http = await fixture()
     const root = await mkdtemp(join(tmpdir(), 'sep-persistent-edge-'))
     const state = join(root, 'profiles', 'member')
@@ -585,6 +590,8 @@ describe('background browser and manual window', () => {
       await reopened.dispose()
       assert.deepEqual(await (await other.getContext()).cookies(http.url), [])
       const scheduled = await unattended.getContext()
+      assert.ok(launchProfile.mock.callCount() >= 2)
+      for (const attempt of launchProfile.mock.calls) assert.equal(attempt.arguments[1]?.chromiumSandbox, true)
       assert.equal((await scheduled.cookies(http.url)).find(cookie => cookie.name === 'fixture')?.value, 'persisted')
       await assert.rejects(second.getContext(), /session is closed/)
       const desktop = new BrowserModeSession(undefined, state)
@@ -877,6 +884,29 @@ describe('background browser and manual window', () => {
       assert.equal(context.pages()[0], page)
       assert.equal(session.backgroundHidden, false)
     } finally { await session.dispose() }
+  })
+
+  it('invalidates the persistent startup tab immediately only when it is the last tab', { timeout: 30_000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'sep-browser-startup-tab-'))
+    const session = new BrowserModeSession(undefined, join(root, 'member'))
+    t.after(async () => { await session.dispose(); await rm(root, { recursive: true, force: true }) })
+    const context = await session.getContext()
+    const initial = context.pages()[0]
+    assert.ok(initial)
+    const extra = await context.newPage()
+    await extra.close()
+    assert.equal(await session.getContext(), context)
+    await initial.close()
+    await assert.rejects(session.getContext(), /open tabs are no longer available/)
+  })
+
+  it('starts in the background after explicitly closing a visible browser', { timeout: 30_000 }, async t => {
+    const session = new BrowserModeSession(() => ({ setVisible: async () => true, dispose: async () => undefined }))
+    t.after(() => session.dispose())
+    await session.setMode('visible')
+    await session.close()
+    await session.getContext()
+    assert.equal(session.backgroundHidden, true)
   })
 
   it('reports loss after the user closes the final window rather than recreating a blank page', { timeout: 30_000 }, async () => {

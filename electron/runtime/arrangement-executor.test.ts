@@ -76,8 +76,8 @@ describe('TaskRuntime arrangement integration', () => {
   const directories: string[] = []
   after(async () => { await Promise.all(directories.map(directory => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))) })
 
-  for (const mode of ['workspace', 'python-only', 'powershell-only', 'no-backend', 'no-write', 'allowed-paths', 'denied-paths', 'read-only', 'full-local', 'reap-unknown'] as const) {
-    it(`selects staged scripts for an ordinary arrangement only within its existing workspace scope: ${mode}`, async t => {
+  for (const mode of ['workspace', 'python-only', 'powershell-only', 'no-backend', 'no-write', 'allowed-paths', 'denied-paths', 'read-only', 'full-local', 'direct', 'direct-disabled', 'direct-denied', 'reap-unknown'] as const) {
+    it(`selects native scripts only within the ordinary arrangement grant: ${mode}`, async t => {
       const root = await realpath(await mkdtemp(join(tmpdir(), 'arr-')))
       directories.push(root)
       const manager = new TaskManager(root)
@@ -88,6 +88,9 @@ describe('TaskRuntime arrangement integration', () => {
       if (mode === 'allowed-paths') arrangement.permissions.allowedPaths = ['input']
       if (mode === 'denied-paths') arrangement.permissions.deniedPaths = ['private']
       if (mode === 'read-only' || mode === 'full-local') arrangement.permissions.preset = mode
+      const full = mode.startsWith('direct')
+      if (full) arrangement.permissions.preset = 'full-local'
+      if (mode === 'direct-denied') arrangement.permissions.deniedPaths = ['private']
       if (mode === 'no-write') arrangement.permissions.allowedTools = ['read']
       const fixture = mode === 'workspace' ? process.env.CSEP_TEST_SCHEDULED_NATIVE_FIXTURE : undefined
       const longScripts = fixture ? process.env.CSEP_TEST_LONG_SCRIPTS : undefined
@@ -96,7 +99,7 @@ describe('TaskRuntime arrangement integration', () => {
         imagePins: JSON.parse(await readFile(process.env.CSEP_TEST_WINDOWS_SCRIPT_PINS ?? join(fixture, 'native-chat-sandbox.images.json'), 'utf8')) as unknown,
       }, manager, false).conversation : undefined
       const pythonOnly = longScripts === 'python'
-      const expected = mode === 'workspace' || mode === 'reap-unknown' ? pythonOnly ? ['python'] : ['python', 'powershell']
+      const expected = mode === 'workspace' || mode === 'reap-unknown' || mode === 'direct' ? pythonOnly ? ['python'] : ['python', 'powershell']
         : mode === 'python-only' ? ['python'] : mode === 'powershell-only' ? ['powershell'] : []
       if (realBackends) t.diagnostic(`Running ${pythonOnly ? 'Python' : 'both interpreters'} through the Windows broker${longScripts ? ' for 125 seconds each' : ''}.`)
       const downstream = mode === 'workspace'
@@ -108,17 +111,17 @@ describe('TaskRuntime arrangement integration', () => {
       let downstreamCalls = 0
       const launches: string[] = []
       const collected: string[] = []
-      const bind = (name: 'python' | 'powershell') => bindConversationScriptBackend(manager,
+      const bind = (name: 'python' | 'powershell') => Object.assign(bindConversationScriptBackend(manager,
         async (engine, _code, layout, assertActive, _signal, access, timeoutMs) => {
           launches.push(engine)
           assertActive()
           assert.equal(engine, name)
-          assert.equal(access, 'staged')
+          assert.equal(access, full ? 'full-local' : 'staged')
           assert.equal(timeoutMs, mode === 'reap-unknown' ? undefined : DEFAULT_SCRIPT_JOB_TIMEOUT_MS)
           if (mode === 'reap-unknown') return { state: 'reap-unknown', error: new Error('Synthetic process stop failure') }
           await writeFile(join(layout.outputs, outputName(engine)), downstream && engine === 'python' ? await mockPythonXlsx() : binary)
           return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
-        }, name)
+        }, name), { directArrangement: mode !== 'direct-disabled' })
       let context: PiTaskWorkerContext | undefined
       const runtime = new TaskRuntime({
         taskManager: manager,
@@ -172,7 +175,7 @@ describe('TaskRuntime arrangement integration', () => {
         }, async abort() {}, async dispose() {} }),
       })
       try {
-        await runtime.executeTask(task.id)
+        await runtime.executeTask(task.id, { fullFileAccess: full })
         await waitFor(async () => !(await manager.getTask(task.id))?.activeRunId, realBackends ? 310_000 : downstream ? 60_000 : 10_000)
         const settled = await manager.getTask(task.id)
         assert.equal(settled?.status, mode === 'reap-unknown' ? TaskStatus.PAUSED : TaskStatus.COMPLETED, settled?.error ?? mode)

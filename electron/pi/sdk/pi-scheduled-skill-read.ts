@@ -74,12 +74,11 @@ export async function prepareScriptInputDirectory(input: string, policy: ToolPol
   const selected = allowSkills && approvedSkillDirectory(candidate, policy)
   if (!selected) {
     if (isAlias) throw unauthorized()
-    const workspacePolicy = { ...policy, fileAccess: 'workspace' as const }
-    const path = managedFilePath(candidate, workspacePolicy)
+    const path = managedFilePath(candidate, policy)
     if (!path || !await lstat(path).then(stat => stat.isDirectory(), () => false)) {
-      throw new PythonFileError('PATH_DENIED', 'Directory access denied by task policy. Use a workspace directory or an advertised @skill alias.')
+      throw new PythonFileError('PATH_DENIED', 'Directory access denied by task policy. Use a permitted directory or an advertised @skill alias.')
     }
-    return { path, authorize: file => managedFilePath(file, workspacePolicy) === file }
+    return { path, authorize: file => managedFilePath(file, policy) === file }
   }
   const { path, grant } = selected
   const root = grant.packageRoot!

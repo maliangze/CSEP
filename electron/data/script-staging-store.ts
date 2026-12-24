@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
 import { lstat, open, opendir, realpath, rm } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { writeJsonAtomic } from './atomic-file'
 import { pythonDirectory, pythonErrno, pythonFileIdentity } from './python-file-tree'
@@ -32,6 +32,7 @@ export interface ScriptStageRecoveryTarget extends ScriptStageStopBinding {
 
 /** Verifies a trusted backend terminal receipt for this lease after host disconnect, not just process exit. */
 export type VerifyScriptStageStop = (binding: ScriptStageStopBinding, evidence: unknown) => Promise<boolean>
+export type DirectRecordWriter = (stage: string, file: BigIntStats) => Promise<string>
 
 export class ScriptStagingStore {
   private readonly paths: ScopePath
@@ -43,6 +44,42 @@ export class ScriptStagingStore {
     const active = join(this.paths.scriptStagingScopeDir(scope), 'active')
     await pythonDirectory(active, true)
     return join(active, randomUUID().replaceAll('-', ''))
+  }
+
+  /** Crash journal only. The Windows broker independently serializes live full-local workers. */
+  async acquireDirectLease(scope: TaskOwnerScope, root: string, encode?: DirectRecordWriter): Promise<() => Promise<void>> {
+    const scopeDir = this.paths.scriptStagingScopeDir(scope)
+    const directory = dirname(scopeDir)
+    const id = basename(root)
+    if (!/^[a-f0-9]{32}$/u.test(id) || root !== join(scopeDir, 'active', id)) throw new Error('Invalid direct script stage.')
+    const parent = pythonFileIdentity(await pythonDirectory(directory))
+    const file = join(directory, 'direct-pending-v1.json')
+    let record: string
+    const handle = await open(file, 'wx', 0o600)
+    try {
+      try {
+        record = encode ? await encode(root, await handle.stat({ bigint: true })) : JSON.stringify({ version: 1, owner: digest(scopeDir), id })
+        await handle.writeFile(record)
+        await handle.sync()
+      } catch (error) {
+        // No broker has been called. Only undo our own exclusive creation, never a replacement.
+        try {
+          const created = await handle.stat({ bigint: true })
+          if (parent === pythonFileIdentity(await pythonDirectory(directory)) && unchanged(created, await stat(file))) {
+            await rm(file)
+          }
+        } catch { /* Leave ambiguous records for offline inspection. */ }
+        throw error
+      }
+      const identity = pythonFileIdentity(await handle.stat({ bigint: true }))
+      return async () => {
+        if (parent !== pythonFileIdentity(await pythonDirectory(directory)) ||
+            (await readStagingRecord(file)).digest !== digest(record) || identity !== pythonFileIdentity(await lstat(file, { bigint: true }))) {
+          throw new Error('Direct script lease changed.')
+        }
+        await rm(file)
+      }
+    } finally { await handle.close() }
   }
 
   async allocate(scope: TaskOwnerScope): Promise<ScriptStagingLease> {
@@ -86,12 +123,12 @@ export class ScriptStagingStore {
         if (!id || !entry.isFile()) continue
         try {
           const terminal = join(control, entry.name), owner = join(control, `${id}.json`), root = join(stages, id)
-          const ownership = await readRecord(owner)
+          const ownership = await readStagingRecord(owner)
           const record = ownerSchema.parse(ownership.value)
-          const evidence = await readRecord(terminal)
+          const evidence = await readStagingRecord(terminal)
           if (record.control !== controlIdentity || !await verify({ id, ownershipDigest: ownership.digest }, evidence.value)) continue
           assertCurrent()
-          if ((await readRecord(owner)).digest !== ownership.digest || (await readRecord(terminal)).digest !== evidence.digest) continue
+          if ((await readStagingRecord(owner)).digest !== ownership.digest || (await readStagingRecord(terminal)).digest !== evidence.digest) continue
           if (record.control !== pythonFileIdentity(await pythonDirectory(control)) ||
               record.parent !== pythonFileIdentity(await pythonDirectory(stages)) ||
               record.root !== pythonFileIdentity(await pythonDirectory(root))) continue
@@ -126,7 +163,7 @@ function unchanged(a: BigIntStats, b: BigIntStats | undefined): boolean {
     a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && pythonFileIdentity(a) === pythonFileIdentity(b)
 }
 
-async function readRecord(file: string): Promise<{ value: unknown; digest: string }> {
+export async function readStagingRecord(file: string): Promise<{ value: unknown; digest: string; stat: BigIntStats }> {
   const before = await stat(file)
   if (!before || !unchanged(before, before) || before.size < 1n || before.size > maxRecordBytes ||
       await realpath(dirname(file)) !== dirname(file)) throw new Error('Invalid script staging record.')
@@ -143,6 +180,6 @@ async function readRecord(file: string): Promise<{ value: unknown; digest: strin
       throw new Error('Script staging record changed.')
     }
     return { value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown,
-      digest: digest(bytes) }
+      digest: digest(bytes), stat: before }
   } finally { await handle.close() }
 }

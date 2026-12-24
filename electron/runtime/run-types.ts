@@ -58,6 +58,7 @@ export interface TaskWorkerPort {
 }
 
 export interface ScheduledNativeAdmission {
+  macDirect?: true
   owner: import('../data/scope-path').TaskOwnerScope
   taskId: string
   planHash: string

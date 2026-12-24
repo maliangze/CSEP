@@ -4,7 +4,7 @@ import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { unzipSync } from 'fflate'
-import { verifyCandidateResources } from './package-native-chat-candidate.mjs'
+import { verifyCandidateResources } from './native-chat-candidate.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const python = {

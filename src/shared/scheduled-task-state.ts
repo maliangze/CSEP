@@ -35,6 +35,7 @@ export const scheduledRetryMessages = {
   retiredConfig: '此记录使用已停用的配置，无法立即重试。',
   schedulerStopped: '调度器未运行，请先恢复调度器再重试。',
   rerunConfigChanged: '当前定时任务配置尚未确认，请先生成并确认新的工作计划，再重试或重新执行。',
+  retryAccessExpanded: '当前任务的文件权限已扩大，不能直接重试这条历史记录。请核对权限后从当前任务发起新执行。',
   rerunAlreadyActive: '这条记录已提交重新执行，请等待本次执行结束。',
 } as const
 

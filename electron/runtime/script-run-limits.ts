@@ -9,8 +9,9 @@ export function validScriptJobTimeout(ms: number): boolean {
 }
 
 export function boundedScriptTimeout(timeoutMs: number, remainingScheduledTime?: () => number): number {
+  if (!validScriptJobTimeout(timeoutMs)) throw new Error('Invalid script execution deadline.')
   if (!remainingScheduledTime) return timeoutMs
   const budget = Math.floor(remainingScheduledTime() - SCRIPT_CLEANUP_RESERVE_MS)
-  if (budget < 1) throw new Error('定时任务剩余时间不足，未启动脚本。')
+  if (!Number.isFinite(budget) || budget < 1) throw new Error('定时任务剩余时间不足，未启动脚本。')
   return Math.min(timeoutMs, budget)
 }

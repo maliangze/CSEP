@@ -92,6 +92,10 @@ def drawing():
 drawing()
 ```
 
+### 标准包原生脚本验收
+
+`npm run package` 仅构建当前宿主的平台包，Windows x64 和 macOS 分机打包。标准包使用包内资源，不读取开发目录；Windows PowerShell 来自系统。安装后验收机、同包摘要校验及发布前置条件见[客户端 CI 发布](docs/客户端CI发布.md#原生脚本沙箱与安装验收)。开发资源测试不能替代安装包验证。
+
 ### 在开发版验证原生脚本沙箱
 
 不用打包。在 `CSEP` 目录运行以下命令。首次准备的目标须是仓库外尚不存在的绝对路径，之后直接复用。Windows 请使用普通用户的 PowerShell，不要以管理员身份运行；Electron 和 broker 都需要 Windows 中完整性级别。

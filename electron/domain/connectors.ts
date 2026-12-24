@@ -72,6 +72,8 @@ export interface ConnectorCommandBinding {
   schema(path: string, signal?: AbortSignal): Promise<ConnectorCommandResult>
   evaluateCommand?(args: string[]): ConnectorCommandDecision | undefined
   isScheduledReadOnly?(args: string[]): boolean
+  scheduledQueryAction?(args: string[]): string | undefined
+  scheduledQueryComplete?(args: string[], result: ConnectorCommandResult): boolean
   scheduledOperation?(args: string[]): ScheduledExternalOperation | undefined
   execute(args: string[], workspaceDir: string, signal?: AbortSignal, scheduled?: true, output?: ConnectorWorkspaceOutput, files?: ConnectorFileReader): Promise<ConnectorCommandResult>
 }
@@ -100,7 +102,7 @@ export interface ScheduledExternalOperation {
   diagnostic?: true
 }
 export interface ScheduledToolExecution {
-  recordQuery?(tool: string, action: string | undefined, result: ConnectorCommandResult, signal?: AbortSignal): Promise<void>
+  recordQuery?(tool: string, action: string | undefined, result: ConnectorCommandResult, signal?: AbortSignal, args?: readonly string[]): Promise<void>
   isActive?(signal?: AbortSignal): Promise<boolean>
   canSendWechat?(signal?: AbortSignal, item?: import('./scheduled-wechat-delivery').ScheduledWechatItem): Promise<boolean>
   recordBlocked?(tool: string, reason: NonNullable<import('../../src/shared/scheduled-tasks').ScheduledOperation['reason']>, browserHttpStatus?: number): Promise<void>

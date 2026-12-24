@@ -64,7 +64,7 @@ async function launchReader(host: string, address: string, signal: AbortSignal):
     signal.throwIfAborted()
     try {
       return await browserEngine().chromium.launchServer({
-        channel, headless: true, host: '127.0.0.1', timeout: launchTimeoutMs,
+        channel, headless: true, chromiumSandbox: true, host: '127.0.0.1', timeout: launchTimeoutMs,
         args: ['--no-proxy-server', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
           `--host-resolver-rules=MAP ${host} ${address}, MAP ${host}. ${address}, MAP * ~NOTFOUND`],
       })

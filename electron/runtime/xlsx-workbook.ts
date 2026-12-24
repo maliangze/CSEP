@@ -31,7 +31,7 @@ export function normalizeXlsxParts(bytes: Uint8Array): Uint8Array | undefined {
     const doc = parser.parseFromString(xml, 'application/xml')
     const prefixed = Array.from(doc.getElementsByTagNameNS(namespace, '*')).filter(element => element.prefix)
     if (!prefixed.length) continue
-    // ExcelJS matches literal tag names. Keep attributes and other namespaces as-is.
+    // Some readers match literal tag names. Keep attributes and other namespaces as-is.
     for (const element of prefixed.reverse()) {
       if (!element.localName) continue
       const replacement = doc.createElementNS(namespace, element.localName)

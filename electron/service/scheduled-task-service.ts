@@ -3,7 +3,7 @@ import { connectorNames } from '../../src/shared/connectors'
 import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
 import { sameLoginSite } from '../common/browser-workspace-navigation'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledConnectorCatalog, ScheduledDefinition, ScheduledNativeScriptPolicy, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
-import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduleTimeRequestSchema, scheduleTimeResultSchema, scheduledClientImagesMissing, type ScheduleTimeRequest, type ScheduleTimeResult } from '../../src/shared/scheduled-tasks'
+import { hasScheduledFullFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduleTimeRequestSchema, scheduleTimeResultSchema, scheduledClientImagesMissing, type ScheduleTimeRequest, type ScheduleTimeResult } from '../../src/shared/scheduled-tasks'
 import { allowsScheduledNativeScriptPolicy, occurrenceId, planInputKey, employeePlanSchema, employeePlanSchemaForGoal, missingScheduledImageContract, scheduledClientImageMismatch, scheduledClientImagePlanningRule, scheduledImagePlanMissing, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledReadOnlyOutputDenied, scheduledReadOnlyOutputIssue, scheduledWorkspacePathCheck, scheduledWorkspaceGoal } from '../domain/scheduled-task'
 import { previewScheduledWechatIntent } from '../../src/shared/scheduled-wechat-delivery'
 import { scheduledWechatFileMismatch } from '../domain/scheduled-wechat-delivery'
@@ -47,6 +47,11 @@ type ManualRunRequest =
   | { kind: 'run-now'; requestId: string; approval: ManualRunApproval }
   | { kind: 'rerun'; runId: string; requestId: string; inputStrategy: 'current' | 'snapshot'; approval?: ManualRunApproval & { expectedSourceStatus: ScheduledOccurrence['status'] } }
   | { kind: 'retry'; runId: string }
+
+function expandsFileAccess(previous: ScheduleInput, next: ScheduleInput): boolean {
+  if (hasScheduledFullFileAccess(next.permissions)) return !hasScheduledFullFileAccess(previous.permissions)
+  return previous.permissions.preset === 'read-only' && next.permissions.preset !== 'read-only'
+}
 
 function requirementMatchesPlan(rule: NonNullable<ScheduledDefinition['outputRequirements']>[number], plan: ScheduledDefinition['plan']): boolean {
   if (!plan) return false
@@ -292,10 +297,10 @@ export class ScheduledTaskService {
       if (planInputKey(normalized) !== item.planInputKey || item.plan && (missingScheduledImageContract(normalized.goal, item.plan) || scheduledClientImageMismatch(normalized.clientImages, item.plan))) {
         item.plan = null; item.planInputKey = null
       }
-      Object.assign(item, { input: normalized, enabled: false, nextRunAt: null, pausedAt: null, revision: item.revision + 1, updatedAt: this.now() })
-      if (item.nativeScriptPolicy && !allowsScheduledNativeScriptPolicy(item.nativeScriptPolicy, normalized)) {
+      if (item.nativeScriptPolicy && (expandsFileAccess(item.input, normalized) || !allowsScheduledNativeScriptPolicy(item.nativeScriptPolicy, normalized))) {
         delete item.nativeScriptPolicy
       }
+      Object.assign(item, { input: normalized, enabled: false, nextRunAt: null, pausedAt: null, revision: item.revision + 1, updatedAt: this.now() })
       if (goalChanged) delete item.wechatIntent
       delete item.actionGrant
       delete item.connectorRevision
@@ -713,6 +718,9 @@ export class ScheduledTaskService {
         (request.kind !== 'run-now' && definition.revision !== sourceRevision && !definition.enabled && definition.pausedAt == null)))) {
         throw new AppError('INVALID_STATE', { message: scheduledRetryMessages.rerunConfigChanged })
       }
+      if (request.kind === 'retry' && source && expandsFileAccess(source.input, config.input)) {
+        throw new AppError('INVALID_STATE', { message: scheduledRetryMessages.retryAccessExpanded })
+      }
       if (request.kind !== 'run-now' && data.occurrences.some(run => !terminalScheduledRuns.has(run.status) && run.manualRetry?.sourceRunId === request.runId)) {
         throw new AppError('INVALID_STATE', { message: scheduledRetryMessages.rerunAlreadyActive })
       }
@@ -724,11 +732,13 @@ export class ScheduledTaskService {
         : { sourceRunId: request.runId, definitionRevision: definition.revision,
           ...(request.kind === 'rerun' ? { kind: 'rerun' as const, ...(request.inputStrategy === 'current' ? { inputStrategy: request.inputStrategy } : {}) } : {}),
           ...(referenceAt !== undefined ? { referenceAt } : {}) }
+      const nativeScriptPolicy = request.kind === 'retry' && source?.nativeScriptPolicy !== definition.nativeScriptPolicy
+        ? undefined : config.nativeScriptPolicy
       data.occurrences.push({ id, taskId: randomUUID(), definitionId: definition.id, revision: config.revision,
         scheduledAt: !usesCurrentDefinition && source ? source.scheduledAt : definition.input.scheduledAt,
         input: structuredClone(config.input), plan: structuredClone(config.plan),
         ...(config.outputRequirements ? { outputRequirements: structuredClone(config.outputRequirements) } : {}),
-        ...(config.nativeScriptPolicy ? { nativeScriptPolicy: config.nativeScriptPolicy } : {}),
+        ...(nativeScriptPolicy ? { nativeScriptPolicy } : {}),
         connectorRevision: config.connectorRevision ?? null,
         ...(config.connectorCatalog ? { connectorCatalog: structuredClone(config.connectorCatalog) } : {}),
         ...(config.wechatIntent ? { wechatIntent: structuredClone(config.wechatIntent) } : {}), manualRetry,

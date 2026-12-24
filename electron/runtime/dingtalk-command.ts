@@ -50,6 +50,22 @@ const scheduledTableReads: readonly ReadCommand[] = [
   ['aitable record stats', [...tableScope, '--stats'], [...recordStatsFlags, '--keyword', '--search-field-ids']],
   ['aitable record group-stats', [...tableScope, '--stats'], [...recordStatsFlags, '--group']],
 ]
+// DWS 1.0.68 exposes both report shortcuts and the native leaf commands.
+// Validate the exact flags before treating them as reads in an unattended run.
+const scheduledBusinessReads: readonly ReadCommand[] = [
+  ['report +inbox-list', ['--start', '--end'], ['--cursor', '--size', '--limit', '--sender-user-ids']],
+  ['report inbox list', ['--start', '--end'], ['--cursor', '--size', '--limit', '--sender-user-ids']],
+  ['report +outbox-list', [], ['--start', '--end', '--cursor', '--size', '--limit', '--template-name']],
+  ['report outbox list', [], ['--start', '--end', '--cursor', '--size', '--limit', '--template-name', '--modified-start', '--modified-end']],
+  ['report entry get', ['--report-id']], ['report entry stats', ['--report-id']],
+  ['report +report-latest', [], ['--keyword']], ['report +template-search', ['--query']],
+  ['report template list', []], ['report template get', ['--name']],
+  ['contact dept list-children', ['--dept']], ['contact dept list-members', ['--depts']],
+  ['calendar event list', [], ['--start', '--end', '--calendar-id', '--cursor', '--limit']],
+  ['calendar book list', []], ['calendar book get', ['--id']],
+  ['todo task list', [], ['--page', '--size', '--status'], ['--query-all']],
+  ['todo task list-sub', ['--task-id']], ['todo comment list', ['--task-id'], ['--page', '--size']],
+]
 const psqlAliases: Readonly<Record<string, string>> = { '-d': '--database', '-c': '--command', '-t': '--table', '-l': '--list', '-x': '--expanded' }
 
 function readFlags(args: string[], required: readonly string[], optional: readonly string[] = [], switches: readonly string[] = [], aliases?: Readonly<Record<string, string>>): Map<string, string> | undefined {
@@ -70,20 +86,47 @@ function readFlags(args: string[], required: readonly string[], optional: readon
   if (required.every(key => fields.has(key))) return fields
 }
 
-export function isScheduledDingTalkReadOnly(input: string[]): boolean {
+export function scheduledDingTalkQueryAction(input: string[]): string | undefined {
   let args: string[]
-  try { args = validateDingTalkArgs(input).slice(0, -3) } catch { return false }
-  if (args[0] !== 'aitable') return false
-  if (args[1] === 'psql') {
+  try { args = validateDingTalkArgs(input).slice(0, -3) } catch { return undefined }
+  if (args[0] === 'aitable' && args[1] === 'psql') {
     const fields = readFlags(args.slice(2), ['--database'], ['--command', '--table', '--limit', '--timeout'], ['--list', '--expanded', '--all-properties'], psqlAliases)
-    if (!fields || ['--command', '--table', '--list'].filter(flag => fields.has(flag)).length !== 1) return false
+    if (!fields || ['--command', '--table', '--list'].filter(flag => fields.has(flag)).length !== 1) return undefined
     // DWS psql accepts only read queries; keep this allowlist to documented SELECT usage.
-    return !fields.has('--command') || /^\s*SELECT\b/i.test(fields.get('--command')!)
+    return !fields.has('--command') || /^\s*SELECT\b/i.test(fields.get('--command')!) ? 'aitable psql' : undefined
   }
-  return scheduledTableReads.some(([path, required, optional, switches]) => {
+  const matched = [...readCommands, ...scheduledTableReads, ...scheduledBusinessReads].find(([path, required, optional, switches]) => {
     const parts = path.split(' ')
     return parts.every((part, index) => args[index] === part) && !!readFlags(args.slice(parts.length), required, optional, switches)
   })
+  return matched?.[0]
+}
+
+export function isScheduledDingTalkReadOnly(input: string[]): boolean {
+  return scheduledDingTalkQueryAction(input) !== undefined
+}
+
+/** A partial page or a successful transport carrying an unsuccessful business result is not evidence. */
+export function scheduledDingTalkQueryComplete(input: string[], result: ConnectorCommandResult): boolean {
+  let payload: unknown
+  try { payload = JSON.parse(result.text) } catch { return false }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
+  const value = payload as Record<string, unknown>
+  const data = value.data as Record<string, unknown> | undefined
+  const nested = value.result as Record<string, unknown> | undefined
+  if (value.ok === false || value.success === false || value.complete === false || value.partial === true || value.hasMore === true ||
+      data?.complete === false || nested?.hasMore === true || nested?.partial === true || nested?.success === false) return false
+  const action = scheduledDingTalkQueryAction(input)
+  if (action === 'report +inbox-list' || action === 'report +outbox-list') {
+    return value.ok === true && data?.complete === true && Array.isArray(data.reports)
+  }
+  if (action === 'report inbox list' || action === 'report outbox list') {
+    const args = validateDingTalkArgs(input).slice(3, -3)
+    const cursor = args.findIndex(arg => arg === '--cursor' || arg.startsWith('--cursor='))
+    const firstPage = cursor < 0 || (args[cursor] === '--cursor' ? args[cursor + 1] === '0' : args[cursor] === '--cursor=0')
+    return firstPage && value.success === true && value.hasMore === false && Array.isArray(value.result)
+  }
+  return true
 }
 
 export function evaluateDingTalkCommand(input: string[]): ConnectorCommandDecision | undefined {
@@ -111,6 +154,13 @@ export function matchDingTalkReadCommand(args: string[]): { path: string; fields
 }
 
 export function matchDingTalkMessageSend(args: string[]): { group?: string; person?: string; action: '发送消息' | '发送文件' } | undefined {
+  if (args[0] !== 'chat') return
+  if (args[1] === 'message' && args[2] === 'send') {
+    const fields = readFlags(args.slice(3), ['--open-dingtalk-id', '--content'], ['--idempotency-key'])
+    if (fields) return { person: fields.get('--open-dingtalk-id'), action: '发送消息' }
+    return
+  }
+  if (args[1] !== '+messages-send') return
   const fields = readFlags(args.slice(2), [], ['--text', '--file', '--identity', '--msg-type', '--group', '--open-dingtalk-id'],
     ['--wait-delivery'], { '--as': '--identity', '--chat-id': '--group' })
   if (!fields) return

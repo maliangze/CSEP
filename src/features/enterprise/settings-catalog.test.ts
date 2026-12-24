@@ -30,3 +30,9 @@ test('global search matches section keywords, category names and normalized mult
   deepEqual(getSettingsPages(false, false, '视频 参数').map(page => page.id), ['multimedia'])
   deepEqual(getSettingsPages(false, false, '参考图').flatMap(page => page.sections.map(section => section.id)), ['multimedia'])
 })
+
+test('settings search finds the macOS WeChat share guide', () => {
+  for (const query of ['macOS 共享扩展', 'Finder', '访达', '登录项与扩展', '合并转发']) {
+    deepEqual(getSettingsPages(false, false, query).flatMap(page => page.sections.map(section => section.id)), ['wechat-share'])
+  }
+})
