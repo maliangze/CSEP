@@ -3,17 +3,21 @@ import * as assert from 'node:assert/strict'
 import { formatKnowledgeContext, knowledgeRequest, redactKnowledgeContextForLog } from '../common/knowledge-context'
 
 describe('knowledge context', () => {
-  it('searches only selected bases when auto mode is explicitly relevant', () => {
+  it('searches only selected knowledge bases', () => {
     assert.deepEqual(knowledgeRequest('请按公司制度说明报销标准', { mode: 'auto', knowledgeBaseIds: ['kb-selected'] }), {
       query: '请按公司制度说明报销标准', knowledgeBaseIds: ['kb-selected'], topK: 5,
     })
   })
 
-  it('skips none, unselected, and unrelated auto prompts', () => {
+  it('searches selected knowledge bases for every prompt without intent keyword gating', () => {
     assert.equal(knowledgeRequest('公司制度报销', { mode: 'none', knowledgeBaseIds: [] }), null)
     assert.equal(knowledgeRequest('公司制度报销', undefined), null)
-    assert.equal(knowledgeRequest('你好，今天天气如何', { mode: 'auto', knowledgeBaseIds: ['kb'] }), null)
-    assert.equal(knowledgeRequest('这次不要使用知识库', { mode: 'auto', knowledgeBaseIds: ['kb'] }), null)
+    assert.deepEqual(knowledgeRequest('你好，今天天气如何', { mode: 'auto', knowledgeBaseIds: ['kb'] }), {
+      query: '你好，今天天气如何', knowledgeBaseIds: ['kb'], topK: 5,
+    })
+    assert.deepEqual(knowledgeRequest('这次不要使用知识库', { mode: 'auto', knowledgeBaseIds: ['kb'] }), {
+      query: '这次不要使用知识库', knowledgeBaseIds: ['kb'], topK: 5,
+    })
   })
 
   it('uses manually selected source references only', () => {

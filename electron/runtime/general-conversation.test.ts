@@ -381,7 +381,7 @@ test('general chat passes a retryable artifact destination to the tool policy an
   } finally { await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
 })
 
-test('general chat searches selected knowledge bases only when auto mode is relevant', async () => {
+test('general chat searches selected knowledge bases once for every user input', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sep-general-knowledge-'))
   const scope = { memberId: 'member', enterpriseId: 'enterprise' }
   const manager = new TaskManager(root)
@@ -407,7 +407,7 @@ test('general chat searches selected knowledge bases only when auto mode is rele
   const settle = async (id: string) => { for (let i = 0; i < 200; i++) { if ((await manager.getTask(id))?.activeRunId === null) return; await new Promise(resolve => setTimeout(resolve, 5)) }; assert.fail('run did not settle') }
   try {
     await manager.initialize(); await manager.setCurrentUser(scope.memberId, scope.enterpriseId)
-    const task = await manager.createTask('general', '请按公司制度说明报销标准', join(root, 'workspace'), 'general-model')
+    const task = await manager.createTask('general', '你好，今天天气如何？', join(root, 'workspace'), 'general-model')
     await plans.save(scope, { id: task.id, schemaVersion: 1, sourceDraftId: 'draft', sourceDraftRevision: 1, owner: scope, mode: 'conversation', title: 'general', goal: task.prompt, nodes: [], confirmedInputs: [], knowledge: { mode: 'auto', knowledgeBaseIds: ['kb-selected'] }, conversation: { kind: 'general', modelId: 'selected', participants: [{ subscriptionId: 'general-model', modelId: 'selected' }], activeSubscriptionId: 'general-model' }, workspace: { mode: 'shared', path: task.workDir }, permissions: effectivePermissionPolicy({ preset: 'workspace-edit', approvalMode: 'confirm-each' }), planHash: 'general', createdAt: Date.now() })
     await runtime.executeTask(task.id, { conversation: true }); await settle(task.id)
     assert.deepEqual(searches, [{ query: task.prompt, knowledgeBaseIds: ['kb-selected'] }])

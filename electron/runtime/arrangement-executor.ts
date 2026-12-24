@@ -729,7 +729,7 @@ export class ArrangementExecutor {
       checkControl()
       let knowledgeContext = ''
       const selection = node.knowledge ?? plan.knowledge
-      const knowledge = knowledgeRequest(node.instruction, selection, [], node.knowledgeQuery ?? '')
+      const knowledge = knowledgeRequest(node.instruction, selection, node.knowledgeQuery ?? '')
       if (knowledge) {
         let result: KnowledgeSearchResult | null = null
         try {

@@ -74,7 +74,7 @@ export function KnowledgeSelector({ value = noKnowledgeSelection(), onChange, di
       <label className="ent-knowledge-search"><Search size={14} /><input value={query} onChange={event => setBaseFilter(event.target.value)} placeholder="搜索知识库" aria-label="搜索知识库" /></label>
       <div className="ent-knowledge-bases">{loading && !bases.length ? <span className="ent-knowledge-muted"><LoaderCircle size={14} className="spin" />加载中</span> : bases.map(base => <button type="button" className="ent-knowledge-base" aria-pressed={ids.has(base.id)} key={base.id} onClick={() => toggleBase(base.id)}><span>{base.name}</span>{ids.has(base.id) ? <Check size={15} /> : null}</button>)}{baseError ? <span role="alert" className="ent-knowledge-error">{baseError}<button type="button" onClick={() => setBaseRevision(current => current + 1)}>重试</button></span> : null}{!loading && !baseError && !bases.length ? <span className="ent-knowledge-muted">暂无可访问知识库</span> : null}</div>
       {bases.length < baseTotal && !baseError ? <button type="button" className="ent-knowledge-more" disabled={loading} onClick={() => setBasePage(page => page + 1)}>{loading ? '加载中…' : '加载更多'}</button> : null}
-      <p className="ent-knowledge-hint">{ids.size ? '已选择的知识库将在提问时按需使用。' : '默认不使用知识库，选择后使用。'}</p>
+      <p className="ent-knowledge-hint">{ids.size ? '已选择的知识库会在每次提问前检索一次。' : '默认不使用知识库，选择后每次提问前检索。'}</p>
     </div>, document.body) : null}
   </div>
 }
