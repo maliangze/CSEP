@@ -9,10 +9,17 @@
  */
 import './common/undici-polyfill'; // Pi SDK 使用的网络兼容层，必须是第一个副作用 import。
 import { isIsolatedNativeCandidate } from './bootstrap/native-candidate-startup';
-import { app, dialog, powerMonitor, safeStorage } from 'electron';
+import './bootstrap/client-startup';
+import * as identity from './common/client-identity.json';
+import { app, dialog, nativeImage, Notification, powerMonitor, safeStorage } from 'electron';
 import { createBackend } from './bootstrap/build-backend';
 import { createAppUpdater } from './bootstrap/create-app-updater';
-import { createMainWindow, mainRendererDocument } from './bootstrap/main-window';
+import { createMainWindow, mainRendererDocument, mainWindowIconPath } from './bootstrap/main-window';
+import {
+  prepareDesktopNotificationIcon,
+  shouldShowDesktopNotification,
+  TaskDesktopNotifier,
+} from './bootstrap/task-desktop-notifier';
 import { createSkillImport } from './bootstrap/create-skill-import';
 import { installSkillImportDeepLinks } from './bootstrap/skill-import-deep-link';
 import { resolveSkillImportInstances } from './common/runtime-config';
@@ -90,7 +97,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
   try {
     await loadGatewayProtocolConfig(app.getPath('userData'));
     const rendererDocument = mainRendererDocument(app.isPackaged);
-    if (app.isPackaged && !isIsolatedNativeCandidate) app.setAsDefaultProtocolClient('sep-import');
+    if (app.isPackaged && !isIsolatedNativeCandidate) app.setAsDefaultProtocolClient(identity.skillImportProtocol);
     let importVisible = false;
     const skillImport = await createSkillImport({ userDataDir: app.getPath('userData'), clientVersion: app.getVersion(),
       publish: state => {
@@ -98,7 +105,13 @@ if (deepLinks.primary) app.whenReady().then(async () => {
         if (state.visible && !importVisible) focusMainWindow();
         importVisible = state.visible;
       } });
-    const browserWorkspace = new BrowserWorkspace(() => bridge.currentWindow(), taskId => bridge.browserWorkspaceChanged(taskId));
+    let taskDesktopNotifier: TaskDesktopNotifier | null = null;
+    const browserWorkspace = new BrowserWorkspace(
+      () => bridge.currentWindow(),
+      taskId => bridge.browserWorkspaceChanged(taskId),
+      undefined,
+      (taskId, active, site) => taskDesktopNotifier?.browserLoginChanged(taskId, active, site),
+    );
     const backend = await createBackend({
       browserWorkspace,
       userDataDir: app.getPath('userData'),
@@ -130,6 +143,40 @@ if (deepLinks.primary) app.whenReady().then(async () => {
       bridge.attach(window, rendererDocument);
       windowClose.attach(window);
     }
+    const notificationIconPath = prepareDesktopNotificationIcon({
+      sourcePath: mainWindowIconPath,
+      userDataDir: app.getPath('userData'),
+      renderPng: (sourcePath, size) => {
+        const image = nativeImage.createFromPath(sourcePath);
+        return image.isEmpty() ? null : image.resize({ width: size, height: size, quality: 'best' }).toPNG();
+      },
+    });
+    taskDesktopNotifier = new TaskDesktopNotifier({
+      isSupported: () => Notification.isSupported(),
+      shouldNotify: () => shouldShowDesktopNotification(bridge.currentWindow()),
+      createNotification: payload => new Notification({
+        title: payload.title,
+        body: payload.body,
+        ...(payload.icon ? { icon: payload.icon } : {}),
+      }),
+      icon: notificationIconPath,
+      onOpenTask: taskId => {
+        const existed = Boolean(bridge.currentWindow());
+        if (!existed) openMainWindow(backend.speech, skillImport);
+        focusMainWindow();
+        const window = bridge.currentWindow();
+        if (!existed && window && !window.isDestroyed()) {
+          window.webContents.once('did-finish-load', () => bridge.openTaskNotification(taskId));
+        } else {
+          bridge.openTaskNotification(taskId);
+        }
+      },
+      onFocusWindow: () => {
+        if (!bridge.currentWindow()) openMainWindow(backend.speech, skillImport);
+        focusMainWindow();
+      },
+    });
+    bridge.setTaskObserver(taskDesktopNotifier);
     const uninstallResultFiles = installResultFileProtocol(backend.resultFiles);
     app.once('will-quit', uninstallResultFiles);
     registerRoutes({ ...createRequestContext(backend, () => bridge.currentWindow(), updater), rendererDocument, windowClose }, { routes, listeners });
@@ -138,6 +185,9 @@ if (deepLinks.primary) app.whenReady().then(async () => {
     };
     powerMonitor.on('resume', onSystemResume);
     app.once('before-quit', () => {
+      bridge.setTaskObserver(null);
+      taskDesktopNotifier?.dispose();
+      taskDesktopNotifier = null;
       windowClose.beginShutdown();
       powerMonitor.removeListener('resume', onSystemResume);
       updater.dispose();
@@ -163,7 +213,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
       });
     });
     if (process.platform === 'darwin' && app.isPackaged && !isIsolatedNativeCandidate) {
-      const inbox = join(app.getPath('appData'), 'YuanjiAI', 'WechatShare', 'Inbox');
+      const inbox = join(app.getPath('userData'), 'WechatShare', 'Inbox');
       void cleanExpiredMacWechatShares(inbox);
       deepLinks.attachMacShare((id, cold) => {
         void backend.attachments.wechatShares.receive(cold, consume => receiveMacWechatShare(id, inbox, consume)).then(async accepted => {

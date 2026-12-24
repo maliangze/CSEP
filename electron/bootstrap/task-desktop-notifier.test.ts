@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { TaskStatus, type ClientTask, type ClientTaskStatus, type ToolAuthorizationRequest } from '../../src/shared/types'
 import {
+  prepareDesktopNotificationIcon,
   shouldShowDesktopNotification,
   TaskDesktopNotifier,
   type DesktopNotificationHandle,
@@ -305,5 +309,67 @@ describe('TaskDesktopNotifier', () => {
     assert.equal(notifications[0]!.closed, true)
     notifier.taskUpdated(makeTask('t-1', TaskStatus.COMPLETED, { title: '后台任务' }))
     assert.equal(notifications.length, 1)
+  })
+})
+
+describe('prepareDesktopNotificationIcon', () => {
+  it('writes and refreshes a physical PNG in userData on Windows and skips macOS', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'yutong-notify-icon-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const v1 = Buffer.from([137, 80, 78, 71, 1])
+    const v2 = Buffer.from([137, 80, 78, 71, 2])
+    const sizes: number[] = []
+
+    const first = prepareDesktopNotificationIcon({
+      sourcePath: 'C:/app/resources/app.asar/out/main/chunks/icon.png',
+      userDataDir: dir,
+      platform: 'win32',
+      renderPng: (_path, size) => { sizes.push(size); return v1 },
+    })
+    assert.equal(first, join(dir, 'notification-icon.png'))
+    assert.deepEqual(readFileSync(first!), v1)
+    assert.deepEqual(sizes, [128])
+
+    const updated = prepareDesktopNotificationIcon({
+      sourcePath: 'C:/app/resources/app.asar/out/main/chunks/icon.png',
+      userDataDir: dir,
+      platform: 'win32',
+      renderPng: () => v2,
+    })
+    assert.equal(updated, first)
+    assert.deepEqual(readFileSync(updated!), v2)
+
+    assert.equal(prepareDesktopNotificationIcon({
+      sourcePath: '/Applications/Yutong.app/Contents/Resources/app.asar/icon.png',
+      userDataDir: dir,
+      platform: 'darwin',
+      renderPng: () => assert.fail('macOS should not render a notification attachment icon'),
+    }), undefined)
+  })
+
+  it('falls back to a non-asar source path and omits unreadable asar paths on failure', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'yutong-notify-fallback-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+    assert.equal(prepareDesktopNotificationIcon({
+      sourcePath: 'C:/dev/build/icon.png',
+      userDataDir: dir,
+      platform: 'win32',
+      renderPng: () => null,
+    }), 'C:/dev/build/icon.png')
+
+    assert.equal(prepareDesktopNotificationIcon({
+      sourcePath: 'C:/app/resources/app.asar/out/main/chunks/icon.png',
+      userDataDir: dir,
+      platform: 'win32',
+      renderPng: () => { throw new Error('decode failed') },
+    }), undefined)
+  })
+
+  it('keeps main.ts wired to client-startup, Yutong mainWindowIconPath, and TaskDesktopNotifier', () => {
+    const mainSource = readFileSync(new URL('../main.ts', import.meta.url), 'utf8')
+    assert.match(mainSource, /import\s+['"]\.\/bootstrap\/client-startup['"]/)
+    assert.match(mainSource, /prepareDesktopNotificationIcon\(\{[\s\S]*sourcePath:\s*mainWindowIconPath/)
+    assert.match(mainSource, /bridge\.setTaskObserver\(taskDesktopNotifier\)/)
   })
 })

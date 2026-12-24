@@ -5,6 +5,8 @@
  * 仅在任务从执行中状态发生真实跃迁时提示，避免启动加载、重命名或流式日志刷新误触发。
  * 点击通知时恢复并聚焦主窗口，同时定位到对应工作。
  */
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { TaskStatus, type ClientTask, type ClientTaskStatus, type ToolAuthorizationRequest } from '../../src/shared/types'
 import { logger } from '../common/logger'
 import { redactText } from '../common/redact'
@@ -15,6 +17,40 @@ export interface DesktopNotificationPayload {
   title: string
   body: string
   icon?: string
+}
+
+export interface PrepareDesktopNotificationIconOptions {
+  sourcePath: string
+  userDataDir: string
+  platform?: NodeJS.Platform
+  size?: number
+  renderPng: (sourcePath: string, size: number) => Buffer | null
+}
+
+/**
+ * 将应用图标缩放为轻量 PNG 并写入 userData 物理路径，避免打包后 Windows Toast
+ * 无法读取 app.asar 内资源或因单图超过 200 KB 被系统忽略。
+ */
+export function prepareDesktopNotificationIcon(options: PrepareDesktopNotificationIconOptions): string | undefined {
+  const platform = options.platform ?? process.platform
+  if (platform === 'darwin') return undefined
+  const size = options.size ?? 128
+  const targetPath = join(options.userDataDir, 'notification-icon.png')
+  try {
+    const png = options.renderPng(options.sourcePath, size)
+    if (png && png.length > 0) {
+      let unchanged = false
+      try { unchanged = readFileSync(targetPath).equals(png) } catch { /* file does not exist yet */ }
+      if (!unchanged) {
+        mkdirSync(options.userDataDir, { recursive: true })
+        writeFileSync(targetPath, png)
+      }
+      return targetPath
+    }
+  } catch (cause) {
+    log.warn('failed to prepare desktop notification icon', { cause: cause instanceof Error ? cause.message : String(cause) })
+  }
+  return options.sourcePath && !options.sourcePath.includes('.asar') ? options.sourcePath : undefined
 }
 
 export interface DesktopNotificationHandle {
