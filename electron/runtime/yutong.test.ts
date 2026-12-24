@@ -65,14 +65,16 @@ function fixture() {
   return { state, request, runtime, registry, service, calls, store }
 }
 
-test('Yutong uses scoped interactive approval, not scheduled discovery, and passes SSE ping to the SDK', async t => {
+test('Yutong uses scoped interactive approval and appears in the scheduled authorization catalog', async t => {
   const f = fixture()
   let warmed = false
   f.registry.warmCatalog = () => { warmed = true }
   await assert.rejects(f.service.connect('yutong'))
   await f.service.connectYutong(credentials)
   assert.equal(warmed, false)
-  assert.deepEqual((await f.registry.scheduledCatalog(owner, '.')).catalog.connectors, [])
+  const catalog = await f.registry.scheduledCatalog(owner, '.')
+  assert.deepEqual(catalog.catalog.connectors.map(connector => connector.id), ['yutong'])
+  assert.equal(catalog.catalog.connectors[0]?.revision, (await f.runtime.localAuthorization(owner))?.revision)
   assert.deepEqual(f.calls.map(call => call.method), ['initialize', 'notifications/initialized', 'tools/list'])
   const binding = await f.registry.binding(owner)
   assert.ok(binding)

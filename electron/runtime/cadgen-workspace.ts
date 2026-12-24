@@ -6,7 +6,7 @@ import { logger } from '../common/logger'
 import type { ConnectorStore } from '../data/connector-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
-import { ConnectorInputError, type ConnectorBinding, type ConnectorRuntimePort, type ConnectorStdioServer,
+import { ConnectorInputError, type ConnectorBinding, type ConnectorRuntimePort, type ConnectorStdioServer, type LocalConnectorAuthorization,
   type ConnectorWorkspaceOutput } from '../domain/connectors'
 import { probeMcpServer } from '../pi/sdk/pi-mcp-client'
 import { cadgenEnvironment, cadgenUvArgs, cadgenVersion, findUvx, prepareCadgenEnvironment } from './cadgen-environment'
@@ -20,6 +20,14 @@ const cancelled = 'CAD 建模工具箱连接已取消。'
 const probeTimeoutMs = 45_000
 const log = logger.child('cadgen-workspace')
 const disconnected = { id, status: 'disconnected', notice: '用本机 cadgen 环境建模，在对话中查看 STEP 模型。' } as const
+const command = {
+  id, name: 'CAD 建模工具箱', requiresWorkspaceOutput: true,
+  instructions: {
+    reference: '读取 build123d 建模和 cadgen 工程图的工作流，path=workflow。',
+    schema: '读取 CAD 建模任务的 JSON Schema，path=build。',
+    execute: '通过本机 uvx 运行 build123d 和 cadgen Python 脚本，交付源脚本及 STEP 或工程图 PDF。先读 workflow，args=["build", JSON 字符串]。',
+  },
+} as const
 const workflow = [
   '用 build123d 编写一份独立的 Python 脚本。在 cad_toolbox_execute 传 ["build", JSON 字符串]，JSON 包含 name、code、formats。',
   '脚本通过 uvx 在本机临时工作目录运行。STEP 用 build123d.export_step(shape, "part.step") 导出。文件名可自定义，STEP 支持 .step 或 .stp，PDF 支持 .pdf，扩展名不区分大小写。每种声明的格式只在当前工作目录直接导出一个文件。需要 PDF 时用 cadgen.eng_drawing 的 Sheet 和 eng_drawing。',
@@ -122,22 +130,25 @@ export class CadgenWorkspaceRuntime implements ConnectorRuntimePort {
     await this.writes.run(id, () => this.store.write(scope, null))
   }
 
+  async localAuthorization(scope: TaskOwnerScope): Promise<LocalConnectorAuthorization | undefined> {
+    const signal = this.lease.signal
+    if (!this.current(scope, signal) || this.preparing === signal) return
+    const record = recordSchema.safeParse(await this.store.read(scope))
+    if (record.success && this.current(scope, signal) && this.preparing !== signal) {
+      return { revision: record.data.revision, command }
+    }
+  }
+
   async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
     const signal = this.lease.signal
-    if (!this.current(scope, signal)) return
-    const record = recordSchema.safeParse(await this.store.read(scope))
-    if (!record.success) return
+    const authorization = await this.localAuthorization(scope)
+    if (!authorization || !this.current(scope, signal)) return
     const executable = await this.executable()
     if (!executable || !this.current(scope, signal)) return
     return {
-      revision: record.data.revision, servers: [], fetch,
+      revision: authorization.revision, servers: [], fetch,
       commands: [{
-        id, name: 'CAD 建模工具箱', requiresWorkspaceOutput: true,
-        instructions: {
-          reference: '读取 build123d 建模和 cadgen 工程图的工作流，path=workflow。',
-          schema: '读取 CAD 建模任务的 JSON Schema，path=build。',
-          execute: '通过本机 uvx 运行 build123d 和 cadgen Python 脚本，交付源脚本及 STEP 或工程图 PDF。先读 workflow，args=["build", JSON 字符串]。',
-        },
+        ...command,
         reference: async path => {
           signal.throwIfAborted()
           if (path !== 'workflow') throw new ConnectorInputError('使用 workflow 读取 CAD 工作流。')

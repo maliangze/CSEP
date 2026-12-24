@@ -4,7 +4,7 @@ import { yutongCredentialsSchema, type ConnectorCredentials, type ConnectorState
 import type { ConnectorStore } from '../data/connector-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
-import { ConnectorInputError, type ConnectorBinding, type ConnectorRuntimePort } from '../domain/connectors'
+import { ConnectorInputError, type ConnectorBinding, type ConnectorRuntimePort, type LocalConnectorAuthorization } from '../domain/connectors'
 import { ConnectorStorageError, connectorStorageMessage } from '../errors/connector-storage-error'
 import { discoverYutongTools, yutongHttpFailure, yutongMcpFetch, yutongServer, yutongToolError, yutongToolNamesSchema } from './yutong-api'
 
@@ -73,11 +73,23 @@ export class YutongWorkspaceRuntime implements ConnectorRuntimePort {
     for (const controller of this.leases.values()) controller.abort()
     this.attempts.clear(); this.leases.clear(); this.versions.clear()
   }
-  // Interactive only: no localAuthorization snapshot for unattended tasks.
-  async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
+  private async authorizedRecord(scope: TaskOwnerScope) {
     const epoch = this.epoch
     if (!this.current(scope)) return undefined
     const record = await this.read(scope)
+    if (!record || epoch !== this.epoch || !this.current(scope) || this.attempts.has(key(scope))) return undefined
+    const revision = this.versions.get(key(scope))
+    return revision === undefined || revision === record.revision ? record : undefined
+  }
+
+  async localAuthorization(scope: TaskOwnerScope): Promise<LocalConnectorAuthorization | undefined> {
+    const record = await this.authorizedRecord(scope)
+    return record ? { revision: record.revision, remote: true } : undefined
+  }
+
+  async binding(scope: TaskOwnerScope, preparation?: AbortSignal): Promise<ConnectorBinding | undefined> {
+    const epoch = this.epoch
+    const record = await this.authorizedRecord(scope)
     if (!record || epoch !== this.epoch || !this.current(scope) || this.attempts.has(key(scope))) return undefined
     if (!this.versions.has(key(scope))) this.versions.set(key(scope), record.revision)
     if (this.versions.get(key(scope)) !== record.revision) return undefined
@@ -101,11 +113,13 @@ export class YutongWorkspaceRuntime implements ConnectorRuntimePort {
       return response
     }
     // Versions created before discovery stored only the Key. They can still use the remote directory.
-    const tools = record.tools ?? await discoverYutongTools(fetchForBinding, AbortSignal.any([signal, AbortSignal.timeout(60000)]))
+    const tools = record.tools ?? await discoverYutongTools(fetchForBinding, AbortSignal.any([signal, preparation ?? AbortSignal.timeout(60000)]))
     if (!valid()) return undefined
     const server = yutongServer(tools)
     return {
       revision: record.revision, servers: [server],
+      // Scheduled read-only privileges are host-reviewed. The remote list controls availability.
+      remoteReadOnlyTools: { yutong: tools.filter(name => name === 'queryDepartments') },
       remoteToolErrors: { yutong: yutongToolError },
       remotePlainHttpEndpoints: { yutong: server.transport.url },
       fetch: fetchForBinding,
