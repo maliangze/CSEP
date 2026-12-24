@@ -152,12 +152,34 @@ export function requestsRestrictedWindowsSchedulePath(permissions: ScheduleInput
 /** Only resolve explicit output clauses in the confirmed user goal, never node instructions. */
 export function scheduledGoalDestination(goal: string) {
   const desktopName = String.raw`(?:(?:(?:当前\s*)?(?:Windows\s*)?用户(?:的)?|我的)\s*)?(?:Windows\s*)?桌面|(?:the\s+)?desktop`
-  const location = String.raw`(?:[“"「『\x60](?<quoted>[^”"」』\x60\r\n]+)[”"」』\x60]|(?<desktop>${desktopName})|(?<path>(?:[a-z]:[\\/]|/|\\\\)[^，。；！？;,!?\r\n“”"「」『』\x60]+?))`
-  const end = String.raw`(?=$|[，。；！？;,!?\r\n]|\.(?:$|\s)|\s+(?:and|then)\b|\s*(?:并|然后|后再))`
-  const desktopFile = new RegExp(String.raw`^(?<action>(?:新建|创建|生成|保存|写入|导出)\s*(?:一[个份]|新)?\s*文件)\s*${location}\s*${end}`, 'iu')
+  const openQuote = String.raw`[“"「『\x60]`
+  const quotedText = String.raw`[^”"」』\x60\r\n]+`
+  const closeQuote = String.raw`[”"」』\x60]`
+  const literalLocation = String.raw`(?:${openQuote}(?<quoted>${quotedText})${closeQuote}|(?<desktop>${desktopName}))`
+  const pathRoot = String.raw`(?:[a-z]:[\\/]|/|\\\\)`
+  const pathCharacter = String.raw`[^，。；！？;,!?\r\n“”"「」『』\x60]`
+  const absolutePath = String.raw`${pathRoot}${pathCharacter}+?`
+  const barePath = String.raw`(?<path>${absolutePath})`
+  const outputVerb = String.raw`(?:写入|保存|存放|输出|导出|交付|发布|另存)(?:到|至|进|于)|(?:产出|保存|输出|交付)目录\s*[:：为]|\b(?:save|export|deliver|write)(?:\s+(?:the\s+)?(?:file|report|results?))?\s+(?:to|in)`
+  const creationAfterLocation = String.raw`(?:上|下)?\s*(?=(?:新建|创建|生成|保存|写入|导出)(?!前|时))`
+  const inlineSpace = String.raw`[^\S\r\n]`
+  const sentenceEnd = String.raw`$|[，。；！？;,!?\r\n]|\.(?:$|\s)`
+  const chineseJoin = String.raw`(?:并|然后|后再)`
+  const englishJoin = String.raw`\s+(?:and|then)\b`
+  const literalEnd = String.raw`${sentenceEnd}|${englishJoin}|\s*${chineseJoin}`
+  // Adjacent conjunction characters can be part of a bare path. A separate output clause still identifies a second destination.
+  const locationStart = String.raw`(?:${pathRoot}|${desktopName}|${openQuote})`
+  const creationLocation = String.raw`(?:${openQuote}${quotedText}${closeQuote}|${desktopName}|${absolutePath})`
+  const joinedOutput = String.raw`${chineseJoin}${inlineSpace}*(?:(?:${outputVerb})\s*${locationStart}|在\s*${creationLocation}\s*${creationAfterLocation})`
+  const barePathEnd = String.raw`${sentenceEnd}|${englishJoin}|${inlineSpace}+${chineseJoin}${inlineSpace}+|${joinedOutput}`
+  const extension = String.raw`\.[a-z0-9_-]{1,16}`
+  const joinedAfterFile = String.raw`(?<=${extension})${chineseJoin}(?!${pathCharacter}*(?:[\\/]|${extension}(?=${sentenceEnd})))`
+  const outputLocation = String.raw`(?:${literalLocation}(?=\s*(?:${literalEnd}))|${barePath}(?=\s*(?:${barePathEnd})))`
+  const fileLocation = String.raw`(?:${literalLocation}(?=\s*(?:${literalEnd}))|${barePath}(?=\s*(?:${barePathEnd}|${joinedAfterFile})))`
+  const desktopFile = new RegExp(String.raw`^(?<action>(?:新建|创建|生成|保存|写入|导出)\s*(?:一[个份]|新)?\s*文件)\s*${fileLocation}`, 'iu')
   const patterns = [
-    new RegExp(String.raw`(?<verb>(?:写入|保存|存放|输出|导出|交付|发布|另存)(?:到|至|进|于)|(?:产出|保存|输出|交付)目录\s*[:：为]|\b(?:save|export|deliver|write)(?:\s+(?:the\s+)?(?:file|report|results?))?\s+(?:to|in))\s*${location}\s*${end}`, 'giu'),
-    new RegExp(String.raw`(?<verb>在)\s*${location}\s*(?:上|下)?\s*(?=(?:新建|创建|生成|保存|写入|导出)(?!前|时))`, 'giu'),
+    new RegExp(String.raw`(?<verb>${outputVerb})\s*${outputLocation}${inlineSpace}*`, 'giu'),
+    new RegExp(String.raw`(?<verb>在)\s*(?:${literalLocation}|${barePath})\s*${creationAfterLocation}`, 'giu'),
   ]
   const targets = new Map<string, string>()
   const spans: Array<{ start: number; end: number; replacement: string }> = []

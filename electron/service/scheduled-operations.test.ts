@@ -163,6 +163,7 @@ test('reports the underlying navigation HTTP error when a scheduled query produc
   assert.equal(scheduledOperationIssue(run, true), undefined)
   await operations.recordBlocked?.('mcp__playwright__browser_navigate', 'website-authentication-required')
   assert.equal(scheduledOperationIssue(run)?.code, 'SCHEDULED_WEBSITE_AUTH_REQUIRED')
+  assert.equal(scheduledOperationIssue(run, true), undefined)
   run.operations!.push({ key: 'a'.repeat(64), tool: 'mail', status: 'unknown' })
   assert.equal(scheduledOperationIssue(run)?.code, 'SCHEDULED_OPERATION_UNKNOWN')
 })

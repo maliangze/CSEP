@@ -92,6 +92,22 @@ test('an absolute filename after a user desktop creation clause is retained as a
   assert.equal(scheduledGoalDestination(`读取用户桌面上的文件 ${file}，仅返回摘要。`).target, undefined)
 })
 
+test('output clauses keep conjunctions inside paths and preserve following instructions', () => {
+  const file = String.raw`D:\定时并行\然后归档\报告并行.txt`
+  for (const destination of [file, `「${file}」`]) {
+    const goal = `在用户桌面创建文件 ${destination}并通知我。\n\nDeliverables:\n- 桌面文件：${file}`
+    const requested = scheduledGoalDestination(goal)
+    assert.equal(requested.desktopFilePath, file)
+    assert.equal(requested.filename, '报告并行.txt')
+    assert.match(requested.workspaceGoal!, /创建文件 报告并行\.txt并通知我。/)
+    assert.match(requested.workspaceGoal!, /桌面文件：报告并行\.txt/)
+    assert.ok(!requested.workspaceGoal!.includes(file))
+  }
+  assert.equal(scheduledGoalDestination('保存到 D:/报告并行/后再核对。').target, 'D:/报告并行/后再核对')
+  assert.equal(scheduledGoalDestination('保存到 D:/报告并行然后发布到 D:/归档。').conflict, true)
+  assert.equal(scheduledGoalDestination('保存到 D:/报告并行然后在用户桌面创建文件。').conflict, true)
+})
+
 test('employee planner accepts a bounded file contract, never a replacement employee', () => {
   const value = { status: 'ready', objective: 'Produce report', instruction: 'Read sources and create report', expectedOutput: 'A usable report',
     deliverables: [{ id: 'report', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Summary'], acceptanceCriteria: ['Include sources'] }] }
