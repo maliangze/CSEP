@@ -49,6 +49,7 @@ import type { ArrangementReplacementSearchInput, ArrangementReplacementSearchRes
 import { createArrangementExecutionState, confirmArrangementNode, interruptArrangement, resumeArrangement, retryArrangementNode, retryArrangementEmployeeReplacement, markArrangementNodeWaitingForEmployee, stopArrangement, type ArrangementExecutionState } from '../domain/arrangement-execution'
 import { arrangementInputReplySchema, type ArrangementInputReply } from '../../src/shared/arrangement-input'
 import { shouldPushTaskEvent } from './task-event-visibility'
+import { projectModelThinking } from '../common/model-thinking'
 import { silentTaskMonitor, type MonitorTaskStartedInput, type MonitorTaskFinishedInput, type MonitorTaskContentInput, type MonitorTaskQueuedInput, type TaskMonitorPort } from '../domain/task-monitor'
 import { monitorParticipationSchema, type MonitorParticipation } from '../common/platform/client-monitor-contract'
 import type { MediaRunPort } from '../domain/media-tools'
@@ -1490,7 +1491,8 @@ export class TaskRuntime {
           status: event.type === 'approval_requested' ? 'WAITING_APPROVAL' : 'RUNNING' })
       } else if (!arrangement) this.reportMonitorParticipation(persistedEvent)
     }
-    if (shouldPushTaskEvent(persistedEvent)) this.onEvent(persistedEvent)
+    const rendererEvent = (active && projectModelThinking(persistedEvent)) || persistedEvent
+    if (shouldPushTaskEvent(rendererEvent)) this.onEvent(rendererEvent)
   }
 
   private reportMonitorQueued(input: MonitorTaskQueuedInput): void {

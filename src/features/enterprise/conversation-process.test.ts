@@ -206,6 +206,17 @@ test('conversation process and argument previews start folded, with public progr
   assert.match(activeHtml, /进行中 · 1 次工具操作 · 1 条模型进度/)
 })
 
+test('conversation thinking uses the folded card for long text and omits it when the model returns no text', () => {
+  const event: TaskExecutionEvent = { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 1,
+    type: 'model_thinking', occurredAt: 1, data: { text: '正在按用户要求核对资料。'.repeat(20) } }
+  const render = (events: TaskExecutionEvent[]) => renderWithFeedback(React.createElement(ConversationProcessView, {
+    entries: buildConversationTranscript(events)[0]?.entries ?? [], active: false, loading: false, error: null, onReload() {},
+  }))
+  assert.match(render([event]), /<details class="ent-transcript-thinking">/)
+  assert.match(render([event]), /1 段思考过程/)
+  assert.doesNotMatch(render([{ ...event, data: { text: '' } }]), /思考过程/)
+})
+
 test('an unfinished historical tool is marked interrupted instead of running forever', () => {
   const runs = [{ runId: 'old', entries: [{ id: 'tool', kind: 'tool' as const, text: '执行命令', toolName: 'bash', state: 'running' as const, at: 1 }] }]
   const html = renderToStaticMarkup(React.createElement(ConversationProcessView, { entries: runs[0]!.entries, active: false, loading: false, error: null, onReload() {} }))

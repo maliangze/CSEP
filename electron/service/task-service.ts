@@ -21,6 +21,7 @@ import type { EmployeeAuthorizer } from './employee-authorizer'
 import type { WorkPlanStorePort } from '../data/work-plan-store'
 import type { JsonReadDiagnostic } from '../data/atomic-file'
 import { describeError } from '../common/redact'
+import { projectModelThinking } from '../common/model-thinking'
 import { TaskCreationGate } from './task-creation-gate'
 import { WriteChain } from '../data/write-chain'
 import type { AttachmentInputPort } from '../domain/attachment-input'
@@ -766,8 +767,10 @@ export class TaskService {
       if (task.status === 'pending' && task.activeRunId === runId) return []
       throw new AppError('NOT_FOUND', { message: '未找到该执行记录。' })
     }
-    const events = await this.deps.taskRunStore.events.getTimeline(scope, taskId, runId)
+    const timeline = await this.deps.taskRunStore.events.getTimeline(scope, taskId, runId)
     this.assertScope(scope)
+    const events = run.executionKind === 'arrangement' || run.arrangementNodeId ? timeline
+      : timeline.map(event => projectModelThinking(event) ?? event)
     if (!this.deps.runSnapshots || !events.some(needsRunSkillDisplay)) return events
     // Older events only stored the read path; recover display fields without reading the skill file.
     const snapshot = await this.deps.runSnapshots.getSnapshot(scope, taskId, runId).catch(() => null)

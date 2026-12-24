@@ -56,17 +56,19 @@ test('updates a linked call and keeps rejected approvals and unconfirmed outcome
   assert.equal(toolOperationText(run.entries[1], run.entries[1].state), '给张三发送消息，结果待核实')
 })
 
-test('orders public progress and tool rows and hides raw arguments, reasoning and reply text', () => {
+test('orders projected thinking, progress and tools while omitting unprojected content', () => {
   const events = [event(1, 'model_commentary', { text: '先检查资料。' }), event(2, 'thinking_delta', { text: '不展示的推理' }),
     event(3, 'tool_execution_start', { toolId: 'read-a', toolName: 'read', input: { path: 'sample.txt', password: 'private', note: 'private' } }),
     event(4, 'tool_execution_end', { toolId: 'read-a', toolName: 'read', success: true }),
-    event(5, 'model_commentary', { text: '开始整理。' }), event(6, 'text_delta', { text: '完整回复只出现在对话中' })]
+    event(5, 'model_thinking', { text: '先核对缺失项。', raw: 'private' }),
+    event(6, 'model_commentary', { text: '开始整理。' }), event(7, 'text_delta', { text: '完整回复只出现在对话中' })]
   const runs = buildConversationTranscript([events[5]!, ...events, events[0]!])
   assert.equal(runs.length, 1)
-  assert.deepEqual(runs[0]!.entries.map(entry => entry.kind), ['commentary', 'tool', 'commentary'])
+  assert.deepEqual(runs[0]!.entries.map(entry => entry.kind), ['commentary', 'tool', 'thinking', 'commentary'])
   assert.equal(runs[0]!.entries[0]!.text, '先检查资料。')
   assert.equal(runs[0]!.entries[1]!.state, 'completed')
   assert.match(runs[0]!.entries[1]!.argumentsPreview!, /sample\.txt/)
+  assert.equal(runs[0]!.entries[2]!.text, '先核对缺失项。')
   assert.doesNotMatch(JSON.stringify(runs), /private|password|不展示的推理|完整回复只出现在对话中/)
 })
 
@@ -114,9 +116,10 @@ test('shows only validated progress on the matching running local media operatio
   assert.equal(finished.entries[0].state, 'completed')
 })
 
-test('reasoning-only events and final text do not create a process timeline', () => {
+test('unprojected thinking, empty thinking and final text do not create a process timeline', () => {
   assert.deepEqual(buildConversationTranscript([event(1, 'thinking_delta', { text: '思考' }),
-    event(2, 'message_end', { thinking: '思考' }), event(3, 'text_delta', { text: '最终回答' })]), [])
+    event(2, 'message_end', { thinking: '思考' }), event(3, 'text_delta', { text: '最终回答' }),
+    event(4, 'model_thinking', { text: ' \n ' }), event(5, 'model_thinking', { text: 1 })]), [])
 })
 
 test('approval decisions replace the matching waiting row without mixing requests or runs', () => {
