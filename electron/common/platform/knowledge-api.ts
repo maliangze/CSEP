@@ -1,5 +1,5 @@
 import {
-  knowledgeRequestSchema, knowledgeResponseSchemas,
+  KNOWLEDGE_MAX_FILE_MIB, knowledgeRequestSchema, knowledgeResponseSchemas,
   type KnowledgeAction, type KnowledgeData, type KnowledgeRequest,
 } from '../../../src/shared/knowledge-contracts'
 import { config } from '../config'
@@ -41,7 +41,7 @@ export function knowledgeErrorMessage(status: number, code?: string): string {
   if (status === 404) return '知识库或文档不存在，或你已失去访问权限。'
   if (status === 412 || status === 428) return '文档已更新或缺少版本信息，请刷新详情后重新确认操作。'
   if (status === 409) return '当前操作与知识库状态冲突，请刷新后重新确认操作。'
-  if (status === 413) return '文件超过平台允许的 10 MiB 上限。'
+  if (status === 413) return `平台拒绝了过大的请求。知识库客户端的单文件上限为 ${KNOWLEDGE_MAX_FILE_MIB} MiB。`
   if (status === 415) return '平台不支持此文件格式，请使用 PDF、DOCX、TXT 或 MD。'
   if (status === 429) return '知识库请求过于频繁，请等待后重试。'
   if (status === 499) return '请求已取消。'

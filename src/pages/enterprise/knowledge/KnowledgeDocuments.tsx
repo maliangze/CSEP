@@ -2,7 +2,7 @@ import { FileText, RefreshCw, Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import type { KnowledgeBase, KnowledgeDocument } from '../../../shared/knowledge-contracts'
-import { knowledgeFileSchema } from '../../../shared/knowledge-contracts'
+import { KNOWLEDGE_FILE_SIZE_ERROR, KNOWLEDGE_MAX_FILE_BYTES, KNOWLEDGE_MAX_FILE_MIB, knowledgeFileSchema } from '../../../shared/knowledge-contracts'
 import { canManageKnowledge, documentName, documentPresentation, isKnowledgeCancelled, KnowledgeClientError, type KnowledgeClient } from '../../../features/knowledge/knowledge-client'
 import { useKnowledgeMutation, useKnowledgeQuery } from '../../../features/knowledge/use-knowledge'
 import { useKnowledgeDocuments } from '../../../features/knowledge/use-knowledge-documents'
@@ -24,7 +24,7 @@ export function KnowledgeDocuments({ client, base }: { client: KnowledgeClient; 
     })
   }
   return <section className="kb-section" aria-label="文档管理">
-    <div className="kb-toolbar"><div><h2>文档</h2><p>支持 PDF、DOCX、TXT、MD，每个文件不超过 10 MiB。扫描件与 OCR 暂不支持。</p></div><button className="ent-btn" onClick={() => refresh(value => value + 1)}><RefreshCw size={15} />刷新状态</button></div>
+    <div className="kb-toolbar"><div><h2>文档</h2><p>支持 PDF、DOCX、TXT、MD，每个文件不超过 {KNOWLEDGE_MAX_FILE_MIB} MiB。扫描件与 OCR 暂不支持。</p></div><button className="ent-btn" onClick={() => refresh(value => value + 1)}><RefreshCw size={15} />刷新状态</button></div>
     {manage ? <KnowledgeUploads key={replacement?.id ?? 'upload'} client={client} kbId={base.id} replacement={replacement} onUploaded={() => refresh(value => value + 1)} onCloseReplacement={() => setReplacement(null)} /> : null}
     <KnowledgeErrorNotice error={docs.error || mutation.error} onRetry={() => refresh(value => value + 1)} />
     {docs.expired ? <p className="kb-info">已停止自动查询。平台可能仍在处理，请刷新查看最新状态。</p> : null}
@@ -75,7 +75,7 @@ function KnowledgeUploads({ client, kbId, replacement, onUploaded, onCloseReplac
         if (stopped.current || !mounted.current) break
         update(item.id, { status: 'uploading', error: undefined })
         try {
-          if (item.file.size === 0 || item.file.size > 10 * 1024 * 1024) throw new KnowledgeClientError({ message: '文件必须大于 0 且不超过 10 MiB。' })
+          if (item.file.size === 0 || item.file.size > KNOWLEDGE_MAX_FILE_BYTES) throw new KnowledgeClientError({ message: KNOWLEDGE_FILE_SIZE_ERROR + '。' })
           const file = { filename: item.file.name, bytes: new Uint8Array(await item.file.arrayBuffer()) }
           if (!knowledgeFileSchema.safeParse(file).success) throw new KnowledgeClientError({ message: '文件格式或名称不受支持，仅支持 PDF、DOCX、TXT、MD。' })
           if (stopped.current || !mounted.current) break
