@@ -227,8 +227,18 @@ test('release workflow builds macOS architectures in parallel without rebuilding
     const effective = computeArchToTargetNamesMap(targets, { platformSpecificBuildOptions: config.mac }, platform)
     assert.deepEqual([...effective], [[Arch[arch], ['dmg', 'zip']]])
   }
-  const install = job.steps.find(step => step.run?.startsWith('npm install --no-save'))
-  assert.equal(install.run, 'npm install --no-save --package-lock=false --ignore-scripts --force sherpa-onnx-darwin-${{ matrix.arch }}@1.13.8')
+  const install = job.steps.findIndex(step => step.run === 'npm ci --include=optional')
+  const speech = job.steps.findIndex(step => step.name === 'Verify locked target macOS speech runtime')
+  assert.ok(install >= 0 && install < speech && speech < job.steps.indexOf(command))
+  assert.equal(job.steps[speech].env.TARGET_ARCH, '${{ matrix.arch }}')
+  assert.match(job.steps[speech].run, /verifySpeechNative\("node_modules", "darwin", process\.env\.TARGET_ARCH\)/)
+  assert.ok(!job.steps.some(step => /\bnpm install\b/.test(step.run ?? '')))
+  const lock = JSON.parse(readFileSync(resolve(root, 'package-lock.json'), 'utf8'))
+  for (const arch of job.strategy.matrix.arch) {
+    const native = lock.packages[`node_modules/sherpa-onnx-darwin-${arch}`]
+    assert.deepEqual({ version: native.version, optional: native.optional, os: native.os, cpu: native.cpu },
+      { version: lock.packages['node_modules/sherpa-onnx-node'].version, optional: true, os: ['darwin'], cpu: [arch] })
+  }
   const upload = job.steps.find(step => step.uses === 'actions/upload-artifact@v4')
   assert.equal(upload.with.name, 'sep-client-mac-${{ matrix.arch }}')
 })
