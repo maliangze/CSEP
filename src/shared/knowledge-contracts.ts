@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import type { ApiDiagnostic } from './api-diagnostic'
 
-export const KNOWLEDGE_MAX_FILE_BYTES = 10 * 1024 * 1024
+export const KNOWLEDGE_MAX_FILE_MIB = 100
+export const KNOWLEDGE_MAX_FILE_BYTES = KNOWLEDGE_MAX_FILE_MIB * 1024 * 1024
+export const KNOWLEDGE_FILE_SIZE_ERROR = `文件必须大于 0 且不超过 ${KNOWLEDGE_MAX_FILE_MIB} MiB`
 function hasControlCharacters(value: string): boolean {
   return [...value].some(character => {
     const code = character.codePointAt(0)!
@@ -18,7 +20,7 @@ const docFields = { ...kbFields, docId: knowledgeIdSchema }
 const mutationFields = { ...docFields, etag: etagSchema, idempotencyKey: keySchema }
 export const knowledgeFileSchema = z.object({
   filename: z.string().min(1).max(255).refine(value => !/[\\/:]/.test(value) && !hasControlCharacters(value) && /\.(pdf|docx|txt|md)$/i.test(value), '仅支持 PDF、DOCX、TXT、MD，文件名不能包含路径'),
-  bytes: z.instanceof(Uint8Array).refine(value => value.byteLength > 0 && value.byteLength <= KNOWLEDGE_MAX_FILE_BYTES, '文件必须大于 0 且不超过 10 MiB'),
+  bytes: z.instanceof(Uint8Array).refine(value => value.byteLength > 0 && value.byteLength <= KNOWLEDGE_MAX_FILE_BYTES, KNOWLEDGE_FILE_SIZE_ERROR),
 }).strict()
 function request<A extends string, T extends z.ZodRawShape>(action: A, fields: T) {
   return z.object({ requestId: knowledgeRequestIdSchema, action: z.literal(action), ...fields }).strict()
