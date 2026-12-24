@@ -15,7 +15,6 @@ import { useOperationFeedback } from '../../feedback/use-operation-feedback';
 import type { SiliconEmployee, WorkDraftStep } from '../../../features/enterprise/types';
 import type { RunSettings } from '../../../features/enterprise/run-settings';
 import { RunSettingsBar, RunSettingsDirectory } from './RunSettingsDrawer';
-import { PromptExamples } from './PromptExamples';
 import { createDraftStep, validateGraph } from '../../../features/enterprise/work-graph';
 import { EmployeeFace } from '../EmployeeFace';
 import { useSpeechInput } from '../../../features/speech/use-speech-input';
@@ -292,12 +291,6 @@ export function ManualArrange({ employees, busy, seed, onSave, onStart, settings
             <div className="ent-mn-empty-state">
               <span className="ent-mn-empty-icon" aria-hidden="true"><ListPlus size={22} strokeWidth={1.8} /></span>
               <span>添加员工，开始编排</span>
-              {!goal && !busy ? <PromptExamples mode="arrangement" disabled={speech.busy} inputRef={speech.inputProps.ref} onSelect={prompt => {
-                setGoal(prompt);
-                setSaved(false);
-                activeNodeId.current = null;
-                updateEditorValue(prompt, value => { setGoal(value); setSaved(false); });
-              }} /> : null}
             </div>
           )}
 
