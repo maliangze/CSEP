@@ -33,6 +33,23 @@ async function copyDependency(name, parent, destination) {
   }
 }
 
+// PDF.js may emit separate runs for individual CJK glyphs depending on the
+// system font. The smoke test checks extracted content, not glyph spacing.
+function assertPdfReportText(text) {
+  const content = text.normalize('NFKC').replace(/\s+/gu, '')
+  assert.match(content, /PDF导出回归/u)
+  assert.match(content, /收纳盒/u)
+  assert.match(content, /29\.90/u)
+}
+
+test('PDF smoke text accepts platform glyph spacing without dropping content checks', () => {
+  assertPdfReportText('PDF   导出回归  商品   价格  收纳盒   29.90')
+  assertPdfReportText('PDF 导 出 回 归 商 品 价 格 收 纳 盒 29.90')
+  for (const text of ['PDF 导 回 归 收 纳 盒 29.90', 'PDF 导 出 回 归 29.90', 'PDF 导 出 回 归 收 纳 盒 29.09']) {
+    assert.throws(() => assertPdfReportText(text), { code: 'ERR_ASSERTION' })
+  }
+})
+
 const releaseArchive = process.env.SEP_TEST_PDF_APP_ASAR
 test(releaseArchive ? 'exports Chinese Markdown and GFM tables from the release ASAR'
   : 'exports Chinese Markdown and GFM tables from an isolated ASAR without Markdown packages', { timeout: 90_000 }, async t => {
@@ -97,12 +114,8 @@ test(releaseArchive ? 'exports Chinese Markdown and GFM tables from the release 
     const document = await getDocument({ data: new Uint8Array(await readFile(join(directory, 'report.pdf'))), useSystemFonts: true }).promise
     try {
       assert.equal(document.numPages, result.pages)
-      // PDF.js text runs may include font-dependent spacing at run boundaries.
-      const text = (await (await document.getPage(1)).getTextContent()).items
-        .map(item => item.str ?? '').join(' ').replace(/\s+/gu, ' ').trim()
-      assert.match(text, /PDF 导出回归/)
-      assert.match(text, /收纳盒/)
-      assert.match(text, /29\.90/)
+      const text = (await (await document.getPage(1)).getTextContent()).items.map(item => item.str ?? '').join(' ')
+      assertPdfReportText(text)
     } finally { await document.destroy() }
   } finally { await electron.close() }
 })
