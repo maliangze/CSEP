@@ -106,10 +106,11 @@ export class ScheduledTaskService {
   private readonly scans = new WriteChain()
   private readonly planning = new Map<string, AbortController>()
   private generation = 0
+  private dispatchGeneration = 0
   constructor(private readonly options: ScheduledServiceOptions) {
     this.now = options.now ?? Date.now
     this.dispatcher = new ScheduledDispatcher(options.repository, options.runner, this.now, () => this.options.scope.currentScope())
-    this.timer = new ScheduledTimer(() => this.scan(), () => this.deadlines(), this.now)
+    this.timer = new ScheduledTimer(async () => { await this.scanDue() }, () => this.deadlines(), this.now, () => { this.dispatchGeneration++ })
   }
   async followupSource(taskId: string): Promise<ScheduledFollowup> {
     const scope = this.scope(), generation = this.generation
@@ -763,15 +764,23 @@ export class ScheduledTaskService {
     this.timer.request()
   }
   async scan(): Promise<void> {
+    await Promise.all(await this.scanDue())
+  }
+  private async scanDue(): Promise<Promise<void>[]> {
     const scope = this.options.scope.currentScope()
-    if (!scope) return
+    if (!scope) return []
     const generation = this.generation
-    await this.scans.run('scan', async () => {
+    const dispatchGeneration = this.dispatchGeneration
+    const guard = () => {
       this.assertScope(scope, generation)
+      if (dispatchGeneration !== this.dispatchGeneration) throw new AppError('INVALID_STATE')
+    }
+    return this.scans.run('scan', async () => {
+      guard()
       const before = await this.options.repository.read(scope)
       const dueLogs: { level: 'info' | 'warn'; message: string; fields: Record<string, unknown> }[] = []
       if (before.definitions.some(item => item.enabled && !item.deleted && (item.input.mode === 'empty-text' || (item.nextRunAt !== null && item.nextRunAt <= this.now())))) await this.options.repository.update(scope, data => {
-        this.assertScope(scope, generation)
+        guard()
         for (const item of data.definitions) {
           if (item.input.mode === 'empty-text') {
             if (item.enabled && !item.deleted) {
@@ -827,16 +836,24 @@ export class ScheduledTaskService {
           if (following === null) item.enabled = false
         }
       })
-      this.assertScope(scope, generation)
+      guard()
       for (const entry of dueLogs) log[entry.level](entry.message, entry.fields)
-      await this.dispatcher.scan(scope, () => this.assertScope(scope, generation))
+      return this.dispatcher.scan(scope, guard, error => {
+        if (generation === this.generation && dispatchGeneration === this.dispatchGeneration) this.timer.fail(error)
+      })
     })
   }
   async recover(): Promise<void> {
-    const scope = this.scope()
-    log.info('========== [SCHEDULED TASK] RECOVERY SCAN START ==========')
-    await this.dispatcher.recover(scope)
-    log.info('========== [SCHEDULED TASK] RECOVERY SCAN COMPLETE ==========')
+    await this.recoverScope(this.scope(), this.generation)
+  }
+  private async recoverScope(scope: TaskOwnerScope, generation: number): Promise<void> {
+    await this.scans.run('scan', async () => {
+      const guard = () => this.assertScope(scope, generation)
+      guard()
+      log.info('========== [SCHEDULED TASK] RECOVERY SCAN START ==========')
+      await this.dispatcher.recover(scope, guard)
+      log.info('========== [SCHEDULED TASK] RECOVERY SCAN COMPLETE ==========')
+    })
   }
   /** Only the immediately following shutdown may be undone, once, for the same session. */
   captureUpdateRecovery(): (recoverCreations: () => Promise<void>) => Promise<void> {
@@ -862,7 +879,7 @@ export class ScheduledTaskService {
     if (expectedState !== undefined && expectedState !== this.timer.state) throw new AppError('CONFLICT', { message: '调度器状态已变化，请重新查看。' })
     this.timer.stop()
     const generation = ++this.generation
-    await this.scans.run('scan', async () => { this.assertScope(scope, generation); await this.recover() })
+    await this.recoverScope(scope, generation)
     this.assertScope(scope, generation)
     this.timer.start()
     log.info('========== [SCHEDULED TASK] SCHEDULER RESUMED ==========')
@@ -875,7 +892,7 @@ export class ScheduledTaskService {
     const cleanupAt = this.dispatcher.cleanupDeadline()
     return [...(cleanupAt === null ? [] : [cleanupAt]), ...data.definitions.filter(item => item.enabled && item.nextRunAt !== null).map(item => item.nextRunAt!),
       ...data.occurrences.filter(run => !terminalScheduledRuns.has(run.status)).map(run => {
-        if (['running', 'waiting_approval', 'launching', 'cancelling'].includes(run.status)) return this.now() + 2000
+        if (['preparing', 'running', 'waiting_approval', 'launching', 'cancelling'].includes(run.status)) return this.now() + 2000
         if (['blocked', 'waiting_auth'].includes(run.status)) return run.startDeadline
         return run.nextRetryAt ?? this.now()
       })]

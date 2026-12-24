@@ -67,6 +67,73 @@ const tableSearchArgs = ['aitable', 'base', 'search', '--query', '销售1']
 const sqlArgs = ['aitable', 'psql', '-d', 'base', '-c', 'SELECT * FROM "销售1"']
 const diagnosticArgs = [...sqlArgs, '--verbose']
 
+test('five scheduled tasks start in parallel with the same employee, workspace root and default permissions', { timeout: 45000 }, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sep-scheduled-parallel-')))
+  const dataRoot = join(root, 'userData')
+  const runs = new TaskRunStore(dataRoot)
+  const tasks = new TaskManager(dataRoot, null, undefined, runs)
+  const storage = new ScheduledTaskStore(dataRoot)
+  const workPlans = new WorkPlanStore(dataRoot)
+  const checkpoints = new ArrangementCheckpointStore(dataRoot)
+  const currentScope = { currentScope: () => tasks.getCurrentUserScope() }
+  const employee: EmployeeRuntimeConfig = { subscriptionId: 'sub', modelId: 'model', gatewayUrl: 'http://gateway.invalid' }
+  const workerDirectories: string[] = []
+  let markAllStarted!: () => void
+  let release!: () => void
+  const allStarted = new Promise<void>(resolve => { markAllStarted = resolve })
+  const finishing = new Promise<void>(resolve => { release = resolve })
+  let now = 1000
+  const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs, workPlanStore: workPlans, arrangementCheckpointStore: checkpoints,
+    getRefreshToken: () => 'test', resolveEmployee: () => employee, authorizeScheduledModel: async () => employee,
+    onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() { assert.fail('Unexpected approval') },
+    createWorker: options => ({
+      async run() {
+        workerDirectories.push(options.context.workspaceDir)
+        if (workerDirectories.length === 5) markAllStarted()
+        await finishing
+        await writeFile(join(options.context.workspaceDir, 'report.txt'), 'Findings')
+        const response = { nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: [{ id: 'report', path: 'report.txt' }] }
+        assert.equal(await options.onResponseSettled?.({ text: JSON.stringify(response), stopReason: 'stop' }), undefined)
+      },
+      async abort() { release() },
+      async dispose() {},
+    }),
+  })
+  const runner = new ScheduledTaskRunner({ scope: currentScope, tasks, workPlans, metadata: new TaskMetadataStore(dataRoot), checkpoints,
+    runs, storage, authorize: async () => employee, authorizeModel: async () => employee, execution: async () => runtime })
+  const service = new ScheduledTaskService({ repository: storage, scope: currentScope, employee: async () => employee,
+    authorizeModel: async () => employee, planner: async () => plan, runner, now: () => now })
+  t.after(async () => {
+    release()
+    service.stop()
+    await runtime.stopAll()
+    await rm(root, { recursive: true, force: true })
+  })
+  await tasks.initialize()
+  await tasks.setCurrentUser(scope.memberId, scope.enterpriseId)
+  for (let index = 0; index < 5; index++) {
+    const draft = await service.create(`parallel-${index}`, { mode: 'general', name: `Report ${index}`, goal: 'Write a report',
+      modelId: employee.modelId, workDir: root, scheduledAt: 2000, timezone: 'Asia/Shanghai', permissions: defaultScheduledPermissions })
+    const planned = await service.plan(draft.id, draft.revision)
+    await service.confirm(planned.id, planned.revision)
+  }
+  now = 2000
+  await service.scan()
+  await allStarted
+  const snapshot = await storage.read(scope)
+  assert.equal(snapshot.occurrences.length, 5)
+  assert.ok(snapshot.occurrences.every(run => run.status === 'running' && run.attempts.length === 1))
+  assert.deepEqual(new Set(workerDirectories), new Set(snapshot.occurrences.map(run => join(root, `scheduled-${run.id}`))))
+  release()
+  const deadline = Date.now() + 15000
+  while (Date.now() < deadline) {
+    await service.scan()
+    if ((await storage.read(scope)).occurrences.every(run => run.status === 'completed')) break
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.deepEqual((await storage.read(scope)).occurrences.map(run => run.status), Array(5).fill('completed'))
+})
+
 for (const scenario of ['saved', 'recover-save', 'recover-receipt', 'save-failed', 'receipt-unknown', 'revoked-in-setup', 'revoked-before-submit', 'revoked-after-quote', 'tool-unavailable', 'legacy-plain-png', 'missing-size', 'missing-quality', 'not-attempted', 'explicit-native-format'] as const) {
   test(`general scheduled image: ${scenario}`, async t => {
     const completes = ['saved', 'recover-save', 'recover-receipt'].includes(scenario)

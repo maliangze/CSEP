@@ -262,7 +262,7 @@ function harness(overrides: Partial<ScheduledRunnerPort> = {}, serviceOverrides:
     runner: { async prepare() {}, async launch() { starts++ }, async inspect() { return { state: 'running' as const } }, async cancel() {}, ...overrides },
     ...serviceOverrides,
   })
-  return { service, get data() { return data }, get starts() { return starts }, get plans() { return plans }, advance(value: number) { now = value } }
+  return { service, repository: repo, get data() { return data }, get starts() { return starts }, get plans() { return plans }, advance(value: number) { now = value } }
 }
 
 test('editing the body keeps existing website access without granting a replacement origin', async t => {
@@ -1014,7 +1014,7 @@ test('pausing a definition preserves the already created occurrence and its outc
   h.service.stop()
 })
 
-test('manual retry queues once after five existing runs and leaves the recurring plan and original failure intact', async t => {
+test('manual retry starts once despite another schedule backing off and preserves the original failure', async t => {
   const launched: string[] = []
   let fail = true
   const h = harness({ async launch(run) { launched.push(run.id) }, async inspect() { return { state: fail ? 'failed' : 'completed' } } })
@@ -1026,20 +1026,20 @@ test('manual retry queues once after five existing runs and leaves the recurring
   assert.equal(source.status, 'failed')
   const definition = structuredClone(h.data.definitions.find(item => item.id === created.id)!)
   fail = false
+  h.advance(1000)
+  const other = await enable(h, 'other', { ...input, scheduledAt: 5000 })
   h.advance(3000)
-  const queued = Array.from({ length: 5 }, (_, i) => ({ ...structuredClone(source), id: `ahead-${i}`, taskId: `ahead-task-${i}`,
-    status: 'waiting_retry' as const, firstEligibleAt: 2500, nextRetryAt: 5000, startedAt: null, finishedAt: null, attempts: [] }))
-  h.data.occurrences.push(...queued)
+  h.data.occurrences.push({ ...structuredClone(source), definitionId: other.id, id: 'ahead', taskId: 'ahead-task',
+    status: 'waiting_retry', firstEligibleAt: 2500, nextRetryAt: 5000, startedAt: null, finishedAt: null, attempts: [] })
   await h.service.resume()
   const [retryId, duplicate] = await Promise.all([h.service.retryFailedRun(source.id), h.service.retryFailedRun(source.id)])
   assert.equal(retryId, duplicate)
   await assert.rejects(h.service.rerunScheduledRun(source.id, 'work-menu'), { message: scheduledRetryMessages.rerunAlreadyActive })
   await h.service.scan()
-  assert.deepEqual(launched, [source.id])
-  h.advance(5000)
-  for (let i = 0; i < 7; i++) await h.service.scan()
-  assert.deepEqual(launched, [source.id, ...queued.map(run => run.id), retryId])
-  assert.deepEqual(h.data.definitions, [definition])
+  await h.service.scan()
+  assert.deepEqual(launched, [source.id, retryId])
+  assert.equal(h.data.occurrences[1]?.status, 'waiting_retry')
+  assert.deepEqual(h.data.definitions.find(item => item.id === created.id), definition)
   assert.deepEqual(h.data.occurrences[0], source)
   const retry = h.data.occurrences.at(-1)!
   assert.equal(retry.id, retryId)
@@ -1106,6 +1106,35 @@ test('completed work can be rerun explicitly without reopening its schedule or c
   assert.deepEqual(launched, [source.id, rerun, again, currentInputsRun])
   assert.deepEqual(h.data.occurrences[0], source)
   assert.deepEqual(h.data.definitions, [definition])
+})
+
+test('a manual rerun waits for its own schedule while other schedules can start', async t => {
+  let settled = true
+  const h = harness({ async inspect() { return { state: settled ? 'completed' : 'running' } } })
+  t.after(() => h.service.stop())
+  const recurring = await enable(h, 'same-definition', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+  await h.service.scan()
+  await h.service.scan()
+  const first = h.data.occurrences[0]!
+  assert.equal(first.status, 'completed')
+
+  const nextRunAt = h.data.definitions.find(definition => definition.id === recurring.id)!.nextRunAt!
+  h.advance(nextRunAt - 1000)
+  const independent = await enable(h, 'independent', { ...input, scheduledAt: nextRunAt + 1000 })
+  h.advance(nextRunAt)
+  settled = false
+  await h.service.resume()
+  await h.service.scan()
+  const rerunId = await h.service.rerunScheduledRun(first.id, 'while-own-schedule-runs')
+  h.advance(nextRunAt + 1000)
+  await h.service.scan()
+  assert.equal(h.data.occurrences.find(run => run.id === rerunId)?.status, 'waiting_retry')
+  assert.equal(h.data.occurrences.find(run => run.definitionId === independent.id)?.status, 'running')
+
+  settled = true
+  await h.service.scan()
+  assert.equal(h.data.occurrences.find(run => run.id === rerunId)?.status, 'running')
+  assert.equal(h.starts, 4)
 })
 
 test('cancelled scheduled work reruns with the current confirmed definition and preserves its history', async t => {
@@ -1470,15 +1499,42 @@ test('concurrent scans use the same claim and completed occurrences never launch
   done = true; await h.service.scan(); await h.service.recover(); await h.service.scan()
   assert.equal(h.data.occurrences[0].status, 'completed'); assert.equal(h.starts, 1); h.service.stop()
 })
-test('queued work is delayed when another scheduled execution occupies capacity', async () => {
-  const h = harness(); await enable(h, 'first')
-  h.advance(1000); await enable(h, 'second')
-  await h.service.scan(); await h.service.scan()
-  assert.equal(h.starts, 1)
-  const waiting = h.data.occurrences.find(run => run.status === 'waiting_retry')
-  assert.ok(waiting && waiting.nextRetryAt! > 2000)
-  assert.equal(waiting.attempts.length, 0)
-  h.service.stop()
+test('a slow preflight does not delay a later scheduler wake or cancel an independent run', { timeout: 5000 }, async t => {
+  let markPreparing!: () => void
+  let release!: () => void
+  let markOtherLaunched!: () => void
+  const preparing = new Promise<void>(resolve => { markPreparing = resolve })
+  const preflightGate = new Promise<void>(resolve => { release = resolve })
+  const otherLaunched = new Promise<void>(resolve => { markOtherLaunched = resolve })
+  const h = harness({
+    async prepare(run, guard) {
+      if (run.input.name !== 'Slow') return
+      markPreparing()
+      await preflightGate
+      guard()
+    },
+    async launch(run, guard) {
+      guard()
+      assert.equal(run.input.name, 'Independent')
+      markOtherLaunched()
+    },
+  })
+  t.after(() => { release(); h.service.stop() })
+  await enable(h, 'slow', { ...input, name: 'Slow' })
+  h.advance(1000)
+  await enable(h, 'independent', { ...input, name: 'Independent', scheduledAt: 3000 })
+  await h.service.resume()
+  await preparing
+  h.advance(3000)
+  h.service.wake()
+  await otherLaunched
+  const slow = h.data.occurrences.find(run => run.input.name === 'Slow')!
+  assert.equal(slow.status, 'preparing')
+  assert.equal(slow.attempts.length, 1)
+  await h.service.cancel(slow.id)
+  release()
+  await h.service.scan()
+  assert.deepEqual(h.data.occurrences.map(run => run.status), ['cancelled', 'running'])
 })
 test('editing a definition retains its ID and invalidates the plan only for work changes', async () => {
   const h = harness()
@@ -1709,6 +1765,61 @@ test('stopping a service while preflight awaits never admits the late result', a
   assert.equal(h.data.occurrences[0].status, 'pending')
 })
 
+test('a scheduler fault invalidates pending dispatch but lets a signed-in user finish planning a draft', { timeout: 5000 }, async t => {
+  let failInspection = false
+  let holdPlan = false
+  let beginPlanning!: () => void
+  let finishPlanning!: () => void
+  let beginPreparation!: () => void
+  let finishPreparation!: () => void
+  const planning = new Promise<void>(resolve => { beginPlanning = resolve })
+  const planGate = new Promise<void>(resolve => { finishPlanning = resolve })
+  const preparing = new Promise<void>(resolve => { beginPreparation = resolve })
+  const prepareGate = new Promise<void>(resolve => { finishPreparation = resolve })
+  const h = harness({
+    async inspect() {
+      if (failInspection) throw new Error('runtime inspection failed')
+      return { state: 'running' }
+    },
+    async prepare(run, guard) {
+      if (run.input.name !== 'Preparing') return
+      beginPreparation()
+      await prepareGate
+      guard()
+    },
+  }, {
+    async planner() {
+      if (holdPlan) { beginPlanning(); await planGate }
+      return plan
+    },
+  })
+  t.after(() => { h.service.stop(); finishPlanning(); finishPreparation() })
+  await enable(h, 'already-running')
+  await h.service.scan()
+  await enable(h, 'preparing-at-fault', { ...input, name: 'Preparing', scheduledAt: 3000 })
+  await h.service.resume()
+  h.advance(3000)
+  const dispatch = h.service.scan()
+  const rejectedDispatch = assert.rejects(dispatch, { code: 'INVALID_STATE' })
+  await preparing
+  holdPlan = true
+  const draft = await h.service.create('plan-during-fault', { ...input, scheduledAt: 4000 })
+  const pendingPlan = h.service.plan(draft.id, draft.revision)
+  await planning
+
+  failInspection = true
+  h.service.wake()
+  for (let i = 0; i < 20 && (await h.service.list()).schedulerState !== 'error'; i++) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.equal((await h.service.list()).schedulerState, 'error')
+  finishPlanning()
+  finishPreparation()
+  assert.equal((await pendingPlan).plan?.status, 'ready')
+  await rejectedDispatch
+  assert.equal(h.starts, 1)
+})
+
 test('scheduled execution stops instead of waiting for legacy runtime approval or replaying the occurrence', async () => {
   let state: 'running' | 'waiting_approval' | 'completed' = 'running'
   let cancelled = 0
@@ -1724,6 +1835,46 @@ test('scheduled execution stops instead of waiting for legacy runtime approval o
   state = 'completed'; await h.service.scan()
   assert.equal(h.data.occurrences[0].status, 'failed')
   assert.equal(h.starts, 1); h.service.stop()
+})
+
+test('failed update recovery preserves an in-flight interaction stop after the old scan exits', { timeout: 5000 }, async t => {
+  let beganStopping!: () => void
+  let finishStopping!: () => void
+  const stopping = new Promise<void>(resolve => { beganStopping = resolve })
+  const stopGate = new Promise<void>(resolve => { finishStopping = resolve })
+  let state: 'running' | 'waiting_approval' | 'failed' = 'running'
+  let stops = 0
+  const h = harness({
+    async inspect() { return { state } },
+    async cancel() { stops++; beganStopping(); await stopGate; state = 'failed' },
+  })
+  t.after(() => { h.service.stop(); finishStopping() })
+  await enable(h)
+  await h.service.scan()
+  await h.service.resume()
+
+  state = 'waiting_approval'
+  const oldScan = h.service.scan().catch(() => undefined)
+  await stopping
+  assert.equal(h.data.occurrences[0]!.status, 'cancelling')
+  const restore = h.service.captureUpdateRecovery()
+  h.service.stop()
+  await restore(async () => undefined)
+  assert.equal((await h.service.list()).schedulerState, 'running')
+  finishStopping()
+  await oldScan
+  for (let i = 0; i < 20 && h.data.occurrences[0]!.status === 'cancelling'; i++) {
+    await new Promise(resolve => setImmediate(resolve))
+    await h.service.scan()
+  }
+
+  const run = h.data.occurrences[0]!
+  assert.equal(run.status, 'failed')
+  assert.equal(run.error?.code, 'SCHEDULED_INTERACTION_UNAVAILABLE')
+  assert.equal(run.error?.outcomeUncertain, true)
+  assert.deepEqual(run.attempts.at(-1)?.error, run.error)
+  assert.equal(stops, 1)
+  assert.equal(h.starts, 1)
 })
 
 test('runtime timeout requests cancellation and records timeout without task replay', async () => {
@@ -1743,6 +1894,47 @@ test('runtime timeout requests cancellation and records timeout without task rep
   assert.equal(h.data.occurrences[0].status, 'timed_out')
   assert.equal(h.data.occurrences[0].error?.code, 'SCHEDULED_RUN_TIMEOUT')
   assert.equal(starts, 1); h.service.stop()
+})
+
+test('slow automatic cancellation does not delay another task or send a duplicate stop', { timeout: 5000 }, async t => {
+  let beginCancellation!: () => void
+  let finishCancellation!: () => void
+  let launchIndependent!: () => void
+  const cancelling = new Promise<void>(resolve => { beginCancellation = resolve })
+  const cancelGate = new Promise<void>(resolve => { finishCancellation = resolve })
+  const independentLaunched = new Promise<void>(resolve => { launchIndependent = resolve })
+  let cancellations = 0
+  let stopped = false
+  const deadline = 2000 + 4 * 3600000
+  const h = harness({
+    async launch(run) { if (run.input.name === 'Independent') launchIndependent() },
+    async inspect(run) { return { state: stopped && run.input.name === 'Slow stop' ? 'failed' : 'running' } },
+    async cancel() {
+      cancellations++
+      beginCancellation()
+      await cancelGate
+      stopped = true
+    },
+  })
+  t.after(() => { finishCancellation(); h.service.stop() })
+  await enable(h, 'slow-stop', { ...input, name: 'Slow stop' })
+  await h.service.scan()
+  await enable(h, 'pending-while-stopping', { ...input, name: 'Independent', workDir: 'D:/other', scheduledAt: deadline })
+  h.advance(deadline)
+  const scan = h.service.scan()
+  await cancelling
+  await independentLaunched
+  const slow = h.data.occurrences.find(run => run.input.name === 'Slow stop')!
+  const manualCancel = h.service.cancel(slow.id)
+  await h.service.scan()
+  assert.deepEqual(h.data.occurrences.map(run => run.status), ['cancelling', 'running'])
+  assert.equal(cancellations, 1)
+
+  finishCancellation()
+  await Promise.all([scan, manualCancel])
+  await h.service.scan()
+  assert.deepEqual(h.data.occurrences.map(run => run.status), ['timed_out', 'running'])
+  assert.equal(cancellations, 1)
 })
 
 test('a new automatic trigger is skipped while the same definition is still running', async t => {
@@ -1964,6 +2156,110 @@ test('a settled uncertain failure does not reserve the working directory', async
   assert.deepEqual(launches, h.data.occurrences.map(run => run.id))
 })
 
+test('a new uncertain admission is checked before other schedules can claim conflicting resources', { timeout: 5000 }, async t => {
+  let beginAdmission!: () => void
+  let failAdmission!: () => void
+  const admitting = new Promise<void>(resolve => { beginAdmission = resolve })
+  const admissionGate = new Promise<void>(resolve => { failAdmission = resolve })
+  const launches: string[] = []
+  let active = true
+  const h = harness({
+    async launch(run) {
+      launches.push(run.input.name)
+      if (run.input.name !== 'Uncertain') return
+      beginAdmission()
+      await admissionGate
+      throw new Error('admission result unknown')
+    },
+    async conflicts(left, right) { return left.input.workDir === right.input.workDir },
+    async hasActiveExecution(run) { return run.input.name === 'Uncertain' && active },
+  })
+  t.after(() => { failAdmission(); h.service.stop() })
+  await enable(h, 'uncertain-during-scan', { ...input, name: 'Uncertain' })
+  await enable(h, 'conflicting-during-scan', { ...input, name: 'Conflicting', scheduledAt: 3000 })
+  await enable(h, 'independent-during-scan', { ...input, name: 'Independent', workDir: 'D:/other', scheduledAt: 3000 })
+  const firstScan = h.service.scan()
+  await admitting
+  h.advance(3000)
+  const read = h.repository.read
+  let readsWithCandidates = 0
+  h.repository.read = async scope => {
+    const snapshot = await read(scope)
+    if (snapshot.occurrences.length === 3 && ++readsWithCandidates === 2) {
+      assert.equal(snapshot.occurrences[0].status, 'launching')
+      failAdmission()
+      await firstScan
+      assert.equal(h.data.occurrences[0].error?.outcomeUncertain, true)
+    }
+    return snapshot
+  }
+  await h.service.scan()
+  assert.deepEqual(launches, ['Uncertain'])
+
+  await h.service.scan()
+  assert.deepEqual(launches, ['Uncertain', 'Independent'])
+  const conflict = h.data.occurrences.find(run => run.input.name === 'Conflicting')!
+  assert.equal(conflict.status, 'waiting_retry')
+  active = false
+  h.advance(conflict.nextRetryAt!)
+  await h.service.scan()
+  assert.deepEqual(launches, ['Uncertain', 'Independent', 'Conflicting'])
+})
+
+test('a failure during preflight defers only tasks sharing the live execution resources', { timeout: 5000 }, async t => {
+  let failAdmission!: () => void
+  let finishPreparation!: () => void
+  let beganAdmission!: () => void
+  let beganPreparation!: () => void
+  const admitting = new Promise<void>(resolve => { beganAdmission = resolve })
+  const preparing = new Promise<void>(resolve => { beganPreparation = resolve })
+  const admissionGate = new Promise<void>(resolve => { failAdmission = resolve })
+  const prepareGate = new Promise<void>(resolve => { finishPreparation = resolve })
+  const launches: string[] = []
+  let holderActive = true
+  const h = harness({
+    async prepare(run) {
+      if (run.input.name === 'Holder') return
+      if (run.input.name === 'Conflicting') beganPreparation()
+      await prepareGate
+    },
+    async launch(run) {
+      launches.push(run.input.name)
+      if (run.input.name !== 'Holder') return
+      beganAdmission()
+      await admissionGate
+      throw new Error('admission result unknown')
+    },
+    async conflicts(left, right) { return left.input.workDir === right.input.workDir },
+    async hasActiveExecution(run) { return run.input.name === 'Holder' && holderActive },
+  })
+  t.after(() => { h.service.stop(); failAdmission(); finishPreparation() })
+  await enable(h, 'holder', { ...input, name: 'Holder' })
+  await enable(h, 'conflicting-preflight', { ...input, name: 'Conflicting', scheduledAt: 3000 })
+  await enable(h, 'independent-preflight', { ...input, name: 'Independent', workDir: 'D:/other', scheduledAt: 3000 })
+  const firstScan = h.service.scan()
+  await admitting
+  h.advance(3000)
+  const secondScan = h.service.scan()
+  await preparing
+  failAdmission()
+  await firstScan
+  assert.equal(h.data.occurrences[0]!.error?.outcomeUncertain, true)
+  finishPreparation()
+  await secondScan
+
+  assert.deepEqual(launches, ['Holder', 'Independent'])
+  const conflict = h.data.occurrences.find(run => run.input.name === 'Conflicting')!
+  assert.equal(conflict.status, 'waiting_retry')
+  assert.equal(conflict.error?.code, 'CONFLICT')
+  assert.equal(conflict.attempts.length, 0)
+  holderActive = false
+  h.advance(conflict.nextRetryAt!)
+  await h.service.scan()
+  assert.deepEqual(launches, ['Holder', 'Independent', 'Conflicting'])
+  assert.equal(h.data.occurrences.find(run => run.id === conflict.id)?.attempts.at(-1)?.number, 1)
+})
+
 test('a recurring schedule continues after an uncertain failure once its runtime settles', async t => {
   const launches: string[] = []
   let firstStillRunning = true
@@ -2018,13 +2314,13 @@ test('a failed execution is automatically stopped in the background without rele
   })
   t.after(() => { finishStopping(); h.service.stop() })
   await enable(h, 'failed-once')
+  await h.service.scan()
+  const first = structuredClone(h.data.occurrences[0]!)
+  assert.equal(first.status, 'failed')
   h.advance(1000)
   await enable(h, 'same-workspace')
   h.advance(1000)
   const other = await enable(h, 'other-workspace', { ...input, workDir: 'D:/other' })
-  await h.service.scan()
-  const first = structuredClone(h.data.occurrences[0]!)
-  assert.equal(first.status, 'failed')
   await h.service.scan()
   assert.deepEqual(cancellations, [first.id])
   assert.equal(h.data.occurrences[1]!.status, 'waiting_retry')
@@ -2042,7 +2338,6 @@ test('a failed execution is automatically stopped in the background without rele
   finishStopping()
   await stopping
   h.advance(92_000)
-  // The independent run is allowed to finish normally before admitting the queued run.
   await h.service.scan()
   assert.equal(h.data.occurrences[1]!.status, 'running')
   assert.deepEqual(h.data.occurrences[0], first)

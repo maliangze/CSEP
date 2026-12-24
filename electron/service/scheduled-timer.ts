@@ -11,9 +11,20 @@ export class ScheduledTimer {
   private generation = 0
   private failed = false
   get state(): 'running' | 'stopped' | 'error' { return this.failed ? 'error' : this.enabled ? 'running' : 'stopped' }
-  constructor(private readonly scan: () => Promise<void>, private readonly deadlines: () => Promise<number[]>, private readonly now: () => number) {}
+  constructor(private readonly scan: () => Promise<void>, private readonly deadlines: () => Promise<number[]>,
+    private readonly now: () => number, private readonly onFailure?: () => void) {}
   start(): void { this.failed = false; this.enabled = true; this.generation++; this.request() }
   stop(): void { this.enabled = false; this.generation++; if (this.timer) clearTimeout(this.timer); this.timer = null }
+  fail(error: unknown): void {
+    if (!this.enabled) return
+    // Stop dispatch on persistence/unknown infrastructure faults; no blind rescan/replay.
+    this.stop()
+    this.failed = true
+    this.onFailure?.()
+    log.error('========== [SCHEDULED TASK] SCHEDULER STOPPED ==========', {
+      reason: 'scan-or-dispatch-failed', errorType: error instanceof Error ? error.name : 'unknown',
+    })
+  }
   request(): void {
     if (!this.enabled) return
     this.requested = true
@@ -34,13 +45,7 @@ export class ScheduledTimer {
         this.timer.unref?.()
       }
     } catch (error) {
-      if (generation !== this.generation) return
-      // Stop dispatch on persistence/unknown infrastructure faults; no blind rescan/replay.
-      this.enabled = false
-      this.failed = true
-      log.error('========== [SCHEDULED TASK] SCHEDULER STOPPED ==========', {
-        reason: 'scan-or-deadline-calculation-failed', errorType: error instanceof Error ? error.name : 'unknown',
-      })
+      if (generation === this.generation) this.fail(error)
     } finally {
       this.scanning = false
       if (this.enabled && (this.requested || generation !== this.generation)) this.request()

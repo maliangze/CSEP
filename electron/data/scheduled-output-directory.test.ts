@@ -64,6 +64,32 @@ test('goal publication does not accept a private directory or overwrite a file t
   assert.deepEqual(await readdir(output), [])
 })
 
+test('concurrent create-only deliveries to the same filename publish just one result', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-concurrent-output-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const output = join(root, 'out')
+  await mkdir(output)
+  const destination = await inspectScheduledOutputDirectory(output)
+  const path = 'report.txt'
+  const bodies = ['first report', 'second report']
+  const requests = await Promise.all(bodies.map(async (body, index) => {
+    const occurrenceId = `run-${index}`
+    const workspace = join(root, occurrenceId)
+    await mkdir(workspace)
+    await checkScheduledOutputPaths(workspace, [path], destination, () => {}, true)
+    await writeFile(join(workspace, path), body)
+    const file = { id: 'report', path, format: 'txt', size: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex'),
+      nodeRunId: occurrenceId, validatedAt: 1 }
+    return { destination, workspace, files: [file], taskDirectory: workspace, occurrenceId, createOnly: true, assertCurrent() {} }
+  }))
+  const results = await Promise.allSettled(requests.map(request => publishScheduledOutputs(request)))
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1)
+  const rejected = results.find(result => result.status === 'rejected')
+  assert.match(rejected?.reason?.message ?? '', /同名文件已存在/)
+  assert.deepEqual(await readdir(output), [path])
+  assert.equal(await readFile(join(output, path), 'utf8'), bodies[results.findIndex(result => result.status === 'fulfilled')])
+})
+
 async function replacementFixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-scheduled-output-')))
   t.after(() => rm(root, { recursive: true, force: true }))
