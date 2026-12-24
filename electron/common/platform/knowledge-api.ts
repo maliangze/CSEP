@@ -170,9 +170,7 @@ export class KnowledgeApi {
           value = { ...result, ...(result.diagnostic !== undefined ? { diagnostic: evidence?.body } : {}),
             ...(typeof result.degradationReason === 'string' ? { degradationReason: evidence?.message } : {}) }
         }
-        const withEtag = value && typeof value === 'object' && !Array.isArray(value) && response.headers.get('ETag')
-          ? { ...value, etag: response.headers.get('ETag') } : value
-        const parsed = knowledgeResponseSchemas[request.action].safeParse(withEtag)
+        const parsed = knowledgeResponseSchemas[request.action].safeParse(value)
         if (!parsed.success) {
           const platformRequestId = response.headers.get('x-request-id') ?? undefined
           logger.warn('knowledge response contract validation failed', {

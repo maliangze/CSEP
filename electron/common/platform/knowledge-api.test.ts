@@ -262,9 +262,21 @@ describe('knowledge platform adapter', () => {
     } })
     assert.equal(await api.execute({ requestId, action: 'deleteDocument', kbId: 'kb', docId: 'doc', etag: 'W/"original"', idempotencyKey: requestId }), undefined)
   })
-  it('takes document ETag from headers and surfaces conflicts without retry or raw content', async () => {
-    const api = new KnowledgeApi({ getAccessToken: async () => 'token', fetch: async () => Response.json({ id: 'doc', status: 'READY', searchable: true }, { headers: { ETag: '"opaque"' } }) })
-    assert.equal((await api.execute({ requestId, action: 'getDocument', kbId: 'kb', docId: 'doc' })).etag, '"opaque"')
+  it('uses the document ETag from the JSON body instead of the response header', async () => {
+    const calls: RequestInit[] = []
+    let first = true
+    const api = new KnowledgeApi({ getAccessToken: async () => 'token', fetch: async (_url, init) => {
+      calls.push(init!)
+      if (first) {
+        first = false
+        return Response.json({ id: 'doc', status: 'READY', searchable: true, etag: 'kbdoc-1' }, { headers: { ETag: 'kbdoc-1-gzip' } })
+      }
+      return new Response(null, { status: 204, headers: { ETag: 'kbdoc-1-gzip' } })
+    } })
+    const document = await api.execute({ requestId, action: 'getDocument', kbId: 'kb', docId: 'doc' })
+    assert.equal(document.etag, 'kbdoc-1')
+    await api.execute({ requestId, action: 'deleteDocument', kbId: 'kb', docId: 'doc', etag: document.etag, idempotencyKey: requestId })
+    assert.equal(new Headers(calls[1].headers).get('If-Match'), 'kbdoc-1')
     const broken = new KnowledgeApi({ getAccessToken: async () => 'token', fetch: async () => Response.json({ code: 'REVISION_CONFLICT', message: 'private document text', requestId: 'trace-1' }, { status: 412 }) })
     await assert.rejects(broken.execute({ requestId, action: 'getBase', kbId: 'kb' }), (error: unknown) => {
       assert.ok(error instanceof KnowledgeApiError)
