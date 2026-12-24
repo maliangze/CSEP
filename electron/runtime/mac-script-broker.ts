@@ -268,12 +268,16 @@ type MacDirectHost = MacDirectRoots | { userDataDir: string; journalDirectory?: 
 export function macScriptBroker(resourcesPath: string, timeoutMs = PYTHON_TIMEOUT_SECONDS * 1_000, direct?: MacDirectHost): StagedScriptBroker {
   const staged = prepareMacScript(resourcesPath, timeoutMs)
   return async (...args) => {
-    if (args[5] !== 'full-local' || !direct) return staged(...args)
-    if (process.platform !== 'darwin' || args[7]) return { state: 'not-started', error: new Error('Unsupported direct script host.') }
+    const [, , layout, , , access, , lifecycle, remainingScheduledTime] = args
+    if (access !== 'full-local' || !direct) return staged(...args)
+    // Only interactive full-local conversation jobs can hand off.
+    if (process.platform !== 'darwin' || (lifecycle && ('filesRoot' in direct || remainingScheduledTime))) {
+      return { state: 'not-started', error: new Error('Unsupported direct script host.') }
+    }
     let journal: ReturnType<typeof macDirectJournal>
     try { journal = macDirectJournal(direct.journalDirectory) }
     catch { return { state: 'not-started', error: new Error('Cannot locate the macOS direct script journal.') } }
-    return withMacDirectLease(journal, direct.userDataDir, args[2].root, verify =>
+    return withMacDirectLease(journal, direct.userDataDir, layout.root, verify =>
       prepareMacScript(resourcesPath, timeoutMs, { ...direct, journalDirectory: journal.directory, verify })(...args))
   }
 }
