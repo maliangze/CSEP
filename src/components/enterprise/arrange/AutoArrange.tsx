@@ -182,7 +182,7 @@ export function AutoArrange({ employees, busy, onStart, onPlanningStart, setting
       {!draft ? (
         <section className="ent-arr-auto">
         <GoalComposer
-          showExamples={!submitted && !planning}
+          showEmptyState={!submitted && !planning}
           busy={busy || planning}
           value={goal}
           onChange={setGoal}

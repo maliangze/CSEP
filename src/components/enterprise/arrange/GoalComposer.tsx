@@ -3,7 +3,6 @@ import { useCallback, useRef, useState } from 'react';
 import { isSubmitEnter } from '../../../shared/composer-shortcut';
 import type { RunSettings } from '../../../features/enterprise/run-settings';
 import { RunSettingsBar, RunSettingsDirectory } from './RunSettingsDrawer';
-import { PromptExamples } from './PromptExamples';
 import { useSpeechInput } from '../../../features/speech/use-speech-input';
 import { SpeechInputActions } from '../../speech/SpeechInputActions';
 import { AttachmentComposer, type AttachmentComposerOperations } from '../attachments/AttachmentComposer';
@@ -32,7 +31,7 @@ interface Props {
   onChooseFolder: (currentPath?: string) => Promise<string | null>;
   conversation?: boolean;
   attachmentBindingKey?: string;
-  showExamples?: boolean;
+  showEmptyState?: boolean;
 }
 
 export function GoalComposer({
@@ -52,7 +51,7 @@ export function GoalComposer({
   onAttachmentsChange,
   onAttachmentSessionChange,
   onAttachmentsBusyChange,
-  showExamples = false,
+  showEmptyState = false,
 }: Props) {
   const [attachments, setAttachments] = useState<AttachmentView[]>([]);
   const [attachmentSessionId, setAttachmentSessionId] = useState<string>();
@@ -78,10 +77,9 @@ export function GoalComposer({
   }, [editorVersion, onChange, value]);
   return (
     <>
-      {showExamples && !value && !busy ? <div className="ent-arr-empty-state">
+      {showEmptyState && !value && !busy ? <div className="ent-arr-empty-state">
         <span className="ent-arr-empty-icon" aria-hidden="true"><Workflow size={24} strokeWidth={1.8} /></span>
         <p>描述一个目标，开始编排</p>
-        <PromptExamples mode="arrangement" disabled={speech.busy} inputRef={speech.inputProps.ref} onSelect={prompt => { onChange(prompt); setEditorVersion(version => version + 1); }} />
       </div> : null}
       <div className="ent-goal-stack">
         <RunSettingsDirectory settings={settings} onChange={onSettingsChange} onChooseFolder={onChooseFolder} />

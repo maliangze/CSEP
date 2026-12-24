@@ -9,7 +9,6 @@ import { isSubmitEnter } from '../../../shared/composer-shortcut';
 import type { SiliconEmployee } from '../../../features/enterprise/types';
 import type { RunSettings } from '../../../features/enterprise/run-settings';
 import { RunSettingsBar, RunSettingsDirectory } from './RunSettingsDrawer';
-import { PromptExamples } from './PromptExamples';
 import { ConversationEmployeePicker } from '../ConversationEmployeePicker';
 import { useSpeechInput } from '../../../features/speech/use-speech-input';
 import { SpeechInputActions } from '../../speech/SpeechInputActions';
@@ -132,7 +131,6 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
         <div className="ent-arr-empty-state">
           <span className="ent-arr-empty-icon" aria-hidden="true"><MessageSquare size={24} strokeWidth={1.8} /></span>
           <p>开始一段对话</p>
-          <PromptExamples mode="conversation" disabled={speech.busy} inputRef={input} onSelect={prompt => { setText(prompt); setEditorVersion(version => version + 1); }} />
         </div>
       ) : null}
       {!isFollowup && <RunSettingsDirectory settings={settings} onChange={onSettingsChange} onChooseFolder={onChooseFolder} confirmOnStart disabled={busy} />}
