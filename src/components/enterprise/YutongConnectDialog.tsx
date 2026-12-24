@@ -29,7 +29,7 @@ export function YutongConnectDialog({ busy, error, onConnect, onClose, restoreFo
           <div className="feedback-copy">
             <Dialog.Title className="feedback-title">连接宇彤云 OS</Dialog.Title>
             <Dialog.Description className="feedback-description">
-              使用具有数据读取权限的员工 API Key。仅授权查询部门，不修改数据。{' '}
+              输入宇彤云员工 API Key。每次连接都会重新获取该账号可用的工具。{' '}
               <a className="yutong-key-link" href="http://dev.yuutong.cloud/ai/mcp/keys" target="_blank" rel="noopener noreferrer">获取 API Key</a>
             </Dialog.Description>
             <label className="feedback-field">员工 API Key<input type="password" autoComplete="off" placeholder="ytos_…" required maxLength={512} spellCheck={false} autoCapitalize="none" disabled={busy} value={apiKey} onChange={event => { setApiKey(event.target.value); setValidation(undefined) }} /></label>

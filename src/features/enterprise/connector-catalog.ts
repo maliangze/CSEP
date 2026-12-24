@@ -42,9 +42,9 @@ export const CONNECTOR_CATALOG: readonly ConnectorDefinition[] = [
   },
   {
     id: 'yutong', name: '宇彤云 OS', category: '企业管理',
-    description: '只读查询当前员工有权访问的部门', authorizationAvailable: true,
+    description: '使用当前员工有权访问的宇彤云工具', authorizationAvailable: true,
     logoUrl: yutongLogo,
-    capabilities: [{ name: '部门查询', description: '查看部门列表，或按部门名称关键词筛选。' }],
+    capabilities: [{ name: '宇彤云工具', description: '连接时获取当前员工可用的工具。' }],
   },
   {
     id: 'cad-toolbox', name: 'CAD 建模工具箱', category: 'CAD',

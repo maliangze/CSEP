@@ -1,58 +1,38 @@
 import { z } from 'zod'
 import type { YutongCredentials } from '../../src/shared/connectors'
-import { ConnectorInputError, type ConnectorToolAdapter } from '../domain/connectors'
-import { probeMcpServer } from '../pi/sdk/pi-mcp-client'
-import { YUTONG_HTTP_ENDPOINT } from '../pi/sdk/pi-mcp-config'
+import { ConnectorInputError } from '../domain/connectors'
+import { discoverMcpServerTools } from '../pi/sdk/pi-mcp-client'
+import { mcpToolNamesSchema, YUTONG_HTTP_ENDPOINT } from '../pi/sdk/pi-mcp-config'
 
 // The integration document specifies plain HTTP. The employee Key is visible to network observers.
 export const YUTONG_ENDPOINT = YUTONG_HTTP_ENDPOINT
-export function yutongServer() {
-  return { name: 'yutong', transport: { type: 'streamable-http' as const, url: YUTONG_ENDPOINT }, enabledTools: ['queryDepartments'] }
+export function yutongServer(enabledTools: string[] = []) {
+  return { name: 'yutong', transport: { type: 'streamable-http' as const, url: YUTONG_ENDPOINT }, enabledTools }
 }
 
-const argumentsSchema = z.object({ keyword: z.string().optional() }).strict()
-const departmentsData = z.object({
-  count: z.number().int().nonnegative(),
-  departments: z.array(z.object({
-    department_id: z.number(), department_name: z.string(), parent_id: z.number().nullish(), head: z.number().nullish(),
-  })),
-})
-const departmentsPayload = z.union([
-  departmentsData.extend({ success: z.literal(true) }),
-  z.object({ success: z.literal(true), data: departmentsData }).transform(({ success, data }) => ({ success, ...data })),
-])
+export const yutongToolNamesSchema = mcpToolNamesSchema.refine(names => new Set(names).size === names.length)
 const envelope = z.object({
-  isError: z.boolean().optional(), structuredContent: z.unknown().optional(),
+  structuredContent: z.unknown().optional(),
   content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional(),
 })
 const failure = z.object({ success: z.literal(false), code: z.string().optional() })
 
-export const queryDepartments: ConnectorToolAdapter = {
-  description: '查询宇彤云 OS 当前员工所属租户的部门，可按部门名称关键词筛选。',
-  inputSchema: { type: 'object', properties: { keyword: { type: 'string', description: '部门名称关键词，不传则查询全部部门' } }, additionalProperties: false },
-  validate: input => argumentsSchema.safeParse(input).success,
-  result(value) {
-    const response = envelope.safeParse(value)
-    const invalid = { isError: true, text: '宇彤云部门查询失败，请联系平台管理员。' }
-    if (!response.success) return invalid
-    const { isError, structuredContent, content } = response.data
-    const payloads: unknown[] = []
-    if (structuredContent !== undefined) payloads.push(structuredContent)
-    for (const item of content ?? []) {
-      if (item.type !== 'text' || !item.text) continue
-      try { payloads.push(JSON.parse(item.text)) } catch { /* A text summary can accompany structuredContent. */ }
-    }
-    for (const payload of payloads) {
-      const denied = failure.safeParse(payload)
-      if (!denied.success) continue
-      if (denied.data.code === 'FORBIDDEN') return { isError: true, text: '宇彤云 API Key 缺少数据读取权限，请联系管理员。' }
-      if (denied.data.code === 'TENANT_REQUIRED') return { isError: true, text: '宇彤云员工尚未绑定租户，请联系管理员。' }
-      return invalid
-    }
-    const result = departmentsPayload.safeParse(payloads[0])
-    if (isError || !result.success || result.data.count !== result.data.departments.length) return invalid
-    return { isError: false, text: JSON.stringify(result.data) }
-  },
+export function yutongToolError(value: unknown): string | undefined {
+  const response = envelope.safeParse(value)
+  if (!response.success) return undefined
+  const { structuredContent, content } = response.data
+  const payloads: unknown[] = [structuredContent]
+  for (const item of content ?? []) {
+    if (item.type !== 'text' || !item.text) continue
+    try { payloads.push(JSON.parse(item.text)) } catch { /* MCP can also return plain text. */ }
+  }
+  for (const payload of payloads) {
+    const denied = failure.safeParse(payload)
+    if (!denied.success) continue
+    if (denied.data.code === 'FORBIDDEN') return '宇彤云 API Key 缺少工具所需权限，请联系管理员。'
+    if (denied.data.code === 'TENANT_REQUIRED') return '宇彤云员工尚未绑定租户，请联系管理员。'
+    return '宇彤云工具执行失败，请联系平台管理员。'
+  }
 }
 
 export function yutongHttpFailure(status: number, retryAfter?: string | null): ConnectorInputError {
@@ -85,11 +65,13 @@ export function yutongMcpFetch(credentials: YutongCredentials, signal: AbortSign
   }
 }
 
-export async function verifyYutong(credentials: YutongCredentials, signal: AbortSignal, request: typeof fetch): Promise<void> {
-  const authenticated = yutongMcpFetch(credentials, signal, request)
-  await probeMcpServer(yutongServer(), '.', { name: 'yutong-open', fetch: async (input, init) => {
+export async function discoverYutongTools(authenticated: typeof fetch, signal: AbortSignal): Promise<string[]> {
+  const tools = await discoverMcpServerTools(yutongServer(), '.', { name: 'yutong-open', fetch: async (input, init) => {
     const response = await authenticated(input, init)
     if (response.status === 401) { await response.body?.cancel(); throw yutongHttpFailure(401) }
     return response
   } }, signal)
+  const names = yutongToolNamesSchema.safeParse(tools.map(tool => tool.name))
+  if (!names.success) throw new ConnectorInputError('宇彤云返回的工具列表无效，请联系平台管理员。')
+  return names.data
 }

@@ -6,9 +6,9 @@ import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
 import { ConnectorInputError, type ConnectorBinding, type ConnectorRuntimePort } from '../domain/connectors'
 import { ConnectorStorageError, connectorStorageMessage } from '../errors/connector-storage-error'
-import { queryDepartments, verifyYutong, yutongServer, yutongHttpFailure, yutongMcpFetch } from './yutong-api'
+import { discoverYutongTools, yutongHttpFailure, yutongMcpFetch, yutongServer, yutongToolError, yutongToolNamesSchema } from './yutong-api'
 
-const recordSchema = z.object({ revision: z.uuid(), connectedAt: z.number(), credentials: yutongCredentialsSchema })
+const recordSchema = z.object({ revision: z.uuid(), connectedAt: z.number(), credentials: yutongCredentialsSchema, tools: yutongToolNamesSchema.optional() })
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
 
 export class YutongWorkspaceRuntime implements ConnectorRuntimePort {
@@ -29,7 +29,7 @@ export class YutongWorkspaceRuntime implements ConnectorRuntimePort {
       const record = await this.read(scope)
       if (!record || !this.current(scope) || epoch !== this.epoch) return { id: 'yutong', status: 'disconnected' }
       if (this.versions.has(key(scope)) && this.versions.get(key(scope)) !== record.revision) return { id: 'yutong', status: 'error', error: '宇彤云连接已失效，请重新连接。' }
-      return { id: 'yutong', status: 'connected', coverage: 'workspace', connectedAt: record.connectedAt, readOnly: true }
+      return { id: 'yutong', status: 'connected', coverage: 'workspace', connectedAt: record.connectedAt }
     } catch (error) { return { id: 'yutong', status: 'error', error: connectorStorageMessage(error, '本地宇彤云连接数据格式异常，请重新连接。') } }
   }
   async connect(scope: TaskOwnerScope, credentials?: ConnectorCredentials): Promise<void> {
@@ -48,14 +48,15 @@ export class YutongWorkspaceRuntime implements ConnectorRuntimePort {
           throw error
         })
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)])
-        await verifyYutong(parsed.data, signal, (input, init) => {
+        const authenticated = yutongMcpFetch(parsed.data, signal, (input, init) => {
           if (!valid()) throw new ConnectorInputError('宇彤云连接已取消。')
           return (this.options.request ?? fetch)(input, init)
         })
+        const tools = await discoverYutongTools(authenticated, signal)
         signal.throwIfAborted()
         if (!valid()) throw new ConnectorInputError('宇彤云连接已取消。')
         const revision = randomUUID()
-        await this.options.store.write(scope, { revision, connectedAt: Date.now(), credentials: parsed.data })
+        await this.options.store.write(scope, { revision, connectedAt: Date.now(), credentials: parsed.data, tools })
         if (!valid()) { await this.options.store.write(scope, previous ?? null); throw new ConnectorInputError('宇彤云连接已取消。') }
         this.invalidate(scope); this.versions.set(key(scope), revision)
       })
@@ -85,26 +86,29 @@ export class YutongWorkspaceRuntime implements ConnectorRuntimePort {
     const signal = lease.signal
     const valid = (): boolean => !signal.aborted && epoch === this.epoch && this.current(scope) && this.versions.get(key(scope)) === record.revision && !this.attempts.has(key(scope))
     const request = yutongMcpFetch(record.credentials, signal, this.options.request ?? fetch)
-    const server = yutongServer()
+    const fetchForBinding: typeof fetch = async (input, init) => {
+      if (!valid()) throw new ConnectorInputError('宇彤云连接不可用，请重新连接。')
+      const response = await request(input, init)
+      if (!valid()) { await response.body?.cancel(); throw new ConnectorInputError('宇彤云连接不可用，请重新连接。') }
+      if (response.status === 401) {
+        this.invalidate(scope)
+        await response.body?.cancel().catch(() => undefined)
+        await this.writes.run(key(scope), async () => {
+          if ((await this.read(scope))?.revision === record.revision) await this.options.store.write(scope, null)
+        }).catch(() => undefined)
+        throw yutongHttpFailure(401)
+      }
+      return response
+    }
+    // Versions created before discovery stored only the Key. They can still use the remote directory.
+    const tools = record.tools ?? await discoverYutongTools(fetchForBinding, AbortSignal.any([signal, AbortSignal.timeout(60000)]))
+    if (!valid()) return undefined
+    const server = yutongServer(tools)
     return {
       revision: record.revision, servers: [server],
-      remoteReadOnlyTools: { yutong: server.enabledTools },
-      remoteToolAdapters: { yutong: { queryDepartments } },
+      remoteToolErrors: { yutong: yutongToolError },
       remotePlainHttpEndpoints: { yutong: server.transport.url },
-      fetch: async (input, init) => {
-        if (!valid()) throw new ConnectorInputError('宇彤云连接不可用，请重新连接。')
-        const response = await request(input, init)
-        if (!valid()) { await response.body?.cancel(); throw new ConnectorInputError('宇彤云连接不可用，请重新连接。') }
-        if (response.status === 401) {
-          this.invalidate(scope)
-          await response.body?.cancel().catch(() => undefined)
-          await this.writes.run(key(scope), async () => {
-            if ((await this.read(scope))?.revision === record.revision) await this.options.store.write(scope, null)
-          }).catch(() => undefined)
-          throw yutongHttpFailure(401)
-        }
-        return response
-      },
+      fetch: fetchForBinding,
     }
   }
 }
