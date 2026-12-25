@@ -1,4 +1,4 @@
-import { Check, GripVertical, Navigation2, SquarePen, Trash2, X } from 'lucide-react';
+import { Check, GripVertical, Send, SquarePen, Trash2, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { CONVERSATION_QUEUE_LIMIT, type ConversationQueueView } from '../../shared/conversation-queue';
 import { conversationDisplayText } from '../../features/enterprise/conversation-input';
@@ -249,7 +249,7 @@ export function ConversationQueueDock({
                           aria-label="立即发送"
                           onClick={() => void onPrioritize(item.id)}
                         >
-                          <Navigation2 size={14} aria-hidden />
+                          <Send size={14} aria-hidden />
                         </button>
                       ) : null}
                       {item.editable !== false ? (

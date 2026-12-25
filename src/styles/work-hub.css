@@ -169,9 +169,9 @@
 .ent-work-hub .ent-wk-inspector-heading { background: var(--work-list); }
 .ent-work-hub .ent-wk-inspector-trigger[aria-expanded='true'] { color: var(--work-selected-ink); background: var(--work-selected); }
 .ent-work-hub .ent-conversation-foot .ent-ask:focus-within { border-color: var(--ent-line-strong); box-shadow: none; }
-.ent-work-hub .ent-conversation-foot .ent-composer-dock.has-queue { border-color: light-dark(#e6e2e4, #35313c); border-radius: 14px; background: light-dark(#f4f3f5, #24212a); box-shadow: none; }
-.ent-work-hub .ent-conversation-foot .ent-composer-dock.has-queue > .ent-ask { border: 1px solid var(--ent-line-strong); border-radius: 10px; box-shadow: 0 1px 2px rgb(0 0 0 / 2.5%); }
-.ent-work-hub .ent-conversation-foot .ent-composer-dock.has-queue > .ent-ask:focus-within { border-color: var(--ent-line-strong); box-shadow: 0 1px 2px rgb(0 0 0 / 2.5%); }
+.ent-work-hub .ent-conversation-foot .ent-composer-dock.has-queue { padding: 0; border: 0; border-radius: 14px 14px 10px 10px; background: light-dark(#f3f3f4, #24212a); box-shadow: none; }
+.ent-work-hub .ent-conversation-foot .ent-composer-dock.has-queue > .ent-ask { border: 1px solid var(--ent-line-strong); border-radius: 10px; box-shadow: none; }
+.ent-work-hub .ent-conversation-foot .ent-composer-dock.has-queue > .ent-ask:focus-within { border-color: var(--ent-line-strong); box-shadow: none; }
 .ent-work-hub .ent-say.user > p { background: var(--work-selected); }
 
 /* Row actions stay separate from the selection button; popovers escape list clipping. */

@@ -208,19 +208,18 @@
 .ent-conversation-queue p { max-height: 100px; overflow-y: auto; }
 .ent-conversation-queue small { display: block; color: var(--ent-ink-3); }
 
-/* WorkBuddy-style docked queue tray hugging the top of the composer card. */
+/* WorkBuddy-style docked queue tray flush with the composer card edges. */
 .ent-composer-dock { display: flex; flex-direction: column; width: 100%; color-scheme: light; }
 .ent-shell.dark .ent-composer-dock { color-scheme: dark; }
 .ent-composer-dock.has-queue {
-  padding: 4px;
-  border: 1px solid light-dark(#e7e4e6, #35313c);
-  border-radius: 14px;
-  background: light-dark(#f4f3f5, #24212a);
-  transition: border-color var(--ent-ease);
+  padding: 0;
+  border: 0;
+  border-radius: 14px 14px var(--ent-radius-lg) var(--ent-radius-lg);
+  background: light-dark(#f3f3f4, #24212a);
 }
 .ent-composer-dock.has-queue > .ent-ask {
   border: 1px solid light-dark(#e5e2e5, #3a3542);
-  border-radius: 10px;
+  border-radius: var(--ent-radius-lg);
   background: var(--ent-panel);
   box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
 }
@@ -230,9 +229,9 @@
 }
 .ent-conversation-queue-dock {
   margin: 0;
-  padding: 2px 8px 4px 10px;
+  padding: 6px 12px 6px 14px;
   border: 0;
-  border-radius: 10px 10px 0 0;
+  border-radius: 14px 14px 0 0;
   background: transparent;
   font-size: var(--ent-fs-ui);
 }
