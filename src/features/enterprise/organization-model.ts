@@ -144,7 +144,7 @@ export interface FilteredOrganizationNode {
   containsMatch: boolean;
 }
 
-/** 按 parentId 把扁平的碳基员工聚合成树。parentId 为 null 的是根节点。 */
+/** 按 parentId 把扁平的碳基伙伴聚合成树。parentId 为 null 的是根节点。 */
 export function buildOrganizationTree(
   members: readonly OrganizationCarbonEmployee[],
 ): OrganizationTreeNode[] {

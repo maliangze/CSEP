@@ -107,7 +107,7 @@ test('arrangement IPC requests discard stale responses and keep pending draft ac
     await page.waitForFunction('JSON.parse(document.querySelector("#state").textContent).executions.task?.updatedAt === 30');
 
     await page.evaluate("window.mount('auto')");
-    await page.getByRole('button', { name: '申请员工', exact: true }).click();
+    await page.getByRole('button', { name: '申请伙伴', exact: true }).click();
     assert.equal(await page.getByRole('button', { name: '重新编排', exact: true }).isDisabled(), true);
     await page.evaluate('window.finishAccess()');
     await page.waitForFunction('!Array.from(document.querySelectorAll("button")).find(button => button.textContent === "重新编排").disabled');

@@ -1,6 +1,6 @@
 # 显式 real receipt Electron 验收
 
-此入口只接管已有真实 generate/edit 回执，复用 MediaService、MediaStore、SepRealMediaGateway、生产 preload / media routes 和 MediaArtifactsPanel。不启动 Pi、不登录、不购买订阅、不发起新报价或生成；fixture 不证明 Pi 会话、员工授权或人工审批流程。
+此入口只接管已有真实 generate/edit 回执，复用 MediaService、MediaStore、SepRealMediaGateway、生产 preload / media routes 和 MediaArtifactsPanel。不启动 Pi、不登录、不购买订阅、不发起新报价或生成；fixture 不证明 Pi 会话、伙伴授权或人工审批流程。
 
 ## 2026-10-15 真实回执验收结果
 
@@ -13,9 +13,9 @@ run `live20261015_8b6cf22a0241`，证据在 `outputs/electron-real-live-2026-10-
 | 红杯生成图 | d5ee4a94f027d873078a8db5c323983ca9570fdf274c66d4b01071c6c2107479 | 951049 |
 | 蓝杯编辑图 | 1a6b4c77d436688189f214eed0a235b10092c49b80fdda55bef2cf76f9ec6d05 | 964920 |
 
-同目录保留 `saved-panel.png`、两张 preview 截图和两张 export PNG，已实际目视检查。文件对话框目的路径由 harness 注入，不代表人工选择文件夹验收。面板没有启用新图片 capability，历史恢复仍可用；截图中能力不可用提示不代表生产员工配置完成。
+同目录保留 `saved-panel.png`、两张 preview 截图和两张 export PNG，已实际目视检查。文件对话框目的路径由 harness 注入，不代表人工选择文件夹验收。面板没有启用新图片 capability，历史恢复仍可用；截图中能力不可用提示不代表生产伙伴配置完成。
 
-SEP 另行按原请求查询两笔 settled 账单：各 USD0.29346，冻结汇率7.2，SEP 测试钱包各 CNY2.112912；恢复后请求/消费/用量仍各两条，余额不变。harness 自身不独立认证结算，GET 白名单和零 POST 计数也不是外部抓包证据，应结合 SEP 账务和请求数量核验。详情见 `../SEP/docs/progress/2026-10-15-电商图片员工真实生成编辑与计费验收.md`。
+SEP 另行按原请求查询两笔 settled 账单：各 USD0.29346，冻结汇率7.2，SEP 测试钱包各 CNY2.112912；恢复后请求/消费/用量仍各两条，余额不变。harness 自身不独立认证结算，GET 白名单和零 POST 计数也不是外部抓包证据，应结合 SEP 账务和请求数量核验。详情见 `../SEP/docs/progress/2026-10-15-电商图片伙伴真实生成编辑与计费验收.md`。
 
 首次真实回执验证因短期 token 到期停止，没有图片请求。只读重启同一 SEP 夹具取得短期授权后通过，未充值或延长订阅。本次私有授权文件已在验收后删除。
 

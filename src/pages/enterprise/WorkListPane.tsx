@@ -61,7 +61,7 @@ export function WorkListPane({ works, records, pagination, selectedWorkId, filte
   return <aside className="ent-work-list" aria-label="工作列表" tabIndex={-1}>
     <div className={`ent-work-list-top${filtersOpen ? ' filters-open' : ''}`}>
       <header className="ent-work-list-heading">
-        <label className="ent-work-search"><Search size={15} aria-hidden /><input type="search" placeholder="搜索工作或员工" aria-label="搜索工作或员工" value={filters.search} onChange={event => onFilters({ ...filters, search: event.target.value })} /></label>
+        <label className="ent-work-search"><Search size={15} aria-hidden /><input type="search" placeholder="搜索工作或伙伴" aria-label="搜索工作或伙伴" value={filters.search} onChange={event => onFilters({ ...filters, search: event.target.value })} /></label>
         <IconHint label={filterToggleLabel} side="bottom"><button type="button" aria-label={filterToggleLabel} aria-expanded={filtersOpen} aria-controls="ent-work-filters-panel" className={`ent-work-icon ent-work-filter-toggle${hasActiveFilter ? ' has-active-filter' : ''}`} onClick={onToggleFilters}><ChevronDown size={16} aria-hidden /></button></IconHint>
         <IconHint label="新建工作" side="bottom"><button type="button" aria-label="新建工作" className="ent-work-icon create" onClick={onCreate}><Plus size={18} aria-hidden /></button></IconHint>
         <IconHint label="收起工作列表" side="bottom"><button type="button" aria-label="收起工作列表" className="ent-work-icon" onClick={onClose}><X size={16} aria-hidden /></button></IconHint>
@@ -91,7 +91,7 @@ export function WorkListPane({ works, records, pagination, selectedWorkId, filte
           onContextMenu={event => { event.preventDefault(); onWorkMenu(work.id, event.currentTarget, { x: event.clientX, y: event.clientY }) }}
           onKeyDown={event => { if ((event.shiftKey && event.key === 'F10') || event.key === 'ContextMenu') { event.preventDefault(); onWorkMenu(work.id, event.currentTarget) } }}>
         <WorkStatusIcon work={work} focusable={false} />
-        <span className="ent-work-row-body"><span className="ent-work-row-title"><strong>{work.title || '未命名工作'}</strong>{work.pinnedAt ? <span className="ent-work-pinned" role="img" aria-label="已置顶"><Pin size={12} aria-hidden /></span> : null}<WorkTypeTag workType={work.workType} focusable={false} /></span>{summary ? <WorkSummary content={summary} /> : null}<span className="ent-work-row-meta"><span>{work.currentEmployeeName || '待分配员工'}</span><time>{relativeTime(workListActivityAt(work))}</time></span></span>
+        <span className="ent-work-row-body"><span className="ent-work-row-title"><strong>{work.title || '未命名工作'}</strong>{work.pinnedAt ? <span className="ent-work-pinned" role="img" aria-label="已置顶"><Pin size={12} aria-hidden /></span> : null}<WorkTypeTag workType={work.workType} focusable={false} /></span>{summary ? <WorkSummary content={summary} /> : null}<span className="ent-work-row-meta"><span>{work.currentEmployeeName || '待分配伙伴'}</span><time>{relativeTime(workListActivityAt(work))}</time></span></span>
         </button>
         <IconHint label="更多操作"><button type="button" className="ent-work-row-menu" aria-label={`更多操作：${work.title || '未命名工作'}`} aria-haspopup="menu" aria-expanded={menuWorkId === work.id} aria-controls={menuWorkId === work.id ? 'ent-work-context-menu' : undefined} onClick={event => onWorkMenu(work.id, event.currentTarget)}><MoreHorizontal size={16} aria-hidden /></button></IconHint>
       </div>})}

@@ -1,7 +1,7 @@
 /**
  * 自己编排。左边是工作流程，右边是当前那一步的配置，中间一条极浅的分割线。
  *
- * 刻意**不做**成 n8n / Dify 那种自由连线的画布：员工之间的关系就是先后顺序，
+ * 刻意**不做**成 n8n / Dify 那种自由连线的画布：伙伴之间的关系就是先后顺序，
  * 上下拖一拖就能改。要表达的只有「谁先做、谁接着做」，一条竖着的链足够，
  * 多出来的自由度只会让用户面对一张空白画布不知道从哪开始。
  *
@@ -254,9 +254,9 @@ export function ManualArrange({ employees, busy, seed, onSave, onStart, settings
                       aria-pressed={selectedId === step.id}
                     >
                       <span className="ent-mn-no" aria-hidden>{String(index + 1).padStart(2, '0')}</span>
-                      <EmployeeFace employee={employee} name="还没有指定员工" size="md" round />
+                      <EmployeeFace employee={employee} name="还没有指定伙伴" size="md" round />
                       <span className="ent-mn-id">
-                        <strong>{employee?.name ?? '还没有指定员工'}</strong>
+                        <strong>{employee?.name ?? '还没有指定伙伴'}</strong>
                         <small>{employee?.roleName ?? '点这里选一位同事'}</small>
                         <em className={step.title.trim() ? undefined : 'blank'}>
                           {step.title.trim() || '还没有写这一步做什么'}
@@ -290,14 +290,14 @@ export function ManualArrange({ employees, busy, seed, onSave, onStart, settings
           ) : (
             <div className="ent-mn-empty-state">
               <span className="ent-mn-empty-icon" aria-hidden="true"><ListPlus size={22} strokeWidth={1.8} /></span>
-              <span>添加员工，开始编排</span>
+              <span>添加伙伴，开始编排</span>
             </div>
           )}
 
           <div className="ent-mn-add">
             <button type="button" className="ent-mn-addbtn" onClick={() => setAdding(open => !open)} aria-expanded={adding}>
               <Plus size={14} aria-hidden />
-              添加员工
+              添加伙伴
             </button>
             {adding ? (
               <ul className="ent-mn-pick">
@@ -440,9 +440,9 @@ function StepForm({ step, globalKnowledge, scopeKey, employees, order, onPatch, 
   return (
     <>
       <header className="ent-mn-side-head">
-        <EmployeeFace employee={employee} name="还没有指定员工" size="md" round />
+        <EmployeeFace employee={employee} name="还没有指定伙伴" size="md" round />
         <span>
-          <strong>{employee?.name ?? '还没有指定员工'}</strong>
+          <strong>{employee?.name ?? '还没有指定伙伴'}</strong>
           <small>{employee?.roleName ?? '未指定'}</small>
         </span>
         <em>第 {order} 步</em>

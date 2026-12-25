@@ -137,7 +137,7 @@ describe('SkillLibraryService', () => {
   it('preserves specific business failures through the IPC error mapping', async () => {
     const f = await fixture()
     for (const [work, code, message] of [
-      [() => f.service.preview({ capabilityId: 'other', versionId: 'v1' }), 'PERMISSION_DENIED', '没有此技能的有效员工授权。'],
+      [() => f.service.preview({ capabilityId: 'other', versionId: 'v1' }), 'PERMISSION_DENIED', '没有此技能的有效伙伴授权。'],
       [() => f.service.preview({ capabilityId: 'cap', versionId: 'missing' }), 'NOT_FOUND', '技能版本不可见或已被移除。'],
       [() => f.service.retry({ capabilityId: 'cap', idempotencyKey: 'missing' }), 'NOT_FOUND', '本地保存记录不存在。'],
       [() => f.service.select({ capabilityId: 'cap', versionId: 'missing' }), 'PERMISSION_DENIED', '该技能版本尚未审核通过或不允许使用。'],

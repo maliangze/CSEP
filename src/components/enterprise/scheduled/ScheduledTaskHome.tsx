@@ -254,13 +254,13 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
             {automatic ? <Users size={16} aria-hidden /> : <UserRound size={16} aria-hidden />}
             <select aria-label="执行方式" value={automatic ? 'auto' : 'employee'} disabled={awaiting}
               onChange={event => setExecution(event.target.value === 'auto' ? { mode: 'auto' } : defaultExecution)}>
-              <option value="employee">指定员工</option>
-              <option value="auto">多员工编排</option>
+              <option value="employee">指定伙伴</option>
+              <option value="auto">多伙伴编排</option>
             </select>
           </label>
           {!automatic && <ConversationEmployeePicker employees={[generalAssistant([]), ...availableEmployees]}
-            employeeId={execution.mode === 'general' ? GENERAL_ASSISTANT_ID : subscriptionId} label="执行员工" disabled={awaiting}
-            currentName={execution.mode === 'employee' && !employee ? '原员工暂不可用' : undefined}
+            employeeId={execution.mode === 'general' ? GENERAL_ASSISTANT_ID : subscriptionId} label="执行伙伴" disabled={awaiting}
+            currentName={execution.mode === 'employee' && !employee ? '原伙伴暂不可用' : undefined}
             onChange={id => {
               const general = id === GENERAL_ASSISTANT_ID
               setExecution(general ? defaultExecution : { mode: 'employee', subscriptionId: id })

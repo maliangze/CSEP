@@ -71,7 +71,7 @@ function Fixture(){
  window.switchUser=()=>{setMember('other');setState(createSkillPageState());setRoute({name:'skills'});};window.navigateFixture=navigate;
  const scroll=React.useRef(null);useSkillPageScroll(scroll,route,state,update,!library.skillsLoading||library.skills.length>0);
  const workspace={...library,attachmentScopeKey:scope,skillPageState:state,updateSkillPageState:update,registerSkillLeaveGuard:register,navigate,canGoBack:false,employees:[makeEmployee('sub-a'),makeEmployee('sub-b')],organizationEmployees:[]};
- return React.createElement('div',{className:'ent-shell',style:{display:'block',height:'100vh',overflow:'hidden'}},React.createElement('main',{ref:scroll,'data-test-scroll':'',className:route.name==='skills'?'ent-scroll-skills':'',style:{overflow:'auto',height:'100%'}},route.name==='skills'?React.createElement(SkillsPage,{workspace,skillId:route.skillId,employeeFilterId:route.employeeFilterId,sourceEmployeeId:route.sourceEmployeeId,returnTo:route.returnTo}):React.createElement('h1',null,route.name==='employee'?'员工详情示例':'其他页面')));
+ return React.createElement('div',{className:'ent-shell',style:{display:'block',height:'100vh',overflow:'hidden'}},React.createElement('main',{ref:scroll,'data-test-scroll':'',className:route.name==='skills'?'ent-scroll-skills':'',style:{overflow:'auto',height:'100%'}},route.name==='skills'?React.createElement(SkillsPage,{workspace,skillId:route.skillId,employeeFilterId:route.employeeFilterId,sourceEmployeeId:route.sourceEmployeeId,returnTo:route.returnTo}):React.createElement('h1',null,route.name==='employee'?'伙伴详情示例':'其他页面')));
 }
 createRoot(document.getElementById('root')).render(React.createElement(FeedbackProvider,null,React.createElement(Fixture)));
 </script></body></html>`;
@@ -86,7 +86,7 @@ createRoot(document.getElementById('root')).render(React.createElement(FeedbackP
   await page.route(url => url.pathname === '/__skill-library-test', route => route.fulfill({ contentType: 'text/html', body: html }));
   const reset = async (scenario = '') => { await page.goto(origin + '/__skill-library-test' + scenario); await page.getByRole('button', { name: '查看详情：数据分析', exact: true }).waitFor(); };
   const open = () => page.getByRole('button', { name: '查看详情：数据分析', exact: true }).click();
-  const candidate = page.getByRole('combobox', { name: '切换使用版本：数据分析（全部 2 名关联员工）', exact: true });
+  const candidate = page.getByRole('combobox', { name: '切换使用版本：数据分析（全部 2 名关联伙伴）', exact: true });
   const toList = async () => {
     if (await page.locator('.skill-detail').count()) await page.getByRole('button', { name: '返回技能列表', exact: true }).click();
   };
@@ -161,16 +161,16 @@ createRoot(document.getElementById('root')).render(React.createElement(FeedbackP
   for (const width of [1200, 960]) {
     await page.setViewportSize({ width, height: width === 1200 ? 800 : 640 });
     await reset();
-    assert.equal(await page.getByRole('heading', { name: '员工技能', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('heading', { name: '伙伴技能', exact: true }).count(), 0);
     assert.deepEqual(await page.getByLabel('版本范围').locator('option').allTextContents(), ['全部版本', '个人', '企业', '平台']);
     assert.equal(await page.locator('.skill-row').count(), 1);
     assert.equal(await page.locator('.skill-row select').count(), 1);
     assert.equal(await candidate.locator('option:checked').textContent(), '企业版 1.2.0');
-    await page.getByLabel('搜索技能或员工').fill('数据分析师');
+    await page.getByLabel('搜索技能或伙伴').fill('数据分析师');
     await page.getByText('找到 1 / 1 个技能', { exact: true }).waitFor();
-    await page.getByRole('button', { name: '筛选员工：报告撰写员' }).click();
-    assert.equal(await page.getByLabel('搜索技能或员工').inputValue(), '');
-    assert.equal(await page.getByLabel('按员工筛选').inputValue(), 'sub-b');
+    await page.getByRole('button', { name: '筛选伙伴：报告撰写员' }).click();
+    assert.equal(await page.getByLabel('搜索技能或伙伴').inputValue(), '');
+    assert.equal(await page.getByLabel('按伙伴筛选').inputValue(), 'sub-b');
     await page.getByLabel('技能排序').selectOption('recent');
     await page.screenshot({ path: join(screenshotDir, 'list-' + width + '.png'), fullPage: true });
     await open();
@@ -229,7 +229,7 @@ createRoot(document.getElementById('root')).render(React.createElement(FeedbackP
     await page.getByRole('button', { name: '重试切换', exact: true }).click();
     await page.getByRole('status').filter({ hasText: /^已切换为/ }).waitFor();
     assert.equal(await candidate.inputValue(), 'follow-platform');
-    assert.equal(await page.getByLabel('按员工筛选').inputValue(), 'sub-b');
+    assert.equal(await page.getByLabel('按伙伴筛选').inputValue(), 'sub-b');
     assert.equal(await page.getByLabel('技能排序').inputValue(), 'recent');
     log('PASS layout/read/edit/save/apply/aliases/review/filter return: ' + width);
   }
@@ -276,7 +276,7 @@ createRoot(document.getElementById('root')).render(React.createElement(FeedbackP
     assert.deepEqual((await page.locator('.skill-row').evaluateAll(rows => rows.map(row => row.dataset.skillId))).sort(), expected);
     await page.getByText(`找到 ${expected.length} / 4 个技能`, { exact: true }).waitFor();
   }
-  await page.getByLabel('按员工筛选').selectOption('sub-a');
+  await page.getByLabel('按伙伴筛选').selectOption('sub-a');
   assert.deepEqual(await page.locator('.skill-row').evaluateAll(rows => rows.map(row => row.dataset.skillId)), ['cap']);
   await page.getByRole('button', { name: '清除筛选', exact: true }).click();
   assert.equal(await page.locator('.skill-row').count(), 4);
@@ -388,7 +388,7 @@ createRoot(document.getElementById('root')).render(React.createElement(FeedbackP
   await target.getByRole('button', { name: /查看详情/ }).click();
   await page.getByRole('button', { name: '返回技能列表', exact: true }).click();
   assert.ok(await page.locator('[data-test-scroll]').evaluate(el => el.scrollTop) > 600);
-  await page.getByLabel('搜索技能或员工').fill('未发布技能');
+  await page.getByLabel('搜索技能或伙伴').fill('未发布技能');
   await page.getByRole('button', { name: '查看详情：未发布技能', exact: true }).click();
   await page.getByText('暂无版本', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: '创建个人版本', exact: true }).isDisabled(), true);
@@ -420,11 +420,11 @@ createRoot(document.getElementById('root')).render(React.createElement(FeedbackP
   await page.evaluate(() => window.goSource());
   await page.getByRole('heading', { name: '数据分析', exact: true }).waitFor();
   assert.equal(await page.getByText('来自：报告撰写员', { exact: true }).count(), 0);
-  await page.getByRole('button', { name: '返回员工详情', exact: true }).click();
-  await page.getByRole('heading', { name: '员工详情示例', exact: true }).waitFor();
+  await page.getByRole('button', { name: '返回伙伴详情', exact: true }).click();
+  await page.getByRole('heading', { name: '伙伴详情示例', exact: true }).waitFor();
   await page.evaluate(() => window.goMissingSource());
-  await page.getByRole('button', { name: '返回员工详情', exact: true }).click();
-  await page.getByText('来源员工已不在当前列表中，已返回技能列表。', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '返回伙伴详情', exact: true }).click();
+  await page.getByText('来源伙伴已不在当前列表中，已返回技能列表。', { exact: true }).waitFor();
   await page.getByRole('button', { name: '查看详情：数据分析', exact: true }).waitFor();
   log('PASS rate limit and employee entry/return');
   }

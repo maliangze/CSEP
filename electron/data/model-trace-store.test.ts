@@ -17,7 +17,7 @@ it('preserves long content, redacts secrets and isolates concurrent requests', a
   const store = await fixture()
   const text = `系统提示词\n${'long-content '.repeat(1000)}Bearer abc-secret\npassword: "hidden"`
   await Promise.all([1, 2].map(requestId => store.append(scope, 'task-a', {
-    phase: '第一阶段：已授权员工匹配', kind: 'input', requestId, text, title: '市场报告',
+    phase: '第一阶段：已授权伙伴匹配', kind: 'input', requestId, text, title: '市场报告',
   })))
   const index = await readFile(store.file(scope, 'task-a'), 'utf8')
   assert.match(index, /# 市场报告/)

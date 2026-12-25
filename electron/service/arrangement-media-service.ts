@@ -323,7 +323,7 @@ export class ArrangementMediaService implements ArrangementMediaPort {
         for (const requirement of input.node.mediaRequirements ?? []) {
           if (requirement.required === false) continue
           const tool = requirement.operation === 'video-to-video' ? 'video_from_video' : requirement.kind === 'image' ? 'media_generate_image' : requirement.operation === 'image-to-video' ? 'video_from_image' : 'video_generate'
-          if (!(requirement.kind === 'image' ? media?.names : video?.names)?.some(name => name === tool)) throw new AppError('PERMISSION_DENIED', { message: '当前节点员工没有获准执行计划中的媒体操作，请调整员工或计划。' })
+          if (!(requirement.kind === 'image' ? media?.names : video?.names)?.some(name => name === tool)) throw new AppError('PERMISSION_DENIED', { message: '当前节点伙伴没有获准执行计划中的媒体操作，请调整伙伴或计划。' })
         }
         return {
         media: media ? { names: media.names, execute: async (name, raw, signal) => {
@@ -349,7 +349,7 @@ export class ArrangementMediaService implements ArrangementMediaPort {
                   const profile = parsed.profileId ? view.capabilities.profiles.find(profile => profile.profileId === parsed.profileId) :
                     view.capabilities.profiles.find(profile => profile.profileId === view.capabilities.defaultProfileId) ?? view.capabilities.profiles[0]
                   if (!profile?.operations.includes('edit') || !profile.capabilities.referenceImage) throw new AppError('PERMISSION_DENIED', {
-                    message: '当前节点员工的图片配置未授权参考图编辑，不能改用文生图代替。',
+                    message: '当前节点伙伴的图片配置未授权参考图编辑，不能改用文生图代替。',
                   })
                 }
                 return await media.execute(name, value, signal)

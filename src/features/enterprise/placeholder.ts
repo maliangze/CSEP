@@ -5,7 +5,7 @@
  * useEnterpriseWorkspace 里换成 IPC 调用即可，页面组件无需改动。
  *
  * 已经有真实来源的数据不在此文件内：
- * - 我可用的员工      ← GET /client/subscriptions（getInstances）
+ * - 我可用的伙伴      ← GET /client/subscriptions（getInstances）
  * - 工作列表与状态    ← 本地 TaskManager（getAllTasks / onTaskUpdated）
  */
 
@@ -26,7 +26,7 @@ export function defaultPermissions(): OperationPermission[] {
       risk: 'low',
       enabled: true,
       scope: '未选择文件夹',
-      notice: '员工只能读取你指定的这个文件夹，不会读取其他位置。你可以随时更改范围或关闭。',
+      notice: '伙伴只能读取你指定的这个文件夹，不会读取其他位置。你可以随时更改范围或关闭。',
       confirmEachTime: false,
     },
     {
@@ -35,7 +35,7 @@ export function defaultPermissions(): OperationPermission[] {
       summary: '打开网页、查看内容、填写表单',
       risk: 'medium',
       enabled: false,
-      notice: '员工会在一个独立的浏览器窗口里操作，你能看到它在做什么。它可能会登录网站或提交表单，涉及付款或对外发送的页面会先问你。',
+      notice: '伙伴会在一个独立的浏览器窗口里操作，你能看到它在做什么。它可能会登录网站或提交表单，涉及付款或对外发送的页面会先问你。',
       confirmEachTime: false,
     },
     {
@@ -44,7 +44,7 @@ export function defaultPermissions(): OperationPermission[] {
       summary: '在授权文件夹内新建和修改文件',
       risk: 'high',
       enabled: false,
-      notice: '员工可以在你授权的文件夹里新建或改写文件。开启后，每次改写前仍会单独问你一次。',
+      notice: '伙伴可以在你授权的文件夹里新建或改写文件。开启后，每次改写前仍会单独问你一次。',
       confirmEachTime: true,
     },
     {
@@ -53,7 +53,7 @@ export function defaultPermissions(): OperationPermission[] {
       summary: '打开并操作你电脑上已安装的软件',
       risk: 'high',
       enabled: false,
-      notice: '员工可以打开并操作你电脑上的软件，例如表格或办公工具。开启后，每个动作都会先问你。',
+      notice: '伙伴可以打开并操作你电脑上的软件，例如表格或办公工具。开启后，每个动作都会先问你。',
       confirmEachTime: true,
     },
     {
@@ -62,13 +62,13 @@ export function defaultPermissions(): OperationPermission[] {
       summary: '运行命令完成批量处理',
       risk: 'high',
       enabled: false,
-      notice: '这是权限最大的一项。员工可以运行系统命令，影响范围可能超出授权文件夹。开启后每条命令都会先问你，建议只在需要时临时开启。',
+      notice: '这是权限最大的一项。伙伴可以运行系统命令，影响范围可能超出授权文件夹。开启后每条命令都会先问你，建议只在需要时临时开启。',
       confirmEachTime: true,
     },
   ];
 }
 
-// ────────────── 员工画像补充：TODO ← GET /enterprise/employees/:id ──────────────
+// ────────────── 伙伴画像补充：TODO ← GET /enterprise/employees/:id ──────────────
 
 interface EmployeeProfile {
   intro: string;
@@ -115,11 +115,11 @@ export function profileForRole(roleName: string): EmployeeProfile {
   return PROFILE_BY_ROLE[roleName] ?? FALLBACK_PROFILE;
 }
 
-// ───────── 企业员工总名册：TODO ← GET /enterprise/employees（含未分配给我的） ─────────
+// ───────── 企业伙伴总名册：TODO ← GET /enterprise/employees（含未分配给我的） ─────────
 
 /**
- * 首页要回答「企业共有多少名硅基员工」。订阅目录只返回我有权限的，
- * 所以这里补一份企业名册。未分配的员工只用于建立规模认知，不可直接操作。
+ * 首页要回答「企业共有多少名硅基伙伴」。订阅目录只返回我有权限的，
+ * 所以这里补一份企业名册。未分配的伙伴只用于建立规模认知，不可直接操作。
  */
 const ENTERPRISE_ROSTER: { role: string; department: string; count: number }[] = [
   { role: '数据分析', department: '数据部', count: 6 },
@@ -135,7 +135,7 @@ export const ENTERPRISE_TOTAL_EMPLOYEES = ENTERPRISE_ROSTER.reduce((sum, item) =
 export const ENTERPRISE_DEPARTMENTS = ENTERPRISE_ROSTER.map(item => item.department);
 
 /**
- * 生成企业名册中未分配给当前用户的员工，用于「硅基员工」页展示企业全貌。
+ * 生成企业名册中未分配给当前用户的伙伴，用于「硅基伙伴」页展示企业全貌。
  * assignedToMe 为 false 的卡片只提供「申请使用」，不提供开始对话。
  */
 export function unassignedEmployees(assignedRoles: string[]): SiliconEmployee[] {
@@ -146,7 +146,7 @@ export function unassignedEmployees(assignedRoles: string[]): SiliconEmployee[] 
       const profile = profileForRole(entry.role);
       result.push({
         id: `roster-${entry.role}-${index}`,
-        name: `${entry.role}员工 ${String(index + 1).padStart(2, '0')}`,
+        name: `${entry.role}伙伴 ${String(index + 1).padStart(2, '0')}`,
         avatar: null,
         avatarAsset: null,
         mark: entry.role.slice(0, 1),

@@ -30,7 +30,7 @@ export function yutongToolError(value: unknown): string | undefined {
     const denied = failure.safeParse(payload)
     if (!denied.success) continue
     if (denied.data.code === 'FORBIDDEN') return '宇彤云 API Key 缺少工具所需权限，请联系管理员。'
-    if (denied.data.code === 'TENANT_REQUIRED') return '宇彤云员工尚未绑定租户，请联系管理员。'
+    if (denied.data.code === 'TENANT_REQUIRED') return '宇彤云伙伴尚未绑定租户，请联系管理员。'
     return '宇彤云工具执行失败，请联系平台管理员。'
   }
 }
@@ -38,7 +38,7 @@ export function yutongToolError(value: unknown): string | undefined {
 export function yutongHttpFailure(status: number, retryAfter?: string | null): ConnectorInputError {
   const seconds = retryAfter && /^\d{1,5}$/.test(retryAfter) ? Number(retryAfter) : undefined
   return new ConnectorInputError(status === 401 ? '宇彤云 API Key 无效或已吊销，请重新连接。'
-    : status === 403 ? '宇彤云拒绝访问，请联系管理员检查员工权限。'
+    : status === 403 ? '宇彤云拒绝访问，请联系管理员检查伙伴权限。'
     : status === 429 ? `宇彤云请求过于频繁，请${seconds ? `在 ${seconds} 秒后` : '稍后'}重试。`
     : '宇彤云服务暂时不可用，请联系平台管理员。')
 }

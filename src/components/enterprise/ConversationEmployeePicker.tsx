@@ -67,12 +67,12 @@ export function ConversationEmployeePicker({ employees, employeeId, currentEmplo
         <ChevronDown size={14} aria-hidden className={expanded ? 'up' : undefined} />
       </button>
       {expanded ? createPortal(
-        <div id={popoverId} className="ent-chat-pop" ref={popover} role="dialog" aria-label="选择员工" style={{ ...position, maxHeight: Math.min(420, position.maxHeight) }} onKeyDown={navigate}>
+        <div id={popoverId} className="ent-chat-pop" ref={popover} role="dialog" aria-label="选择伙伴" style={{ ...position, maxHeight: Math.min(420, position.maxHeight) }} onKeyDown={navigate}>
           <label className="ent-chat-find">
             <Search size={13} aria-hidden />
-            <input ref={search} value={query} placeholder="搜索员工" aria-label="搜索员工" onChange={event => setQuery(event.target.value)} />
+            <input ref={search} value={query} placeholder="搜索伙伴" aria-label="搜索伙伴" onChange={event => setQuery(event.target.value)} />
           </label>
-          {found.length ? <ul role="listbox" aria-label="选择员工">
+          {found.length ? <ul role="listbox" aria-label="选择伙伴">
             {found.map(item => (
               <li key={item.id} role="presentation">
                 <button type="button" role="option" aria-selected={item.id === employeeId} onClick={() => choose(item.id)}>

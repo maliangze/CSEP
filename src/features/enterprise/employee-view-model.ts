@@ -51,8 +51,8 @@ export function recentEmployeeWorks(works: readonly WorkItem[], employeeId: stri
 
 export function employeeChatDisabledReason(employee: SiliconEmployee): string | null {
   if (!employee.assignedToMe) return '尚未分配给你，请联系企业管理员';
-  if (employee.availability === 'unavailable') return '员工暂不可用，请刷新订阅和状态后重试';
-  if (employee.availability === 'needs-auth') return '员工授权状态尚未确认';
+  if (employee.availability === 'unavailable') return '伙伴暂不可用，请刷新订阅和状态后重试';
+  if (employee.availability === 'needs-auth') return '伙伴授权状态尚未确认';
   return null;
 }
 

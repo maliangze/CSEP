@@ -49,7 +49,7 @@ try {
     const breakdown = days => ({ rangeDays: days, totalCNY: days === 7 ? '7.0000' : days === 90 ? '90.0000' : '30.0000', callCount: 45, inputTokens: 10000, outputTokens: 2400, deltaPct: 20,
       trend: [{ date: '2026-10-10', costCNY: '0.12' }, { date: '2026-10-16', costCNY: '0.30' }],
       byModel: [{ key: 'gpt-image-2', label: 'gpt-image-2', costCNY: '20.0000', callCount: 10, pct: 66.7 }, { key: 'media-real', label: 'media-real', costCNY: '10.0000', callCount: 35, pct: 33.3 }],
-      byEmployee: [{ key: 'e1', label: '商品视觉员工', costCNY: '30.0000', callCount: 45, pct: 100 }], byMember: [], byDepartment: [] })
+      byEmployee: [{ key: 'e1', label: '商品视觉伙伴', costCNY: '30.0000', callCount: 45, pct: 100 }], byMember: [], byDepartment: [] })
     window.electronAPI = {
       platform: 'darwin', windowChrome: { height: 44, rightInset: 0 },
       getComputeCenterOverview: async () => fixture.failOverview ? fail() : ok({ allowance: { userId: 'u1', name: '成员', email: 'test@example.com', limitCNY: '200.00', period: 'MONTH', enabled: true, usedCNY: '30.00', remainingCNY: '170.00', topUpRemainingCNY: '50.00', totalRemainingCNY: '170.00', usedPct: 15 }, wallet: { balanceCNY: '20.00', totalDepositCNY: '50.00', totalConsumeCNY: '30.00' }, breakdown: breakdown(30) }),
@@ -60,7 +60,7 @@ try {
         if (fixture.failUsage) return fail()
         const total = fixture.shrink ? 5 : query.startDate ? 3 : 45
         const start = (query.page - 1) * query.pageSize
-        return ok({ ...query, total, totalPages: Math.max(1, Math.ceil(total / query.pageSize)), records: Array.from({ length: Math.max(0, Math.min(query.pageSize, total - start)) }, (_, i) => ({ id: `usage-${start + i + 1}`, createdAt: '2026-10-16T08:00:00Z', memberName: '测试成员', employeeName: '商品视觉员工', modelId: i % 2 ? 'media-real' : 'gpt-image-2', inputTokens: 0, outputTokens: 0, costCNY: '0.0042', creditPaidCNY: '0.0042', memberWalletPaidCNY: '0', walletPaidCNY: '0', personalPaidCNY: '0', unpaidCNY: '0' })) })
+        return ok({ ...query, total, totalPages: Math.max(1, Math.ceil(total / query.pageSize)), records: Array.from({ length: Math.max(0, Math.min(query.pageSize, total - start)) }, (_, i) => ({ id: `usage-${start + i + 1}`, createdAt: '2026-10-16T08:00:00Z', memberName: '测试成员', employeeName: '商品视觉伙伴', modelId: i % 2 ? 'media-real' : 'gpt-image-2', inputTokens: 0, outputTokens: 0, costCNY: '0.0042', creditPaidCNY: '0.0042', memberWalletPaidCNY: '0', walletPaidCNY: '0', personalPaidCNY: '0', unpaidCNY: '0' })) })
       },
       getPersonalWalletTransactions: async query => {
         fixture.walletCalls.push({ ...query })

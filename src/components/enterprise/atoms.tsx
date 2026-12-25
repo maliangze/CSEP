@@ -13,7 +13,7 @@ import { EMPLOYEE_AVAILABILITY, WORK_STATUS, WORK_STEP_STATE } from '../../featu
 
 /**
  * 语义色档位。设计稿里「工作中」和「正在进行」用的是同一支主色浅底，
- * 所以员工在干活和工作在跑共用 busy 这一档，不另分一支颜色。
+ * 所以伙伴在干活和工作在跑共用 busy 这一档，不另分一支颜色。
  */
 type Tone = 'ready' | 'busy' | 'attention' | 'danger' | 'muted';
 

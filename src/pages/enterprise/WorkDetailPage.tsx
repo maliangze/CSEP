@@ -218,13 +218,13 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
             {work.fromWechat ? <MessageCircle className="wechat-logo" size={18} aria-hidden /> : <EmployeeFace employee={team[0]} name={work.currentEmployeeName} size="sm" round />}
             <span>
               <strong>{team[0]?.name ?? work.currentEmployeeName}</strong>
-              <small>{work.fromWechat ? '微信连接器' : team[0]?.roleName ?? '硅基员工'}</small>
+              <small>{work.fromWechat ? '微信连接器' : team[0]?.roleName ?? '硅基伙伴'}</small>
             </span>
           </span>
         ) : (
-          <section className="ent-wk-team" aria-label="协作员工">
+          <section className="ent-wk-team" aria-label="协作伙伴">
             <strong>{team.length} 位同事协作</strong>
-            <ul className="ent-wk-team-list" aria-label="参与员工" tabIndex={0}>
+            <ul className="ent-wk-team-list" aria-label="参与伙伴" tabIndex={0}>
               {team.map(member => (
                 <li key={member.id}>
                   <EmployeeFace employee={member} name={member.name} size="sm" round />
@@ -369,7 +369,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
 
           {/* 工作信息按需打开，不占用消息区。 */}
           <section className="ent-panel ent-wk-inspector-content" aria-label="工作信息" hidden={panel !== 'info'}>
-            <div className="ent-wk-info-facts"><span>{team.length ? `${team.length} 位协作员工` : work.currentEmployeeName}</span><span>创建于 {dayTimeText(work.createdAt)}</span><span>{runStartedAt === null ? '尚未开始' : `开始于 ${dayTimeText(runStartedAt)}`}</span><span>{over && runEndedAt !== null ? `结束于 ${dayTimeText(runEndedAt)}` : scheduledExecutionClosed ? '执行已结束' : '仍在执行'}</span><span>{work.workDir || '默认工作目录'}</span></div>
+            <div className="ent-wk-info-facts"><span>{team.length ? `${team.length} 位协作伙伴` : work.currentEmployeeName}</span><span>创建于 {dayTimeText(work.createdAt)}</span><span>{runStartedAt === null ? '尚未开始' : `开始于 ${dayTimeText(runStartedAt)}`}</span><span>{over && runEndedAt !== null ? `结束于 ${dayTimeText(runEndedAt)}` : scheduledExecutionClosed ? '执行已结束' : '仍在执行'}</span><span>{work.workDir || '默认工作目录'}</span></div>
             <MoreInfo work={displayWork} stopReason={isConversation && (work.status === 'failed' || work.status === 'paused') ? mediaRetryNotice(mediaSummary.retryState) ?? work.stopReason : work.stopReason} />
             <button type="button" className="ent-btn danger ghost sm" disabled={workspace.busy || linkedConversation?.isActive} onClick={() => { void workspace.deleteWork(work.id); }}><Trash2 size={13} aria-hidden />删除记录</button>
 
@@ -390,7 +390,7 @@ function NeedsYou({ work, workspace, mediaRetryState, conversationSkipped, onVie
   const canReply = (work.status === 'running' || work.status === 'waiting-user') &&
     (execution?.status === 'running' || execution?.status === 'waiting-user');
   const waiting = canReply ? execution.nodes.filter(node => node.status === 'interrupted' && node.inputRequest) : [];
-  if (waiting.length || missing.length) return <section className="ent-flow-act ent-media-input-requests" aria-label={missing.length ? '等待替代员工' : '补充媒体规格'}>
+  if (waiting.length || missing.length) return <section className="ent-flow-act ent-media-input-requests" aria-label={missing.length ? '等待替代伙伴' : '补充媒体规格'}>
     {missing.map(node => <ReplacementEmployeeActions key={node.nodeId} work={work} workspace={workspace} node={node} />)}
     {waiting.map(node => <MediaInputReplyForm key={node.inputRequest!.requestId} work={work} workspace={workspace} nodeId={node.nodeId} request={node.inputRequest!} />)}
   </section>;
@@ -453,21 +453,21 @@ function ReplacementEmployeeActions({ work, workspace, node }: {
   const disabled = pending || workspace.busy || work.isActive;
   const title = work.steps.find(step => step.id === node.nodeId)?.title ?? node.nodeId;
   return <div className="ent-media-input-form">
-    <strong>{title}等待替代员工</strong>
-    <p>{replacement?.reason ?? '原执行员工已不可用，已完成成果保留。'}</p>
+    <strong>{title}等待替代伙伴</strong>
+    <p>{replacement?.reason ?? '原执行伙伴已不可用，已完成成果保留。'}</p>
     {(replacement?.candidates ?? []).map(candidate => {
       const request = replacement?.accessRequests?.find(item => item.employeeId === candidate.employeeId && item.source === candidate.source);
       return <div key={`${candidate.source}:${candidate.employeeId}`}>
-        <p>{candidate.name} · {candidate.source === 'enterprise' ? '公司员工' : '平台员工'}</p>
+        <p>{candidate.name} · {candidate.source === 'enterprise' ? '公司伙伴' : '平台伙伴'}</p>
         <p>{candidate.rationale}</p>
         {request ? <p role="status">{({ PENDING: '已申请，等待审批', APPROVED: '已获批，等待执行权限生效后自动继续', REJECTED: '申请未通过', CANCELLED: '申请已取消' })[request.status]}{request.message ? `：${request.message}` : ''}</p>
           : <button type="button" className="ent-btn primary sm" disabled={disabled} onClick={() => {
             setPending(true);
             void workspace.requestReplacementAccess(work.id, node.nodeId, candidate.employeeId).finally(() => setPending(false));
-          }}><CheckCircle2 size={13} aria-hidden />申请员工</button>}
+          }}><CheckCircle2 size={13} aria-hidden />申请伙伴</button>}
       </div>;
     })}
-    {!replacement?.candidates?.length ? <p>暂未找到合适人选，可在员工目录更新后重新查找。</p> : null}
+    {!replacement?.candidates?.length ? <p>暂未找到合适人选，可在伙伴目录更新后重新查找。</p> : null}
     {work.isActive ? <small>其他节点仍在执行，结束后可申请；也可现在重新查找。</small> : null}
     <button type="button" className="ent-btn sm" disabled={pending || workspace.busy} onClick={() => void workspace.retryWork(work.id, node.nodeId)}>
       <RotateCcw size={13} aria-hidden />重新查找
@@ -555,7 +555,7 @@ function MoreInfo({ work, stopReason }: { work: WorkItem; stopReason: WorkItem['
   );
 }
 
-/** 参与这项工作的员工，去重后按「当前负责人在最前」排。 */
+/** 参与这项工作的伙伴，去重后按「当前负责人在最前」排。 */
 function useTeam(work: WorkItem, workspace: EnterpriseWorkspace): SiliconEmployee[] {
   return useMemo(() => {
     const ids = [...new Set([work.currentEmployeeId, ...work.participants, ...work.steps.map(step => step.employeeId)])].filter(Boolean);

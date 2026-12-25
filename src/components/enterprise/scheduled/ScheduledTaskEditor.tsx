@@ -85,7 +85,7 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
     try { configuration = timingConfiguration(timing) }
     catch (failure) { setError(failure instanceof Error ? failure.message : '时间配置无效。'); return }
     if (generalUnavailable) { setError(scheduledGeneralUnavailable); return }
-    if (!general && (!available.some(item => item.id === employeeId) || !employee?.allowedModels.includes(settings.modelId))) { setError('请选择可用的员工及其允许使用的模型。'); return }
+    if (!general && (!available.some(item => item.id === employeeId) || !employee?.allowedModels.includes(settings.modelId))) { setError('请选择可用的伙伴及其允许使用的模型。'); return }
     const { scheduledAt, recurrence } = configuration
     const base = { mode, name, workDir: settings.workDir, scheduledAt, timezone: timing.timezone, recurrence }
     const clientImages = imageCounts.generate || imageCounts.edit ? imageCounts : undefined
@@ -126,7 +126,7 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
       </div>}
       {retired && <p className="ent-sch-help">{retiredScheduledExecutionMessage}</p>}
       {original?.input.actions?.length ? <p className="ent-sch-help">旧版附加发送已停用。请将仍需发送的对象和正文写入工作目标。</p> : null}
-      {(generalUnavailable || !available.length) ? <p className="ent-sch-modal-error" role="status">{general ? scheduledGeneralUnavailable : '当前没有可用员工，请先检查员工授权。'}</p> : null}
+      {(generalUnavailable || !available.length) ? <p className="ent-sch-modal-error" role="status">{general ? scheduledGeneralUnavailable : '当前没有可用伙伴，请先检查伙伴授权。'}</p> : null}
       <ScheduledTimeSettings value={timing} onChange={setTiming} employeeId={employeeId} modelId={settings.modelId} model={model} allowTimeInterpretation={!general} onParsingChange={onParsingChange} />
       {showRange && <div className="ent-sch-repeat ent-sch-data-range" role="group" aria-label="数据日期设置">
         <div className="ent-sch-time-row"><span className="ent-sch-range-summary" aria-live="polite">{ambiguousRange ? '要查询哪个日期或时间段？' : range.success && range.data ? <>数据日期：{describeScheduledDataRange(range.data)}</> : range.success ? '数据日期：仅按工作目标' : '数据日期：待填写'}</span><button type="button" ref={rangeToggle} className="ent-btn sm" aria-expanded={rangeOpen} aria-controls="scheduled-range-fields" onClick={() => setRangeOpen(!rangeOpen)}>{rangeOpen ? '收起数据日期' : ambiguousRange ? '确认数据日期' : '修改数据日期'}</button></div>

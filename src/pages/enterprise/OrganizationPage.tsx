@@ -67,7 +67,7 @@ function departmentIcon(name: string): LucideIcon {
 /**
  * 一级部门的识别色。
  *
- * 刻意不含品牌红：红只用于「选中 / 悬停 / 有可用硅基员工」这几种状态。
+ * 刻意不含品牌红：红只用于「选中 / 悬停 / 有可用硅基伙伴」这几种状态。
  * 如果某个部门本身是红的，「这个部门是红的」和「这个部门被选中了」
  * 就会互相干扰 —— 一个通道只能表达一件事。
  *
@@ -141,7 +141,7 @@ export function OrganizationPage({
     return (
       <div className="ent-page ent-organization" role="status">
         <Empty title="正在加载组织架构">
-          正在从 SEP 获取企业成员、部门和员工授权关系。
+          正在从 SEP 获取企业成员、部门和伙伴授权关系。
         </Empty>
       </div>
     );
@@ -429,7 +429,7 @@ function OrganizationTreeView({
                           member.kind !== "department",
                       ).length
                     }{" "}
-                    位碳基员工
+                    位碳基伙伴
                   </span>
                 </div>
               </div>
@@ -492,7 +492,7 @@ function OrganizationTreeView({
                   workspace.employees,
                 ).length
               }{" "}
-              位硅基员工
+              位硅基伙伴
             </span>
           </div>
         ) : null}
@@ -583,7 +583,7 @@ function DepartmentBranch({
                 ) : null}
               </span>
             ) : null}
-            {/* 可用硅基员工数：全屏唯一持续有色的元素，把视线引到产品卖点上 */}
+            {/* 可用硅基伙伴数：全屏唯一持续有色的元素，把视线引到产品卖点上 */}
             {(() => {
               const count = new Set(
                 department.members.flatMap((member) =>
@@ -591,7 +591,7 @@ function DepartmentBranch({
                 ),
               ).size;
               return count ? (
-                <span className="org-tree-dept-silicon" title={`${count} 位可用硅基员工`}>
+                <span className="org-tree-dept-silicon" title={`${count} 位可用硅基伙伴`}>
                   <Bot size={12} aria-hidden />
                   {count}
                 </span>
@@ -705,7 +705,7 @@ function MemberRelationRow({
           }}
           aria-pressed={selected}
           aria-expanded={usableEmployees.length ? siliconExpanded : undefined}
-          aria-label={`${member.name}${usableEmployees.length ? (siliconExpanded ? "，收起硅基员工" : "，展开硅基员工") : ""}`}
+          aria-label={`${member.name}${usableEmployees.length ? (siliconExpanded ? "，收起硅基伙伴" : "，展开硅基伙伴") : ""}`}
         >
           <EmployeeFace employee={member} name={member.name} size="sm" round />
           <span className="org-tree-node-copy">
@@ -713,7 +713,7 @@ function MemberRelationRow({
               {member.name}
               {member.isCurrent ? <em>我</em> : null}
             </strong>
-            <small>{member.position || "碳基员工"}</small>
+            <small>{member.position || "碳基伙伴"}</small>
           </span>
           {usableEmployees.length ? (
             siliconExpanded ? <ChevronDown size={15} aria-hidden /> : <ChevronRight size={15} aria-hidden />
@@ -735,31 +735,31 @@ function MemberRelationRow({
                 disabled={!employee.assignedToMe}
                 title={
                   employee.assignedToMe
-                    ? "查看员工详情"
-                    : "仅展示组织授权，当前账号不可操作此员工"
+                    ? "查看伙伴详情"
+                    : "仅展示组织授权，当前账号不可操作此伙伴"
                 }
               >
                 <EmployeeFace employee={employee} size="sm" round />
                 <span className="org-tree-node-copy">
                   <strong>{employee.name}</strong>
-                  <small>{employee.roleName || "硅基员工"}</small>
+                  <small>{employee.roleName || "硅基伙伴"}</small>
                 </span>
                 <AvailabilityChip value={employee.availability} />
                 <ChevronRight size={14} aria-hidden />
               </button>
             ))
           ) : (
-            <div className="org-tree-silicon-empty">暂未配置可用的硅基员工</div>
+            <div className="org-tree-silicon-empty">暂未配置可用的硅基伙伴</div>
           )
         ) : usableEmployees.length ? (
           <div className="org-tree-silicon-collapsed" aria-live="polite">
             <span className="org-tree-silicon-count" aria-hidden="true">
-              <strong>{usableEmployees.length}</strong> 位硅基员工
+              <strong>{usableEmployees.length}</strong> 位硅基伙伴
             </span>
             <ChevronRight size={14} aria-hidden />
           </div>
         ) : (
-          <div className="org-tree-silicon-empty">暂未配置可用的硅基员工</div>
+          <div className="org-tree-silicon-empty">暂未配置可用的硅基伙伴</div>
         )}
       </div>
     </div>

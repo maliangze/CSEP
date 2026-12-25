@@ -8,7 +8,7 @@ import type { SkillLibraryItem } from '../../shared/skill-library';
  * react-flow 是新框架，而且它的默认视觉正是我们不要的「工程化 Workflow Builder」风格。
  *
  * 这是一个受控组件：步骤、选中项、视图变换都由 ArrangeWorkPage 持有 ——
- * 因为「从左侧员工列表拖进画布」这个手势跨越了两个区域，坐标换算必须在同一处做。
+ * 因为「从左侧伙伴列表拖进画布」这个手势跨越了两个区域，坐标换算必须在同一处做。
  */
 
 import { AlertTriangle, Eraser, GripVertical, X } from 'lucide-react';
@@ -32,7 +32,7 @@ interface Props {
   skills: SkillLibraryItem[];
   selectedId: string | null;
   view: CanvasView;
-  /** 从左侧员工列表拖动时的落点提示，null 表示没有在拖。 */
+  /** 从左侧伙伴列表拖动时的落点提示，null 表示没有在拖。 */
   dropHint: { x: number; y: number } | null;
   viewportRef: React.RefObject<HTMLDivElement>;
   /**
@@ -353,7 +353,7 @@ function curve(x1: number, y1: number, x2: number, y2: number): string {
 }
 
 /**
- * 一个工作步骤节点。表现的是「一位硅基员工正在负责的一项具体工作」，
+ * 一个工作步骤节点。表现的是「一位硅基伙伴正在负责的一项具体工作」，
  * 不是 Agent 节点 —— 所以先是人（头像、姓名、职位），再是这项工作的内容和用到的能力。
  *
  * 节点用 div + role=button 而不是 <button>：里面还有两个连线端口是真的 button，
@@ -382,7 +382,7 @@ function Node({ step, employee, skills, selected, connecting, onSelect, onRemove
       data-step-id={step.id}
       role="button"
       tabIndex={0}
-      aria-label={`工作步骤：${employee?.name ?? '未指定员工'}，${step.title || '还没有写工作内容'}`}
+      aria-label={`工作步骤：${employee?.name ?? '未指定伙伴'}，${step.title || '还没有写工作内容'}`}
       aria-pressed={selected}
       onPointerDown={event => {
         if ((event.target as HTMLElement).closest('.ent-node-port, .ent-node-del')) return;
@@ -406,7 +406,7 @@ function Node({ step, employee, skills, selected, connecting, onSelect, onRemove
       <div className="ent-node-head">
         <EmployeeFace employee={employee} name={employee?.name ?? step.employeeId} size="sm" round />
         <span className="ent-node-id">
-          <strong>{employee?.name ?? '未指定员工'}</strong>
+          <strong>{employee?.name ?? '未指定伙伴'}</strong>
           <small>{employee?.roleName ?? '拖一位同事进来，或在右侧指派'}</small>
         </span>
         <GripVertical size={13} aria-hidden className="ent-node-grip" />
@@ -439,7 +439,7 @@ function Node({ step, employee, skills, selected, connecting, onSelect, onRemove
   );
 }
 
-/** 节点最后一行的能力说明。员工自带技能 + 这一步单独加的技能，最多列两个。 */
+/** 节点最后一行的能力说明。伙伴自带技能 + 这一步单独加的技能，最多列两个。 */
 function capabilityLine(step: WorkDraftStep, employee: SiliconEmployee | undefined, skills: SkillLibraryItem[]): string {
   const names = new Set<string>();
   for (const skill of skills) {

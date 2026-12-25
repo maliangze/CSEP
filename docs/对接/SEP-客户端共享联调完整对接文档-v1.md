@@ -15,13 +15,13 @@ SEP 与客户端是控制面和执行面的分工：
 ```text
 sep-client Electron 主进程
   ├─ 登录、令牌和设备管理
-  ├─ 员工包与技能下载、校验、隔离安装
+  ├─ 伙伴包与技能下载、校验、隔离安装
   ├─ 本地工作区、任务队列、Pi Agent、工具审批
   └─ 通过 employmentToken 调用 SEP 模型网关
 
 SEP 云端
   ├─ 企业、成员、订阅和授权
-  ├─ 员工包元数据、技能版本与审核状态
+  ├─ 伙伴包元数据、技能版本与审核状态
   ├─ 知识库授权与检索
   ├─ 模型白名单、余额、用量和审计
   └─ sub2api 模型转发
@@ -37,7 +37,7 @@ SEP 云端
 普通 API 根地址： https://sep-dev.longdaoSEP.cn/api
 模型网关地址：   https://sep-dev.longdaoSEP.cn/api/gateway/v1
 通知 WebSocket：  wss://sep-dev.longdaoSEP.cn/ws/notifications
-员工状态 WS：     wss://sep-dev.longdaoSEP.cn/ws/employee-status
+伙伴状态 WS：     wss://sep-dev.longdaoSEP.cn/ws/employee-status
 Swagger：         https://sep-dev.longdaoSEP.cn/api/docs
 ```
 
@@ -86,11 +86,11 @@ https://longdaoSEP.cn/api/gateway/v1
 |---|---|---|
 | `enterpriseId` | 企业租户 ID | 本地数据隔离目录的一部分 |
 | `memberId` | 用户在企业中的成员记录 ID | 诊断和本地作用域 |
-| `employeeId` | 数字员工模板 ID | 员工包、技能接口 |
-| `subscriptionId` | 企业对数字员工的订阅/雇佣关系 ID | 选择员工、换 employment token、知识库检索 |
-| `capabilityId` | 员工绑定的能力 ID | 技能版本关联 |
+| `employeeId` | 数字伙伴模板 ID | 伙伴包、技能接口 |
+| `subscriptionId` | 企业对数字伙伴的订阅/雇佣关系 ID | 选择伙伴、换 employment token、知识库检索 |
+| `capabilityId` | 伙伴绑定的能力 ID | 技能版本关联 |
 | `skillVersionId` | 能力的技能版本 ID | 技能预览和本地安装 |
-| `templateVersion` | 订阅锁定的员工模板版本 | 员工包完整性校验 |
+| `templateVersion` | 订阅锁定的伙伴模板版本 | 伙伴包完整性校验 |
 
 ### 3.2 三类令牌
 
@@ -116,7 +116,7 @@ https://longdaoSEP.cn/api/gateway/v1
 
 安全要求：该账号只允许访问 `sep-dev.longdaoSEP.cn`，不得用于生产；不要把登录密码、access token、refresh token 写入 Git、截图或公共日志。密码仅用于本次联调，联调结束后应轮换。
 
-当前联调数据库状态：该企业目前尚未配置数字员工、订阅或 `EmployeeGrant`，因此登录成功后 `/client/subscriptions` 返回空数组是正常现象。需要验证员工包、知识库和模型网关时，由企业管理员先完成“创建/开通订阅 → 给成员授权”准备，拿到实际返回的 `subscriptionId` 后再继续。
+当前联调数据库状态：该企业目前尚未配置数字伙伴、订阅或 `EmployeeGrant`，因此登录成功后 `/client/subscriptions` 返回空数组是正常现象。需要验证伙伴包、知识库和模型网关时，由企业管理员先完成“创建/开通订阅 → 给成员授权”准备，拿到实际返回的 `subscriptionId` 后再继续。
 
 ## 4. 客户端职责边界
 
@@ -125,7 +125,7 @@ https://longdaoSEP.cn/api/gateway/v1
 - 所有 SEP HTTP 和 WebSocket 请求。
 - 令牌保存、刷新、吊销处理和并发刷新合并。
 - 订阅列表缓存与授权变化处理。
-- 员工包版本、SHA-256、npm/git 版本约束和 ZIP 安全校验。
+- 伙伴包版本、SHA-256、npm/git 版本约束和 ZIP 安全校验。
 - 技能预览和已审核技能同步。
 - 本地任务、Pi session、工作区和工具审批。
 
@@ -247,12 +247,12 @@ Authorization: Bearer <accessToken>
     "id": "subscription_id",
     "subscriptionId": "subscription_id",
     "employeeId": "employee_id",
-    "name": "电商运营员工",
+    "name": "电商运营伙伴",
     "status": "ACTIVE",
     "templateVersion": "1.2.0",
     "template": {
       "id": "employee_id",
-      "name": "电商运营员工",
+      "name": "电商运营伙伴",
       "avatar": null
     },
     "department": null,
@@ -288,14 +288,14 @@ Content-Type: application/json
   "expiresIn": 900,
   "employment": {
     "id": "subscription_id",
-    "name": "电商运营员工",
+    "name": "电商运营伙伴",
     "templateId": "employee_id",
     "status": "ACTIVE"
   }
 }
 ```
 
-服务端会依次检查 refresh token 类型、设备是否吊销、订阅是否存在且 ACTIVE、企业成员关系和员工授权。客户端应在有效期剩余约三分之一时刷新，并合并同订阅的并发刷新请求。
+服务端会依次检查 refresh token 类型、设备是否吊销、订阅是否存在且 ACTIVE、企业成员关系和伙伴授权。客户端应在有效期剩余约三分之一时刷新，并合并同订阅的并发刷新请求。
 
 旧字段 `instanceId` 不属于当前请求契约。不要发送：
 
@@ -303,9 +303,9 @@ Content-Type: application/json
 { "refreshToken": "...", "instanceId": "..." }
 ```
 
-## 6. 员工包和技能接口
+## 6. 伙伴包和技能接口
 
-### 6.1 查询订阅锁定的员工包
+### 6.1 查询订阅锁定的伙伴包
 
 ```http
 GET /enterprise/subscriptions/:subscriptionId/package
@@ -344,7 +344,7 @@ Authorization: Bearer <accessToken>
 runtime/<enterpriseId>/<subscriptionId>/<packageVersion>/
 ```
 
-安装过程采用 staging、校验、原子替换和失败回滚；manifest 至少记录订阅、员工、包版本、packageRef、SHA-256、技能版本和安装器版本。
+安装过程采用 staging、校验、原子替换和失败回滚；manifest 至少记录订阅、伙伴、包版本、packageRef、SHA-256、技能版本和安装器版本。
 
 ## 7. 知识库接口
 
@@ -414,7 +414,7 @@ Content-Type: application/json
     {
       "chunkId": "chunk_id",
       "knowledgeBaseId": "knowledge_base_id",
-      "source": "员工手册.md",
+      "source": "伙伴手册.md",
       "score": 0.82,
       "content": "相关制度正文"
     }
@@ -442,7 +442,7 @@ Content-Type: application/json
 {
   "model": "gemini-3.5-flash-high",
   "messages": [
-    { "role": "system", "content": "员工系统提示和必要上下文" },
+    { "role": "system", "content": "伙伴系统提示和必要上下文" },
     { "role": "user", "content": "请完成这个任务" }
   ],
   "temperature": 0.2,
@@ -490,7 +490,7 @@ data: [DONE]
 | `400` | 请求字段、模型白名单或上游参数错误；修正请求，不盲目重试 |
 | `401` | employment token 过期/类型错误；刷新一次 token 后原请求最多重试一次 |
 | `403` | 授权、订阅、余额或企业状态不允许；刷新订阅目录，不自动循环重试 |
-| `404` | 订阅/授权已失效或资源不存在；刷新目录并停止当前员工运行 |
+| `404` | 订阅/授权已失效或资源不存在；刷新目录并停止当前伙伴运行 |
 | `429` | 若有 `Retry-After`，按其退避；最多额外重试两次 |
 | `5xx` | 指数退避，最多额外重试两次；记录 requestId 和耗时 |
 | 网络错误 | 保留本地任务为可恢复失败，不伪造完成状态 |
@@ -542,9 +542,9 @@ Authorization: Bearer <accessToken>
 
 实时消息丢失时，客户端重新拉取通知列表，不依赖 WebSocket 消息作为唯一存储。
 
-### 9.3 员工状态 WebSocket
+### 9.3 伙伴状态 WebSocket
 
-当前桌面客户端通过 HTTP 获取员工状态，尚未接入本节的 WebSocket。通知 WebSocket 的错误帧和关闭诊断不替代员工状态 WebSocket 的验收；交接用例 C21（员工状态错误帧后关闭 1011）仍未覆盖。
+当前桌面客户端通过 HTTP 获取伙伴状态，尚未接入本节的 WebSocket。通知 WebSocket 的错误帧和关闭诊断不替代伙伴状态 WebSocket 的验收；交接用例 C21（伙伴状态错误帧后关闭 1011）仍未覆盖。
 
 地址：`wss://sep-dev.longdaoSEP.cn/ws/employee-status`
 
@@ -663,7 +663,7 @@ Authorization: Bearer <accessToken>
 | `auth:required` | token 无法刷新时 main 推送 |
 | `resources:list` | 返回订阅、模型、技能摘要 |
 | `subscription:get-package` | 查询包信息 |
-| `subscription:get-skills` | 查询员工技能 |
+| `subscription:get-skills` | 查询伙伴技能 |
 | `subscription:get-knowledge-base-grants` | 查询知识库授权 |
 | `subscription:search-knowledge-bases` | 执行授权范围检索 |
 | `task:create` | 创建本地任务 |
@@ -778,7 +778,7 @@ curl -N -fsS -X POST "$SEP_BASE_URL/gateway/v1/chat/completions" \
 ### F. 实时通道
 
 - 通知 WebSocket 首条消息在 5 秒内发送 `{type:"auth",token}`。
-- 员工状态 WS 收到初始 `status_update` 和后续广播。
+- 伙伴状态 WS 收到初始 `status_update` 和后续广播。
 - WebSocket 断线自动退避重连，重连后重新认证并补拉 HTTP 数据。
 - 长任务使用 SSE 时能处理 `ping` 保活和连接中断。
 

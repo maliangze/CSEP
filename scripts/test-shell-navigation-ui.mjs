@@ -87,7 +87,7 @@ try {
     await assertLayout(false)
     await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
     assert.equal(await page.getByRole('button', { name: '收起侧栏', exact: true }).getAttribute('aria-expanded'), 'true')
-    for (const label of ['首页', '工作', '硅基员工', '员工技能', '知识库', '算力中心']) assert.equal(await nav.locator('.ent-icon-label').getByText(label, { exact: true }).isVisible(), true)
+    for (const label of ['首页', '工作', '硅基伙伴', '伙伴技能', '知识库', '算力中心']) assert.equal(await nav.locator('.ent-icon-label').getByText(label, { exact: true }).isVisible(), true)
     await assertLayout(true)
     assert.equal(await page.locator('.ent-top-sidebar-toggle .lucide-panel-left').count(), 1)
     assert.equal(await nav.getByRole('button', { name: /侧栏/ }).count(), 0)

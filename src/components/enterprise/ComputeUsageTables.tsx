@@ -37,7 +37,7 @@ function ListStatus({ loading, error, onRetry }: { loading: boolean; error: stri
 export function computeUsageDetails(record: ComputeUsageRecord): ComputeDetail {
   return { title: '消费记录详情', entries: [
     ['记录 ID', text(record.id)], ['时间（北京时间）', formatComputeTimestamp(record.createdAt)], ['成员', text(record.memberName ?? record.memberId, '当前成员')],
-    ['硅基员工', text(record.employeeName ?? record.employeeId)], ['模型', computeModelLabel(record.modelName ?? record.modelId)],
+    ['硅基伙伴', text(record.employeeName ?? record.employeeId)], ['模型', computeModelLabel(record.modelName ?? record.modelId)],
     ['输入 Token', record.modelId === 'media-real' ? '不适用' : record.inputTokens?.toLocaleString() ?? '—'],
     ['输出 Token', record.modelId === 'media-real' ? '不适用' : record.outputTokens?.toLocaleString() ?? '—'],
     ['总消费', money(record.costCNY)], ['企业赠送额度承担', money(record.creditPaidCNY)], ['成员企业充值承担', money(record.memberWalletPaidCNY)],
@@ -61,7 +61,7 @@ export function ComputeUsageTab({ state, onDetail }: { state: ComputeCenterState
       {dateError ? <span role="alert" className="compute-filter-error">{dateError}</span> : null}
     </form>
     <ListStatus loading={loading} error={error} onRetry={() => state.loadUsageRecords()} />
-    {data?.records.length ? <div className="compute-table-wrap"><table className="compute-table"><thead><tr><th>时间（北京时间）</th><th>成员 / 员工</th><th>模型</th><th>企业承担</th><th>个人钱包</th><th>欠费</th><th>总消费</th><th aria-label="操作" /></tr></thead><tbody>{data.records.map((record, index) => <tr key={record.id ?? index}>
+    {data?.records.length ? <div className="compute-table-wrap"><table className="compute-table"><thead><tr><th>时间（北京时间）</th><th>成员 / 伙伴</th><th>模型</th><th>企业承担</th><th>个人钱包</th><th>欠费</th><th>总消费</th><th aria-label="操作" /></tr></thead><tbody>{data.records.map((record, index) => <tr key={record.id ?? index}>
       <td>{formatComputeTimestamp(record.createdAt)}</td><td><strong>{text(record.memberName ?? record.memberId, '当前成员')}</strong><small>{text(record.employeeName ?? record.employeeId)}</small></td>
       <td className="compute-model-cell">{computeModelLabel(record.modelName ?? record.modelId)}</td><td>{money(sumComputeAmounts([record.creditPaidCNY, record.memberWalletPaidCNY, record.walletPaidCNY]))}</td>
       <td>{money(record.personalPaidCNY)}</td><td>{money(record.unpaidCNY)}</td><td><strong>{money(record.costCNY)}</strong></td>

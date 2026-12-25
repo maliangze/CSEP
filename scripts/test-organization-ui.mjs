@@ -35,7 +35,7 @@ try {
     await retry.click();
     await page.evaluate(() => window.deliver('ready'));
     await page.getByRole('region', { name: '企业组织关系图' }).waitFor();
-    const search = page.getByRole('searchbox', { name: '搜索员工', exact: true });
+    const search = page.getByRole('searchbox', { name: '搜索伙伴', exact: true });
     await search.fill('测试成员甲');
     await page.locator('.org-tree-card-main').filter({ hasText: '测试成员甲' }).click();
     const drawer = page.getByRole('complementary', { name: '成员详情' });
@@ -47,7 +47,7 @@ try {
     await drawer.waitFor({ state: 'detached' });
     await search.fill('测试成员乙');
     await page.locator('.org-tree-card-main').filter({ hasText: '测试成员乙' }).click();
-    await drawer.getByText('暂未配置可用的硅基员工', { exact: true }).waitFor();
+    await drawer.getByText('暂未配置可用的硅基伙伴', { exact: true }).waitFor();
     assert.equal(await drawer.getByText('部门授权分析员', { exact: true }).count(), 0);
     await page.keyboard.press('Escape');
     await search.fill('无部门成员');

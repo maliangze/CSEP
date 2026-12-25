@@ -29,10 +29,10 @@ export function HomeEmployeeDetailDrawer({ employee, companySubscribed, checking
       }}>
         <div className="ent-employee-drawer-panel">
           <header className="ent-employee-drawer-heading">
-            <Dialog.Title>员工详情</Dialog.Title>
-            <Dialog.Close className="ent-top-icon ent-catalog-employee-close" aria-label="关闭员工详情"><X size={18} aria-hidden /></Dialog.Close>
+            <Dialog.Title>伙伴详情</Dialog.Title>
+            <Dialog.Close className="ent-top-icon ent-catalog-employee-close" aria-label="关闭伙伴详情"><X size={18} aria-hidden /></Dialog.Close>
           </header>
-          {employee ? <div className="ent-employee-drawer-body" role="region" aria-label="员工资料" tabIndex={0}>
+          {employee ? <div className="ent-employee-drawer-body" role="region" aria-label="伙伴资料" tabIndex={0}>
             <div className="ent-catalog-employee-detail">
               <div className="ent-catalog-employee-identity">
                 <EmployeeFace employee={{ name: employee.name, avatar: employee.avatar ?? null, avatarAsset: employee.avatarAsset }} variant="portrait" size="xl" />
@@ -46,8 +46,8 @@ export function HomeEmployeeDetailDrawer({ employee, companySubscribed, checking
                 </div>
               </div>
               <section aria-labelledby={introId}>
-                <h3 id={introId}>员工简介</h3>
-                <p className={intro ? 'ent-catalog-employee-text' : 'ent-catalog-employee-empty'}>{intro || '暂无员工简介。'}</p>
+                <h3 id={introId}>伙伴简介</h3>
+                <p className={intro ? 'ent-catalog-employee-text' : 'ent-catalog-employee-empty'}>{intro || '暂无伙伴简介。'}</p>
               </section>
               <section aria-labelledby={skillsId}>
                 <div className="ent-catalog-employee-section-header">

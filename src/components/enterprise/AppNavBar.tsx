@@ -2,7 +2,7 @@
  * 顶部主导航：企业名在左，入口在中间，提醒和账号在右。
  *
  * 入口和原来的侧栏一字不差，只是从竖排改成横排 —— 窗口最窄 960，
- * 横排省下的一整列宽度直接给了员工墙。入口只写文字不带图标：
+ * 横排省下的一整列宽度直接给了伙伴墙。入口只写文字不带图标：
  * 五个入口 + 企业名 + 账号要在 960 里排开，图标是这里第一个该省的东西。
  *
  * 它同时承担 Electron 的窗口拖拽区。Windows 的窗口按钮由 titleBarOverlay
@@ -31,13 +31,13 @@ interface Props {
 
 const MAIN: { name: AppRouteName; label: string; route: AppRoute }[] = [
   { name: 'home', label: '首页', route: { name: 'home' } },
-  { name: 'employees', label: '硅基员工', route: { name: 'employees' } },
+  { name: 'employees', label: '硅基伙伴', route: { name: 'employees' } },
   { name: 'arrange', label: '安排工作', route: { name: 'arrange' } },
   { name: 'records', label: '工作记录', route: { name: 'records' } },
-  { name: 'skills', label: '员工技能', route: { name: 'skills' } },
+  { name: 'skills', label: '伙伴技能', route: { name: 'skills' } },
 ];
 
-/** 详情页算在它的列表页下面：员工详情亮「硅基员工」，工作详情亮「工作记录」。 */
+/** 详情页算在它的列表页下面：伙伴详情亮「硅基伙伴」，工作详情亮「工作记录」。 */
 function isActive(item: AppRouteName, current: AppRouteName): boolean {
   if (item === current) return true;
   if (item === 'employees') return current === 'employee';
@@ -97,7 +97,7 @@ export function AppNavBar({
             </button>
             <button type="button" className="ent-topnav-item" onClick={() => onNavigate({ name: 'employees' })}>
               <Building2 size={14} aria-hidden />
-              员工权限
+              伙伴权限
             </button>
           </>
         ) : null}

@@ -166,7 +166,7 @@ window.electronAPI = {
   data.definitions.push(item); return { success: true, data: copy(item) };
  },
  async editScheduledTask(value) { counters.edit++; return change(value, item => { item.input = value.input; item.enabled = false; item.nextRunAt = null; item.pausedAt = null; }); },
- async planScheduledTask(value) { counters.plan++; return change(value, item => { item.planInputKey = 'key'; item.plan = { status: 'ready', objective: '生成行业报告', instruction: '读取当前员工技能，研究并生成可用文件。', expectedOutput: '行业报告.docx', deliverables: [{id: 'report', name: '行业报告', path: 'report.docx', format: 'docx', contentOutline: ['趋势', '建议'], acceptanceCriteria: ['来源清晰', '文件可用']}] }; }); },
+ async planScheduledTask(value) { counters.plan++; return change(value, item => { item.planInputKey = 'key'; item.plan = { status: 'ready', objective: '生成行业报告', instruction: '读取当前伙伴技能，研究并生成可用文件。', expectedOutput: '行业报告.docx', deliverables: [{id: 'report', name: '行业报告', path: 'report.docx', format: 'docx', contentOutline: ['趋势', '建议'], acceptanceCriteria: ['来源清晰', '文件可用']}] }; }); },
  async confirmScheduledTask(value) {
   if (window.rejectEnable) { window.rejectEnable = false; return { success: false, error: { message: '测试：启用暂不可用' } }; }
   return change(value, item => { item.enabled = true; item.nextRunAt = item.input.scheduledAt; item.pausedAt = null; });
@@ -302,12 +302,12 @@ try {
     if (executionSelectionOnly) {
       const composer = page.locator('.ent-sch-home-compose')
       const execution = composer.getByLabel('执行方式', { exact: true })
-      const employee = composer.getByRole('button', { name: '执行员工', exact: true })
+      const employee = composer.getByRole('button', { name: '执行伙伴', exact: true })
       const goal = composer.getByLabel('定时任务工作内容', { exact: true })
       const send = composer.getByRole('button', { name: '创建并启用定时任务', exact: true })
       const proceed = composer.getByRole('button', { name: '提交补充并继续创建', exact: true })
       await execution.waitFor()
-      assert.deepEqual(await execution.locator('option').allTextContents(), ['指定员工', '多员工编排'])
+      assert.deepEqual(await execution.locator('option').allTextContents(), ['指定伙伴', '多伙伴编排'])
       assert.equal(await execution.inputValue(), 'employee')
       assert.equal(await employee.getAttribute('title'), '通用助手')
       await checkPointerMode(page, execution)
@@ -320,7 +320,7 @@ try {
       await checkPointerMode(page, manualMode)
       await checkKeyboardExecutionFocus(page, manualMode)
       await manualMode.selectOption('auto')
-      assert.equal(await manual.getByRole('button', { name: '执行员工', exact: true }).count(), 0)
+      assert.equal(await manual.getByRole('button', { name: '执行伙伴', exact: true }).count(), 0)
       checkModeChrome(await executionFocusStyle(manualMode))
       await manual.getByRole('button', { name: '关闭定时任务弹窗', exact: true }).click()
       await manual.waitFor({ state: 'detached' })
@@ -330,7 +330,7 @@ try {
       assert.equal(await send.isEnabled(), true)
       await employee.click()
       assert.equal(await page.getByRole('option', { name: /通用助手/ }).getAttribute('aria-selected'), 'true')
-      const search = page.getByRole('textbox', { name: '搜索员工', exact: true })
+      const search = page.getByRole('textbox', { name: '搜索伙伴', exact: true })
       await search.fill('数据')
       await search.press('ArrowDown')
       await page.getByRole('option', { name: /数据分析师/ }).press('Enter')
@@ -467,12 +467,12 @@ try {
       assert.equal(calls.start[0].options.permissions.preset, 'workspace-edit')
       assert.deepEqual(calls.start[0].options.attachmentRefs, [{ attachmentId: 'report-copy', sha256: 'a'.repeat(64) }])
       assert.equal(await source.getByRole('button', { name: '应用到以后每次执行', exact: true }).count(), 0)
-      await panel.getByRole('textbox', { name: '给员工的下一句话' }).fill('使用新版做汇报')
+      await panel.getByRole('textbox', { name: '给伙伴的下一句话' }).fill('使用新版做汇报')
       await send.click()
       await panel.getByText('已基于新版整理汇报要点。', { exact: true }).waitFor()
       assert.deepEqual(await page.evaluate(() => window.scheduleRoute), { name: 'work', workId: 'work' })
       assert.deepEqual(await page.evaluate(() => window.followupCalls.continue), [{ taskId: 'followup-work', text: '使用新版做汇报' }])
-      const composer = panel.getByRole('textbox', { name: '给员工的下一句话' })
+      const composer = panel.getByRole('textbox', { name: '给伙伴的下一句话' })
       await composer.fill('保留这条草稿')
       await editSchedule.click()
       await editDialog.waitFor()
@@ -520,7 +520,7 @@ try {
         assert.deepEqual(await permission.locator('option').evaluateAll(options => options.map(option => option.value)), ['workspace-edit', 'full-local'])
         await draft.getByLabel('任务名称', { exact: true }).fill(`Permission fixture ${permissions.preset}`)
         await draft.getByLabel('工作目标', { exact: true }).fill('生成一份报告')
-        assert.equal(await draft.getByRole('button', { name: '执行员工', exact: true }).getAttribute('title'), '通用助手')
+        assert.equal(await draft.getByRole('button', { name: '执行伙伴', exact: true }).getAttribute('title'), '通用助手')
         await draft.getByRole('button', { name: '选择目录', exact: true }).click()
         await draft.getByLabel('重复频率').selectOption('once')
         await permission.selectOption(permissions.preset === 'workspace-edit' ? 'full-local' : 'workspace-edit')
@@ -1010,9 +1010,9 @@ try {
     await homeGoal.clear()
     if (wechatPreviewOnly) { await page.close(); continue }
     const checkControls = async (container, automatic, natural = false) => {
-      assert.equal(await container.getByLabel('执行员工', { exact: true }).count(), automatic ? 0 : 1)
+      assert.equal(await container.getByLabel('执行伙伴', { exact: true }).count(), automatic ? 0 : 1)
       assert.equal(await container.getByLabel('任务模式', { exact: true }).count(), natural ? 0 : 1)
-      assert.equal(await container.getByLabel('规划员工', { exact: true }).count(), 0)
+      assert.equal(await container.getByLabel('规划伙伴', { exact: true }).count(), 0)
       const model = modelControl(container)
       assert.equal(await model.evaluate(element => element.closest('.ent-sch-execution-selects') !== null), true)
       assert.equal(await container.locator('.ent-rs-inline').evaluate(element => getComputedStyle(element).marginLeft), '0px')
@@ -1027,7 +1027,7 @@ try {
     const checkControlFocus = async (container, automatic, natural = false) => {
       const controls = [
         container.getByLabel(natural ? '执行方式' : '任务模式', { exact: true }),
-        ...(automatic ? [] : [container.getByLabel('执行员工', { exact: true })]),
+        ...(automatic ? [] : [container.getByLabel('执行伙伴', { exact: true })]),
         modelControl(container),
       ]
       for (const control of controls) if (await control.isEnabled()) await checkKeyboardExecutionFocus(page, control)
@@ -1202,7 +1202,7 @@ try {
     assert.equal(await dialog.getByLabel('任务名称', { exact: true }).evaluate(element => element === element.ownerDocument.activeElement), true)
     await dialog.getByLabel('任务名称', { exact: true }).fill('行业周报')
     await dialog.getByLabel('工作目标', { exact: true }).fill('研究智能行李箱行业并生成报告文件')
-    await dialog.getByLabel('执行员工', { exact: true }).selectOption('employee')
+    await dialog.getByLabel('执行伙伴', { exact: true }).selectOption('employee')
     await checkControls(dialog, false)
     await checkControlFocus(dialog, false)
     await page.screenshot({ path: resolve(screenshots, `controls-editor-${viewport.width}.png`), fullPage: true })

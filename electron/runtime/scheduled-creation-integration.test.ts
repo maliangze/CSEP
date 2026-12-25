@@ -73,7 +73,7 @@ for (const scenario of ['general', 'workspace-file'] as const) {
           assert.equal(options.context.subscriptionId, 'model-grant')
           assert.equal(options.context.disableTools, true)
           assert.match(options.context.fixedSystemPrompt ?? '', /通用助手/)
-          assert.doesNotMatch(options.context.fixedSystemPrompt ?? '', /员工资料：|判断职责/)
+          assert.doesNotMatch(options.context.fixedSystemPrompt ?? '', /伙伴资料：|判断职责/)
           const prompt = options.context.fixedSystemPrompt ?? ''
           if (workspaceFile) {
             assert.ok(prompt.includes(workspaceGoal))
@@ -97,7 +97,7 @@ for (const scenario of ['general', 'workspace-file'] as const) {
           assert.equal(options.context.additionalSkillPaths, undefined)
           assert.equal(options.context.employeeProfile, undefined)
           assert.match(options.context.fixedSystemPrompt ?? '', /通用助手节点执行要求/)
-          assert.doesNotMatch(options.context.fixedSystemPrompt ?? '', /员工资料：/)
+          assert.doesNotMatch(options.context.fixedSystemPrompt ?? '', /伙伴资料：/)
           assert.equal(options.context.mediaTools, undefined)
           assert.equal(options.context.videoTools, undefined)
           if (workspaceFile) assert.match(options.context.fixedSystemPrompt ?? '', /定时验收\.md/)

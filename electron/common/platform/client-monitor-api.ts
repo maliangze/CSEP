@@ -152,7 +152,7 @@ export class ClientMonitorApi implements ClientMonitorApiPort {
     const nested = top.error && typeof top.error === 'object' && !Array.isArray(top.error) ? top.error : top
     const message = typeof body === 'string' ? body : nested.message ?? (typeof top.error === 'string' ? top.error : top.message)
     if (message === 'Stale client run') return '工作运行记录已更新，当前同步对应旧的运行记录。'
-    if (message === 'Subscription unavailable' || message === '没有有效的员工使用授权') return '员工使用授权不可用，请联系企业管理员。'
+    if (message === 'Subscription unavailable' || message === '没有有效的伙伴使用授权') return '伙伴使用授权不可用，请联系企业管理员。'
     if (message === 'Missing Origin or Referer header' || message === 'Invalid Origin or Referer header'
       || message === 'Origin [redacted-url] not allowed. CSRF protection.') return '平台拒绝了工作记录同步来源，请联系平台管理员。'
     return '工作记录同步失败，请联系平台管理员。'

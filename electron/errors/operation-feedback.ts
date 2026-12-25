@@ -34,34 +34,34 @@ const planningReasons: Readonly<Record<string, string>> = {
   'invalid-node-work-contract': '自动编排的媒体或交付安排不完整',
   'invalid-planner-input-reference': '自动编排的输入引用无效', 'invalid-attachment-reference': '自动编排的附件引用无效',
   'required-attachment-unassigned': '自动编排未分配必需附件',
-  'employee-unavailable': '自动编排选择了不可用的员工', 'model-not-allowed': '自动编排选择了不可用的模型',
+  'employee-unavailable': '自动编排选择了不可用的伙伴', 'model-not-allowed': '自动编排选择了不可用的模型',
   'invalid-draft': '自动编排的工作安排校验未通过',
   'invalid-intent-analysis': '自动编排的工作目标分析异常', 'invalid-intent-step': '自动编排的工作目标分析异常',
   'duplicate-intent-step': '自动编排的工作步骤重复',
-  'invalid-unresolved-steps': '自动编排的员工匹配结果异常', 'invalid-unresolved-step': '自动编排的员工匹配结果异常',
+  'invalid-unresolved-steps': '自动编排的伙伴匹配结果异常', 'invalid-unresolved-step': '自动编排的伙伴匹配结果异常',
 }
 
 const arrangementRetryMessages: readonly [string, string][] = [
   ['Arrangement checkpoint storage is unavailable.', '无法读取这项工作的恢复进度，暂时无法重试。'],
   ['Arrangement has no recoverable checkpoint.', '找不到这项工作的恢复记录，暂时无法继续。'],
   ['Arrangement plan has no executable nodes.', '当前没有可继续执行的工作步骤，暂时无法重试。'],
-  ['Invalid employee runtime manifest', '员工运行配置暂不可用，暂时无法启动重试。'],
-  ['Employee runtime identity mismatch.', '员工运行配置暂不可用，暂时无法启动重试。'],
-  ['Employee runtime skill artifact', '员工所需的能力包暂不可用，暂时无法启动重试。'],
-  ['Employee runtime skills were not fully prepared.', '员工所需的能力包暂不可用，暂时无法启动重试。'],
-  ['Invalid approved skill package directory.', '员工所需的能力包暂不可用，暂时无法启动重试。'],
-  ['Approved skill artifact', '员工所需的能力包暂不可用，暂时无法启动重试。'],
-  ['Immutable skill entry integrity mismatch.', '员工所需的能力包暂不可用，暂时无法启动重试。'],
-  ['Invalid employee skill metadata.', '员工所需的能力包暂不可用，暂时无法启动重试。'],
-  ['The employee skills response does not match the subscription.', '员工运行配置暂不可用，暂时无法启动重试。'],
-  ['Duplicate employee skill metadata.', '员工所需的能力包暂不可用，暂时无法启动重试。'],
-  ['Runtime skill version is not approved or is no longer available.', '员工所需的能力包暂不可用，暂时无法启动重试。'],
-  ['Selected skill version is not approved or is no longer available.', '员工所需的能力包暂不可用，暂时无法启动重试。'],
+  ['Invalid employee runtime manifest', '伙伴运行配置暂不可用，暂时无法启动重试。'],
+  ['Employee runtime identity mismatch.', '伙伴运行配置暂不可用，暂时无法启动重试。'],
+  ['Employee runtime skill artifact', '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
+  ['Employee runtime skills were not fully prepared.', '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
+  ['Invalid approved skill package directory.', '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
+  ['Approved skill artifact', '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
+  ['Immutable skill entry integrity mismatch.', '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
+  ['Invalid employee skill metadata.', '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
+  ['The employee skills response does not match the subscription.', '伙伴运行配置暂不可用，暂时无法启动重试。'],
+  ['Duplicate employee skill metadata.', '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
+  ['Runtime skill version is not approved or is no longer available.', '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
+  ['Selected skill version is not approved or is no longer available.', '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
 ]
 
 function arrangementRetryFailureMessage(error: unknown, operation: FeedbackOperation): string | null {
   if (operation !== 'workRetry') return null
-  if (error instanceof AppError && error.code === 'SKILL_CONTENT_MISMATCH') return '员工所需的能力包暂不可用，暂时无法启动重试。'
+  if (error instanceof AppError && error.code === 'SKILL_CONTENT_MISMATCH') return '伙伴所需的能力包暂不可用，暂时无法启动重试。'
   if (!(error instanceof Error)) return null
   const message = error.message
   return arrangementRetryMessages.find(([prefix]) => message === prefix || message.startsWith(prefix))?.[1] ?? null
@@ -69,10 +69,10 @@ function arrangementRetryFailureMessage(error: unknown, operation: FeedbackOpera
 
 const actionableMessages = new Set([
   RUNTIME_FAILURE_MESSAGES.MODEL_AUTH_RATE_LIMITED,
-  '当前模型没有可用的员工授权，请更换模型或联系平台管理员配置员工授权。',
-  '当前模型没有可用的员工授权，请联系平台管理员', '所选员工当前不可用，请重新选择员工',
-  '自动编排选择了不可用的模型，请联系平台管理员', '所选员工不支持当前模型，请重新选择',
-  '还有工作步骤缺少员工，请先完成员工匹配', '自动编排的交付文件冲突，请联系平台管理员',
+  '当前模型没有可用的伙伴授权，请更换模型或联系平台管理员配置伙伴授权。',
+  '当前模型没有可用的伙伴授权，请联系平台管理员', '所选伙伴当前不可用，请重新选择伙伴',
+  '自动编排选择了不可用的模型，请联系平台管理员', '所选伙伴不支持当前模型，请重新选择',
+  '还有工作步骤缺少伙伴，请先完成伙伴匹配', '自动编排的交付文件冲突，请联系平台管理员',
   '自动编排的交付安排不完整，请联系平台管理员',
   '当前图片交付仅支持 PNG 格式，请调整要求后重新编排', '当前编排不支持所选图片或视频交付方式，请调整要求后重新编排',
   '附件需要有效的导入会话。', '自动编排无法读取已要求使用的附件。',
@@ -130,7 +130,7 @@ const operationReasons: Partial<Record<FeedbackOperation, Readonly<Record<string
 }
 
 const correctedMessages: Readonly<Record<string, string>> = {
-  '当前模型没有可用的员工授权，请联系平台管理员': '当前员工没有所选模型的使用权限，请更换员工或联系平台管理员授权。',
+  '当前模型没有可用的伙伴授权，请联系平台管理员': '当前伙伴没有所选模型的使用权限，请更换伙伴或联系平台管理员授权。',
   '自动编排选择了不可用的模型，请联系平台管理员': '自动编排选择的模型不可用，请更换模型或联系平台管理员检查模型授权。',
   '自动编排的交付文件冲突，请联系平台管理员': '自动编排中多个步骤使用了相同的交付文件路径，请修改计划后重试。',
   '自动编排的交付安排不完整，请联系平台管理员': '自动编排缺少必要的工作目标或交付要求，请补充计划后重试。',
@@ -238,7 +238,7 @@ export function operationFeedback(error: unknown, operation: FeedbackOperation, 
     if (statusCode === 0 || statusCode === 408 || statusCode === 504) return { code: 'NETWORK_ERROR', statusCode,
       message: unconfirmed ? `${statusCode === 504 ? '平台响应超时' : statusCode === 408 ? '请求超时' : '网络连接异常'}。${unconfirmed}`
         : statusCode === 504 ? '平台响应超时，请稍后重试。' : statusCode === 408 ? '网络连接超时，请稍后重试' : '网络连接失败，请检查网络' }
-    if (operation === 'workRetry' && statusCode === 404) return { code: 'INTERNAL_ERROR', statusCode, message: '平台未找到重试所需的员工或运行配置，暂时无法继续。' }
+    if (operation === 'workRetry' && statusCode === 404) return { code: 'INTERNAL_ERROR', statusCode, message: '平台未找到重试所需的伙伴或运行配置，暂时无法继续。' }
     if (operation === 'workRetry' && statusCode === 409) return { code: 'INTERNAL_ERROR', statusCode, message: '工作状态刚刚发生变化，请等待页面自动更新后再重试。' }
     if (operation === 'workRetry' && (statusCode === 400 || statusCode === 422)) return { code: 'INTERNAL_ERROR', statusCode, message: '平台暂时无法处理本次重试，请稍后再试。' }
     if (statusCode === 413) return { code: 'INVALID_ARGUMENT', statusCode, message: '请求内容超过平台允许的大小，请减少内容或附件后再试。' }
@@ -280,9 +280,9 @@ export function operationFeedback(error: unknown, operation: FeedbackOperation, 
     const messages: Partial<Record<ErrorCode, string>> = {
       AUTH_REQUIRED: '登录状态已失效，请重新登录',
       DRAFT_REVISION_CONFLICT: '工作安排已更新，请重新加载后再操作',
-      MODEL_NOT_ALLOWED: operation === 'planning' ? correctedMessages['自动编排选择了不可用的模型，请联系平台管理员'] : '所选员工不支持当前模型，请重新选择',
-      EMPLOYEE_UNAVAILABLE: '所选员工当前不可用，请重新选择员工',
-      SUBSCRIPTION_EXPIRING: '员工授权剩余时间不足，无法开始工作',
+      MODEL_NOT_ALLOWED: operation === 'planning' ? correctedMessages['自动编排选择了不可用的模型，请联系平台管理员'] : '所选伙伴不支持当前模型，请重新选择',
+      EMPLOYEE_UNAVAILABLE: '所选伙伴当前不可用，请重新选择伙伴',
+      SUBSCRIPTION_EXPIRING: '伙伴授权剩余时间不足，无法开始工作',
       WORKSPACE_INVALID: '工作目录不可用，请重新选择目录',
       PERMISSION_DENIED: operation === 'workRetry' ? '当前工作权限不允许重试，请检查工作权限和审批结果。' : '当前工作权限不允许执行此操作，或本次操作未获批准，请检查工作权限和审批结果；如需授权，请联系平台管理员。',
       CONFLICT: generating ? `当前生成请求与现有任务状态冲突。${unconfirmed}` : ERROR_CODES.CONFLICT.message,
@@ -292,7 +292,7 @@ export function operationFeedback(error: unknown, operation: FeedbackOperation, 
     if (error.code === 'INVALID_ARGUMENT' && operation === 'imageSelection') return { ...base,
       message: '参考图选择参数无效，请刷新图片列表后重新选择。' }
     if (messages[error.code]) return { ...base, message: messages[error.code]! }
-    if (error.code === 'INVALID_ARGUMENT' && error.details?.reason === 'employee-unavailable') return { ...base, message: '所选员工当前不可用，请重新选择员工' }
+    if (error.code === 'INVALID_ARGUMENT' && error.details?.reason === 'employee-unavailable') return { ...base, message: '所选伙伴当前不可用，请重新选择伙伴' }
     if (error.code === 'INVALID_ARGUMENT' && unconfirmed) return { ...base, message: '本次操作的参数无效，请检查输入和设置。' }
     return { ...base, message: fallback.message }
   }

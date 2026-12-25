@@ -28,7 +28,7 @@ try {
     await page.getByText('第一段', { exact: true }).waitFor({ timeout: 3000 });
     assert.equal(await page.getByRole('dialog').count(), 0, 'conversation is visible without opening a modal');
     assert.equal(await page.locator('.ent-donut').count(), 0, 'chat does not show fabricated percent progress');
-    await page.getByRole('textbox', { name: '给员工的下一句话' }).waitFor();
+    await page.getByRole('textbox', { name: '给伙伴的下一句话' }).waitFor();
     await page.getByRole('status').filter({ hasText: '正在回复' }).waitFor();
     await page.getByText('工作信息与过程', { exact: true }).click();
     await page.evaluate(() => {
@@ -92,8 +92,8 @@ try {
     assert.equal(await page.getByRole('heading', { name: /最终产物|产出结果/ }).count(), 0);
     await page.getByRole('button', { name: '复制回答', exact: true }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '第一段第二段');
-    await page.getByRole('textbox', { name: '给员工的下一句话' }).focus();
-    assert.equal(await page.getByRole('textbox', { name: '给员工的下一句话' }).evaluate(el => el === document.activeElement), true);
+    await page.getByRole('textbox', { name: '给伙伴的下一句话' }).focus();
+    assert.equal(await page.getByRole('textbox', { name: '给伙伴的下一句话' }).evaluate(el => el === document.activeElement), true);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     assert.deepEqual(errors, []);
     log('PASS conversation display', width, height, 'inline, markdown/security/copy, scroll, final text, focus/layout');

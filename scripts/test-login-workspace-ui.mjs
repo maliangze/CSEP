@@ -60,17 +60,17 @@ try {
     await page.waitForFunction(() => window.subscriptions.length === 1 && window.statuses.length === 1);
     await page.waitForTimeout(3300);
     assert.equal(await page.locator('.ent-shell').isVisible(), true, 'slow employee requests must not block the workspace');
-    assert.equal(await page.getByText('正在准备你的员工团队', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('正在准备你的伙伴团队', { exact: true }).count(), 0);
     assert.equal(await page.getByText('暂时无法进入工作台', { exact: true }).count(), 0);
     await page.screenshot({ path: join(tmpdir(), 'sep-login-loading-' + width + '.png') });
-    await page.evaluate(() => window.subscriptions[0].resolve({success:true,data:[window.employee('已加载员工')]}));
-    await page.getByRole('button', { name: '硅基员工', exact: true }).click();
-    await page.getByText('已加载员工', { exact: true }).first().waitFor();
+    await page.evaluate(() => window.subscriptions[0].resolve({success:true,data:[window.employee('已加载伙伴')]}));
+    await page.getByRole('button', { name: '硅基伙伴', exact: true }).click();
+    await page.getByText('已加载伙伴', { exact: true }).first().waitFor();
     // The auxiliary status endpoint is still pending while employees are usable.
-    await page.evaluate(() => window.statuses[0].resolve({success:false,error:{message:'员工状态暂时不可用'}}));
-    const statusError = page.getByRole('alert').filter({ hasText: '员工状态暂时不可用' });
+    await page.evaluate(() => window.statuses[0].resolve({success:false,error:{message:'伙伴状态暂时不可用'}}));
+    const statusError = page.getByRole('alert').filter({ hasText: '伙伴状态暂时不可用' });
     await statusError.waitFor();
-    await statusError.getByRole('button', { name: '重试加载员工状态' }).click();
+    await statusError.getByRole('button', { name: '重试加载伙伴状态' }).click();
     await page.waitForFunction(() => window.statuses.length === 2);
     await page.evaluate(() => window.statuses[1].resolve({success:true,data:[]}));
     await statusError.waitFor({ state: 'detached' });
@@ -81,14 +81,14 @@ try {
     await login();
     await page.waitForFunction(() => window.subscriptions.length === 1);
     await page.evaluate(() => {
-      window.subscriptions[0].resolve({success:false,error:{message:'员工列表暂时不可用'}});
+      window.subscriptions[0].resolve({success:false,error:{message:'伙伴列表暂时不可用'}});
       window.statuses[0].resolve({success:true,data:[]});
     });
-    const listError = page.getByRole('alert').filter({ hasText: '员工列表暂时不可用' });
+    const listError = page.getByRole('alert').filter({ hasText: '伙伴列表暂时不可用' });
     await listError.waitFor();
     assert.equal(await page.locator('.ent-shell').isVisible(), true);
     await page.screenshot({ path: join(tmpdir(), 'sep-login-error-' + width + '.png') });
-    await listError.getByRole('button', { name: '重试加载员工列表' }).click();
+    await listError.getByRole('button', { name: '重试加载伙伴列表' }).click();
     await page.waitForFunction(() => window.subscriptions.length === 2);
     await page.evaluate(() => window.subscriptions[1].resolve({success:true,data:[]}));
     await listError.waitFor({ state: 'detached' });
@@ -103,17 +103,17 @@ try {
     await page.getByRole('menuitem', { name: '退出登录', exact: true }).click();
     await login();
     await page.waitForFunction(() => window.subscriptions.length === 2);
-    await page.evaluate(() => window.subscriptions[1].resolve({success:true,data:[window.employee('新账号员工')]}));
-    await page.getByRole('button', { name: '硅基员工', exact: true }).click();
-    await page.getByText('新账号员工', { exact: true }).first().waitFor();
+    await page.evaluate(() => window.subscriptions[1].resolve({success:true,data:[window.employee('新账号伙伴')]}));
+    await page.getByRole('button', { name: '硅基伙伴', exact: true }).click();
+    await page.getByText('新账号伙伴', { exact: true }).first().waitFor();
     await page.evaluate(() => {
-      window.subscriptions[0].resolve({success:true,data:[window.employee('旧账号员工')]});
+      window.subscriptions[0].resolve({success:true,data:[window.employee('旧账号伙伴')]});
       window.statuses[0].resolve({success:false,error:{message:'旧账号错误'}});
     });
     await page.waitForTimeout(50);
-    assert.equal(await page.getByText('旧账号员工', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('旧账号伙伴', { exact: true }).count(), 0);
     assert.equal(await page.getByText('旧账号错误', { exact: true }).count(), 0);
-    assert.equal(await page.getByText('新账号员工', { exact: true }).count() > 0, true);
+    assert.equal(await page.getByText('新账号伙伴', { exact: true }).count() > 0, true);
     await page.evaluate(() => { window.expireSession(); window.expireSession(); });
     const expired = page.getByRole('dialog').filter({ hasText: '登录已失效，请重新登录' });
     await expired.waitFor();

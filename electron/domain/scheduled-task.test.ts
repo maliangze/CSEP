@@ -216,7 +216,7 @@ test('scheduled authorization failures remain distinct and wait for user action'
   const model = classifyScheduledError({ code: 'MODEL_NOT_ALLOWED' })
   const auth = classifyScheduledError({ statusCode: 401 })
   assert.equal(employee.action, 'blocked')
-  assert.match(employee.message, /员工/)
+  assert.match(employee.message, /伙伴/)
   assert.equal(model.action, 'blocked')
   assert.match(model.message, /模型/)
   assert.equal(auth.action, 'auth')

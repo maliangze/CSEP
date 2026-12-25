@@ -79,7 +79,7 @@ describe('JSON planning validation repair requests', () => {
     const text = valid.replace('"sub"', '"missing"').slice(0, -1) + ',}'
     const h = harness([{ text }, { text: valid }])
     await h.planner.plan({ planningId: 'p', draft, employees, onProgress() {} })
-    assert.match(h.prompts[1]!, /员工有效性检查/)
+    assert.match(h.prompts[1]!, /伙伴有效性检查/)
     assert.equal(h.prompts.length, 2)
   })
 
@@ -90,7 +90,7 @@ describe('JSON planning validation repair requests', () => {
     [{ text: '{"title":', stopReason: 'stop' }, 'JSON 语法错误'],
     [{ text: '{"nodes":[]}', stopReason: 'stop' }, '输出结构与节点工作要求检查'],
     [{ text: JSON.stringify({ title: 'Bad', nodes: [{ ...node, deliverables: [], mediaRequirements: [{ id: 'image', kind: 'image', operation: 'generate', required: true }] }] }), stopReason: 'stop' }, '输出结构与节点工作要求检查'],
-    [{ text: JSON.stringify({ title: 'Bad', nodes: [{ ...node, subscriptionId: 'missing' }] }), stopReason: 'stop' }, '员工有效性检查'],
+    [{ text: JSON.stringify({ title: 'Bad', nodes: [{ ...node, subscriptionId: 'missing' }] }), stopReason: 'stop' }, '伙伴有效性检查'],
     [{ text: JSON.stringify({ title: 'Bad', nodes: [{ ...node, modelId: 'missing' }] }), stopReason: 'stop' }, '模型有效性检查'],
     [{ text: JSON.stringify({ title: 'Bad', nodes: [{ ...node, dependsOn: ['missing'] }] }), stopReason: 'stop' }, '草稿与执行节点依赖检查'],
   ] satisfies Array<[Reply, string]>) it(`repairs ${expected} and then validates the full replacement`, async () => {

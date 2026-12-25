@@ -20,7 +20,7 @@ const {createRoot}=(await import('${domUrl}')).default;
 const {ClientAppPage}=await import('/pages/ClientAppPage.tsx');
 const {FeedbackProvider}=await import('/components/feedback/FeedbackProvider.tsx');
 const employee=(name,models)=>({subscriptionId:'sub-'+name,employeeId:'employee-'+name,name,description:'业务协助',status:'ACTIVE',allowedModels:models,template:{name:'分析师',avatar:null},templateVersion:'1'});
-let props={userId:'member',userName:'测试用户',enterpriseId:'enterprise',enterpriseName:'测试企业',instances:[employee('员工A',['first','gpt','private-a']),employee('员工B',['first','gpt','private-b'])],employeeStatuses:[],onLogout:()=>{}};
+let props={userId:'member',userName:'测试用户',enterpriseId:'enterprise',enterpriseName:'测试企业',instances:[employee('伙伴A',['first','gpt','private-a']),employee('伙伴B',['first','gpt','private-b'])],employeeStatuses:[],onLogout:()=>{}};
 window.requests=[];window.plans=[];window.listeners=[];
 const api={
  getAllTasks:async()=>({success:true,tasks:[]}),getEnterpriseOrganization:async()=>({success:false}),
@@ -44,7 +44,7 @@ window.updateFixture=patch=>{props={...props,...patch};render()};
 window.reorderModels=()=>{props={...props,instances:props.instances.map(item=>({...item,allowedModels:[...item.allowedModels].reverse()}))};render()};
 window.revokeDefault=()=>{props={...props,instances:props.instances.map(item=>({...item,allowedModels:['first']}))};render()};
 window.completePlanning=()=>{
- window.fixtureDraft={...window.fixtureDraft,status:'ready',revision:2,nodes:[{id:'node',subscriptionId:'sub-员工A',modelId:'gpt',title:'分析',instruction:'分析需求',expectedOutput:'报告',dependsOn:[],skillIds:[],requiresUserConfirmation:false}]};
+ window.fixtureDraft={...window.fixtureDraft,status:'ready',revision:2,nodes:[{id:'node',subscriptionId:'sub-伙伴A',modelId:'gpt',title:'分析',instruction:'分析需求',expectedOutput:'报告',dependsOn:[],skillIds:[],requiresUserConfirmation:false}]};
  for(const type of ['arrangement_plan_ready','arrangement_planning_completed'])for(const listener of window.listeners)listener({planningId:'planning',draftId:'draft',draftRevision:2,type,occurredAt:Date.now(),data:{planSummary:'分析需求',planSteps:[{id:'node',title:'分析'}]}});
 };
 render();
@@ -98,7 +98,7 @@ try {
     await page.getByRole('tab', { name: '会话', exact: true }).click();
     assert.equal(await model().textContent(), 'gpt', 'a new scene should use the latest default');
     await page.locator('.ent-chat-whobtn').click();
-    await page.getByRole('option', { name: /员工A/ }).click();
+    await page.getByRole('option', { name: /伙伴A/ }).click();
     assert.deepEqual((await composerModelOptions(page)).sort(), ['first', 'gpt', 'private-a'].sort());
     assert.equal(await model().textContent(), 'gpt');
     await selectComposerModel(page, 'private-a');

@@ -3,7 +3,7 @@ import { computeModelLabel, formatOptionalComputeAmount, getComputeDistribution,
 import type { ComputeUsageBreakdown } from '../../shared/compute-credit-contracts'
 
 const dimensions: Array<{ key: ComputeDistribution; label: string }> = [
-  { key: 'byModel', label: '模型' }, { key: 'byEmployee', label: '硅基员工' }, { key: 'byMember', label: '成员' }, { key: 'byDepartment', label: '部门' },
+  { key: 'byModel', label: '模型' }, { key: 'byEmployee', label: '硅基伙伴' }, { key: 'byMember', label: '成员' }, { key: 'byDepartment', label: '部门' },
 ]
 
 export function ComputeUsageAnalysis({ data, loading, error }: { data: ComputeUsageBreakdown | null; loading: boolean; error: string | null }): React.JSX.Element {

@@ -1,10 +1,10 @@
 /**
- * 点开一位员工后的侧边抽屉：他手上的工作，一条一卡，点一条进工作详情。
+ * 点开一位伙伴后的侧边抽屉：他手上的工作，一条一卡，点一条进工作详情。
  *
  * 三个页签只做筛选（正在进行 / 已完成 / 全部），刻意不放任何操作按钮 ——
  * 不派活、不确认、不重试。用户在这里只需要扫一眼标题和进度就能决定去哪。
  *
- * 做成从右侧推进来的抽屉而不是居中弹窗：抽屉留着底下的员工墙，
+ * 做成从右侧推进来的抽屉而不是居中弹窗：抽屉留着底下的伙伴墙，
  * 用户不会丢掉「我刚点的是谁」这个上下文。
  */
 
@@ -19,7 +19,7 @@ type Tab = 'live' | 'done' | 'all';
 
 interface Props {
   employee: SiliconEmployee;
-  /** 已经按「这位员工参与过」筛好的工作，按更新时间从新到旧。 */
+  /** 已经按「这位伙伴参与过」筛好的工作，按更新时间从新到旧。 */
   works: WorkItem[];
   onClose: () => void;
   onOpenWork: (workId: string) => void;
@@ -150,7 +150,7 @@ const LOOK: Record<WorkItem['status'], { icon: typeof Workflow; kind: string; no
   running: { icon: Loader2, kind: 'live', note: '正在进行' },
   arranging: { icon: Workflow, kind: '', note: '已安排好，还没开工' },
   'waiting-user': { icon: Hourglass, kind: 'call', note: '等你拍板' },
-  'waiting-employee': { icon: Hourglass, kind: 'call', note: '正在寻找替代员工' },
+  'waiting-employee': { icon: Hourglass, kind: 'call', note: '正在寻找替代伙伴' },
   completed: { icon: FileCheck2, kind: 'done', note: '已完成' },
   failed: { icon: XCircle, kind: 'stop', note: '中断了，等你处理' },
   paused: { icon: PauseCircle, kind: '', note: '已终止' },

@@ -7,7 +7,7 @@ import { ArrangementSteps } from './ArrangementSteps';
 
 const states = ['failed', 'running', 'blocked', 'done', 'interrupted', 'stopped'] as const;
 function work(): Pick<WorkItem, 'id' | 'steps' | 'arrangementExecution'> {
-  return { id: 'task', steps: states.map(state => ({ id: state, state, employeeId: 'employee', employeeName: '员工',
+  return { id: 'task', steps: states.map(state => ({ id: state, state, employeeId: 'employee', employeeName: '伙伴',
     title: state, input: '', output: '', dependsOn: [], needsConfirm: false })),
   arrangementExecution: { activeRunId: 'parent', status: 'running', updatedAt: 1,
     nodes: states.map(state => ({ nodeId: state, status: state === 'done' ? 'completed' : state, finalFiles: [] })) } };

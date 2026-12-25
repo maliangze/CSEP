@@ -77,7 +77,7 @@ test('marketplace opening failure has a readable error without exposing OS detai
   const route = setup(async () => { throw new Error('private browser command') })
   await assert.rejects(async () => route.handle({} as never, undefined as never), error => {
     assert.ok(error instanceof AppError)
-    assert.equal(error.userMessage, '无法打开员工市场，请重试')
+    assert.equal(error.userMessage, '无法打开伙伴市场，请重试')
     assert.equal(error.code, 'SERVICE_UNAVAILABLE')
     return true
   })

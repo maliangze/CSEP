@@ -173,7 +173,7 @@ export function parseArrangementPlannerOutput(
     const item = normalizePlannerMediaContract(candidate as Record<string, unknown>)
     const subscriptionId = stringField(item.subscriptionId)
     const modelId = stringField(item.modelId)
-    if (!subscriptionId || !modelId) throw planningFieldFailure('output-validation', 'missing-node-fields', ['nodes', index, !subscriptionId ? 'subscriptionId' : 'modelId'], '执行节点必须填写非空 subscriptionId 和 modelId，且逐字来自该员工目录。')
+    if (!subscriptionId || !modelId) throw planningFieldFailure('output-validation', 'missing-node-fields', ['nodes', index, !subscriptionId ? 'subscriptionId' : 'modelId'], '执行节点必须填写非空 subscriptionId 和 modelId，且逐字来自该伙伴目录。')
     const { knowledge: _modelKnowledge, ...plannerContract } = item
     const contract = (scheduledDelivery ? scheduledNodeWorkContractSchema : arrangementNodeWorkContractSchema).safeParse(plannerContract)
     if (!contract.success) throw planningContractFailure(index, contract.error.issues)
@@ -238,11 +238,11 @@ export function parseArrangementPlannerOutput(
   onPhase?.('employee-validation')
   for (const [index, node] of nodes.entries()) {
     const employee = employeeById.get(node.subscriptionId)
-    if (!employee || employee.status !== 'ACTIVE' || employee.canExecute === false) throw planningFieldFailure('employee-validation', 'employee-unavailable', ['nodes', index, 'subscriptionId'], '执行节点必须选择本轮目录中可执行的有效员工订阅；待授权推荐阶段 nodes 返回空数组。')
+    if (!employee || employee.status !== 'ACTIVE' || employee.canExecute === false) throw planningFieldFailure('employee-validation', 'employee-unavailable', ['nodes', index, 'subscriptionId'], '执行节点必须选择本轮目录中可执行的有效伙伴订阅；待授权推荐阶段 nodes 返回空数组。')
   }
   onPhase?.('model-validation')
   for (const [index, node] of nodes.entries()) {
-    if (!employeeById.get(node.subscriptionId)!.allowedModels.includes(node.modelId)) throw planningFieldFailure('model-validation', 'model-not-allowed', ['nodes', index, 'modelId'], 'modelId 必须逐字使用该节点员工 allowedModels 中的一个值，不得采用其他员工的模型权限。')
+    if (!employeeById.get(node.subscriptionId)!.allowedModels.includes(node.modelId)) throw planningFieldFailure('model-validation', 'model-not-allowed', ['nodes', index, 'modelId'], 'modelId 必须逐字使用该节点伙伴 allowedModels 中的一个值，不得采用其他伙伴的模型权限。')
   }
   const planned: ArrangementDraft = {
     ...structuredClone(draft),
@@ -288,7 +288,7 @@ export function validateApprovedEmployeeAssignments(
     if (!assignedNodes.length || assignedNodes.some(node => node.subscriptionId !== assignment.subscriptionId) ||
       unresolvedSteps.some(step => step.stepId === assignment.stepId)) {
       throw planningFieldFailure('employee-validation', 'approved-employee-not-assigned', ['nodes'],
-        `已批准员工必须填入原步骤 ${assignment.stepId}，使用订阅 ${assignment.subscriptionId}，不得改派或保留为未解决。`)
+        `已批准伙伴必须填入原步骤 ${assignment.stepId}，使用订阅 ${assignment.subscriptionId}，不得改派或保留为未解决。`)
     }
   }
 }

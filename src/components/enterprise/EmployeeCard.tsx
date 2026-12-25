@@ -53,7 +53,7 @@ export function EmployeeCard({ employee, onOpen, onChat, compact = false, skills
       <div className="ent-emp-card-id"><strong title={employee.name}>{employee.name}</strong><AvailabilityChip value={employee.availability} /></div>
     </header>
     {summary ? <p className="ent-emp-avatar-intro">{summary}</p> : null}
-    {names.length ? <div className="ent-emp-avatar-skills" aria-label="员工技能">{names.slice(0, 3).map(name => <span className="ent-tag" key={name}>{name}</span>)}{names.length > 3 ? <span className="ent-tag more">+{names.length - 3}</span> : null}</div> : null}
+    {names.length ? <div className="ent-emp-avatar-skills" aria-label="伙伴技能">{names.slice(0, 3).map(name => <span className="ent-tag" key={name}>{name}</span>)}{names.length > 3 ? <span className="ent-tag more">+{names.length - 3}</span> : null}</div> : null}
     {recent}
     {reason ? <p id={disabledReasonId} className="ent-emp-disabled-reason">{reason}</p> : null}
     <footer>{chat}</footer>

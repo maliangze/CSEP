@@ -139,7 +139,7 @@ try {
     checks++
 
     await reset('manual')
-    await page.getByRole('button', { name: '添加员工', exact: true }).click()
+    await page.getByRole('button', { name: '添加伙伴', exact: true }).click()
     await page.locator('.ent-mn-pick').getByRole('button', { name: '调研员' }).click()
     await page.getByRole('textbox', { name: '工作目标', exact: true }).fill('手动安排的目标')
     await page.getByRole('button', { name: '开始', exact: true }).click()

@@ -22,7 +22,7 @@ export function EmployeeDetailPage({ workspace, employeeId, employeeLoad, employ
   const employeeError = employeeLoad?.error;
 
   if (!employee && (organizationPending || employeePending)) {
-    return <div className="ent-employee-detail"><div className="ent-employee-detail-loading" role="status">正在加载员工信息…</div></div>;
+    return <div className="ent-employee-detail"><div className="ent-employee-detail-loading" role="status">正在加载伙伴信息…</div></div>;
   }
 
   const directoryError = employeeError || workspace.organizationError;
@@ -35,14 +35,14 @@ export function EmployeeDetailPage({ workspace, employeeId, employeeLoad, employ
   if (!employee) {
     return (
       <div className="ent-employee-detail">
-        <Empty title="找不到这位员工">员工可能已停用或不再对当前账号开放。</Empty>
+        <Empty title="找不到这位伙伴">伙伴可能已停用或不再对当前账号开放。</Empty>
       </div>
     );
   }
 
   const disabledReason = employeeChatDisabledReason(employee)
-    ?? (employeeLoad?.loading || employeeLoad?.error ? '员工分配信息正在确认或暂不可用' : null)
-    ?? (employeeStatusLoad?.loading || employeeStatusLoad?.error ? '员工状态正在确认或暂不可用' : null);
+    ?? (employeeLoad?.loading || employeeLoad?.error ? '伙伴分配信息正在确认或暂不可用' : null)
+    ?? (employeeStatusLoad?.loading || employeeStatusLoad?.error ? '伙伴状态正在确认或暂不可用' : null);
   const skills = employeeSkills(workspace.skills, employee.id);
   const works = recentEmployeeWorks(workspace.works, employee.id);
   const organizationOnly = !workspace.employees.some(item => item.id === employee.id);
@@ -53,9 +53,9 @@ export function EmployeeDetailPage({ workspace, employeeId, employeeLoad, employ
 
   return (
     <div className="ent-employee-detail">
-      {workspace.organizationError ? <div className="ent-employee-detail-state" role="alert"><span>{workspace.organizationError}，已保留当前员工信息。</span><button type="button" className="ent-btn sm" onClick={workspace.retryOrganization}>重试企业目录</button></div> : null}
+      {workspace.organizationError ? <div className="ent-employee-detail-state" role="alert"><span>{workspace.organizationError}，已保留当前伙伴信息。</span><button type="button" className="ent-btn sm" onClick={workspace.retryOrganization}>重试企业目录</button></div> : null}
       {employeeLoad?.error ? <div className="ent-employee-detail-state" role="alert"><span>{employeeLoad.error}</span><button type="button" className="ent-btn sm" onClick={employeeLoad.retry}>重试分配信息</button></div> : null}
-      {employeeStatusLoad?.error ? <div className="ent-employee-detail-state" role="alert"><span>员工状态暂未更新，确认完成前无法开始新对话。</span><button type="button" className="ent-btn sm" onClick={employeeStatusLoad.retry}>重试员工状态</button></div> : null}
+      {employeeStatusLoad?.error ? <div className="ent-employee-detail-state" role="alert"><span>伙伴状态暂未更新，确认完成前无法开始新对话。</span><button type="button" className="ent-btn sm" onClick={employeeStatusLoad.retry}>重试伙伴状态</button></div> : null}
       <header className="ent-employee-profile">
         <EmployeeFace employee={employee} size="lg" variant="portrait" />
         <div className="ent-employee-profile-copy">
@@ -99,7 +99,7 @@ export function EmployeeDetailPage({ workspace, employeeId, employeeLoad, employ
         ) : null}
         {workspace.skillsWarning ? <p className="ent-employee-detail-muted" role="status">{workspace.skillsWarning}，当前无法确认完整技能配置。</p> : null}
         {skillsUnavailable ? <p className="ent-employee-detail-muted">当前账号暂无可查看的技能信息。</p> : null}
-        {skillsConfirmedEmpty ? <p className="ent-employee-detail-muted">这位员工暂未配置可查看的技能。</p> : null}
+        {skillsConfirmedEmpty ? <p className="ent-employee-detail-muted">这位伙伴暂未配置可查看的技能。</p> : null}
         {skills.length ? (
           <ul className="ent-employee-skill-list">
             {skills.map(skill => (

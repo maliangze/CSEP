@@ -497,7 +497,7 @@ export class TaskRuntime {
             const baseState = checkpoint?.state ?? createArrangementExecutionState(activePlan.nodes)
             const waiting = markArrangementNodeWaitingForEmployee(baseState, activePlan.nodes, primaryNode.id, {
               originalSubscriptionId: primaryNode.subscriptionId, candidates: search?.candidates ?? [],
-              reason: '原执行员工已不可用，暂未找到可直接执行的替代员工；已有工作和文件已保留。',
+              reason: '原执行伙伴已不可用，暂未找到可直接执行的替代伙伴；已有工作和文件已保留。',
             })
             check()
             await this.saveArrangementCheckpoint(scope, taskId, activePlan.planHash, null, waiting)
@@ -1268,7 +1268,7 @@ export class TaskRuntime {
           const currentScope = this.taskManager.getCurrentUserScope()
           if (currentScope?.memberId !== owner?.memberId || currentScope?.enterpriseId !== owner?.enterpriseId) throw new AppError('AUTH_REQUIRED')
           const currentPlan = owner && this.workPlanStore ? await this.workPlanStore.get(owner, taskId) : null
-          if (!owner || !currentPlan || currentPlan.planHash !== plan.planHash || !currentPlan.nodes.some(node => node.id === nodeId)) throw new AppError('INVALID_STATE', { message: '替代员工无法绑定到原编排节点。' })
+          if (!owner || !currentPlan || currentPlan.planHash !== plan.planHash || !currentPlan.nodes.some(node => node.id === nodeId)) throw new AppError('INVALID_STATE', { message: '替代伙伴无法绑定到原编排节点。' })
           await this.workPlanStore!.save(owner, { ...currentPlan, nodes: currentPlan.nodes.map(node => node.id === nodeId ? { ...node, subscriptionId } : node) })
         }),
       })

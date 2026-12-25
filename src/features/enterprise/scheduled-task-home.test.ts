@@ -64,11 +64,11 @@ test('new editor defaults to the general assistant, hides the picker for orchest
     const modes = fresh.match(/<select aria-label="任务模式">(.*?)<\/select>/)?.[1]
     assert.ok(modes)
     assert.deepEqual([...modes.matchAll(/<option value="([^"]+)"[^>]*>/g)].map(match => match[1]), ['employee', 'auto'])
-    assert.match(fresh, /title="通用助手" aria-label="执行员工"/)
+    assert.match(fresh, /title="通用助手" aria-label="执行伙伴"/)
     assert.match(fresh, /<option value="full-local" selected="">完全访问<\/option>/)
     assert.doesNotMatch(fresh, /scheduled-filename-mode/)
     const auto = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, initialDraft: { ...emptyScheduledTaskDraft(), mode: 'auto' } }))
-    assert.doesNotMatch(auto, /aria-label="执行员工"/)
+    assert.doesNotMatch(auto, /aria-label="执行伙伴"/)
     const existing = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
       id: 'existing', revision: 1, enabled: false, deleted: false, plan: null, planInputKey: null, nextRunAt: null, createdAt: 1, updatedAt: 1,
       input: { mode: 'empty-text', name: 'Existing task', goal: 'Create an empty file', workDir: 'C:/work', scheduledAt, timezone: 'UTC', wechatDelivery: true,
@@ -76,7 +76,7 @@ test('new editor defaults to the general assistant, hides the picker for orchest
     } }))
     assert.doesNotMatch(existing, /value="empty-text"|scheduled-filename-mode/)
     assert.doesNotMatch(existing, /允许投递到绑定微信|scheduled-wechat-delivery/)
-    assert.match(existing, /title="通用助手" aria-label="执行员工"/)
+    assert.match(existing, /title="通用助手" aria-label="执行伙伴"/)
     assert.match(existing, /id="scheduled-goal"[^>]*>[^<]*existing\.txt/)
     assert.match(existing, /空白文本本地动作已停用/)
     assert.match(existing, /<option value="workspace-edit" selected="">工作区内修改<\/option>/)

@@ -1,6 +1,6 @@
 /**
- * 个人工作台：一个视口内呈现待处理、进行中和已订阅员工的可执行摘要。
- * 首页用横向员工墙承载完整订阅列表，员工数量较多时通过轨道滑动查看，不让整页被数据撑长。
+ * 个人工作台：一个视口内呈现待处理、进行中和已订阅伙伴的可执行摘要。
+ * 首页用横向伙伴墙承载完整订阅列表，伙伴数量较多时通过轨道滑动查看，不让整页被数据撑长。
  */
 
 import { ArrowRight, CheckCircle2, UsersRound } from 'lucide-react';
@@ -29,7 +29,7 @@ export function HomePage({ workspace }: { workspace: EnterpriseWorkspace }) {
     [works, unreviewedWorkIds],
   );
 
-  // 按工作状态分组员工
+  // 按工作状态分组伙伴
   const groupedDesks = useMemo(() => {
     const working = desks.filter(d => d.working);
     const idle = desks.filter(d => !d.working && d.flags.length === 0);
@@ -80,7 +80,7 @@ export function HomePage({ workspace }: { workspace: EnterpriseWorkspace }) {
             </div>
             <div className="ent-stat-content">
               <div className="ent-stat-value">{roster.length}</div>
-              <div className="ent-stat-label">团队员工</div>
+              <div className="ent-stat-label">团队伙伴</div>
             </div>
           </div>
           <div className="ent-stat-card working">
@@ -112,7 +112,7 @@ export function HomePage({ workspace }: { workspace: EnterpriseWorkspace }) {
         </section>
 
         <div className="ent-home-main">
-          {/* 需要关注的员工 */}
+          {/* 需要关注的伙伴 */}
           {groupedDesks.needsAttention.length > 0 && (
             <section className="ent-home-section attention">
               <div className="ent-home-section-header">
@@ -140,7 +140,7 @@ export function HomePage({ workspace }: { workspace: EnterpriseWorkspace }) {
             </section>
           )}
 
-          {/* 工作中的员工 */}
+          {/* 工作中的伙伴 */}
           {groupedDesks.working.length > 0 && (
             <section className="ent-home-section working">
               <div className="ent-home-section-header">
@@ -186,7 +186,7 @@ export function HomePage({ workspace }: { workspace: EnterpriseWorkspace }) {
             </section>
           )}
 
-          {/* 空闲中的员工 */}
+          {/* 空闲中的伙伴 */}
           {groupedDesks.idle.length > 0 && (
             <section className="ent-home-section idle">
               <div className="ent-home-section-header">
@@ -222,7 +222,7 @@ export function HomePage({ workspace }: { workspace: EnterpriseWorkspace }) {
               <div className="ent-home-empty-icon">
                 <UsersRound size={48} />
               </div>
-              <h3>还没有硅基员工</h3>
+              <h3>还没有硅基伙伴</h3>
               <p>联系管理员为你分配团队成员</p>
             </div>
           )}
@@ -281,7 +281,7 @@ function formatDuration(days: number): string {
 }
 
 /**
- * 一位员工今天的情形。
+ * 一位伙伴今天的情形。
  *
  * 「工作中」的口径：他名下有一项工作正在跑。两个信号取并集 —— 平台报的状态，
  * 和本地真的有一项与他有关的工作在跑。只看平台会漏掉状态没跟上的人，
@@ -314,7 +314,7 @@ function deskOf(
   };
 }
 
-/** 这项工作和这位员工有关：他是当前负责人、参与者，或者某一步派给了他。 */
+/** 这项工作和这位伙伴有关：他是当前负责人、参与者，或者某一步派给了他。 */
 function involves(work: WorkItem, employeeId: string): boolean {
   return work.currentEmployeeId === employeeId
     || work.participants.includes(employeeId)

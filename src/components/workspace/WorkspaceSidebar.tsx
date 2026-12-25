@@ -56,7 +56,7 @@ export function WorkspaceSidebar({ expanded, view, tasks, selectedTaskId, filter
     <nav className="workspace-resource-nav" aria-label="工作台模块">
       <button className={view === 'tasks' || view === 'new-task' ? 'active' : ''} onClick={() => onView('tasks')} title="对话" aria-current={view === 'tasks' || view === 'new-task' ? 'page' : undefined}><MessageSquareText size={17} /><span className="workspace-sidebar-copy">对话</span></button>
       <button className={view === 'workflows' ? 'active' : ''} onClick={() => onView('workflows')} title="任务中心" aria-current={view === 'workflows' ? 'page' : undefined}><ListChecks size={17} /><span className="workspace-sidebar-copy">任务中心</span></button>
-      <button className={view === 'employees' ? 'active' : ''} onClick={() => onView('employees')} title="硅基员工" aria-current={view === 'employees' ? 'page' : undefined}><Bot size={17} /><span className="workspace-sidebar-copy">硅基员工</span></button>
+      <button className={view === 'employees' ? 'active' : ''} onClick={() => onView('employees')} title="硅基伙伴" aria-current={view === 'employees' ? 'page' : undefined}><Bot size={17} /><span className="workspace-sidebar-copy">硅基伙伴</span></button>
       <button className={view === 'skills' ? 'active' : ''} onClick={() => onView('skills')} title="技能与资源" aria-current={view === 'skills' ? 'page' : undefined}><FolderKanban size={17} /><span className="workspace-sidebar-copy">技能与资源</span></button>
     </nav>
     {expanded && <div className="workspace-sidebar-footer"><AccountMenu userName={userName} email={userEmail} enterpriseName={enterpriseName} onLogout={onLogout} /></div>}

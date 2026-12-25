@@ -13,7 +13,7 @@ window.electronAPI={
  getAllTasks:async()=>({success:true,tasks:[]}),getTaskMessages:async()=>({success:true,messages:[]}),
  onTaskListUpdated:subscribe,onTaskUpdated:subscribe,onPiEvent:subscribe,onArrangementPlanningEvent:subscribe,
 };
-const employee=(subscriptionId,name)=>({employeeId:'employee-'+subscriptionId,subscriptionId,name,avatar:null,position:'分析师',description:'组织目录中的员工',status:'ACTIVE',employeeStatus:'READY',endDate:null,active:true,currentUserCanUse:false});
+const employee=(subscriptionId,name)=>({employeeId:'employee-'+subscriptionId,subscriptionId,name,avatar:null,position:'分析师',description:'组织目录中的伙伴',status:'ACTIVE',employeeStatus:'READY',endDate:null,active:true,currentUserCanUse:false});
 window.organization={
  enterprise:{id:'enterprise-1',name:'组织架构联调测试',logo:null},
  permissions:{grantVisibility:'ENTERPRISE',departmentGrantInheritance:'DIRECT_DEPARTMENT_ONLY',personalReportingSupported:false},

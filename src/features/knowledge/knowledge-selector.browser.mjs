@@ -51,7 +51,7 @@ async function openPage(t, { failList = false, paged = false, width = 900, chat 
       const [value, setValue] = React.useState(${JSON.stringify(initial)});
       const [settings, setSettings] = React.useState({ workDir: '', modelId: 'test-model', permissions: { preset: 'read-only', approvalMode: 'confirm-each' }, knowledge: value });
       if (${chat}) return React.createElement(FeedbackProvider, null, React.createElement('main', { style: { padding: 24, marginTop: 160 } }, React.createElement(ChatArrange, {
-        employees: [{ id: 'employee-test', name: '测试员工', allowedModels: ['test-model'], skillIds: [], goodAt: [], cannotDo: [] }], employeeId: 'employee-test', onEmployeeChange: () => {}, busy: false, onStart: () => {}, settings, models: ['test-model'], onSettingsChange: patch => setSettings(current => ({ ...current, ...patch })), onChooseFolder: async () => null,
+        employees: [{ id: 'employee-test', name: '测试伙伴', allowedModels: ['test-model'], skillIds: [], goodAt: [], cannotDo: [] }], employeeId: 'employee-test', onEmployeeChange: () => {}, busy: false, onStart: () => {}, settings, models: ['test-model'], onSettingsChange: patch => setSettings(current => ({ ...current, ...patch })), onChooseFolder: async () => null,
       })));
       return React.createElement('main', { style: ${transformed ? "{ position: 'absolute', left: 260, top: 120, width: 600, height: 660, padding: 24, display: 'flex', alignItems: 'flex-end', transform: 'translateZ(0)', overflow: 'hidden' }" : '{ padding: 20 }'} },
         React.createElement(KnowledgeSelector, { value, onChange: setValue }),

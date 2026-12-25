@@ -74,7 +74,7 @@ it('renders a connected horizontal tree with all four relationship levels', () =
   assert.match(html, /研发部/);
   assert.match(html, /当前用户/);
   assert.match(html, /代码助手/);
-  assert.doesNotMatch(html, /企业组织.*组织架构|从企业到员工/);
+  assert.doesNotMatch(html, /企业组织.*组织架构|从企业到伙伴/);
   assert.doesNotMatch(html, /org-map-groups|org-zoom-controls|org-filter/);
 });
 
@@ -95,7 +95,7 @@ it('renders nested departments as parent and child branches, not sibling departm
   assert.match(html, /org-tree-subbranches/);
   assert.match(html, /data-department-id="department:tech"[\s\S]*?org-tree-branch-outlet[\s\S]*?data-department-id="department:research"/);
   assert.doesNotMatch(html, /org-tree-collapse-toggle/);
-  assert.match(html, /aria-expanded="true" aria-label="刘凌，收起硅基员工"/);
+  assert.match(html, /aria-expanded="true" aria-label="刘凌，收起硅基伙伴"/);
 });
 
 it('keeps the default view compact by folding unrelated departments and silicon employees', () => {
@@ -116,8 +116,8 @@ it('keeps the default view compact by folding unrelated departments and silicon 
   assert.match(html, /同事甲/);
   assert.match(html, /产品部/);
   assert.match(html, /class="org-tree-collapsed-counts"[\s\S]*?<strong>1<\/strong> 成员/);
-  assert.match(html, /同事甲[\s\S]*?class="org-tree-silicon-count"[\s\S]*?<strong>1<\/strong> 位硅基员工/);
-  assert.doesNotMatch(html, /位成员已折叠|位硅基员工已折叠|点击当前用户展开/);
+  assert.match(html, /同事甲[\s\S]*?class="org-tree-silicon-count"[\s\S]*?<strong>1<\/strong> 位硅基伙伴/);
+  assert.doesNotMatch(html, /位成员已折叠|位硅基伙伴已折叠|点击当前用户展开/);
   assert.doesNotMatch(html, /产品同事[\s\S]*?代码助手/);
   assert.match(html, /aria-expanded="false"/);
 });
@@ -131,7 +131,7 @@ it('shows honest empty authorization state for a carbon employee', () => {
       member({ id: 'member:current', name: '当前用户', position: '工程师', kind: 'member', parentId: 'enterprise:enterprise-1', isCurrent: true }),
     ],
   }));
-  assert.match(html, /暂未配置可用的硅基员工/);
+  assert.match(html, /暂未配置可用的硅基伙伴/);
   assert.doesNotMatch(html, /代码助手/);
 });
 

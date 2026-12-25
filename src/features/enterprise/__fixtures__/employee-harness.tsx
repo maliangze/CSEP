@@ -13,7 +13,7 @@ import '../../../styles/employees.css';
 import '../../../styles/employee-detail.css';
 
 const makeEmployee = (index: number, assignedToMe = true): SiliconEmployee => ({
-  id: `employee-${index}`, name: index === 1 ? '爆品机会评估师' : index === 27 ? '资料助手' : `${assignedToMe ? '运营顾问' : '企业员工'} ${index}`,
+  id: `employee-${index}`, name: index === 1 ? '爆品机会评估师' : index === 27 ? '资料助手' : `${assignedToMe ? '运营顾问' : '企业伙伴'} ${index}`,
   avatar: null, avatarAsset: null, mark: '员', roleName: '', department: null,
   availability: index === 3 ? 'working' : index === 4 ? 'unavailable' : index === 5 ? 'needs-auth' : 'ready', assignedToMe,
   intro: index === 27 ? '' : index === 2 ? '负责独特的会员权益方案整理' : '根据你提供的资料，整理分析结果并形成工作建议。',
@@ -72,16 +72,16 @@ function FixtureWorkspace({ account }: { account: string }) {
 
   return <div className={`ent-shell${dark ? ' dark' : ''}`} style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, padding: 12, flex: 'none', background: 'var(--ent-panel)', color: 'var(--ent-ink)' }}>
-      <span>独立员工页面验收 · {account}</span>
+      <span>独立伙伴页面验收 · {account}</span>
       <select aria-label="数据场景" value={scenario} onChange={event => setScenario(event.target.value)}>{['ready', 'loading', 'skills-loading', 'skills-error', 'rate-limit', 'organization-error'].map(value => <option key={value}>{value}</option>)}</select>
       <button type="button" onClick={() => setDark(value => !value)} aria-label="切换主题">{dark ? '浅色' : '深色'}</button>
-      <button type="button" onClick={() => navigate({ name: 'employees', scope: 'mine' })}>重新进入我的员工</button>
+      <button type="button" onClick={() => navigate({ name: 'employees', scope: 'mine' })}>重新进入我的伙伴</button>
       <button type="button" onClick={() => navigate({ name: 'home' })}>进入首页来源</button>
       <output data-testid="route">{JSON.stringify(navigation.route)}</output>
     </div>
     <div ref={scroll} className="ent-scroll" style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
       {backgroundRoute.name === 'employees' ? <EmployeesPage workspace={workspace} state={state} onStateChange={updateState} employeeLoad={employeeLoad} />
-        : <div className="ent-page"><button type="button" onClick={goBack}>返回来源</button><h1>目标页面</h1>{backgroundRoute.name === 'home' ? <button type="button" onClick={() => navigate({ name: 'employee', employeeId: 'employee-1' })}>从首页查看员工</button> : null}<output data-testid="destination">{JSON.stringify(backgroundRoute)}</output></div>}
+        : <div className="ent-page"><button type="button" onClick={goBack}>返回来源</button><h1>目标页面</h1>{backgroundRoute.name === 'home' ? <button type="button" onClick={() => navigate({ name: 'employee', employeeId: 'employee-1' })}>从首页查看伙伴</button> : null}<output data-testid="destination">{JSON.stringify(backgroundRoute)}</output></div>}
     </div>
     {navigation.route.name === 'employee' ? <EmployeeDetailDrawer workspace={workspace} employeeId={navigation.route.employeeId} employeeLoad={employeeLoad} /> : null}
   </div>;

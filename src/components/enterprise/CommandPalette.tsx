@@ -34,7 +34,7 @@ export function CommandPalette({
       {
         id: "home",
         label: "个人工作台",
-        hint: "查看待处理工作和已订阅员工",
+        hint: "查看待处理工作和已订阅伙伴",
         keywords: "首页 工作台 个人",
         icon: Search,
         action: () => onNavigate({ name: "home" }),
@@ -49,16 +49,16 @@ export function CommandPalette({
       },
       {
         id: "employees",
-        label: "硅基员工",
-        hint: "搜索员工、查看能力和状态",
-        keywords: "员工 搜索 能力 状态",
+        label: "硅基伙伴",
+        hint: "搜索伙伴、查看能力和状态",
+        keywords: "伙伴 搜索 能力 状态",
         icon: Search,
         action: () => onNavigate({ name: "employees" }),
       },
       {
         id: "arrange",
         label: "新建工作",
-        hint: "选择员工并开始一项新工作",
+        hint: "选择伙伴并开始一项新工作",
         keywords: "安排 工作 新建 编排 对话",
         icon: Search,
         action: () => onNavigate({ name: "arrange" }),
@@ -73,7 +73,7 @@ export function CommandPalette({
       },
       {
         id: "skills",
-        label: "员工技能",
+        label: "伙伴技能",
         hint: "查看技能原文和个人版本",
         keywords: "技能 知识 能力",
         icon: Search,

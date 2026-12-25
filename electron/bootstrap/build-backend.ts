@@ -859,7 +859,7 @@ class BackendRuntime {
       const scope = this.currentScope()
       if (!scope) throw new AppError('AUTH_REQUIRED')
       const authorized = (await this.employees.refresh()).filter(employee => employee.allowedModels.length > 0)
-      if (!authorized.length) return { status: 'blocked', reasons: ['当前没有已授权的员工可用于自动编排。'] }
+      if (!authorized.length) return { status: 'blocked', reasons: ['当前没有已授权的伙伴可用于自动编排。'] }
       const accessToken = await this.authSession.getValidAccessToken()
       const catalog = await Promise.all(authorized.map(async employee => {
         const response = await getEmployeeSkills(employee.employeeId, accessToken)

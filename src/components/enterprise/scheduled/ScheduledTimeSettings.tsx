@@ -35,7 +35,7 @@ export function ScheduledTimeSettings({ value, onChange, model, employeeId, mode
   const openCustom = () => { setDescription(customDescription); setParsed(value.custom?.timezone === value.timezone ? value.custom : null); setError(null); setCustomOpen(true) }
   const interpret = async () => {
     if (parsing || !description.trim()) return
-    if (!employeeId || !modelId) { setError('请先选择员工和模型。'); return }
+    if (!employeeId || !modelId) { setError('请先选择伙伴和模型。'); return }
     const version = ++request.current
     setParsing(true); onParsingChange(true); setParsed(null); setError(null)
     try {

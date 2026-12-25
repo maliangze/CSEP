@@ -20,7 +20,7 @@ export function TaskCenterHomePage({ tasks, workflows, onCreate, onSelectTask, o
 
   return <section className="task-center-home">
     <header className="task-center-home-header">
-      <div><span className="eyebrow"><ListChecks size={14} />任务中心</span><h1>安排与跟进工作</h1><p>管理正在执行的工作，查看员工交接和最终交付。</p></div>
+      <div><span className="eyebrow"><ListChecks size={14} />任务中心</span><h1>安排与跟进工作</h1><p>管理正在执行的工作，查看伙伴交接和最终交付。</p></div>
       <button className="workspace-primary-button task-center-primary" type="button" onClick={() => onCreate()}><Plus size={16} />安排新工作</button>
     </header>
 

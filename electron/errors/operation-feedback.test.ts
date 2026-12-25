@@ -193,7 +193,7 @@ it('translates fixed local image errors and never copies raw file or provider di
 it('does not classify an arrangement 403 as expired authentication or echo a platform response', () => {
   const result = toEnvelope(new AuthApiError({ statusCode: 403, message: 'secret server path /private/token' }, 'employee-access-requests'), { authenticated: true, feedbackOperation: 'request' })
   assert.equal(result.code, 'PERMISSION_DENIED')
-  assert.equal(result.message, '员工申请请求被平台拒绝，请检查账号权限；如需开通权限，请联系平台管理员。')
+  assert.equal(result.message, '伙伴申请请求被平台拒绝，请检查账号权限；如需开通权限，请联系平台管理员。')
   assert.doesNotMatch(JSON.stringify(result), /secret|private|token/)
 })
 
@@ -218,14 +218,14 @@ it('only translates operating-system codes in their supported context', () => {
 it('preserves safe attachment and model reasons, but never trusts arbitrary AppError messages', () => {
   const context = { feedbackOperation: 'attachment' as const }
   assert.match(toEnvelope(new Error('ATTACHMENT_TOO_LARGE'), context).message, /90 MiB/)
-  assert.equal(toEnvelope(appError('MODEL_NOT_ALLOWED'), { feedbackOperation: 'start' }).message, '所选员工不支持当前模型，请重新选择')
+  assert.equal(toEnvelope(appError('MODEL_NOT_ALLOWED'), { feedbackOperation: 'start' }).message, '所选伙伴不支持当前模型，请重新选择')
   assert.match(toEnvelope(appError('MODEL_NOT_ALLOWED'), { feedbackOperation: 'planning' }).message, /模型不可用.*模型授权/)
   assert.equal(toEnvelope(appError('INVALID_STATE', { message: 'node:private-id:model-not-allowed' }), { feedbackOperation: 'preflight' }).message, '工作启动检查失败，客户端没有取得具体原因，请重试；持续失败请联系平台管理员。')
 })
 
 it('treats subscription inactive as unavailable, without inventing an expiry date', () => {
   const result = operationFeedback(appError('EMPLOYEE_UNAVAILABLE'), 'start')
-  assert.equal(result.message, '所选员工当前不可用，请重新选择员工')
+  assert.equal(result.message, '所选伙伴当前不可用，请重新选择伙伴')
   assert.doesNotMatch(result.message, /过期|到期/)
 })
 
@@ -248,11 +248,11 @@ it('uses self-service messages for arrangement retry failures', () => {
     [new Error('Arrangement checkpoint storage is unavailable.'), '无法读取这项工作的恢复进度，暂时无法重试。'],
     [new Error('Arrangement has no recoverable checkpoint.'), '找不到这项工作的恢复记录，暂时无法继续。'],
     [new Error('Arrangement plan has no executable nodes.'), '当前没有可继续执行的工作步骤，暂时无法重试。'],
-    [new Error('Invalid employee runtime manifest: runtime.skills[0].artifact.fileCount exceeds the maximum safe integer.'), '员工运行配置暂不可用，暂时无法启动重试。'],
-    [new Error('Employee runtime identity mismatch.'), '员工运行配置暂不可用，暂时无法启动重试。'],
-    [new Error('Employee runtime skills were not fully prepared.'), '员工所需的能力包暂不可用，暂时无法启动重试。'],
-    [new Error('Invalid approved skill package directory.'), '员工所需的能力包暂不可用，暂时无法启动重试。'],
-    [appError('SKILL_CONTENT_MISMATCH'), '员工所需的能力包暂不可用，暂时无法启动重试。'],
+    [new Error('Invalid employee runtime manifest: runtime.skills[0].artifact.fileCount exceeds the maximum safe integer.'), '伙伴运行配置暂不可用，暂时无法启动重试。'],
+    [new Error('Employee runtime identity mismatch.'), '伙伴运行配置暂不可用，暂时无法启动重试。'],
+    [new Error('Employee runtime skills were not fully prepared.'), '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
+    [new Error('Invalid approved skill package directory.'), '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
+    [appError('SKILL_CONTENT_MISMATCH'), '伙伴所需的能力包暂不可用，暂时无法启动重试。'],
     [appError('PERMISSION_DENIED'), '当前工作权限不允许重试，请检查工作权限和审批结果。'],
     [new Error('unknown retry failure'), operationFailure('workRetry')],
   ] as const
@@ -266,7 +266,7 @@ it('uses self-service messages for arrangement retry failures', () => {
 it('uses status-specific self-service messages for retry submission responses', () => {
   const cases = [
     [400, '平台暂时无法处理本次重试，请稍后再试。'],
-    [404, '平台未找到重试所需的员工或运行配置，暂时无法继续。'],
+    [404, '平台未找到重试所需的伙伴或运行配置，暂时无法继续。'],
     [409, '工作状态刚刚发生变化，请等待页面自动更新后再重试。'],
     [422, '平台暂时无法处理本次重试，请稍后再试。'],
     [403, '平台拒绝了本次重试，请检查账号和工作权限。'],

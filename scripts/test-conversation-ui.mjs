@@ -77,9 +77,9 @@ try {
   await page.evaluate(()=>window.releaseOldHistory());
   await page.waitForTimeout(50);
   assert.equal(await page.getByText('第一段第二段',{exact:true}).count(),1,'stale history must not replace final answer');
-  assert.equal(await page.getByRole('button',{name:'换一位员工接手'}).isDisabled(),false);
-  await page.getByRole('textbox',{name:'给员工的下一句话'}).fill('继续分析');
-  await page.getByRole('textbox',{name:'给员工的下一句话'}).press('Control+Enter');
+  assert.equal(await page.getByRole('button',{name:'换一位伙伴接手'}).isDisabled(),false);
+  await page.getByRole('textbox',{name:'给伙伴的下一句话'}).fill('继续分析');
+  await page.getByRole('textbox',{name:'给伙伴的下一句话'}).press('Control+Enter');
   await page.waitForFunction(()=>window.continued?.prompt==='继续分析');
   assert.equal(await page.locator('.ent-say.user p').filter({hasText:'继续分析'}).count(),1,'user bubble must appear before IPC resolves');
   await page.evaluate(()=>window.admitContinue());
@@ -91,8 +91,8 @@ try {
   await page.waitForFunction(()=>window.workspace.works[0].status==='completed');
   assert.equal(await page.locator('.ent-say.user p').filter({hasText:'继续分析'}).count(),1,'persisted prompt must replace optimistic bubble');
   // Repeating the same text is a distinct turn, not a duplicate of old history.
-  await page.getByRole('textbox',{name:'给员工的下一句话'}).fill('继续分析');
-  await page.getByRole('textbox',{name:'给员工的下一句话'}).press('Control+Enter');
+  await page.getByRole('textbox',{name:'给伙伴的下一句话'}).fill('继续分析');
+  await page.getByRole('textbox',{name:'给伙伴的下一句话'}).press('Control+Enter');
   await page.waitForFunction(()=>window.workspace.busy===true);
   assert.equal(await page.locator('.ent-say.user p').filter({hasText:'继续分析'}).count(),2);
   await page.evaluate(()=>window.admitContinue());
@@ -104,8 +104,8 @@ try {
   await page.waitForFunction(()=>window.workspace.works[0].status==='completed');
   assert.equal(await page.locator('.ent-say.user p').filter({hasText:'继续分析'}).count(),2);
   for(const outcome of [false,'throw']) {
-   await page.getByRole('textbox',{name:'给员工的下一句话'}).fill('这条发送失败');
-   await page.getByRole('textbox',{name:'给员工的下一句话'}).press('Control+Enter');
+   await page.getByRole('textbox',{name:'给伙伴的下一句话'}).fill('这条发送失败');
+   await page.getByRole('textbox',{name:'给伙伴的下一句话'}).press('Control+Enter');
    await page.waitForFunction(()=>window.workspace.busy===true);
    assert.equal(await page.getByText('这条发送失败',{exact:true}).count(),1);
    await page.evaluate(value=>window.resolveContinue(value),outcome);
@@ -124,8 +124,8 @@ try {
     assert.equal(await page.getByRole('alert').count(),0,'notification dismisses automatically without a click');
    }
   }
-  await page.getByRole('textbox',{name:'给员工的下一句话'}).fill('准备终止');
-  await page.getByRole('textbox',{name:'给员工的下一句话'}).press('Control+Enter');
+  await page.getByRole('textbox',{name:'给伙伴的下一句话'}).fill('准备终止');
+  await page.getByRole('textbox',{name:'给伙伴的下一句话'}).press('Control+Enter');
   await page.waitForFunction(()=>window.workspace.busy===true);
   await page.evaluate(()=>{window.admitContinue();window.resolveContinue(true);});
   await page.waitForFunction(()=>window.workspace.busy===false);
@@ -145,8 +145,8 @@ try {
   await page.evaluate(()=>window.resolveCancel(true));
   await page.waitForFunction(()=>document.querySelector('[data-testid="status"]').textContent==='paused');
   assert.deepEqual(await page.evaluate(()=>window.cancelInput),{taskId:'work-1',reason:'资料需要更正'});
-  await page.getByRole('textbox',{name:'给员工的下一句话'}).focus();
-  assert.equal(await page.getByRole('textbox',{name:'给员工的下一句话'}).evaluate(el=>el===document.activeElement),true);
+  await page.getByRole('textbox',{name:'给伙伴的下一句话'}).focus();
+  assert.equal(await page.getByRole('textbox',{name:'给伙伴的下一句话'}).evaluate(el=>el===document.activeElement),true);
   const bounds=await page.getByRole('dialog').boundingBox();
   assert.ok(bounds.x>=0 && bounds.x+bounds.width<=width+1);
   await page.screenshot({path:join(tmpdir(),`sep-conversation-${width}.png`)});

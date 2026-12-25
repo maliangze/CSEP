@@ -1,14 +1,14 @@
 import { z } from 'zod'
 
 export const FEEDBACK_OPERATIONS = {
-  employees: '员工列表加载', employeeStatus: '员工状态加载', platformEmployees: '平台员工目录加载',
+  employees: '伙伴列表加载', employeeStatus: '伙伴状态加载', platformEmployees: '平台伙伴目录加载',
   create: '工作安排创建', read: '工作安排读取', settings: '执行设置保存',
   attachments: '附件分配保存', preflight: '工作启动检查', start: '工作启动',
-  planning: '自动编排', cancel: '取消自动编排', request: '员工申请', requestStatus: '员工申请状态查询',
+  planning: '自动编排', cancel: '取消自动编排', request: '伙伴申请', requestStatus: '伙伴申请状态查询',
   attachment: '附件操作', speech: '语音输入', directory: '工作目录选择',
   workList: '工作记录加载', workType: '工作类型读取', workMessages: '历史对话加载',
   workPlan: '工作计划加载', workExecution: '工作执行状态加载', workTimeline: '工作过程加载',
-  workSend: '消息发送', workQueueRead: '对话队列读取', workSwitch: '员工切换', workConfirm: '工作步骤确认',
+  workSend: '消息发送', workQueueRead: '对话队列读取', workSwitch: '伙伴切换', workConfirm: '工作步骤确认',
   workModel: '模型切换',
   workStop: '工作终止', workRetry: '工作重试', workSkip: '跳过未完成轮次', workDelete: '工作记录删除',
   workRename: '工作名称保存', workPin: '工作置顶', workUnpin: '取消置顶',

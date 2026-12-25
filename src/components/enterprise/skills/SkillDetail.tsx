@@ -141,7 +141,7 @@ export function SkillDetail({ workspace, skill, sourceEmployeeId, returnTo }: Pr
     if (busy) return;
     const employee = returnTo?.name === 'employee' ? workspace.employees.concat(workspace.organizationEmployees ?? []).find(item => item.id === returnTo.employeeId) : undefined;
     if (returnTo?.name === 'employee' && !employee) {
-      workspace.updateSkillPageState?.({ notice: '来源员工已不在当前列表中，已返回技能列表。' });
+      workspace.updateSkillPageState?.({ notice: '来源伙伴已不在当前列表中，已返回技能列表。' });
       workspace.navigate({ name: 'skills' });
       return;
     }
@@ -185,10 +185,10 @@ export function SkillDetail({ workspace, skill, sourceEmployeeId, returnTo }: Pr
   const employeeName = (id: string): string => {
     const employee = workspace.employees.find(item => item.id === id);
     const duplicate = employee && workspace.employees.filter(item => item.name === employee.name).length > 1;
-    return employee ? duplicate ? `${employee.name}（${id}）` : employee.name : `员工信息暂不可用（${id}）`;
+    return employee ? duplicate ? `${employee.name}（${id}）` : employee.name : `伙伴信息暂不可用（${id}）`;
   };
   const reading = skillReadingParts(content, skill.capability.name);
-  const returnLabel = returnTo?.name === 'employee' ? '返回员工详情' : '返回技能列表';
+  const returnLabel = returnTo?.name === 'employee' ? '返回伙伴详情' : '返回技能列表';
   const returnToList = (): void => {
     workspace.updateSkillPageState?.({ focusId: `skill-version-${skill.capability.id}` });
     workspace.navigate({ name: 'skills' });
@@ -201,7 +201,7 @@ export function SkillDetail({ workspace, skill, sourceEmployeeId, returnTo }: Pr
     await feedback.confirm({
       key: JSON.stringify(['delete-skill-version', workspace.attachmentScopeKey, skill.capability.id, target.id]),
       title: '删除本地副本',
-      message: `确认删除「${target.label}」在此设备上的副本？本地副本无法恢复，已上传的版本和审核状态不受影响。${skill.bindings.some(binding => binding.selectedVersionId === idempotencyKey) ? '此设备上选用该副本的员工将改用默认版本。' : ''}`,
+      message: `确认删除「${target.label}」在此设备上的副本？本地副本无法恢复，已上传的版本和审核状态不受影响。${skill.bindings.some(binding => binding.selectedVersionId === idempotencyKey) ? '此设备上选用该副本的伙伴将改用默认版本。' : ''}`,
       actionLabel: '删除本地副本', busyLabel: '正在删除…',
       onConfirm: async () => {
         if (!isCurrent()) return { success: true };
@@ -273,7 +273,7 @@ export function SkillDetail({ workspace, skill, sourceEmployeeId, returnTo }: Pr
     </section>
     <section className="skill-history" id="skill-panel-history" role="tabpanel" aria-labelledby="skill-tab-history" hidden={tab !== 'history'}>
       <div className="skill-history-toolbar"><button type="button" className="skill-text-button" disabled={!canRefresh} onClick={() => void workspace.refreshSkills(true, skill.capability.id)}><RefreshCw size={13} aria-hidden />{workspace.skillsLoading ? '刷新中…' : retrySeconds > 0 ? `${retrySeconds} 秒后重试` : '刷新状态'}</button></div>
-      {entries.length ? entries.map(item => <div className={`skill-version-row${entry?.id === item.id ? ' active' : ''}`} key={item.id}><FileText size={19} aria-hidden /><div className="skill-version-info"><strong>{item.label}{item.local || item.version?.scope === 'PERSONAL' ? <span className="skill-badge">个人</span> : null}</strong><small>{item.status} · {skillDateLabel(item.createdAt)}</small>{item.version?.rejectionReason ? <small className="skill-error">驳回原因：{item.version.rejectionReason}</small> : null}{item.usedBy.length ? <details className="skill-version-used"><summary><Check size={12} aria-hidden />{item.usedBy.length === bindings.length ? `全部 ${bindings.length} 名员工使用` : `${item.usedBy.length} / ${bindings.length} 名员工使用`}</summary><p>{item.usedBy.map(employeeName).join('、')}</p></details> : null}</div>{deleteButton(item, true)}<button type="button" className="ent-btn sm" disabled={busy} onClick={() => view(item.id)}>{entry?.id === item.id ? '正在查看' : '查看内容'}</button>{item.local && !item.local.uploadedVersion ? <button type="button" className="ent-btn sm" disabled={busy || dirty} onClick={() => void retryUpload(item.id)}>{operation === 'upload' ? '正在上传…' : '重试上传'}</button> : null}</div>) : <p className="skill-document-empty">当前技能暂无可查看的版本。</p>}
+      {entries.length ? entries.map(item => <div className={`skill-version-row${entry?.id === item.id ? ' active' : ''}`} key={item.id}><FileText size={19} aria-hidden /><div className="skill-version-info"><strong>{item.label}{item.local || item.version?.scope === 'PERSONAL' ? <span className="skill-badge">个人</span> : null}</strong><small>{item.status} · {skillDateLabel(item.createdAt)}</small>{item.version?.rejectionReason ? <small className="skill-error">驳回原因：{item.version.rejectionReason}</small> : null}{item.usedBy.length ? <details className="skill-version-used"><summary><Check size={12} aria-hidden />{item.usedBy.length === bindings.length ? `全部 ${bindings.length} 名伙伴使用` : `${item.usedBy.length} / ${bindings.length} 名伙伴使用`}</summary><p>{item.usedBy.map(employeeName).join('、')}</p></details> : null}</div>{deleteButton(item, true)}<button type="button" className="ent-btn sm" disabled={busy} onClick={() => view(item.id)}>{entry?.id === item.id ? '正在查看' : '查看内容'}</button>{item.local && !item.local.uploadedVersion ? <button type="button" className="ent-btn sm" disabled={busy || dirty} onClick={() => void retryUpload(item.id)}>{operation === 'upload' ? '正在上传…' : '重试上传'}</button> : null}</div>) : <p className="skill-document-empty">当前技能暂无可查看的版本。</p>}
     </section>
     <Dialog.Root open={sourceOpen && editing} onOpenChange={open => { if (!busy) { if (!open) manualEdit.current = null; setSourceOpen(open); } }}><Dialog.Portal container={container}>
       <Dialog.Overlay className="skill-dialog-overlay skill-source-overlay" />
@@ -288,6 +288,6 @@ export function SkillDetail({ workspace, skill, sourceEmployeeId, returnTo }: Pr
         <footer className="skill-source-drawer-footer"><span>{dirty ? '有未保存修改' : '原文未修改'}</span><Dialog.Close asChild><button type="button" className="ent-btn" disabled={busy}>返回对话</button></Dialog.Close></footer>
       </Dialog.Content>
     </Dialog.Portal></Dialog.Root>
-    <Dialog.Root open={saveOpen} onOpenChange={open => { if (!busy) setSaveOpen(open); }}><Dialog.Portal container={container}><Dialog.Overlay className="skill-dialog-overlay" /><Dialog.Content className="skill-save-dialog"><Dialog.Title>保存为个人版本</Dialog.Title><Dialog.Description>保存后自动启用新版本，应用于全部关联员工，并上传送审。</Dialog.Description><label className="ent-field"><span>版本名称 / 修改说明</span><input className="ent-input" value={name} onChange={event => setName(event.target.value)} placeholder="例如：我的优化版" disabled={busy} aria-invalid={duplicateName || undefined} aria-describedby={duplicateName ? 'skill-version-name-error' : undefined} /></label>{duplicateName ? <p id="skill-version-name-error" role="alert" className="skill-error">{SKILL_VERSION_NAME_TAKEN}</p> : actionError?.phase === 'save' ? <p role="alert" className="skill-error">{actionError.message}</p> : null}<footer><Dialog.Close asChild><button type="button" className="ent-btn" disabled={busy}>取消</button></Dialog.Close><button type="button" className="ent-btn primary" disabled={busy || duplicateName || !name.trim() || !content.trim() || !validParent} onClick={() => void save()}>{operation === 'save' ? '正在保存并上传…' : '确定保存'}</button></footer><Dialog.Close className="skill-dialog-close" aria-label="关闭保存弹窗" disabled={busy}><X size={16} aria-hidden /></Dialog.Close></Dialog.Content></Dialog.Portal></Dialog.Root>
+    <Dialog.Root open={saveOpen} onOpenChange={open => { if (!busy) setSaveOpen(open); }}><Dialog.Portal container={container}><Dialog.Overlay className="skill-dialog-overlay" /><Dialog.Content className="skill-save-dialog"><Dialog.Title>保存为个人版本</Dialog.Title><Dialog.Description>保存后自动启用新版本，应用于全部关联伙伴，并上传送审。</Dialog.Description><label className="ent-field"><span>版本名称 / 修改说明</span><input className="ent-input" value={name} onChange={event => setName(event.target.value)} placeholder="例如：我的优化版" disabled={busy} aria-invalid={duplicateName || undefined} aria-describedby={duplicateName ? 'skill-version-name-error' : undefined} /></label>{duplicateName ? <p id="skill-version-name-error" role="alert" className="skill-error">{SKILL_VERSION_NAME_TAKEN}</p> : actionError?.phase === 'save' ? <p role="alert" className="skill-error">{actionError.message}</p> : null}<footer><Dialog.Close asChild><button type="button" className="ent-btn" disabled={busy}>取消</button></Dialog.Close><button type="button" className="ent-btn primary" disabled={busy || duplicateName || !name.trim() || !content.trim() || !validParent} onClick={() => void save()}>{operation === 'save' ? '正在保存并上传…' : '确定保存'}</button></footer><Dialog.Close className="skill-dialog-close" aria-label="关闭保存弹窗" disabled={busy}><X size={16} aria-hidden /></Dialog.Close></Dialog.Content></Dialog.Portal></Dialog.Root>
   </div>;
 }

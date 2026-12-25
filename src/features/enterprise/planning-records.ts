@@ -5,7 +5,7 @@ export function planningRecordWork(record: PlanningRecordSummary): WorkItem {
   const cancelled = record.lastPlanning?.status === 'cancelled'
   const status = record.status === 'planning-failed' ? 'failed' : cancelled ? 'paused'
     : ['ready', 'preflight-failed', 'awaiting-employee'].includes(record.status) ? 'waiting-user' : 'arranging'
-  const nextUserAction = record.status === 'awaiting-employee' ? '待匹配员工' : status === 'waiting-user' ? '待确认计划' : null
+  const nextUserAction = record.status === 'awaiting-employee' ? '待匹配伙伴' : status === 'waiting-user' ? '待确认计划' : null
   return { id: record.id, recordKey: record.id, planningDraft: record, title: record.title || record.goal, goal: record.goal, kind: 'flow',
     workType: { state: 'resolved', kind: 'arrangement' }, status, isActive: false, progress: 0, currentEmployeeId: '', currentEmployeeName: '自动编排',
     steps: [], nextUserAction, createdAt: record.createdAt, updatedAt: record.updatedAt, startedAt: null, completedAt: null,

@@ -125,7 +125,7 @@ export function WorkRecordsPage({ workspace }: Props) {
             <input
               type="search"
               value={filters.search}
-              placeholder="搜索工作标题或员工"
+              placeholder="搜索工作标题或伙伴"
               aria-label="搜索工作记录"
               onChange={event => updateFilters({ search: event.target.value })}
             />
@@ -195,9 +195,9 @@ export function WorkRecordsPage({ workspace }: Props) {
                 {people.map(id => {
                   const person = workspace.myEmployees.find(item => item.id === id);
                   return (
-                    <span key={id} title={person?.name ?? '已停用的员工'}>
-                      <EmployeeFace employee={person} name={person?.name ?? "已停用的员工"} size="sm" round />
-                      {person?.name ?? '已停用的员工'}
+                    <span key={id} title={person?.name ?? '已停用的伙伴'}>
+                      <EmployeeFace employee={person} name={person?.name ?? "已停用的伙伴"} size="sm" round />
+                      {person?.name ?? '已停用的伙伴'}
                     </span>
                   );
                 })}
@@ -251,7 +251,7 @@ export function WorkRecordsPage({ workspace }: Props) {
                           ))}
                         </ul>
                       ) : (
-                        <p className="ent-hint">还没有可交付的结果。员工产出文件或结论后会出现在这里。</p>
+                        <p className="ent-hint">还没有可交付的结果。伙伴产出文件或结论后会出现在这里。</p>
                       )}
                       {work.stopReason ? (
                         <>

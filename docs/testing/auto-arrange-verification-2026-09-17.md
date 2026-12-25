@@ -19,7 +19,7 @@
 
 ## 固定上下文
 
-- electron/domain/arrangement-planner.ts：buildArrangementPlannerPrompt 固定声明 SEP 自动编排 Agent，只能从 employeeCatalog 选员工，并返回合法 DAG。
+- electron/domain/arrangement-planner.ts：buildArrangementPlannerPrompt 固定声明 SEP 自动编排 Agent，只能从 employeeCatalog 选伙伴，并返回合法 DAG。
 - electron/runtime/pi-arrangement-planner.ts：将该提示词传给规划 worker。
 - electron/runtime/arrangement-executor.ts：每个节点调用 buildArrangementNodePrompt 后传给 worker.run；包含总目标、当前节点、执行指令、预期输出和 PREREQUISITE OUTPUTS。
 - 依赖结果按前置节点标题/ID 标注，首节点明确无前置结果；重试后下游测试断言收到 A recovered。
@@ -29,7 +29,7 @@
 - 创建草稿期间禁止重复提交。
 - 完成事件早于 invoke 返回时仍能正确结束规划。
 - 规划失败后显示错误并恢复可重试状态。
-- 选员动画 → 草稿 → 确认 → 双员工执行 → 50% 进度 → 完成与产物；验证 reduced motion、进度条/圆环实际绘制与终态动画停止。
+- 选员动画 → 草稿 → 确认 → 双伙伴执行 → 50% 进度 → 完成与产物；验证 reduced motion、进度条/圆环实际绘制与终态动画停止。
 - 忽略旧 planningId 事件；取消后忽略迟到完成事件。
 - 预检失败后的第二次确认使用新 revision。
 - 启动期间禁止重复确认，未单独保存的步骤编辑仍带入计划。
@@ -79,4 +79,4 @@ npm run poc:04
 
 ## 尚需真实环境验收
 
-使用真实账号，在 Electron 客户端提交目标，验证平台员工目录、实际模型选员、两名员工依次产出、真实工作目录文件落盘及审批行为。隔离测试不能代替这一步。
+使用真实账号，在 Electron 客户端提交目标，验证平台伙伴目录、实际模型选员、两名伙伴依次产出、真实工作目录文件落盘及审批行为。隔离测试不能代替这一步。

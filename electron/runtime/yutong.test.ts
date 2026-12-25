@@ -119,7 +119,7 @@ test('Yutong reauthorization replaces the scoped directory and uses remote schem
   const original = (await f.registry.binding(owner))!
   assert.deepEqual(original.servers[0]?.enabledTools, ['queryDepartments', 'retiredTool'])
 
-  const employees: Tool = { name: 'findEmployees', description: '远端的员工查询说明',
+  const employees: Tool = { name: 'findEmployees', description: '远端的伙伴查询说明',
     inputSchema: { type: 'object', properties: { department: { type: 'integer' } }, required: ['department'] },
     annotations: { readOnlyHint: true } }
   const updatedDepartments: Tool = { ...departments,

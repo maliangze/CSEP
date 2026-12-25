@@ -2,7 +2,7 @@
  * WorkItem ↔ ClientTask 的双向映射。
  *
  * 平台暂无「工作」这一层结构，本地 TaskManager 只保存标题、prompt、状态和文件。
- * 所以业务字段（目标、步骤、参与员工、共享背景）以一行 JSON 附在 prompt 末尾。
+ * 所以业务字段（目标、步骤、参与伙伴、共享背景）以一行 JSON 附在 prompt 末尾。
  * 后端补上工作结构后，把 encode/decode 换成真实字段读写即可，页面不受影响。
  */
 
@@ -43,7 +43,7 @@ export interface WorkMeta {
   stopReason?: string | null;
 }
 
-/** 把业务信息编码进 prompt。正文部分仍是给员工看的自然语言。 */
+/** 把业务信息编码进 prompt。正文部分仍是给伙伴看的自然语言。 */
 export function encodeWorkPrompt(title: string, meta: WorkMeta): string {
   const lines = [title, '', '工作目标：', meta.goal];
   if (meta.steps.length) {
@@ -178,7 +178,7 @@ function nextUserAction(status: WorkStatus, steps: WorkStep[]): string | null {
     const current = steps.find(step => step.state === 'waiting-user');
     return current ? `确认「${current.title}」的结果后继续` : '确认当前结果后继续';
   }
-  if (status === 'failed') return '查看启动或中断原因，决定重试或换其他员工';
+  if (status === 'failed') return '查看启动或中断原因，决定重试或换其他伙伴';
   if (status === 'arranging') return '检查安排并开始工作';
   return null;
 }
@@ -196,7 +196,7 @@ interface BuildInput {
   streamingRunId?: string;
   activities?: WorkActivity[];
   arrangementExecution?: ArrangementExecutionSnapshot | null;
-  /** 当前活跃员工，切换员工后由本地状态覆盖任务上的订阅。 */
+  /** 当前活跃伙伴，切换伙伴后由本地状态覆盖任务上的订阅。 */
   activeEmployeeId?: string;
 }
 
@@ -240,7 +240,7 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
   const legacyProgress = task.status === 'pending' && task.activeRunId === null
     ? 0
     : task.progress ?? (status === 'completed' ? 100 : 0);
-  const nameOf = (id: string | null | undefined) => id === GENERAL_ASSISTANT_ID ? '通用助手' : employees.find(item => item.id === id)?.name ?? '硅基员工';
+  const nameOf = (id: string | null | undefined) => id === GENERAL_ASSISTANT_ID ? '通用助手' : employees.find(item => item.id === id)?.name ?? '硅基伙伴';
 
   const stepStates = deriveStepStates(meta?.steps.length ?? 0, status, legacyProgress);
   const steps: WorkStep[] = (meta?.steps ?? []).map((step, index) => ({
@@ -266,7 +266,7 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
       id: `${task.id}-file-${index}`,
       name: file.split(/[\\/]/).pop() || file,
       path: file,
-      note: '由员工在工作过程中产出',
+      note: '由伙伴在工作过程中产出',
       format: /\.([^.\\/]+)$/.exec(file)?.[1].toLowerCase() ?? '',
     }] : []);
   return {
@@ -299,7 +299,7 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
     currentEmployeeName,
     steps,
     nextUserAction: scheduledWithoutRun ? null : effectiveExecution?.nodes.find(node => node.inputRequest)?.inputRequest?.question ??
-      (effectiveExecution?.nodes.some(node => node.status === 'waiting-employee') ? '部分节点等待替代员工，可申请推荐员工或重新查找'
+      (effectiveExecution?.nodes.some(node => node.status === 'waiting-employee') ? '部分节点等待替代伙伴，可申请推荐伙伴或重新查找'
         : status === 'waiting-user' && task.status === 'waiting_approval' ? '等待处理操作审批' : nextUserAction(status, steps)),
     createdAt: task.createdAt,
     startedAt: task.startedAt,
@@ -331,8 +331,8 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
 }
 
 /**
- * 工作过程。task.logs 没有带「这条是谁做的」，所以只能统一署当前员工的名字，
- * 换过员工之后回看历史条目会显示新员工的名字——这是已知的近似。
+ * 工作过程。task.logs 没有带「这条是谁做的」，所以只能统一署当前伙伴的名字，
+ * 换过伙伴之后回看历史条目会显示新伙伴的名字——这是已知的近似。
  * 平台的 getTaskTimeline 事件里带 subscriptionId，接上之后应改为按事件逐条署名。
  */
 function buildTimeline(task: ClientTask, kind: 'conversation' | 'flow', employeeName: string): WorkTimelineEntry[] {

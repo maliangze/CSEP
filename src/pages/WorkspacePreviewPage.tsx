@@ -73,7 +73,7 @@ export function WorkspacePreviewPage(): JSX.Element {
           {route.name === 'connectors' ? <ConnectorsPage /> : isOrganization ? <OrganizationEmptyState /> : (
             <div className="ent-page preview-disconnected" role="status">
               <Empty title="尚未连接平台">
-                请打开桌面客户端并登录，以获取真实的硅基员工、技能和工作记录。浏览器预览不提供任务运行功能。
+                请打开桌面客户端并登录，以获取真实的硅基伙伴、技能和工作记录。浏览器预览不提供任务运行功能。
               </Empty>
             </div>
           )}

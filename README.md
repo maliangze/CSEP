@@ -1,6 +1,6 @@
 # CSEP（宇彤枢云桌面客户端）
 
-CSEP 是硅基员工平台（SEP）的桌面客户端。用户使用 SEP 账号登录，选择已授权的员工，开展流式对话、安排工作、管理本地定时任务，并在工作区查看交付物。员工配置、算力计费和模型网关由 SEP 提供。本地文件读写、任务执行和工具审批由客户端负责。
+CSEP 是硅基伙伴平台（SEP）的桌面客户端。用户使用 SEP 账号登录，选择已授权的伙伴，开展流式对话、安排工作、管理本地定时任务，并在工作区查看交付物。伙伴配置、算力计费和模型网关由 SEP 提供。本地文件读写、任务执行和工具审批由客户端负责。
 
 官网发布工作流构建 Windows x64 和 macOS（Apple 芯片及 Intel）安装包。仓库也保留 Linux AppImage 配置。鸿蒙电脑端的兼容性待真机验证。
 
@@ -32,7 +32,7 @@ $env:SEP_WEB_ORIGIN = 'http://localhost:3000'
 npm run dev
 ```
 
-`SEP_WEB_ORIGIN` 用于平台请求的来源校验，应与 SEP 的 `CORS_ORIGIN` 匹配。资源使用独立域名时可设置 `SEP_ASSET_BASE_URL`。从另一台设备联调时，使用设备能访问的测试环境地址。先用测试账号登录并选中已授权员工，再发起一轮对话。
+`SEP_WEB_ORIGIN` 用于平台请求的来源校验，应与 SEP 的 `CORS_ORIGIN` 匹配。资源使用独立域名时可设置 `SEP_ASSET_BASE_URL`。从另一台设备联调时，使用设备能访问的测试环境地址。先用测试账号登录并选中已授权伙伴，再发起一轮对话。
 
 只调试页面时，可用 `npm run dev:preview` 启动浏览器预览。涉及登录、文件、审批或模型流时，用 Electron 验证实际链路。
 
@@ -123,7 +123,7 @@ npm run dev:native:prepare -- "$SEP_NATIVE_SCRIPT_DEV_RESOURCES"
 npm run dev
 ```
 
-彻底退出已运行的客户端后再启动。在无显式路径规则的工作区会话中，请员工用 `run_python` 执行 `print(__import__('sys').platform)`，并在启动终端确认 `script backend selected tool=run_python backend=native`。Windows 返回 `win32`，macOS 返回 `darwin`。未配置资源、资源校验失败或任务不符合原生权限规则时，支持的 Python 请求仍使用 WASI（日志 `backend=wasi`）；原生执行开始后不会改用 WASI 重跑。
+彻底退出已运行的客户端后再启动。在无显式路径规则的工作区会话中，请伙伴用 `run_python` 执行 `print(__import__('sys').platform)`，并在启动终端确认 `script backend selected tool=run_python backend=native`。Windows 返回 `win32`，macOS 返回 `darwin`。未配置资源、资源校验失败或任务不符合原生权限规则时，支持的 Python 请求仍使用 WASI（日志 `backend=wasi`）；原生执行开始后不会改用 WASI 重跑。
 
 ## 相关文档
 

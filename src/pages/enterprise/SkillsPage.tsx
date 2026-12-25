@@ -69,7 +69,7 @@ function SkillList({ workspace, employeeFilterId, missingSkillId }: { workspace:
 
   useEffect(() => {
     if (workspace.skillsLoading || workspace.skillsError || !state.employeeFilterId || options.some(option => option.id === state.employeeFilterId)) return;
-    const patch = { employeeFilterId: '', scrollTop: 0, anchorId: null, focusId: null, notice: '该员工已不在当前技能列表中，已显示全部员工。' };
+    const patch = { employeeFilterId: '', scrollTop: 0, anchorId: null, focusId: null, notice: '该伙伴已不在当前技能列表中，已显示全部伙伴。' };
     if (updateSkillPageState) updateSkillPageState(patch);
     else setLocalState(current => ({ ...current, ...patch }));
   }, [workspace.skillsLoading, workspace.skillsError, state.employeeFilterId, options, updateSkillPageState]);
@@ -88,7 +88,7 @@ function SkillList({ workspace, employeeFilterId, missingSkillId }: { workspace:
     setPending({ skillId: skill.capability.id, versionId: version.id }); setSwitchError(null); setSwitchNotice('');
     try {
       await workspace.selectSkillVersion(skill.capability.id, version.id);
-      if (alive.current) setSwitchNotice(`已切换为${version.label}，应用于全部 ${uniqueSkillBindings(skill).length} 名关联员工。`);
+      if (alive.current) setSwitchNotice(`已切换为${version.label}，应用于全部 ${uniqueSkillBindings(skill).length} 名关联伙伴。`);
     } catch (cause) {
       if (alive.current) setSwitchError({ skillId: skill.capability.id, versionId: version.id, message: cause instanceof Error ? cause.message : '版本切换失败' });
     } finally {
@@ -99,10 +99,10 @@ function SkillList({ workspace, employeeFilterId, missingSkillId }: { workspace:
   const retrySkill = switchError ? workspace.skills.find(skill => skill.capability.id === switchError.skillId) : undefined;
   return <div className="ent-page skill-library ent-paginated-directory" aria-busy={workspace.skillsLoading} data-skill-list>
     <div className="skill-toolbar">
-      <label className="skill-search"><Search size={16} aria-hidden /><input type="search" aria-label="搜索技能或员工" value={state.query} onChange={event => update({ query: event.target.value })} placeholder="搜索技能或员工…" /></label>
-      <select className="ent-select" aria-label="按员工筛选" value={state.employeeFilterId} onChange={event => update({ employeeFilterId: event.target.value, query: '' })}><option value="">全部员工</option>{state.employeeFilterId && !options.some(option => option.id === state.employeeFilterId) ? <option value={state.employeeFilterId}>正在确认员工…</option> : null}{options.map(option => <option key={option.id} value={option.id}>{option.label} · {option.count}</option>)}</select>
+      <label className="skill-search"><Search size={16} aria-hidden /><input type="search" aria-label="搜索技能或伙伴" value={state.query} onChange={event => update({ query: event.target.value })} placeholder="搜索技能或伙伴…" /></label>
+      <select className="ent-select" aria-label="按伙伴筛选" value={state.employeeFilterId} onChange={event => update({ employeeFilterId: event.target.value, query: '' })}><option value="">全部伙伴</option>{state.employeeFilterId && !options.some(option => option.id === state.employeeFilterId) ? <option value={state.employeeFilterId}>正在确认伙伴…</option> : null}{options.map(option => <option key={option.id} value={option.id}>{option.label} · {option.count}</option>)}</select>
       <select className="ent-select" aria-label="版本范围" value={state.versionFilter} onChange={event => update({ versionFilter: event.target.value as SkillPageState['versionFilter'] })}><option value="all">全部版本</option><option value="personal">个人</option><option value="enterprise">企业</option><option value="platform">平台</option></select>
-      <select className="ent-select" aria-label="技能排序" value={state.sort} onChange={event => update({ sort: event.target.value as SkillSort })}><option value="name">名称排序</option><option value="employees">关联员工最多</option><option value="recent">最近个人修改</option></select>
+      <select className="ent-select" aria-label="技能排序" value={state.sort} onChange={event => update({ sort: event.target.value as SkillSort })}><option value="name">名称排序</option><option value="employees">关联伙伴最多</option><option value="recent">最近个人修改</option></select>
       <button type="button" className="ent-btn" disabled={!canRetry} onClick={() => void workspace.refreshSkills()}><RefreshCw size={15} aria-hidden />{workspace.skillsLoading ? '刷新中…' : '刷新'}</button>
     </div>
     <div className="skill-list-meta"><p className="skill-caption" role="status">{hasCachedSkills || !workspace.skillsLoading && !hasError ? filtered ? `找到 ${matches.length} / ${total} 个技能` : `共 ${total} 个技能` : workspace.skillsLoading ? '正在确认技能数量' : '技能数量暂不可用'}</p>{filtered ? <button type="button" className="skill-text-button" onClick={() => update({ query: '', employeeFilterId: '', versionFilter: 'all' })}><X size={13} aria-hidden />清除筛选</button> : null}</div>
@@ -114,11 +114,11 @@ function SkillList({ workspace, employeeFilterId, missingSkillId }: { workspace:
     {workspace.skillsLoading && !hasCachedSkills ? <div className="skill-loading" role="status"><span className="ent-skeleton ent-skeleton-line wide" aria-hidden /><span className="ent-skeleton ent-skeleton-line medium" aria-hidden /><span>正在加载技能…</span></div> : null}
     {workspace.skillsLoading && hasCachedSkills ? <p className="skill-refreshing" role="status"><RefreshCw size={14} aria-hidden />正在更新技能，当前列表仍可使用。</p> : null}
     {missingSkillId && !workspace.skillsLoading && !hasError ? <div className="ent-banner info">该技能不在当前授权列表中。<button type="button" className="ent-btn sm" onClick={() => workspace.navigate({ name: 'skills' })}>返回技能列表</button></div> : null}
-    {!workspace.skillsLoading && !hasError && !matches.length ? <Empty title={filtered ? '没有匹配的技能' : '当前账号还没有已授权的员工技能'}>{filtered ? '请尝试调整搜索词或清除筛选条件。' : '企业给你的硅基员工配置技能后，会显示在这里。'}</Empty> : null}
+    {!workspace.skillsLoading && !hasError && !matches.length ? <Empty title={filtered ? '没有匹配的技能' : '当前账号还没有已授权的伙伴技能'}>{filtered ? '请尝试调整搜索词或清除筛选条件。' : '企业给你的硅基伙伴配置技能后，会显示在这里。'}</Empty> : null}
     <div className="ent-directory-scroll" ref={pagination.listRef} data-skill-scroll>
-    {matches.length ? <section className="skill-list-surface" aria-label="员工技能列表"><div className="skill-list-columns" aria-hidden><span>技能 / 简介</span><span>关联员工</span><span>使用版本 · 全部关联员工</span><span>操作</span></div><ul className="skill-rows">{pagination.records.map(item => <SkillRow key={item.capability.id} skill={item} session={workspace.getSkillRewriteSession?.(item.capability.id)} options={options} pendingVersionId={pending?.skillId === item.capability.id ? pending.versionId : undefined} disabled={Boolean(pending)} onVersion={id => void switchVersion(item, id)} onOpen={() => open(item.capability.id)} onEmployee={id => update({ employeeFilterId: id, query: '' })} />)}</ul></section> : null}
+    {matches.length ? <section className="skill-list-surface" aria-label="伙伴技能列表"><div className="skill-list-columns" aria-hidden><span>技能 / 简介</span><span>关联伙伴</span><span>使用版本 · 全部关联伙伴</span><span>操作</span></div><ul className="skill-rows">{pagination.records.map(item => <SkillRow key={item.capability.id} skill={item} session={workspace.getSkillRewriteSession?.(item.capability.id)} options={options} pendingVersionId={pending?.skillId === item.capability.id ? pending.versionId : undefined} disabled={Boolean(pending)} onVersion={id => void switchVersion(item, id)} onOpen={() => open(item.capability.id)} onEmployee={id => update({ employeeFilterId: id, query: '' })} />)}</ul></section> : null}
     </div>
-    <ListPagination pagination={pagination} label="员工技能分页" disabled={Boolean(pending)} />
+    <ListPagination pagination={pagination} label="伙伴技能分页" disabled={Boolean(pending)} />
   </div>;
 }
 
@@ -133,9 +133,9 @@ function SkillRow({ skill, session, options, pendingVersionId, disabled, onVersi
     <div className="skill-row-identity"><h2><button type="button" id={`skill-detail-${skill.capability.id}`} disabled={disabled} onClick={onOpen}>{name}</button>{hasPersonalSkillVersion(skill) ? <span className="skill-badge">有个人版本</span> : null}</h2>{session ? <SkillEditStatus session={session} name={name} /> : null}{skill.capability.description ? <details className="skill-description"><summary>{skill.capability.description}</summary><p>{skill.capability.description}</p></details> : null}</div>
     <div className="skill-row-employees">{(expanded ? bindings : bindings.slice(0, 2)).map(binding => {
       const option = options.find(option => option.id === binding.subscriptionId);
-      return <button type="button" className="skill-employee" key={binding.subscriptionId} onClick={() => onEmployee(binding.subscriptionId)} aria-label={`筛选员工：${option?.label ?? binding.subscriptionId}`}><EmployeeFace employee={option?.employee} name={option?.employee?.name ?? '?'} size="sm" round /><span>{option?.label ?? '员工信息暂不可用'}</span></button>;
+      return <button type="button" className="skill-employee" key={binding.subscriptionId} onClick={() => onEmployee(binding.subscriptionId)} aria-label={`筛选伙伴：${option?.label ?? binding.subscriptionId}`}><EmployeeFace employee={option?.employee} name={option?.employee?.name ?? '?'} size="sm" round /><span>{option?.label ?? '伙伴信息暂不可用'}</span></button>;
     })}{bindings.length > 2 ? <button type="button" className="skill-more-employees" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? '收起' : `+${bindings.length - 2}`}</button> : null}</div>
-    <div className="skill-row-version"><select className="ent-select skill-version-select" id={`skill-version-${skill.capability.id}`} aria-label={`切换使用版本：${name}（全部 ${bindings.length} 名关联员工）`} aria-busy={Boolean(pendingVersionId)} value={pendingVersionId ?? selected?.id ?? ''} disabled={disabled || !bindings.length || !versions.some(version => version.usable)} onChange={event => onVersion(event.target.value)}>{!selected ? <option value="" disabled>{summary}</option> : null}{versions.map(version => <option key={version.id} value={version.id} disabled={!version.usable}>{version.label}{!version.usable ? ' · 不可用' : ''}</option>)}</select>{pendingVersionId ? <span className="skill-caption" role="status">切换中…</span> : null}</div>
+    <div className="skill-row-version"><select className="ent-select skill-version-select" id={`skill-version-${skill.capability.id}`} aria-label={`切换使用版本：${name}（全部 ${bindings.length} 名关联伙伴）`} aria-busy={Boolean(pendingVersionId)} value={pendingVersionId ?? selected?.id ?? ''} disabled={disabled || !bindings.length || !versions.some(version => version.usable)} onChange={event => onVersion(event.target.value)}>{!selected ? <option value="" disabled>{summary}</option> : null}{versions.map(version => <option key={version.id} value={version.id} disabled={!version.usable}>{version.label}{!version.usable ? ' · 不可用' : ''}</option>)}</select>{pendingVersionId ? <span className="skill-caption" role="status">切换中…</span> : null}</div>
     <button type="button" className="skill-text-button skill-row-open" disabled={disabled} onClick={onOpen} aria-label={`查看详情：${name}`}>查看详情<ChevronRight size={14} aria-hidden /></button>
   </li>;
 }

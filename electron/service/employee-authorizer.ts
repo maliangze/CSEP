@@ -1,5 +1,5 @@
 /**
- * electron/service/employee-authorizer.ts — 员工授权
+ * electron/service/employee-authorizer.ts — 伙伴授权
  *
  * 两件事分开：
  *   - `resolveEmployeeRuntime()` 是**纯函数**：目录快照入参、运行配置出参、零 IO、零全局。
@@ -258,7 +258,7 @@ export class EmployeeAuthorizer {
    * C10：这里原来是两个入口——登录/登出走的那个不丢平台目录缓存，只有认证失效走的
    * 那个丢。于是"登出后 15 秒内换账号登录"会让 `authorize()` 从 TTL 缓存里读到
    * **上一个账号**的订阅列表（缓存不按身份分键）。平台侧仍会用新令牌校验，
-   * 所以不是越权执行，但用户会看到属于别人的员工、且拿到一个无从解释的失败。
+   * 所以不是越权执行，但用户会看到属于别人的伙伴、且拿到一个无从解释的失败。
    */
   clear(): void {
     this.generation += 1
@@ -377,7 +377,7 @@ export class EmployeeAuthorizer {
 
   async describeMultimedia(subscriptionId: string): Promise<MultimediaSettings> {
     const current = await this.readRuntime(subscriptionId)
-    if (!current?.scope.isCurrent()) throw new AppError('PERMISSION_DENIED', { message: '该员工当前不可用，请刷新员工列表后重试。' })
+    if (!current?.scope.isCurrent()) throw new AppError('PERMISSION_DENIED', { message: '该伙伴当前不可用，请刷新伙伴列表后重试。' })
     const runtime = current.manifest?.runtime
     let image: MultimediaSettings['image'] = null
     let imageError: string | null = null

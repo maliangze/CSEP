@@ -6,13 +6,13 @@ import { planningErrorFields } from '../errors/planning-diagnostics'
 import { ARRANGEMENT_PLANNER_RULES } from './arrangement-planner-prompts'
 
 const intentAnalysis = {
-  summary: '选择员工完成法务客户接待',
+  summary: '选择伙伴完成法务客户接待',
   steps: [{ id: 'step-1', title: '法务客户接待', requiredCapabilities: ['法务客户接待'], dependsOn: [] }],
 }
-const unresolvedSteps = [{ stepId: 'step-1', reason: '等待员工授权', requiredCapabilities: ['法务客户接待'] }]
+const unresolvedSteps = [{ stepId: 'step-1', reason: '等待伙伴授权', requiredCapabilities: ['法务客户接待'] }]
 const draft: ArrangementDraft = {
   id: 'draft-a', schemaVersion: 1, revision: 2, owner: { memberId: 'member-a', enterpriseId: 'enterprise-a' },
-  mode: 'auto', status: 'planning', title: '法务客户接待', goal: '选择员工完成法务客户接待',
+  mode: 'auto', status: 'planning', title: '法务客户接待', goal: '选择伙伴完成法务客户接待',
   confirmedInputs: [], sharedSkillIds: [], conversation: null, nodes: [], intentAnalysis, unresolvedSteps,
   workspace: { mode: 'shared', path: null }, permissions: { preset: 'read-only' },
   createdAt: 1, updatedAt: 1, lastPlanning: null,
@@ -91,7 +91,7 @@ describe('arrangement recommendation output contract', () => {
 
     it(`uses stage data separately from system rules for ${source} employees`, () => {
       const prompt = buildArrangementPlannerPrompt(draft, [candidate], source)
-      assert.match(prompt, source === 'enterprise' ? /第二阶段：企业待授权员工推荐/ : /第三阶段：平台待授权员工推荐/)
+      assert.match(prompt, source === 'enterprise' ? /第二阶段：企业待授权伙伴推荐/ : /第三阶段：平台待授权伙伴推荐/)
       assert.match(prompt, new RegExp(`"planningStage": "${source}"`))
       assert.match(prompt, /"allowedModels": \[\]/)
       assert.ok(!prompt.includes(ARRANGEMENT_PLANNER_RULES))
@@ -126,9 +126,9 @@ describe('arrangement recommendation output contract', () => {
 
   it('keeps executable node guidance for authorized employees', () => {
     const prompt = buildArrangementPlannerPrompt(draft, [authorized])
-    assert.match(prompt, /第一阶段：已授权员工匹配/)
-    assert.match(ARRANGEMENT_PLANNER_RULES, /同一个员工可以承担多个步骤/)
-    assert.match(ARRANGEMENT_PLANNER_RULES, /不同员工总数最多 6 名/)
+    assert.match(prompt, /第一阶段：已授权伙伴匹配/)
+    assert.match(ARRANGEMENT_PLANNER_RULES, /同一个伙伴可以承担多个步骤/)
+    assert.match(ARRANGEMENT_PLANNER_RULES, /不同伙伴总数最多 6 名/)
     assert.match(ARRANGEMENT_PLANNER_RULES, /不默认增加项目经理、协调员、审核员或汇总员/)
     const example = outputExample(ARRANGEMENT_PLANNER_RULES)
     assert.ok(Array.isArray(example.nodes) && example.nodes.length > 0)
@@ -185,7 +185,7 @@ describe('arrangement recommendation output contract', () => {
 
   it('uses the approved system rules and readable node contract example', () => {
     const prompt = ARRANGEMENT_PLANNER_RULES
-    const sections = ['核心规划原则', '工作拆分与员工选择', '节点执行要求', '交付物与依赖', '已有规划与阶段处理', 'JSON 输出协议', '校验失败后的修正']
+    const sections = ['核心规划原则', '工作拆分与伙伴选择', '节点执行要求', '交付物与依赖', '已有规划与阶段处理', 'JSON 输出协议', '校验失败后的修正']
     assert.deepEqual([...prompt.matchAll(/# [一二三四五六七]、([^\n]+)/g)].map(match => match[1]), sections)
     assert.match(prompt, /只输出符合协议的严格 JSON/)
     assert.match(prompt, /不执行用户任务、不调用工具、不创建文件/)

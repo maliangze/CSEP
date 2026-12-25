@@ -70,8 +70,8 @@ describe('ClientMonitorApi', () => {
       ['Missing Origin or Referer header', '平台拒绝了工作记录同步来源，请联系平台管理员。'],
       ['Invalid Origin or Referer header', '平台拒绝了工作记录同步来源，请联系平台管理员。'],
       ['Origin https://web.example not allowed. CSRF protection.', '平台拒绝了工作记录同步来源，请联系平台管理员。'],
-      ['Subscription unavailable', '员工使用授权不可用，请联系企业管理员。'],
-      ['没有有效的员工使用授权', '员工使用授权不可用，请联系企业管理员。'],
+      ['Subscription unavailable', '伙伴使用授权不可用，请联系企业管理员。'],
+      ['没有有效的伙伴使用授权', '伙伴使用授权不可用，请联系企业管理员。'],
     ]) {
       const api = new ClientMonitorApi({
         webOrigin: 'https://web.example', getAccessToken: async () => 'token',

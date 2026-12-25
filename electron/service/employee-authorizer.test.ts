@@ -1,5 +1,5 @@
 /**
- * 员工授权的回归测试。
+ * 伙伴授权的回归测试。
  *
  * 身份变化必须丢掉平台目录的 TTL 缓存。授权缓存与运行时准入共同依赖这一约束。
  * `GET /client/subscriptions` 加了 15 秒缓存，但只有"认证失效"这一条路径会丢掉它；
@@ -313,7 +313,7 @@ describe('C10 — 身份变化丢弃平台目录缓存', () => {
     authorizer.clear()
     served = [subscription('sub-b')]
 
-    assert.equal(authorizer.resolve('sub-a'), null, '清空后不能再解析出上一个身份的员工')
+    assert.equal(authorizer.resolve('sub-a'), null, '清空后不能再解析出上一个身份的伙伴')
     assert.equal(await authorizer.authorize('sub-b') !== null, true)
     assert.equal(fetches, 2, 'TTL 窗口内也必须重新请求——这正是 C10')
     assert.equal(skills.invalidations(), 1, '技能缓存也要跟着丢')
