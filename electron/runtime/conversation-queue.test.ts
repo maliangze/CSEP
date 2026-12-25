@@ -1472,3 +1472,85 @@ test('priority send-now clears startingRuns immediately and records no failure e
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('sending a new message after Turn 1 fails before creating a session starts cleanly without retrying Turn 1', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'conversation-queue-after-turn1-fail-'))
+  const workspace = join(root, 'workspace'), data = join(root, 'data')
+  await mkdir(workspace)
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const manager = new TaskManager(data), runs = new TaskRunStore(data)
+  await manager.initialize()
+  await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+  const employee = { subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'http://unused' }
+  const task = await manager.createTask('turn1 fail bypass', '旧的报错请求', workspace, employee.subscriptionId)
+  const executedPrompts: string[] = []
+  let retryCalls = 0
+  const runtime: TaskRuntime = new TaskRuntime({
+    taskManager: manager,
+    taskRunStore: runs,
+    userDataDir: data,
+    getTaskWorkspaceRoot: () => workspace,
+    resolveEmployee: () => employee,
+    authorizeEmployee: async () => employee,
+    getRefreshToken: () => 'fixture',
+    onAuthenticationRequired() {},
+    onEvent() {},
+    onApprovalRequest() {},
+    onConversationSettled: (id, runId) => queue.settled(id, runId),
+    createWorker: options => ({
+      async run(prompt) {
+        const clean = prompt.split('\n\n【', 1)[0]!
+        executedPrompts.push(clean)
+        if (options.context.runId !== 'fresh-after-fail') {
+          throw new Error('Request timed out.')
+        }
+        await mkdir(options.context.sessionDir, { recursive: true })
+        const file = join(options.context.sessionDir, 'session.jsonl')
+        await writeFile(file, '{"type":"session","version":3,"id":"fresh","timestamp":"2026-01-01T00:00:00.000Z","cwd":"."}\n')
+        await options.onSessionCreated?.({ sessionId: 'fresh', sessionFile: file })
+        await options.onEvent({
+          taskId: task.id,
+          runId: options.context.runId,
+          subscriptionId: options.context.subscriptionId,
+          type: 'text_delta',
+          sequence: 1,
+          occurredAt: Date.now(),
+          data: { text: '新消息已直接回复' },
+        })
+      },
+      async abort() {},
+      async dispose() {},
+    }),
+  })
+  const queue: ConversationQueueService = new ConversationQueueService({
+    scope: { currentScope: () => manager.getCurrentUserScope() },
+    store: new ConversationQueueStore(data),
+    getTask: id => manager.getTask(id),
+    isBusy: id => runtime.hasConversationRun(id),
+    interruptCurrent: (id, runId, mode) => runtime.interruptConversation(id, runId, mode),
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
+    retry: async (id, signal) => {
+      retryCalls++
+      await runtime.retryTask(id, { conversation: true, signal })
+    },
+  })
+  try {
+    await runtime.executeTask(task.id, { conversation: true })
+    await waitFor(async () => (await manager.getTask(task.id))?.status === 'failed' && !runtime.hasConversationRun(task.id))
+
+    const sent = await queue.enqueue(task.id, { id: 'fresh-after-fail', prompt: '新的正常问题' }, async () => ({}))
+    assert.equal(sent.queued, false)
+    await waitFor(async () => (await manager.getTask(task.id))?.status === 'completed' && !runtime.hasConversationRun(task.id))
+
+    assert.equal(retryCalls, 0)
+    assert.deepEqual(executedPrompts, ['旧的报错请求', '新的正常问题'])
+    const view = await queue.view(task.id)
+    assert.equal(view.paused, false)
+    assert.equal(view.failed, null)
+    assert.deepEqual(view.items, [])
+  } finally {
+    queue.stop()
+    await runtime.stopAll()
+    await rm(root, { recursive: true, force: true })
+  }
+})

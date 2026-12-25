@@ -274,7 +274,7 @@ for (const outcome of ['completed', 'failed', 'cancelled', 'logout'] as const) {
   })
 }
 
-test('empty-queue retry admission failure restores the pause and preserves the error', async () => {
+test('empty-queue retry admission failure restores the pause and preserves the error, while a fresh message runs immediately', async () => {
   const f = await fixture()
   const failure = new Error('worker unavailable')
   const service = new ConversationQueueService({ ...f.options, retry: async () => { throw failure } })
@@ -282,9 +282,10 @@ test('empty-queue retry admission failure restores the pause and preserves the e
     f.task.status = 'failed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
     await assert.rejects(service.resume('task', { retryOriginal: true }), error => error === failure)
     assert.equal((await service.view('task')).paused, true)
-    await service.enqueue('task', { id: 'later', prompt: 'later' }, async () => ({}))
-    await service.view('task')
-    assert.deepEqual(f.started, [])
+    const sent = await service.enqueue('task', { id: 'later', prompt: 'later' }, async () => ({}))
+    assert.equal(sent.queued, false)
+    assert.equal((await service.view('task')).paused, false)
+    assert.deepEqual(f.started, ['later'])
   } finally { service.stop(); await f.cleanup() }
 })
 
@@ -371,7 +372,11 @@ for (const kind of ['original', 'follow-up'] as const) {
 test('skip rejects stale confirmations and refuses to interrupt an active or disposing run', async () => {
   const f = await fixture()
   let busy = false
-  const service = new ConversationQueueService({ ...f.options, isBusy: () => busy })
+  const service = new ConversationQueueService({
+    ...f.options,
+    isBusy: () => busy,
+    assertReplayAllowed: async () => { throw new AppError('MEDIA_REPLAY_BLOCKED') },
+  })
   try {
     f.task.status = 'failed'; f.task.activeRunId = null; f.task.lastRunId = 'failed-run'
     const { skipToken } = await service.view('task')
@@ -418,8 +423,8 @@ test('worker cleanup still requires waiting even after the active run id is clea
 test('an existing waiting message reports queuing even when no run is active', async () => {
   const f = await fixture()
   try {
-    f.task.status = 'failed'; f.task.activeRunId = null
     await f.enqueue('waiting')
+    await f.finish(true)
     assert.equal((await f.enqueue('later')).queued, true)
     assert.deepEqual(f.started, [])
   } finally { f.service.stop(); await f.cleanup() }
@@ -483,9 +488,10 @@ test('failure retry does not turn ten waiting items into eleven, and worker clea
     await service.settled('task', 'initial')
     assert.deepEqual(f.started, ['one'])
     const failedRun = f.task.activeRunId!
+    await service.enqueue('task', { id: 'next-0', prompt: 'next-0' }, async () => ({}))
     f.task.lastRunId = failedRun; f.task.activeRunId = null; f.task.status = 'failed'
     await service.settled('task', failedRun)
-    for (let i = 0; i < 10; i++) await service.enqueue('task', { id: `next-${i}`, prompt: `next-${i}` }, async () => ({}))
+    for (let i = 1; i < 10; i++) await service.enqueue('task', { id: `next-${i}`, prompt: `next-${i}` }, async () => ({}))
     await service.resume('task')
     assert.equal((await service.view('task')).items.length, 10)
     assert.deepEqual(f.started, ['one', 'one'])
@@ -797,4 +803,57 @@ test('prioritize exposes switching state during interrupt handoff and clears it 
     service.stop()
     await f.cleanup()
   }
+})
+
+test('sending a new message after an idle failure skips the failed entry and runs immediately unless media replay is blocked', async () => {
+  const f = await fixture()
+  try {
+    // Follow-up fails with no waiting messages behind it.
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    await f.enqueue('broken-followup')
+    await f.service.view('task')
+    assert.deepEqual(f.started, ['broken-followup'])
+    await f.finish(true)
+    const pausedView = await f.service.view('task')
+    assert.equal(pausedView.paused, true)
+    assert.equal(pausedView.failed?.id, 'broken-followup')
+
+    // Sending a fresh message cancels the stale failed item and runs immediately without retrying it.
+    const sent = await f.enqueue('fresh-followup')
+    assert.equal(sent.queued, false)
+    const afterView = await f.service.view('task')
+    assert.equal(afterView.paused, false)
+    assert.equal(afterView.failed, null)
+    assert.deepEqual(afterView.items, [])
+    assert.deepEqual(f.started, ['broken-followup', 'fresh-followup'])
+  } finally { f.service.stop(); await f.cleanup() }
+})
+
+test('prioritize skips a paused failed entry when idle and succeeds idempotently when already active', async () => {
+  const f = await fixture()
+  try {
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    await f.enqueue('failed-one')
+    await f.service.view('task')
+    await f.enqueue('queued-two')
+    await f.enqueue('queued-three')
+    await f.finish(true)
+
+    const paused = await f.service.view('task')
+    assert.equal(paused.paused, true)
+    assert.equal(paused.failed?.id, 'failed-one')
+    assert.deepEqual(paused.items.map(item => item.id), ['queued-two', 'queued-three'])
+
+    // Prioritizing a waiting message while paused skips the failed entry and starts it immediately.
+    await f.service.prioritize('task', 'queued-three')
+    assert.deepEqual(f.started, ['failed-one', 'queued-three'])
+    const running = await f.service.view('task')
+    assert.equal(running.paused, false)
+    assert.equal(running.failed, null)
+    assert.deepEqual(running.items.map(item => item.id), ['queued-two'])
+
+    // Clicking prioritize again after queued-three already became active must succeed idempotently.
+    await f.service.prioritize('task', 'queued-three')
+    assert.deepEqual(f.started, ['failed-one', 'queued-three'])
+  } finally { f.service.stop(); await f.cleanup() }
 })

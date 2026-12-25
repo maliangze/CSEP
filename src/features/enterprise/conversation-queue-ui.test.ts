@@ -299,3 +299,25 @@ test('queue dock edits in the main composer without rendering a nested inline in
     else Reflect.deleteProperty(globalThis, 'React')
   }
 })
+
+test('paused failed queue exposes direct send on waiting items unless media or damaged-session confirmation blocks it', () => {
+  queue = {
+    paused: true,
+    failed: { id: 'old-failed', prompt: '失败的旧请求', createdAt: 1, attachmentNames: [] },
+    items: [{ id: 'new-msg', prompt: '直接发这条新消息', createdAt: 2, attachmentNames: [] }],
+  }
+  const normalFailed = render('failed')
+  assert.match(normalFailed, /title="跳过失败项并立即发送" aria-label="立即发送"/)
+  assert.match(normalFailed, />重试并继续<\/button>/)
+
+  const mediaBlocked = render('failed', 'employee', 'unconfirmed')
+  assert.doesNotMatch(mediaBlocked, /aria-label="立即发送"/)
+
+  queue = {
+    paused: true,
+    failed: { id: 'damaged', prompt: '损坏会话', createdAt: 1, attachmentNames: [], recoveryConfirmationRequired: true },
+    items: [{ id: 'new-msg', prompt: '等待消息', createdAt: 2, attachmentNames: [] }],
+  }
+  const damaged = render('failed')
+  assert.doesNotMatch(damaged, /aria-label="立即发送"/)
+})

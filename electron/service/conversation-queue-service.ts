@@ -165,6 +165,16 @@ export class ConversationQueueService {
     return this.access(taskId, async (record, task) => this.viewOf(record, task))
   }
 
+  private async hasBlockedMediaReplay(record: ConversationQueueRecord, task: ClientTask, failedRunId?: string | null): Promise<boolean> {
+    if (!this.options.assertReplayAllowed) return false
+    try {
+      await this.options.assertReplayAllowed(record.owner, task, failedRunId ?? task.lastRunId)
+      return false
+    } catch {
+      return true
+    }
+  }
+
   async enqueue(taskId: string, input: Pick<ConversationQueueEntry, 'id' | 'prompt' | 'requestKey' | 'wechat' | 'wecom'>, prepare: () => Promise<Partial<Prepared>>): Promise<ConversationQueueView & { queued: boolean }> {
     const lifecycle = this.controller.signal
     const view = await this.access(taskId, async (record, task, assert) => {
@@ -180,9 +190,27 @@ export class ConversationQueueService {
       assert()
       const prepared = await prepare()
       assert()
-      if (!task.activeRunId && !record.entries.some(entry => ['waiting', 'active', 'failed'].includes(entry.status)) && !['failed', 'interrupted'].includes(task.status) && task.executionHealth !== 'start-failed') record.paused = false
+      const idleWithNoPending = !this.options.wechatBindingId
+        && !task.activeRunId && !this.initialStarts.has(taskId) && !this.options.isBusy?.(taskId)
+        && !awaitingInitial
+        && !record.entries.some(entry => entry.status === 'waiting' || entry.status === 'active')
+      const failedEntry = record.entries.find(entry => entry.status === 'failed')
+      if (idleWithNoPending && !failedEntry?.recoveryConfirmationRequired) {
+        const needsMediaCheck = !!failedEntry || ['failed', 'interrupted'].includes(task.status)
+        const blockedMedia = needsMediaCheck ? await this.hasBlockedMediaReplay(record, task, failedEntry?.runId) : false
+        assert()
+        if (!blockedMedia) {
+          for (const entry of record.entries) if (entry.status === 'failed') entry.status = 'cancelled'
+          if (task.lastRunId && ['failed', 'interrupted', 'paused'].includes(task.status)) {
+            record.skippedRunId = task.lastRunId
+          }
+          record.paused = false
+        }
+      } else if (!task.activeRunId && !record.entries.some(entry => ['waiting', 'active', 'failed'].includes(entry.status)) && !['failed', 'interrupted'].includes(task.status) && task.executionHealth !== 'start-failed') {
+        record.paused = false
+      }
       const queued = !!task.activeRunId || this.initialStarts.has(taskId) || !!this.options.isBusy?.(taskId)
-        || record.paused || awaitingInitial || task.executionHealth === 'start-failed'
+        || record.paused || awaitingInitial
         || record.entries.some(entry => ['waiting', 'active', 'failed'].includes(entry.status))
       record.entries.push({ ...prepared, ...input, runId: input.id, createdAt: Date.now(), status: 'waiting', attachmentNames: prepared.attachmentNames ?? [] })
       await this.options.store.save(record.owner, record)
@@ -197,7 +225,6 @@ export class ConversationQueueService {
 
   private async advance(record: ConversationQueueRecord, task: ClientTask, assert: () => void, signal: AbortSignal, retryFailed = false): Promise<void> {
     if (record.paused || task.activeRunId || this.initialStarts.has(task.id) || this.options.isBusy?.(task.id)
-      || !retryFailed && task.executionHealth === 'start-failed'
       || record.entries.some(entry => entry.status === 'active')) return
     const entry = (retryFailed ? record.entries.find(item => item.status === 'failed') : undefined) ?? record.entries.find(item => item.status === 'waiting')
     if (!entry) return
@@ -235,7 +262,7 @@ export class ConversationQueueService {
   }
 
   private async awaitingInitialInput(scope: TaskOwnerScope, task: ClientTask): Promise<boolean> {
-    return !this.options.wechatBindingId && task.status === 'pending' && !task.lastRunId && this.hasInitialInput(scope, task)
+    return !this.options.wechatBindingId && task.status === 'pending' && !task.lastRunId && task.executionHealth !== 'start-failed' && this.hasInitialInput(scope, task)
   }
 
   /** The binding owner calls this to drain waiting entries after reconnect; active entries are never replayed. */
@@ -333,7 +360,11 @@ export class ConversationQueueService {
   }
 
   async prioritize(taskId: string, entryId: string): Promise<void> {
-    const shouldInterrupt = await this.access(taskId, async (record, task, assert) => {
+    const plan = await this.access(taskId, async (record, task, assert) => {
+      const existing = record.entries.find(entry => entry.id === entryId)
+      if (existing && (existing.status === 'active' || existing.status === 'completed')) {
+        return { mode: 'already-started' as const }
+      }
       if (record.priorityInterruptRunId) {
         const previousRunSettled = task.lastRunId === record.priorityInterruptRunId
           && ['completed', 'failed', 'interrupted', 'paused'].includes(task.status)
@@ -343,17 +374,32 @@ export class ConversationQueueService {
       }
       const index = record.entries.findIndex(entry => entry.id === entryId && entry.status === 'waiting')
       if (index < 0) throw new AppError('CONFLICT', { feedback: { reason: 'queue-entry-unavailable' } })
+      const activeRunId = task.activeRunId
+      if (!activeRunId) {
+        const failed = record.entries.find(entry => entry.status === 'failed')
+        if (failed?.recoveryConfirmationRequired) throw new AppError('RECOVERY_CONFIRMATION_REQUIRED')
+        if (failed || ['failed', 'interrupted'].includes(task.status)) {
+          await this.options.assertReplayAllowed?.(record.owner, task, failed?.runId ?? task.lastRunId)
+          assert()
+        }
+        for (const item of record.entries) if (item.status === 'failed') item.status = 'cancelled'
+        if (task.lastRunId && ['failed', 'interrupted', 'paused'].includes(task.status)) {
+          record.skippedRunId = task.lastRunId
+        }
+        record.paused = false
+      }
       const [entry] = record.entries.splice(index, 1)
       record.entries.unshift(entry!)
-      const activeRunId = task.activeRunId
       if (activeRunId) {
         record.priorityInterruptRunId = activeRunId
         record.paused = false
       }
       await this.options.store.save(record.owner, record)
       assert()
-      return activeRunId
+      return { mode: activeRunId ? 'interrupt' as const : 'drain' as const, activeRunId }
     })
+    if (plan.mode === 'already-started') return
+    const shouldInterrupt = plan.mode === 'interrupt' ? plan.activeRunId : null
     if (!shouldInterrupt) {
       await this.drain(taskId)
       return

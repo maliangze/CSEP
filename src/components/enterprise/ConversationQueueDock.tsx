@@ -51,7 +51,9 @@ export function ConversationQueueDock({
 
   if (queue.items.length === 0 && !queue.failed) return null;
 
-  const canSendNow = isActive && !queue.paused && !queue.failed;
+  const canSendNow = !blockedRetry
+    && !queue.failed?.recoveryConfirmationRequired
+    && ((isActive && !queue.paused && !queue.failed) || (!isActive && (queue.paused || !!queue.failed)));
   const canRetryOrContinue = !blockedRetry && (queue.paused || (!!queue.failed && !isActive));
   const showHeader = queue.paused || !!queue.failed || queue.items.length > 1;
   const canDragReorder = queue.items.length > 1 && !busy;
@@ -190,7 +192,7 @@ export function ConversationQueueDock({
                           type="button"
                           className="ent-queue-icon-btn send-now"
                           disabled={busy}
-                          title="立即发送（打断当前回复并优先执行）"
+                          title={isActive ? '立即发送（打断当前回复并优先执行）' : queue.failed || workStatus === 'failed' ? '跳过失败项并立即发送' : '立即发送'}
                           aria-label="立即发送"
                           onClick={() => void onPrioritize(item.id)}
                         >
