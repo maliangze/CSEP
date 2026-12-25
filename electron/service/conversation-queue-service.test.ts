@@ -568,7 +568,132 @@ test('queue recovery IPC requires explicit confirmation and a concrete failed me
   for (const invalid of [
     { taskId: 'task', action: 'recover', messageId: 'one' },
     { taskId: 'task', action: 'recover', messageId: 'one', confirmRecovery: false },
+    { taskId: 'task', action: 'recover', messageId: 'one', confirmRecovery: true, extra: true },
     { taskId: 'task', action: 'recover', confirmRecovery: true },
     { taskId: 'task', action: 'resume', confirmRecovery: true },
   ]) assert.equal(conversationQueueInputSchema.safeParse(invalid).success, false)
+})
+
+for (const settleTiming of ['during-interrupt', 'after-interrupt'] as const) {
+  test(`prioritizing a queued message cancels the interrupted follow-up without leaving a zombie failed item (${settleTiming})`, async () => {
+    const f = await fixture()
+    const service = new ConversationQueueService({
+      ...f.options,
+      interruptCurrent: async (taskId, runId) => {
+        f.task.activeRunId = null
+        f.task.lastRunId = runId
+        f.task.status = 'interrupted'
+        if (settleTiming === 'during-interrupt') await service.settled(taskId, runId)
+      },
+    })
+    try {
+      f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+      await service.enqueue('task', { id: 'first', prompt: '我打开了，你现在可以尝试操控我的电脑' }, async () => ({}))
+      await service.view('task')
+      assert.equal(f.task.activeRunId, 'first')
+
+      await service.enqueue('task', { id: 'second', prompt: '先帮我查一下今天的日程' }, async () => ({}))
+      await service.prioritize('task', 'second')
+      assert.equal(f.task.activeRunId, 'second')
+
+      if (settleTiming === 'after-interrupt') await service.settled('task', 'first')
+
+      f.task.activeRunId = null
+      f.task.lastRunId = 'second'
+      f.task.status = 'completed'
+      await service.settled('task', 'second')
+
+      const view = await service.view('task')
+      assert.equal(view.paused, false)
+      assert.equal(view.failed, null)
+      assert.deepEqual(view.items, [])
+      let idleRan = false
+      await service.whenIdle('task', async () => { idleRan = true })
+      assert.equal(idleRan, true)
+    } finally { service.stop(); await f.cleanup() }
+  })
+}
+
+test('prioritize pauses the queue and preserves the failed item when context rollback fails', async () => {
+  const f = await fixture()
+  const service = new ConversationQueueService({
+    ...f.options,
+    interruptCurrent: async (_taskId, runId) => {
+      f.task.activeRunId = null
+      f.task.lastRunId = runId
+      f.task.status = 'failed'
+    },
+  })
+  try {
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    await service.enqueue('task', { id: 'first', prompt: '原消息' }, async () => ({}))
+    await service.view('task')
+    await service.enqueue('task', { id: 'second', prompt: '插队消息' }, async () => ({}))
+
+    await service.prioritize('task', 'second')
+
+    const view = await service.view('task')
+    assert.equal(view.paused, true)
+    assert.equal(view.failed?.id, 'first')
+    assert.deepEqual(view.items.map(item => item.id), ['second'])
+    assert.equal(f.task.activeRunId, null)
+  } finally { service.stop(); await f.cleanup() }
+})
+
+test('waiting messages can be edited, reordered, and deleted individually while a turn is running', async () => {
+  const f = await fixture()
+  const refs = [{ attachmentId: 'doc-1', sha256: 'a'.repeat(64) }]
+  const scheduleDraftAction = { kind: 'review' as const, draft: { id: '11111111-1111-4111-8111-111111111111', revision: 1 } }
+  try {
+    await f.service.enqueue('task', { id: 'one', prompt: '第一条' }, async () => ({}))
+    await f.service.enqueue('task', { id: 'two', prompt: '第二条' }, async () => ({ attachmentRefs: refs, attachmentNames: ['材料.pdf'] }))
+    await f.service.enqueue('task', { id: 'three', prompt: '第三条' }, async () => ({ scheduleDraftAction }))
+
+    const initial = await f.service.view('task')
+    assert.equal(initial.items[0]?.editable, undefined)
+    assert.equal(initial.items[2]?.editable, false)
+
+    const updated = await f.service.update('task', 'one', '修改后的第一条')
+    assert.equal(updated.items[0]?.prompt, '修改后的第一条')
+    await assert.rejects(() => f.service.update('task', 'one', '   '), { code: 'INVALID_ARGUMENT' })
+    const attachmentOnly = await f.service.update('task', 'two', '  ')
+    assert.equal(attachmentOnly.items[1]?.prompt, '')
+    assert.deepEqual(attachmentOnly.items[1]?.attachmentNames, ['材料.pdf'])
+    await assert.rejects(() => f.service.update('task', 'three', '改草稿'), { code: 'INVALID_STATE' })
+
+    const reordered = await f.service.reorder('task', 'three', 0)
+    assert.deepEqual(reordered.items.map(item => item.id), ['three', 'one', 'two'])
+
+    const removed = await f.service.remove('task', 'three')
+    assert.deepEqual(removed.items.map(item => item.id), ['one', 'two'])
+    await assert.rejects(() => f.service.remove('task', 'three'), { code: 'NOT_FOUND' })
+    await assert.rejects(() => f.service.update('task', 'three', '不存在'), { code: 'NOT_FOUND' })
+    await assert.rejects(() => f.service.reorder('task', 'three', 0), { code: 'NOT_FOUND' })
+
+    await f.finish()
+    assert.deepEqual(f.started, ['one'])
+    await f.finish()
+    assert.deepEqual(f.started, ['one', 'two'])
+    await f.finish()
+    assert.deepEqual((await f.service.view('task')).items, [])
+  } finally { await f.cleanup() }
+})
+
+test('removing the last waiting item on a paused completed task clears the stale pause', async () => {
+  const f = await fixture()
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  try {
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    await f.store.save(owner, {
+      version: 1, taskId: 'task', owner, paused: true,
+      entries: [{ id: 'waiting-only', runId: 'waiting-only', prompt: '待发消息', createdAt: 1, status: 'waiting', attachmentNames: [] }],
+    })
+    const before = await f.service.view('task')
+    assert.equal(before.paused, true)
+    assert.equal(before.items.length, 1)
+
+    const after = await f.service.remove('task', 'waiting-only')
+    assert.equal(after.paused, false)
+    assert.deepEqual(after.items, [])
+  } finally { await f.cleanup() }
 })

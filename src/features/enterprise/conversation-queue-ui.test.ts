@@ -19,6 +19,7 @@ import * as scheduledCreation from '../../shared/scheduled-creation'
 import * as wechatConnector from '../../shared/wechat-connector'
 import { useWechatState } from './use-wechat-state'
 import { AttachmentDropZone } from '../../components/enterprise/attachments/AttachmentDropZone'
+import { ConversationQueueDock } from '../../components/enterprise/ConversationQueueDock'
 import { ScheduledFollowupPrompts } from '../../components/enterprise/scheduled/ScheduledFollowupPrompts'
 import type { WorkItem } from './types'
 import type { EnterpriseWorkspace } from './useEnterpriseWorkspace'
@@ -56,7 +57,8 @@ const dependencies: Record<string, unknown> = {
   '../../features/enterprise/use-wechat-state': { useWechatState },
   './WechatMediaButton': { WechatMediaButton: empty },
   './scheduled/ScheduledFollowupPrompts': { ScheduledFollowupPrompts },
-  '../../features/enterprise/use-conversation-queue': { useConversationQueue: () => ({ queue, busy: false, async refresh() {}, async resume() {}, async prioritize() {} }) },
+  './ConversationQueueDock': { ConversationQueueDock },
+  '../../features/enterprise/use-conversation-queue': { useConversationQueue: () => ({ queue, busy: false, async refresh() {}, async resume() {}, async recover() {}, async prioritize() {}, async remove() { return true }, async update() { return true }, async reorder() { return true }, async skip() {} }) },
   './ConversationMessages': { ConversationMessages: empty },
   '../workspace/ContextUsageIndicator': { ContextUsageIndicator: empty },
   '../workspace/file-menu-actions': { FileAttachmentTarget: React.createContext(null) },
@@ -87,17 +89,34 @@ function render(status: WorkItem['status'] = 'completed', employeeId = 'employee
   }
 }
 
-test('conversation shows persisted pending text and attachment names, count and employee-switch lock', () => {
+test('conversation docks waiting messages directly above composer with send-now, edit, delete, and employee-switch lock', () => {
   queue = { paused: false, failed: null, items: [{ id: 'one', prompt: '分析销量', createdAt: 1, attachmentNames: ['销量.xlsx'] }] }
   const html = render('running')
-  assert.match(html, />优先执行<\/button>/)
-  assert.match(html, /等待处理 1\/10/)
+  assert.match(html, /class="ent-composer-dock has-queue"/)
+  assert.match(html, /aria-label="等待处理 1\/10"/)
+  assert.match(html, /aria-label="立即发送"/)
+  assert.match(html, /aria-label="编辑待发消息"/)
+  assert.match(html, /aria-label="删除待发消息"/)
   assert.match(html, /分析销量/)
   assert.match(html, /附件：销量.xlsx/)
   assert.match(html, /<button aria-label="换一位员工接手" disabled=""/)
   assert.match(html, /补充信息将排队依次处理/)
   assert.match(html, /data-attachment-drop-zone="conversation-task"/)
   assert.doesNotMatch(html, /重试并继续|继续处理<\/button>/)
+
+  queue = {
+    paused: false,
+    failed: null,
+    items: [
+      { id: 'one', prompt: '第一条', createdAt: 1, attachmentNames: [] },
+      { id: 'two', prompt: '第二条', createdAt: 2, attachmentNames: [], editable: false },
+    ],
+  }
+  const multi = render('running')
+  assert.match(multi, /等待处理 2\/10/)
+  assert.match(multi, /draggable="true"/)
+  assert.equal((multi.match(/aria-label="编辑待发消息"/g) ?? []).length, 1)
+  assert.equal((multi.match(/aria-label="删除待发消息"/g) ?? []).length, 2)
 })
 
 test('linked scheduled chats show quick prompts above the existing message input', () => {
@@ -145,6 +164,8 @@ test('paused failed work offers retry first; a restored pending queue offers exp
   assert.match(failed, /等待处理 0\/10 · 已暂停/)
   assert.match(failed, /未完成：未完成的问题/)
   assert.match(failed, />重试并继续<\/button>/)
+  queue = { paused: false, items: [], failed: { id: 'legacy-failed', prompt: '旧滞留问题', createdAt: 1, attachmentNames: [] } }
+  assert.match(render('completed'), />重试并继续<\/button>/)
   queue = { paused: true, failed: null, items: [{ id: 'pending', prompt: '等待恢复', createdAt: 2, attachmentNames: [] }] }
   assert.match(render(), />继续处理<\/button>/)
   queue = { paused: false, failed: null, items: [] }

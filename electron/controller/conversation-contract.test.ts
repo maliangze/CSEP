@@ -87,12 +87,25 @@ test('conversation accepts only the exact display text and valid version for a d
   assert.equal(route.schema.safeParse({ ...input, scheduleDraftAction: { ...scheduleDraftAction, time: '24:15' } }).success, false)
 })
 
-test('conversation queue accepts a validated priority action and rejects unrelated fields', () => {
+test('conversation queue accepts validated priority, remove, update, and reorder actions and rejects invalid fields', () => {
   assert.deepEqual(queueRoute.schema.parse({ taskId: 'task', action: 'prioritize', entryId: 'queued-message' }), {
     taskId: 'task', action: 'prioritize', entryId: 'queued-message',
   })
+  assert.deepEqual(queueRoute.schema.parse({ taskId: 'task', action: 'remove', entryId: 'queued-message' }), {
+    taskId: 'task', action: 'remove', entryId: 'queued-message',
+  })
+  assert.deepEqual(queueRoute.schema.parse({ taskId: 'task', action: 'update', entryId: 'queued-message', prompt: '  新问题  ' }), {
+    taskId: 'task', action: 'update', entryId: 'queued-message', prompt: '新问题',
+  })
+  assert.deepEqual(queueRoute.schema.parse({ taskId: 'task', action: 'reorder', entryId: 'queued-message', toIndex: 2 }), {
+    taskId: 'task', action: 'reorder', entryId: 'queued-message', toIndex: 2,
+  })
   assert.throws(() => queueRoute.schema.parse({ taskId: 'task', action: 'prioritize', entryId: '../outside' }))
   assert.throws(() => queueRoute.schema.parse({ taskId: 'task', action: 'prioritize', unexpected: true }))
+  assert.throws(() => queueRoute.schema.parse({ taskId: 'task', action: 'remove', entryId: '../outside' }))
+  assert.throws(() => queueRoute.schema.parse({ taskId: 'task', action: 'update', entryId: 'queued-message' }))
+  assert.throws(() => queueRoute.schema.parse({ taskId: 'task', action: 'reorder', entryId: 'queued-message', toIndex: -1 }))
+  assert.throws(() => queueRoute.schema.parse({ taskId: 'task', action: 'reorder', entryId: 'queued-message', toIndex: 10 }))
 })
 
 test('queue read errors are not reported as message send failures', () => {

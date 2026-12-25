@@ -21,9 +21,10 @@ import { generalAssistant, GENERAL_ASSISTANT_ID } from '../../features/enterpris
 import { KnowledgeSelector } from './KnowledgeSelector';
 import { noKnowledgeSelection } from '../../shared/knowledge-selection';
 import { useConversationQueue } from '../../features/enterprise/use-conversation-queue';
+import { ConversationQueueDock } from './ConversationQueueDock';
 import { ConversationMessages, ConversationMessagesView } from './ConversationMessages';
 import { withComposerConnector } from '../../features/enterprise/composer-connectors';
-import { conversationDisplayText, hasConversationInput } from '../../features/enterprise/conversation-input';
+import { hasConversationInput } from '../../features/enterprise/conversation-input';
 import { ContextUsageIndicator } from '../workspace/ContextUsageIndicator';
 import { ModelSelector } from './ModelSelector';
 import { ConversationEmployeePicker } from './ConversationEmployeePicker';
@@ -133,8 +134,21 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
   wechatModels?: string[]; modelFeedback: ReactNode;
 }): React.JSX.Element {
   const queued = useConversationQueue(work.id, workspace.attachmentScopeKey);
+  const refreshQueue = queued.refresh;
   const skipped = queued.queue.skipped === true;
   useEffect(() => { onSkippedChange?.(skipped); }, [onSkippedChange, skipped]);
+  const turnStateRef = useRef<string | null>(null);
+  useEffect(() => {
+    const signature = `${work.isActive === true}:${work.status}:${work.lastRunId ?? ''}`;
+    if (turnStateRef.current === null) {
+      turnStateRef.current = signature;
+      return;
+    }
+    if (turnStateRef.current !== signature) {
+      turnStateRef.current = signature;
+      void refreshQueue();
+    }
+  }, [refreshQueue, work.isActive, work.status, work.lastRunId]);
   const inheritedSessions = useContext(ConversationSessionsContext);
   const [localSessions] = useState(() => createConversationSessions(sessionId => { void window.electronAPI.cancelAttachmentImport({ sessionId }).catch(() => undefined); }));
   const sessions = inheritedSessions ?? localSessions;
@@ -334,14 +348,6 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
 
         <div className="ent-drawer-foot ent-conversation-foot">
           {beforeComposer}
-          {queued.queue.items.length > 0 || queued.queue.failed ? <details className="ent-conversation-queue">
-            <summary>等待处理 {queued.queue.items.length}/10{queued.queue.paused ? ' · 已暂停' : ''}</summary>
-            {queued.queue.failed ? <p>未完成：{conversationDisplayText(queued.queue.failed.prompt, !!queued.queue.failed.attachmentNames.length) || queued.queue.failed.attachmentNames.join('、')}</p> : null}
-            <ol>{queued.queue.items.map(item => <li key={item.id}><span>{conversationDisplayText(item.prompt, !!item.attachmentNames.length)}{item.attachmentNames.length ? <small>附件：{item.attachmentNames.join('、')}</small> : null}</span>{work.isActive && !queued.queue.paused ? <button type="button" className="ent-btn sm ghost" disabled={queued.busy} onClick={() => void queued.prioritize(item.id)}>优先执行</button> : null}</li>)}</ol>
-            {!blockedRetry && queued.queue.failed?.recoveryConfirmationRequired ? <p>会话文件已损坏，需要确认后根据任务历史重建上下文。</p> : null}
-            {queued.queue.paused && !blockedRetry ? <button type="button" className="ent-btn sm" disabled={queued.busy || work.isActive || configurationPending} onClick={() => void (queued.queue.failed?.recoveryConfirmationRequired ? queued.recover() : queued.resume())}>{queued.queue.failed?.recoveryConfirmationRequired ? '重建会话并继续' : queued.queue.failed || !skipped && work.status === 'failed' ? '重试并继续' : '继续处理'}</button> : null}
-            {over ? <button type="button" className="ent-btn sm ghost" disabled={conversationBusy} onClick={() => void workspace.stopWork(work.id, '用户终止了这项工作')}>终止</button> : null}
-          </details> : null}
           {hasNewContent ? <button type="button" className="ent-btn sm ent-new-content" onClick={scrollToLatest}>
             <ArrowDown size={14} aria-hidden />有新内容，回到最新
           </button> : null}
@@ -357,7 +363,26 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
               setEditorVersion(version => version + 1);
               speech.inputProps.ref.current?.focus();
             }} />}
-          <AttachmentDropZone className="ent-ask" composerId={composerId} disabled={workspace.busy || sending || speech.busy || attachmentsBusy || mention.pending || !attachmentSession}>
+          <div className={`ent-composer-dock${queued.queue.items.length > 0 || queued.queue.failed ? ' has-queue' : ''}`}>
+            <ConversationQueueDock
+              queue={queued.queue}
+              busy={queued.busy}
+              isActive={work.isActive === true}
+              workStatus={work.status}
+              over={over}
+              skipped={skipped}
+              blockedRetry={blockedRetry}
+              configurationPending={configurationPending}
+              conversationBusy={conversationBusy}
+              onPrioritize={queued.prioritize}
+              onUpdate={queued.update}
+              onRemove={queued.remove}
+              onReorder={queued.reorder}
+              onResume={queued.resume}
+              onRecover={queued.recover}
+              onStopWork={() => void workspace.stopWork(work.id, '用户终止了这项工作')}
+            />
+            <AttachmentDropZone className="ent-ask" composerId={composerId} disabled={workspace.busy || sending || speech.busy || attachmentsBusy || mention.pending || !attachmentSession}>
           <div className="ent-composer-attachments" ref={setAttachmentListContainer} />
           <FileMentionEditor mention={mention}
             data-composer-id={composerId}
@@ -410,6 +435,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
                 </div>
               </div>
           </AttachmentDropZone>
+          </div>
         </div>
     </>
   );
