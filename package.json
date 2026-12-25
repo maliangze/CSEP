@@ -1,6 +1,6 @@
 {
   "name": "yutong",
-  "version": "0.5.26",
+  "version": "0.5.27",
   "description": "宇彤枢云客户端",
   "type": "module",
   "main": "out/main/index.js",
