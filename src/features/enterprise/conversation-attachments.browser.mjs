@@ -425,8 +425,8 @@ test('attachment composers support file drops and preserve conversation drafts a
       import { defaultRunSettings } from '/features/enterprise/run-settings.ts';
       const params = new URL(location.href).searchParams;
       const employees = params.has('employee-switch') ? [
-        { id: 'a', name: '员工甲', roleName: '', intro: '', allowedModels: ['test-model', 'model-a'] },
-        { id: 'b', name: '员工乙', roleName: '', intro: '', allowedModels: ['test-model', 'model-b'] },
+        { id: 'a', name: '伙伴甲', roleName: '', intro: '', allowedModels: ['test-model', 'model-a'] },
+        { id: 'b', name: '伙伴乙', roleName: '', intro: '', allowedModels: ['test-model', 'model-b'] },
       ] : [];
       const busy = params.has('busy');
       const demo = params.has('demo');
@@ -450,7 +450,7 @@ test('attachment composers support file drops and preserve conversation drafts a
         if (params.has('auto')) return React.createElement(GoalComposer, { ...shared, value, onChange, submitLabel: '开始编排', submitDisabled: !value, onSubmit() {} });
         if (params.has('manual')) return React.createElement(ManualArrange, { ...shared, seed: { steps: [{ id: 'step', employeeId: '', title: '', input: '', output: '', dependsOn: [] }] }, onSave() {}, onStart() {} });
         if (params.has('existing')) {
-          const work = { id: 'work', status: 'completed', title: '工作', goal: '', kind: 'conversation', currentEmployeeId: employeeId, currentEmployeeName: employees.find(item => item.id === employeeId)?.name ?? '员工', modelId, messages: [] };
+          const work = { id: 'work', status: 'completed', title: '工作', goal: '', kind: 'conversation', currentEmployeeId: employeeId, currentEmployeeName: employees.find(item => item.id === employeeId)?.name ?? '伙伴', modelId, messages: [] };
           const workspace = { employees, myEmployees: employees, busy, attachmentScopeKey: 'fixture',
             pendingEmployeeId: id => id === work.id ? pendingEmployee : undefined,
             isSwitchingModel: id => id === work.id && switchingModel,
@@ -575,7 +575,7 @@ test('attachment composers support file drops and preserve conversation drafts a
     const editor = zone.locator('textarea')
     const add = zone.getByRole('button', { name: '添加文件或连接器' })
     const mention = zone.getByRole('button', { name: '引用文件' })
-    const picker = zone.getByRole('button', { name: '员工甲' })
+    const picker = zone.getByRole('button', { name: '伙伴甲' })
     await editor.fill('分析 ')
     await zone.evaluate(element => window.completeFixtureImport(element.getAttribute('data-attachment-drop-zone'), 'drop', 'report.txt'))
     await zone.getByRole('button', { name: '移除 report.txt' }).waitFor()
@@ -585,8 +585,8 @@ test('attachment composers support file drops and preserve conversation drafts a
     const reference = zone.getByRole('button', { name: '解除引用 report.txt' })
     await reference.waitFor()
     await picker.click()
-    await page.getByRole('dialog', { name: '选择员工' }).getByRole('option', { name: '员工乙' }).click()
-    await zone.getByRole('button', { name: '员工乙' }).waitFor()
+    await page.getByRole('dialog', { name: '选择伙伴' }).getByRole('option', { name: '伙伴乙' }).click()
+    await zone.getByRole('button', { name: '伙伴乙' }).waitFor()
     assert.equal(await add.isEnabled(), true)
     assert.equal(await mention.isEnabled(), true)
     assert.equal(await editor.inputValue(), draftText)
@@ -603,13 +603,13 @@ test('attachment composers support file drops and preserve conversation drafts a
     }])
     await page.goto(new URL('?employee-switch&existing', base).href)
     await page.locator('[data-attachment-drop-zone]:not([data-attachment-drop-disabled])').waitFor()
-    const existingPicker = zone.getByRole('button', { name: '换一位员工接手' })
+    const existingPicker = zone.getByRole('button', { name: '换一位伙伴接手' })
     const modelPicker = zone.getByRole('combobox', { name: '模型' })
     const send = zone.getByRole('button', { name: '发送', exact: true })
     const chooseEmployee = async () => {
       await existingPicker.click()
-      await page.getByRole('dialog', { name: '选择员工' }).getByRole('option', { name: '员工乙' }).click()
-      await page.getByText('正在切换员工…', { exact: true }).waitFor()
+      await page.getByRole('dialog', { name: '选择伙伴' }).getByRole('option', { name: '伙伴乙' }).click()
+      await page.getByText('正在切换伙伴…', { exact: true }).waitFor()
     }
     await editor.fill('分析 ')
     await zone.evaluate(element => window.completeFixtureImport(element.getAttribute('data-attachment-drop-zone'), 'drop', 'report.txt'))
@@ -634,13 +634,13 @@ test('attachment composers support file drops and preserve conversation drafts a
     await page.getByRole('menuitem', { name: '添加文件', exact: true }).click()
     await zone.getByRole('button', { name: '移除 picked.mp4' }).waitFor()
     await page.evaluate(() => window.finishEmployeeSwitch(false))
-    await page.getByText('正在切换员工…', { exact: true }).waitFor({ state: 'hidden' })
-    assert.match(await existingPicker.innerText(), /员工甲/)
+    await page.getByText('正在切换伙伴…', { exact: true }).waitFor({ state: 'hidden' })
+    assert.match(await existingPicker.innerText(), /伙伴甲/)
     assert.equal(await editor.inputValue(), existingDraft)
     assert.equal(await reference.isVisible(), true)
     await chooseEmployee()
     await page.evaluate(() => window.finishEmployeeSwitch(true))
-    await existingPicker.getByText('员工乙', { exact: true }).waitFor()
+    await existingPicker.getByText('伙伴乙', { exact: true }).waitFor()
     await modelPicker.click()
     await page.getByRole('option', { name: 'model-b' }).click()
     await page.getByText('正在切换模型…', { exact: true }).waitFor()

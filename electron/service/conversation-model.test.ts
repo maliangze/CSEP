@@ -76,5 +76,5 @@ test('model switching errors use the shared feedback channel with actionable rea
   assert.match(result.message, /请等待当前回复结束或终止后再切换模型/)
   const unknown = toEnvelope(new Error('internal detail'), { feedbackOperation: 'workModel' })
   assert.match(unknown.message, /模型切换失败/)
-  assert.doesNotMatch(unknown.message, /internal detail|员工切换/)
+  assert.doesNotMatch(unknown.message, /internal detail|伙伴切换/)
 })

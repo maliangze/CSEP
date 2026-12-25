@@ -20,7 +20,7 @@ const commandDefinition = { id: 'wecom', name: '企业微信', instructions: {
   execute: 'Execute an authorized WeCom business method. Read the exact wecom_schema first. args accepts a dotted method or separate argv tokens without wecom-cli; use --json for the request object. For a group name and robot identity prefer csep.message.group.send with {"group_name":"exact name","content":"message"}. For local file fields use a file authorized in the current work. Verify sending identity and exact recipient. Never retry uncertain writes or override authentication.',
   } } as const
 interface Attempt { controller: AbortController; done: Promise<void>; state: ConnectorState }
-const notice = '消息读取和发送范围取决于企业策略与本次授权；员工消息与机器人消息身份不同。授权失效后需重新扫码。'
+const notice = '消息读取和发送范围取决于企业策略与本次授权；伙伴消息与机器人消息身份不同。授权失效后需重新扫码。'
 const guide = `WeCom CLI 1.3.4 is managed by CSEP. Never use shell or auth/config commands.
 Use wecom_schema with chat, message, identity, contact, media, mail, doc, sheet, smartsheet, smartpage, slide, calendar, meeting, todo or disk. Inspect the exact method before calling wecom_execute.
 Pass argv without wecom-cli. A dotted method or separate method tokens are supported; e.g. ["message.aibot.sessions.list"] or ["message","aibot","sessions","list"]. Supply a JSON object using --json; pagination uses --page-count (1-10), preserving every page and cursor.

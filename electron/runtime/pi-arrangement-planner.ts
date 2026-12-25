@@ -110,7 +110,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
     try {
       const prompt = buildArrangementReplacementPrompt({ ...input, employees, stage })
       const trace = input.taskId ? this.options.createModelTrace?.({ taskId: input.taskId, runId: planningId,
-        title: input.taskGoal, phase: '替代员工匹配' }) : undefined
+        title: input.taskGoal, phase: '替代伙伴匹配' }) : undefined
       let selection: { subscriptionId: string; rationale: string } | null = null
       let accepted = false
       let rejectTool!: (error: Error) => void
@@ -133,9 +133,9 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
           const stop = correction.next(error instanceof ModelOutputJsonError ? error.code : error instanceof Error ? error.message : 'invalid-selection')
           if (stop) throw stoppedCorrection(stop)
           const hint = error instanceof ModelOutputJsonError ? error.hint : ''
-          return { continueWith: `替代员工匹配回复校验未通过。${hint}只能返回目录中的 subscriptionId 与非空 rationale，或 null。不得生成编排计划。\n${prompt}` }
+          return { continueWith: `替代伙伴匹配回复校验未通过。${hint}只能返回目录中的 subscriptionId 与非空 rationale，或 null。不得生成编排计划。\n${prompt}` }
         }
-      }, trace, input.taskGoal, '替代员工匹配', ARRANGEMENT_REPLACEMENT_RULES)
+      }, trace, input.taskGoal, '替代伙伴匹配', ARRANGEMENT_REPLACEMENT_RULES)
       let abortHandler!: () => void
       const aborted = new Promise<never>((_resolve, reject) => {
         abortHandler = () => { void worker.abort().catch(() => undefined); reject(controller.signal.aborted ? createAbortError() : stoppedCorrection('correction-timeout')) }
@@ -162,7 +162,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
   async plan(input: Parameters<ArrangementPlannerPort['plan']>[0]): Promise<ArrangementPlanningResult> {
     const { planningId, draft, employees, plannerEmployees, signal, onProgress } = input
     const stage = input.planningStage ?? input.diagnosticContext?.employeeScope ?? 'authorized'
-    const stageTitle = { authorized: '第一阶段：已授权员工匹配', enterprise: '第二阶段：企业员工推荐', platform: '第三阶段：平台员工推荐' }[stage]
+    const stageTitle = { authorized: '第一阶段：已授权伙伴匹配', enterprise: '第二阶段：企业伙伴推荐', platform: '第三阶段：平台伙伴推荐' }[stage]
     const trace = this.options.createModelTrace?.({ taskId: draft.id, runId: planningId, title: draft.goal, phase: stageTitle })
     const context: LogFields = {
       planningId, runId: planningId, draftId: draft.id, draftRevision: draft.revision,
@@ -529,14 +529,14 @@ function selectPlannerEmployee(
   if (!candidate || candidate.status !== 'ACTIVE' || candidate.allowedModels.length === 0) {
     if (modelId) {
       throw new AppError('MODEL_NOT_ALLOWED', {
-        message: '当前选择的模型不属于可用于自动编排的员工，请刷新员工列表后重新选择。',
+        message: '当前选择的模型不属于可用于自动编排的伙伴，请刷新伙伴列表后重新选择。',
       })
     }
     throw new Error('No active silicon employee with an allowed model is available for arrangement planning.')
   }
   if (modelId && !candidate.allowedModels.includes(modelId)) {
     throw new AppError('MODEL_NOT_ALLOWED', {
-      message: '当前选择的模型不属于可用于自动编排的员工，请刷新员工列表后重新选择。',
+      message: '当前选择的模型不属于可用于自动编排的伙伴，请刷新伙伴列表后重新选择。',
     })
   }
   return candidate

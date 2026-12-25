@@ -466,7 +466,7 @@ export class ScheduledCreationService {
       if (execution.mode === 'auto' && selection?.mode !== 'auto' && !(execution.collaborationRequest && record.messages.some(message => message.content.includes(execution.collaborationRequest!)))) {
         await change(item => {
           item.stage = 'needs_input'; item.error = null
-          item.interpretation = { ...candidate, status: 'needs_input', reasons: [], questions: [{ field: 'execution', question: '请确认这项任务是否需要多员工协作或独立复核。' }] }
+          item.interpretation = { ...candidate, status: 'needs_input', reasons: [], questions: [{ field: 'execution', question: '请确认这项任务是否需要多伙伴协作或独立复核。' }] }
         })
         return record
       }
@@ -477,7 +477,7 @@ export class ScheduledCreationService {
         [selected.name, selected.subscriptionId].some(value => value && message.content.toLowerCase().includes(value.toLowerCase())))) {
         await change(item => {
           item.stage = 'needs_input'; item.error = null
-          item.interpretation = { ...candidate, status: 'needs_input', reasons: [], questions: [{ field: 'execution', question: `如需由「${selected.name}」执行，请在任务描述中明确指定该员工。` }] }
+          item.interpretation = { ...candidate, status: 'needs_input', reasons: [], questions: [{ field: 'execution', question: `如需由「${selected.name}」执行，请在任务描述中明确指定该伙伴。` }] }
         })
         return record
       }
@@ -640,8 +640,8 @@ export class ScheduledCreationService {
       const code = planningFailure ?? (error instanceof AppError ? error.code : 'CREATION_FAILED')
       const message = error instanceof AppError && (error.details?.stage === 'client-images' || error.details?.stage === 'wechat-delivery' || (code === 'INVALID_STATE' && error.details?.stage === 'connector-authorization'))
         ? `${error.userMessage} 任务未启用，草稿已保留。` : planningFailure ? planningFailureMessages[planningFailure]
-        : code === 'MODEL_NOT_ALLOWED' ? '当前模型未获授权，或指定员工不能使用此模型，请调整模型后重试。'
-          : code === 'EMPLOYEE_UNAVAILABLE' ? '指定员工不在当前可用员工中，请检查授权或补充员工信息。'
+        : code === 'MODEL_NOT_ALLOWED' ? '当前模型未获授权，或指定伙伴不能使用此模型，请调整模型后重试。'
+          : code === 'EMPLOYEE_UNAVAILABLE' ? '指定伙伴不在当前可用伙伴中，请检查授权或补充伙伴信息。'
             : error instanceof AppError && error.code === 'WORKSPACE_INVALID' ? error.userMessage
               : code === 'AUTH_REQUIRED' ? '请重新登录后继续创建。'
                 : '定时任务创建未完成，输入和已保存进度已保留，可继续重试。'

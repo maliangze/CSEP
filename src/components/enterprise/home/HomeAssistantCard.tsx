@@ -136,8 +136,8 @@ function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnector
   const mention = useFileMention({ input, text: editor.text, update: editor.update, attachments: attachment?.attachments ?? [], attachmentSessionId: attachment?.sessionId, operations: attachment?.operations, disabled: disabled || demo, memory: draft.attachment.fileMentions ??= {} })
   const blocked = disabled || mention.pending
   const canSend = !blocked && !mention.invalid && hasConversationInput(mention.submissionText, mention.attachments, mention.attachmentSessionId)
-  const selectionProblem = !employee ? '所选员工已不在当前授权列表，请重新选择。'
-    : !demo && (employee.availability === 'unavailable' || employee.availability === 'needs-auth' || !employee.allowedModels.length) ? '该员工当前不可用，请检查授权或选择其他员工。' : null
+  const selectionProblem = !employee ? '所选伙伴已不在当前授权列表，请重新选择。'
+    : !demo && (employee.availability === 'unavailable' || employee.availability === 'needs-auth' || !employee.allowedModels.length) ? '该伙伴当前不可用，请检查授权或选择其他伙伴。' : null
   const models = employee?.allowedModels ?? []
   const selectedModel = resolveTaskModel(models, defaultModelId, modelId)
   const selectEmployee = (id: string) => {
@@ -183,7 +183,7 @@ function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnector
   }
 
   return <section className="sep-home-assistant" aria-label="AI 助手">
-    <div className="sep-home-assistant-heading"><img src={assistantImage} width={64} height={64} alt="" /><div><h2>AI 助手</h2><p>我可以帮您完成任务、分析数据、创建内容或调用企业员工</p></div><button type="button" aria-label="打开任务中心" onClick={onCreate}><ChevronRight size={19} aria-hidden /></button></div>
+    <div className="sep-home-assistant-heading"><img src={assistantImage} width={64} height={64} alt="" /><div><h2>AI 助手</h2><p>我可以帮您完成任务、分析数据、创建内容或调用企业伙伴</p></div><button type="button" aria-label="打开任务中心" onClick={onCreate}><ChevronRight size={19} aria-hidden /></button></div>
     <AttachmentDropZone className="sep-home-composer" composerId={draft.composerId} editorVersion={editor.version.current} disabled={demo || blocked || !attachment?.sessionId || panel !== null}>
       <ComposerResizeHandle inputRef={input} />
       <FileMentionEditor mention={mention} {...speech.inputProps} {...mention.editorAria} aria-label="工作需求" placeholder="请输入您的需求，例如：帮我分析本月销售数据，生成可视化报表" value={editor.text} onChange={event => mention.change(event.currentTarget, (event.nativeEvent as InputEvent).inputType)} disabled={busy || submitting} rows={2}
@@ -192,7 +192,7 @@ function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnector
         onKeyDown={event => { mention.keyDown(event); speech.inputProps.onKeyDown(event); if (isSubmitEnter(event, speech.isComposing())) { event.preventDefault(); void submit() } }} />
       <FileMentionChips mention={mention} />
       {employeeId !== GENERAL_ASSISTANT_ID ? <div className="sep-home-draft-chips">
-        <button type="button" disabled={blocked} title={employee?.name} onClick={() => selectEmployee(GENERAL_ASSISTANT_ID)}><Bot size={12} aria-hidden />{employee?.name ?? '请重新选择员工'}<X size={11} aria-hidden /></button>
+        <button type="button" disabled={blocked} title={employee?.name} onClick={() => selectEmployee(GENERAL_ASSISTANT_ID)}><Bot size={12} aria-hidden />{employee?.name ?? '请重新选择伙伴'}<X size={11} aria-hidden /></button>
       </div> : null}
       {connector ? <div className="sep-home-draft-chips"><button type="button" disabled={blocked} aria-label={`移除${connector.name}连接器`} onClick={() => selectConnector(undefined)}><Link size={12} aria-hidden />{connector.name}<X size={11} aria-hidden /></button></div> : null}
       {attachment && mention.unreferencedAttachments.length ? <div className="sep-home-attachments" aria-label="已添加附件">{mention.unreferencedAttachments.map(item => <div key={item.attachmentId}>
@@ -203,7 +203,7 @@ function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnector
       <div className="sep-home-composer-toolbar"><div className="sep-home-composer-actions">
         <ComposerAddMenu disabled={blocked} demo={demo} selected={connectorId} onFile={() => demo ? setPanel('file') : attachment?.select()} onSelect={selectConnector} onManage={onManageConnectors} />
         {!demo && <FileMentionPicker mention={mention} />}
-        <button type="button" disabled={blocked} onClick={() => { setQuery(''); setPanel('employee') }}><Settings size={15} aria-hidden /><span>选择员工</span></button>
+        <button type="button" disabled={blocked} onClick={() => { setQuery(''); setPanel('employee') }}><Settings size={15} aria-hidden /><span>选择伙伴</span></button>
         <div className="sep-home-model-control" aria-label="选择模型">
           <ModelSelector models={models} value={selectedModel} title={selectedModel || '模型'} allowEmpty={false} disabled={blocked} onChange={selectModel} />
         </div>
@@ -213,9 +213,9 @@ function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnector
     {error || attachment?.error ? <p role="alert" className="sep-home-composer-error">{error ?? attachment?.error}</p> : null}
     <Dialog.Root open={panel !== null} onOpenChange={open => { if (!open) setPanel(null) }}><Dialog.Portal><Dialog.Overlay className="sep-home-dialog-overlay" />
       <Dialog.Content className="sep-home-dialog" aria-describedby="home-assistant-dialog-description" onCloseAutoFocus={event => { event.preventDefault(); input.current?.focus() }}>
-        <Dialog.Title>{panel === 'employee' ? '选择员工' : panel === 'file' ? '上传文件' : '演示模式'}</Dialog.Title>
-        <Dialog.Description id="home-assistant-dialog-description">{panel === 'employee' ? '选择一位员工协助完成本次工作。' : '当前为首页演示模式，不会创建真实任务或导入本地文件。'}</Dialog.Description>
-        {panel === 'employee' ? <><label className="sep-home-picker-search"><Search size={17} aria-hidden /><input aria-label="搜索员工" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索名称或职能" /></label><div className="sep-home-picker-list">{pickerEmployees.length ? pickerEmployees.map(item => <button type="button" key={item.id} onClick={() => selectEmployee(item.id)} disabled={!demo && (item.availability === 'unavailable' || item.availability === 'needs-auth')}><EmployeeFace employee={item} name={item.name} round /><span><strong>{item.name}</strong><small>{item.roleName}{item.availability === 'unavailable' ? ' · 暂不可用' : item.availability === 'needs-auth' ? ' · 需授权' : ''}</small></span>{employeeId === item.id ? <Check size={18} aria-hidden /> : null}</button>) : <p>没有找到匹配的员工</p>}</div></> : null}
+        <Dialog.Title>{panel === 'employee' ? '选择伙伴' : panel === 'file' ? '上传文件' : '演示模式'}</Dialog.Title>
+        <Dialog.Description id="home-assistant-dialog-description">{panel === 'employee' ? '选择一位伙伴协助完成本次工作。' : '当前为首页演示模式，不会创建真实任务或导入本地文件。'}</Dialog.Description>
+        {panel === 'employee' ? <><label className="sep-home-picker-search"><Search size={17} aria-hidden /><input aria-label="搜索伙伴" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索名称或职能" /></label><div className="sep-home-picker-list">{pickerEmployees.length ? pickerEmployees.map(item => <button type="button" key={item.id} onClick={() => selectEmployee(item.id)} disabled={!demo && (item.availability === 'unavailable' || item.availability === 'needs-auth')}><EmployeeFace employee={item} name={item.name} round /><span><strong>{item.name}</strong><small>{item.roleName}{item.availability === 'unavailable' ? ' · 暂不可用' : item.availability === 'needs-auth' ? ' · 需授权' : ''}</small></span>{employeeId === item.id ? <Check size={18} aria-hidden /> : null}</button>) : <p>没有找到匹配的伙伴</p>}</div></> : null}
         <Dialog.Close className="sep-home-dialog-done">{panel === 'employee' ? '取消' : '知道了'}</Dialog.Close>
       </Dialog.Content></Dialog.Portal></Dialog.Root>
   </section>

@@ -166,12 +166,12 @@ describe('production speech input in Electron (virtual microphone)', { timeout: 
     await page.keyboard.press('Escape')
     await finished()
     await surface('work')
-    await page.getByLabel('给员工的下一句话').fill('保留工作草稿')
+    await page.getByLabel('给伙伴的下一句话').fill('保留工作草稿')
     await page.getByRole('button', { name: '语音输入', exact: true }).click()
     await recording()
     await page.getByTestId('switch-work').click()
     await finished()
-    assert.equal(await page.getByLabel('给员工的下一句话').inputValue(), '保留工作草稿')
+    assert.equal(await page.getByLabel('给伙伴的下一句话').inputValue(), '保留工作草稿')
     assert.equal(await page.getByTestId('sent').textContent(), '0')
   })
   it('home records into its existing draft, blocks sending and cancels on navigation', async () => {
@@ -213,7 +213,7 @@ describe('production speech input in Electron (virtual microphone)', { timeout: 
   it('Enter sends and Shift+Enter edits a newline without sending or interfering with IME', async () => {
     for (const name of ['home', 'chat', 'auto', 'work']) {
       await surface(name)
-      const input = page.getByLabel(name === 'home' ? '工作需求' : name === 'work' ? '给员工的下一句话' : '工作目标')
+      const input = page.getByLabel(name === 'home' ? '工作需求' : name === 'work' ? '给伙伴的下一句话' : '工作目标')
       const before = Number(await page.getByTestId('sent').textContent())
       await input.fill('')
       await input.press('Enter')

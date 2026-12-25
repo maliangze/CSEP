@@ -72,10 +72,10 @@ compileFunction(ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOpt
 const { ConversationMessagesView } = componentModule.exports as typeof import('../../components/enterprise/ConversationMessages')
 
 test('renders historical reply headers with their own names and avatars after the composer changes employee', () => {
-  const work = { id: 'task', currentEmployeeId: 'next', currentEmployeeName: '新员工', updatedAt: 4, messages: [
+  const work = { id: 'task', currentEmployeeId: 'next', currentEmployeeName: '新伙伴', updatedAt: 4, messages: [
     { id: 'first', role: 'employee', content: '第一次回复', employeeName: '通用助手', employeeId: 'builtin:general-assistant', runId: 'run-a', createdAt: 1 },
-    { id: 'second', role: 'employee', content: '第二次回复', employeeName: '原员工', employeeId: 'original', runId: 'run-b', createdAt: 2 },
-    { id: 'question', role: 'user', content: '第三个问题', employeeName: '原员工', employeeId: 'original', runId: 'run-c', createdAt: 3 },
+    { id: 'second', role: 'employee', content: '第二次回复', employeeName: '原伙伴', employeeId: 'original', runId: 'run-b', createdAt: 2 },
+    { id: 'question', role: 'user', content: '第三个问题', employeeName: '原伙伴', employeeId: 'original', runId: 'run-c', createdAt: 3 },
   ] } as WorkItem
   const html = renderWithFeedback(React.createElement(ConversationMessagesView, {
     work, employees: [{ id: 'original' }, { id: 'next' }] as Parameters<typeof ConversationMessagesView>[0]['employees'],
@@ -83,13 +83,13 @@ test('renders historical reply headers with their own names and avatars after th
   }))
   assert.match(html, /data-run-id="run-a"><span class="ent-say-who">通用助手<\/span>/)
   for (const runId of ['run-b', 'run-c']) {
-    assert.match(html, new RegExp(`data-run-id="${runId}"><span class="ent-say-who"><span data-avatar-employee="original"></span>原员工</span>`))
+    assert.match(html, new RegExp(`data-run-id="${runId}"><span class="ent-say-who"><span data-avatar-employee="original"></span>原伙伴</span>`))
   }
-  assert.match(html, /data-avatar-employee="next"><\/span>新员工/)
+  assert.match(html, /data-avatar-employee="next"><\/span>新伙伴/)
 })
 
 test('places a background handoff before the next question and its result after it', () => {
-  const work = { id: 'task', currentEmployeeName: '员工', messages: [
+  const work = { id: 'task', currentEmployeeName: '伙伴', messages: [
     { id: 'first', role: 'user', content: '生成原工作报告', createdAt: 1 },
     { id: 'next', role: 'user', content: '继续提问', createdAt: 4 },
   ], scriptJobs: [{ jobId: 'job', taskId: 'task', runId: 'first', purpose: '整理报表', state: 'finished', engine: 'python',
@@ -104,7 +104,7 @@ test('places a background handoff before the next question and its result after 
 })
 
 test('renders a persisted schedule receipt in the correct reply without requiring assistant text', () => {
-  const work = { id: 'task', currentEmployeeName: '员工', messages: [
+  const work = { id: 'task', currentEmployeeName: '伙伴', messages: [
     { id: 'request', role: 'user', content: '每天八点生成简报', runId: 'run-a', createdAt: 1 },
     { id: 'next', role: 'user', content: '其他问题', runId: 'run-b', createdAt: 2 },
   ] } as WorkItem
@@ -121,7 +121,7 @@ test('renders a persisted schedule receipt in the correct reply without requirin
 
 test('timed-out schedule actions are shown only while the corresponding draft remains open', () => {
   const draft = { id: '11111111-1111-4111-8111-111111111111', revision: 3 }
-  const work = { id: 'task', currentEmployeeName: '员工', messages: [
+  const work = { id: 'task', currentEmployeeName: '伙伴', messages: [
     { id: 'u1', role: 'user', content: '昨天的请求', runId: 'run-a', createdAt: 1 },
     { id: 'u2', role: 'user', content: '今天的回复', runId: 'run-b', createdAt: 2 },
   ] } as WorkItem
@@ -318,7 +318,7 @@ test('offers diagnostic export only on the failed reply with saved evidence', ()
   const runs = buildConversationTranscript(events)
   assert.deepEqual(runs, [{ runId: 'failed', entries: [], diagnosticAvailable: true }])
   const html = renderWithFeedback(React.createElement(ConversationMessagesView, {
-    work: { id: 'task', currentEmployeeName: '员工', messages } as WorkItem,
+    work: { id: 'task', currentEmployeeName: '伙伴', messages } as WorkItem,
     employees: [], preparing: false, runs, loading: false, error: null, onReload() {},
     onExportDiagnostic: async () => ({ success: true }),
   }))
@@ -347,7 +347,7 @@ test('explains an oversized model request on its own reply, even without a saved
     { runId: 'other', entries: [], diagnosticAvailable: true },
   ])
   const html = renderWithFeedback(React.createElement(ConversationMessagesView, {
-    work: { id: 'task', currentEmployeeName: '员工', messages } as WorkItem,
+    work: { id: 'task', currentEmployeeName: '伙伴', messages } as WorkItem,
     employees: [], preparing: false, runs, loading: false, error: null, onReload() {},
     onExportDiagnostic: async () => ({ success: true }),
   }))
@@ -365,7 +365,7 @@ test('shows the latest oversized request failure before its timeline has been re
     id: runId, role: 'user', content: 'Question', createdAt: index + 1, runId,
   }))
   const html = renderWithFeedback(React.createElement(ConversationMessagesView, {
-    work: { id: 'task', currentEmployeeName: '员工', status: 'failed', lastRunId: 'latest', stopReason: message, messages } as WorkItem,
+    work: { id: 'task', currentEmployeeName: '伙伴', status: 'failed', lastRunId: 'latest', stopReason: message, messages } as WorkItem,
     employees: [], preparing: false, runs: [], loading: false, error: null, onReload() {},
   }))
   const latest = html.indexOf('data-run-id="latest"')

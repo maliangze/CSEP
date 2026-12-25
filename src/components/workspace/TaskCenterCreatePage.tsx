@@ -149,7 +149,7 @@ export function TaskCenterCreatePage({ employees, workflows, initialWorkflowId, 
       selected: node.id === selectedNodeId,
       data: {
         index: index + 1,
-        employeeName: employee?.displayName ?? '未知员工',
+        employeeName: employee?.displayName ?? '未知伙伴',
         employeeAvatar: employee ?? null,
         title: node.title,
         instruction: node.instruction,
@@ -199,18 +199,18 @@ export function TaskCenterCreatePage({ employees, workflows, initialWorkflowId, 
   const autoNodes = useMemo(() => makeAutoNodes(goal.trim() || '当前目标', employees), [employees, goal]);
 
   return <section className="task-plan-create task-dag-create">
-    <header className="task-plan-create-header"><button className="task-plan-back" type="button" onClick={onBack}><ArrowLeft size={16} />任务中心</button><div className="task-dag-title"><span className="eyebrow"><Sparkles size={14} />安排一组员工</span><strong>把目标交代清楚，员工会按 DAG 协作完成</strong></div></header>
-    <div className="task-dag-intro"><div><h1>你希望完成什么工作？</h1><p>先选择工作方式，再确认员工、依赖关系和交付结果。</p></div><div className="task-dag-mode-switch" role="tablist" aria-label="创建方式"><button type="button" className={mode === 'auto' ? 'active' : ''} onClick={() => setMode('auto')} role="tab" aria-selected={mode === 'auto'}><Sparkles size={15} /><span><strong>自动编排</strong><small>输入目标，由系统安排员工</small></span></button><button type="button" className={mode === 'manual' ? 'active' : ''} onClick={() => setMode('manual')} role="tab" aria-selected={mode === 'manual'}><Link2 size={15} /><span><strong>员工编排</strong><small>拖动员工，自定义工作流</small></span></button></div></div>
+    <header className="task-plan-create-header"><button className="task-plan-back" type="button" onClick={onBack}><ArrowLeft size={16} />任务中心</button><div className="task-dag-title"><span className="eyebrow"><Sparkles size={14} />安排一组伙伴</span><strong>把目标交代清楚，伙伴会按 DAG 协作完成</strong></div></header>
+    <div className="task-dag-intro"><div><h1>你希望完成什么工作？</h1><p>先选择工作方式，再确认伙伴、依赖关系和交付结果。</p></div><div className="task-dag-mode-switch" role="tablist" aria-label="创建方式"><button type="button" className={mode === 'auto' ? 'active' : ''} onClick={() => setMode('auto')} role="tab" aria-selected={mode === 'auto'}><Sparkles size={15} /><span><strong>自动编排</strong><small>输入目标，由系统安排伙伴</small></span></button><button type="button" className={mode === 'manual' ? 'active' : ''} onClick={() => setMode('manual')} role="tab" aria-selected={mode === 'manual'}><Link2 size={15} /><span><strong>伙伴编排</strong><small>拖动伙伴，自定义工作流</small></span></button></div></div>
     <label className="task-dag-goal"><span>工作目标</span><textarea value={goal} onChange={event => setGoal(event.target.value)} rows={4} placeholder="例如：整理本季度销售数据，并生成管理层分析报告" autoFocus /></label>
     <div className="task-dag-workspace-row"><div><span>工作目录</span><button type="button" onClick={() => void chooseDirectory()} title="选择工作目录"><FolderOpen size={15} /><strong>{workspace.displayName}</strong></button></div><label><span>权限</span><select value={workspace.accessMode} onChange={event => setWorkspace(current => ({ ...current, accessMode: event.target.value as LocalWorkspaceBinding['accessMode'] }))}><option value="read-write">可修改文件</option><option value="read-only">只读</option></select></label></div>
 
     {mode === 'auto' ? <section className="task-auto-preview">
-      <div className="task-auto-preview-heading"><div><span className="eyebrow"><Sparkles size={13} />系统自动安排</span><h2>提交后由后端选择员工并生成 DAG</h2></div><span>{employees.length} 位可用员工</span></div>
+      <div className="task-auto-preview-heading"><div><span className="eyebrow"><Sparkles size={13} />系统自动安排</span><h2>提交后由后端选择伙伴并生成 DAG</h2></div><span>{employees.length} 位可用伙伴</span></div>
       <div className="task-auto-employee-strip">{autoNodes.map(node => { const employee = employeeById.get(node.subscriptionId); return <span key={node.id}>{employee ? <WorkspaceEmployeeAvatar employee={employee} /> : <span className="workspace-avatar"><UserRound size={11} /></span>}{employee?.displayName}</span>; })}</div>
-      <p>这里仅展示可参与安排的员工。实际节点和依赖关系由后端根据目标生成。</p>
+      <p>这里仅展示可参与安排的伙伴。实际节点和依赖关系由后端根据目标生成。</p>
     </section> : <section className="task-dag-editor">
       <aside className="task-dag-palette">
-        <div className="task-dag-panel-heading"><div><strong>硅基员工</strong><small>拖到画布或点击添加</small></div><Bot size={15} /></div>
+        <div className="task-dag-panel-heading"><div><strong>硅基伙伴</strong><small>拖到画布或点击添加</small></div><Bot size={15} /></div>
         <div className="task-dag-employee-list">{employees.map(employee => <button
           key={employee.id}
           type="button"
@@ -224,7 +224,7 @@ export function TaskCenterCreatePage({ employees, workflows, initialWorkflowId, 
 
       <div className="task-dag-canvas-shell">
         <div className="task-dag-canvas-heading"><div><strong>工作流画布</strong><small>拖动空白处移动，滚轮或右上角按钮缩放；从节点右侧连接到下一节点左侧</small></div><span>{nodes.length} 个节点 · {flowEdges.length} 条连接</span></div>
-        <div className="task-dag-canvas" role="region" aria-label="员工工作流编排画布">
+        <div className="task-dag-canvas" role="region" aria-label="伙伴工作流编排画布">
           <ReactFlow<EmployeeFlowNode, Edge>
             nodes={flowNodes}
             edges={flowEdges}
@@ -250,14 +250,14 @@ export function TaskCenterCreatePage({ employees, workflows, initialWorkflowId, 
             <Controls position="top-right" showInteractive={false} />
             {nodes.length > 4 ? <MiniMap position="bottom-right" pannable zoomable nodeColor="var(--workspace-accent-soft)" maskColor="rgb(249 248 247 / 72%)" /> : null}
           </ReactFlow>
-          {nodes.length === 0 ? <div className="task-dag-canvas-empty"><Bot size={24} /><strong>把员工安排到画布上</strong><span>节点不会自动连线，请按实际工作顺序手动连接</span></div> : null}
+          {nodes.length === 0 ? <div className="task-dag-canvas-empty"><Bot size={24} /><strong>把伙伴安排到画布上</strong><span>节点不会自动连线，请按实际工作顺序手动连接</span></div> : null}
         </div>
       </div>
 
       <aside className="task-dag-node-inspector">
         <div className="task-dag-panel-heading"><div><strong>节点设置</strong><small>{selectedNode ? '修改职责和交付' : '先选择一个节点'}</small></div></div>
         {selectedNode ? <>
-          <label><span>负责员工</span><select value={selectedNode.subscriptionId} onChange={event => updateNode(selectedNode.id, { subscriptionId: event.target.value })}>{employees.map(employee => <option key={employee.id} value={employee.id}>{employee.displayName}</option>)}</select></label>
+          <label><span>负责伙伴</span><select value={selectedNode.subscriptionId} onChange={event => updateNode(selectedNode.id, { subscriptionId: event.target.value })}>{employees.map(employee => <option key={employee.id} value={employee.id}>{employee.displayName}</option>)}</select></label>
           <label><span>节点名称</span><input value={selectedNode.title} onChange={event => updateNode(selectedNode.id, { title: event.target.value })} /></label>
           <label><span>工作说明</span><textarea value={selectedNode.instruction} onChange={event => updateNode(selectedNode.id, { instruction: event.target.value })} /></label>
           <label><span>预期成果</span><textarea value={selectedNode.expectedOutput} onChange={event => updateNode(selectedNode.id, { expectedOutput: event.target.value })} /></label>

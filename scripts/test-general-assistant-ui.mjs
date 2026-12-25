@@ -20,7 +20,7 @@ const {createRoot}=(await import('${domUrl}')).default;
 const {default:App}=await import('/App.tsx');
 window.drafts=[];window.started=[];window.preflights=[];
 const employee=(name,models)=>({subscriptionId:'sub-'+name,employeeId:'employee-'+name,name,description:'分析与业务协助',status:'ACTIVE',allowedModels:models,template:{name:'分析师',avatar:null},templateVersion:'1'});
-const employees=[employee('分析员工A',['private-a','common']),employee('分析员工B',['common','private-b'])];
+const employees=[employee('分析伙伴A',['private-a','common']),employee('分析伙伴B',['common','private-b'])];
 const organization={enterprise:{id:'enterprise',name:'测试企业',logo:null},permissions:{grantVisibility:'ENTERPRISE',departmentGrantInheritance:'DIRECT_DEPARTMENT_ONLY',personalReportingSupported:false},statistics:{employeeCount:2,subscriptionCount:2,activeEmployeeCount:2,currentUserAvailableEmployeeCount:2},departments:[],members:[],employees:[],grants:[]};
 const api={
  listRememberedAccounts:async()=>({accounts:[],encryptionAvailable:true}),
@@ -55,9 +55,9 @@ try {
     await picker.getByText('通用助手', { exact: true }).waitFor();
     assert.deepEqual(await page.getByLabel('模型', { exact: true }).locator('option').allTextContents(), ['common']);
     await picker.click();
-    assert.equal(await page.getByRole('listbox', { name: '选择员工' }).getByRole('option').count(), 3);
-    await page.getByRole('option', { name: /分析员工A/ }).click();
-    await picker.getByText('分析员工A', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('listbox', { name: '选择伙伴' }).getByRole('option').count(), 3);
+    await page.getByRole('option', { name: /分析伙伴A/ }).click();
+    await picker.getByText('分析伙伴A', { exact: true }).waitFor();
     await picker.click();
     await page.getByRole('option', { name: /通用助手/ }).click();
     assert.equal(await page.getByLabel('模型', { exact: true }).inputValue(), 'common');
@@ -66,7 +66,7 @@ try {
     await page.getByRole('tab', { name: '编排', exact: true }).click();
     assert.equal(await page.getByText('通用助手', { exact: true }).count(), 0);
     await page.getByRole('tab', { name: '手动', exact: true }).click();
-    await page.getByRole('button', { name: '添加员工', exact: true }).click();
+    await page.getByRole('button', { name: '添加伙伴', exact: true }).click();
     assert.equal(await page.locator('.ent-mn-pick button').count(), 2);
     assert.equal(await page.getByText('通用助手', { exact: true }).count(), 0);
     await page.getByRole('tab', { name: '会话', exact: true }).click();

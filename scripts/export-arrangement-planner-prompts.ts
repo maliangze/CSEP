@@ -5,11 +5,11 @@ import { planningContractFailure, planningFailure, planningFieldFailure } from '
 
 const systemFile = new URL('../prompts/arrangement-planner-prompts.md', import.meta.url)
 const old = await readFile(systemFile, 'utf8')
-const marker = '# 硅基员工自动编排规划 Agent'
+const marker = '# 硅基伙伴自动编排规划 Agent'
 if (!old.includes(marker)) throw new Error('Planning document has no system-rule marker')
 await writeFile(systemFile, old.slice(0, old.indexOf(marker)).replace(/\r\n/g, '\n') + ARRANGEMENT_PLANNER_RULES + '\n')
 
-const employee: ArrangementPlannerEmployee = { subscriptionId: 'sub-creator', employeeId: 'employee-creator', name: '商品视频创作员工', status: 'ACTIVE', source: 'authorized', canExecute: true, allowedModels: ['CURRENT_MODEL_ID'] }
+const employee: ArrangementPlannerEmployee = { subscriptionId: 'sub-creator', employeeId: 'employee-creator', name: '商品视频创作伙伴', status: 'ACTIVE', source: 'authorized', canExecute: true, allowedModels: ['CURRENT_MODEL_ID'] }
 const attachment = { attachmentId: 'user-photo', sha256: 'a'.repeat(64) }
 const draft: ArrangementPlannerDraft = {
   id: 'example-draft', schemaVersion: 1, revision: 1, owner: { memberId: 'example-member', enterpriseId: 'example-enterprise' },
@@ -25,14 +25,14 @@ const phases: Array<[ArrangementPlannerValidationPhase, unknown]> = [
   ['json-extraction', planningFailure('json-extraction', 'json-not-found')],
   ['json-parse', planningFailure('json-parse', 'invalid-json')],
   ['output-validation', planningContractFailure(0, [{ path: ['inputRefs', 0, 'kind'], code: 'invalid_union' }])],
-  ['employee-validation', planningFieldFailure('employee-validation', 'employee-unavailable', ['nodes', 0, 'subscriptionId'], '使用本轮目录中可执行的有效员工订阅。')],
-  ['model-validation', planningFieldFailure('model-validation', 'model-not-allowed', ['nodes', 0, 'modelId'], '使用当前员工 allowedModels 中的模型。')],
+  ['employee-validation', planningFieldFailure('employee-validation', 'employee-unavailable', ['nodes', 0, 'subscriptionId'], '使用本轮目录中可执行的有效伙伴订阅。')],
+  ['model-validation', planningFieldFailure('model-validation', 'model-not-allowed', ['nodes', 0, 'modelId'], '使用当前伙伴 allowedModels 中的模型。')],
   ['dag-validation', planningFieldFailure('dag-validation', 'invalid-draft', ['nodes', 0, 'dependsOn', 0], '依赖必须引用存在的其他节点，不能自引用、重复或形成循环。')],
 ]
 const sections = phases.map(([phase, error]) => `## ${phase}\n\n\`\`\`text\n${buildArrangementPlannerRepairPrompt(phase, input, error)}\n\`\`\``)
 for (const stage of ['enterprise', 'platform'] as const) {
   const pending = { ...draft, intentAnalysis: { summary: '制作宣传视频', steps: [{ id: 'video-step', title: '制作成片', requiredCapabilities: ['视频制作'], requiredCapabilityIds: [], dependsOn: [] }] },
-    unresolvedSteps: [{ stepId: 'video-step', reason: '等待合适员工授权', requiredCapabilities: ['视频制作'], requiredCapabilityIds: [] }] }
+    unresolvedSteps: [{ stepId: 'video-step', reason: '等待合适伙伴授权', requiredCapabilities: ['视频制作'], requiredCapabilityIds: [] }] }
   const candidate = { ...employee, subscriptionId: `${stage}-candidate`, source: stage, canExecute: false, canApply: true, allowedModels: [] }
   sections.push(`## ${stage} 阶段修正示例\n\n\`\`\`text\n${buildArrangementPlannerRepairPrompt('output-validation', buildArrangementPlannerInput(pending, [candidate], stage))}\n\`\`\``)
 }

@@ -390,7 +390,7 @@ export class ConversationQueueService {
       const pending = record.entries.some(entry => entry.status === 'waiting' || entry.status === 'active' ||
         (!this.options.wechatBindingId && entry.status === 'failed'))
       if (task.activeRunId || this.initialStarts.has(task.id) || this.options.isBusy?.(task.id) || pending) {
-        throw new AppError('INVALID_STATE', { message: '还有等待处理的信息，请先处理或终止后再切换员工或模型。' })
+        throw new AppError('INVALID_STATE', { message: '还有等待处理的信息，请先处理或终止后再切换伙伴或模型。' })
       }
       await operation()
       assert()

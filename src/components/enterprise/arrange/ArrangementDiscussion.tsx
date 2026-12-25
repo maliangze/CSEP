@@ -17,7 +17,7 @@ const scheduledRerunPrompt = { ...rerunPrompt, message: '重新执行本次定�
 
 const rerunStatus: Record<WorkItem['status'], string> = {
   arranging: '已提交重新执行', running: '正在重新执行', completed: '重新执行已完成',
-  failed: '重新执行失败', paused: '重新执行已暂停', 'waiting-user': '重新执行等待确认', 'waiting-employee': '重新执行等待员工',
+  failed: '重新执行失败', paused: '重新执行已暂停', 'waiting-user': '重新执行等待确认', 'waiting-employee': '重新执行等待伙伴',
 }
 
 export function ArrangementDiscussion({ work, workspace, execution }: Props) {

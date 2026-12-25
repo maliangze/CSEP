@@ -238,7 +238,7 @@ export class ArrangementService {
         targetType: candidate.source === 'enterprise' ? 'ENTERPRISE_SUBSCRIPTION' : 'PLATFORM_EMPLOYEE',
         subscriptionId: candidate.source === 'enterprise' ? candidate.subscriptionId : null,
         employeeId: candidate.source === 'platform' ? candidate.employeeId : null,
-        reason: `原任务补充执行员工。任务：${plan.goal}\n节点：${plan.nodes.find(node => node.id === nodeId)?.title}\n匹配依据：${candidate.rationale}`.slice(0, 2000),
+        reason: `原任务补充执行伙伴。任务：${plan.goal}\n节点：${plan.nodes.find(node => node.id === nodeId)?.title}\n匹配依据：${candidate.rationale}`.slice(0, 2000),
         requestedCapabilities: capabilities,
       }, accessRequestIdempotencyKey(taskId, nodeId, `${candidate.source}:${employeeId}`))
       this.assertPlanningScope(scope, generation)
@@ -1223,13 +1223,13 @@ export class ArrangementService {
     ]
     const issues: ArrangementBlockingIssue[] = []
     if (subscriptions.some(item => !item.available || !item.passesThreshold) || general && !generalSubscription) {
-      issues.push({ code: 'EMPLOYEE_UNAVAILABLE', message: general ? '当前模型没有可用的员工授权，请更换模型或联系平台管理员配置员工授权。' : '所选员工当前不可用，请重新选择员工' })
+      issues.push({ code: 'EMPLOYEE_UNAVAILABLE', message: general ? '当前模型没有可用的伙伴授权，请更换模型或联系平台管理员配置伙伴授权。' : '所选伙伴当前不可用，请重新选择伙伴' })
     }
     if (modelIssues.length && !(general && !generalSubscription)) issues.push({
       code: 'MODEL_NOT_ALLOWED',
-      message: draft.mode === 'auto' ? '自动编排选择的模型不可用，请更换模型或联系平台管理员检查模型授权。' : '所选员工不支持当前模型，请重新选择',
+      message: draft.mode === 'auto' ? '自动编排选择的模型不可用，请更换模型或联系平台管理员检查模型授权。' : '所选伙伴不支持当前模型，请重新选择',
     })
-    if (draft.mode === 'auto' && draft.unresolvedSteps?.length) issues.push({ code: 'UNRESOLVED_STEPS', message: '还有工作步骤缺少员工，请先完成员工匹配' })
+    if (draft.mode === 'auto' && draft.unresolvedSteps?.length) issues.push({ code: 'UNRESOLVED_STEPS', message: '还有工作步骤缺少伙伴，请先完成伙伴匹配' })
     if (draft.mode === 'auto') {
       for (const issue of deliveryPlanIssues(draft.nodes)) issues.push({ code: 'DELIVERY_INVALID', message: issue.code === 'DUPLICATE_DELIVERY'
         ? '自动编排中多个步骤使用了相同的交付文件路径，请修改计划后重试。'
@@ -1505,7 +1505,7 @@ function mergeApprovedEmployeeAssignments(
   for (const assignment of [...existing, ...added]) {
     const previous = byStep.get(assignment.stepId)
     if (previous && (previous.employeeId !== assignment.employeeId || previous.subscriptionId !== assignment.subscriptionId)) {
-      throw new AppError('INVALID_STATE', { message: `步骤 ${assignment.stepId} 有冲突的员工绑定，无法确定执行员工。` })
+      throw new AppError('INVALID_STATE', { message: `步骤 ${assignment.stepId} 有冲突的伙伴绑定，无法确定执行伙伴。` })
     }
     byStep.set(assignment.stepId, assignment)
   }
@@ -1559,7 +1559,7 @@ function buildAccessRequestReason(draft: ArrangementDraft, stepId: string, candi
   return `任务目标：${draft.goal}
 所需步骤：${step?.title ?? stepId}
 所需能力：${capabilities}
-候选员工：${candidate.name}
+候选伙伴：${candidate.name}
 匹配说明：${candidate.rationale}`.slice(0, 2000)
 }
 

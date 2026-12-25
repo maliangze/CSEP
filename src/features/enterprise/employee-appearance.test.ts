@@ -3,7 +3,7 @@ import { it } from 'node:test';
 import { employeeAppearance } from './employee-appearance';
 
 it('new employees receive a complete appearance without a configured portrait', () => {
-  for (const id of ['', 'new-subscription', '员工-新增-一', 'employee:with/slashes']) {
+  for (const id of ['', 'new-subscription', '伙伴-新增-一', 'employee:with/slashes']) {
     const appearance = employeeAppearance(id);
     assert.ok(['rounded', 'capsule', 'squircle'].includes(appearance.shell));
     assert.ok(['wide', 'compact', 'arched'].includes(appearance.visor));

@@ -40,7 +40,7 @@ try {
     await page.reload();
     await page.locator('.sep-home').waitFor();
     await page.evaluate(async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); document.querySelector('.ent-scroll').scrollTop = 0; });
-    await page.getByRole('region', { name: '我的员工' }).waitFor();
+    await page.getByRole('region', { name: '我的伙伴' }).waitFor();
     await page.getByRole('region', { name: '热门推荐' }).waitFor();
     await page.getByRole('region', { name: '最近任务' }).waitFor();
     assert.equal(await page.locator('.sep-home').innerText().then(text => text.includes('常用工具')), false, 'Common tools block is deferred');
@@ -71,8 +71,8 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `No horizontal overflow at ${viewport.width}px`);
     await page.screenshot({ path: join(outputDir, `home-${viewport.width}.png`), fullPage: true });
 
-    await page.getByRole('button', { name: '选择员工' }).click();
-    await page.getByRole('dialog', { name: '选择员工' }).waitFor();
+    await page.getByRole('button', { name: '选择伙伴' }).click();
+    await page.getByRole('dialog', { name: '选择伙伴' }).waitFor();
     await page.getByRole('dialog').getByRole('button', { name: /爆品机会评估师/ }).click();
     assert.equal(await page.getByRole('button', { name: '上下文', exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: '截图', exact: true }).count(), 0);

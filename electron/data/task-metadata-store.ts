@@ -1,7 +1,7 @@
 /**
  * electron/data/task-metadata-store.ts — 任务元数据的读写
  *
- * 元数据决定一个任务是对话还是安排，以及参与过哪些员工。
+ * 元数据决定一个任务是对话还是安排，以及参与过哪些伙伴。
  * 路径走 `scope-path.ts`、写走 `atomic-file.ts`。
  */
 import { diagnoseJsonWithBackup, readJsonWithBackup, writeJsonAtomic, type JsonReadDiagnostic } from './atomic-file'

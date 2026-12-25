@@ -121,7 +121,7 @@ export interface AutoPlan {
   /** 工作名称，取目标的第一个短句。 */
   title: string;
   goal: string;
-  /** 全部参与匹配的员工，顺序和员工列表一致 —— 筛选动画按这个顺序逐个扫描。 */
+  /** 全部参与匹配的伙伴，顺序和伙伴列表一致 —— 筛选动画按这个顺序逐个扫描。 */
   pool: AutoMatch[];
   /** 最终的工作阶段，按先后顺序。 */
   stages: AutoStage[];
@@ -133,7 +133,7 @@ function cueHits(text: string, cues: string[]): number {
   return count;
 }
 
-/** 这位员工有多适合这一门类。职能对上给得最多，擅长的事命中一条加一分。 */
+/** 这位伙伴有多适合这一门类。职能对上给得最多，擅长的事命中一条加一分。 */
 function fitness(employee: SiliconEmployee, aspect: Aspect): number {
   let score = 0;
   const rank = aspect.roles.indexOf(employee.roleName);
@@ -185,7 +185,7 @@ function chainOf(goal: string, limit: number): Aspect[] {
 
 /**
  * 按目标选人并排出流程。employees 必须是「现在能派活的人」——
- * 暂时不可用的员工不该出现在筛选动画里，选中了也开不了工。
+ * 暂时不可用的伙伴不该出现在筛选动画里，选中了也开不了工。
  */
 export function planAutoArrange(goal: string, employees: SiliconEmployee[]): AutoPlan | null {
   const text = goal.trim();

@@ -183,7 +183,7 @@ export class SkillLibraryService {
     for (const item of subscriptions) if (!session.catalogs.has(item.subscriptionId)) session.pending?.add(item.subscriptionId)
     await loadBounded(targets.filter(item => capabilityId || session.pending?.has(item.subscriptionId)), async subscription => {
       const response = libraryCatalogSchema.parse(await this.request(scope, () => this.options.platform.skills(subscription.employeeId, token)))
-      if (response.subscriptionId !== subscription.subscriptionId) throw new AppError('INVALID_STATE', { message: '员工技能与订阅不匹配，请刷新技能列表；持续失败请联系平台管理员。' })
+      if (response.subscriptionId !== subscription.subscriptionId) throw new AppError('INVALID_STATE', { message: '伙伴技能与订阅不匹配，请刷新技能列表；持续失败请联系平台管理员。' })
       session.catalogs.set(subscription.subscriptionId, { subscription, skills: response.skills })
       session.pending?.delete(subscription.subscriptionId)
     })
@@ -260,7 +260,7 @@ export class SkillLibraryService {
   private async authorized(capabilityId: string): Promise<{ item: SkillLibraryItem; scope: TaskOwnerScope; token: string }> {
     const scope = this.current().scope
     const item = (await this.listWithDiagnostics({ capabilityId })).items.find(value => value.capability.id === capabilityId)
-    if (!item) throw new AppError('PERMISSION_DENIED', { message: '没有此技能的有效员工授权。' })
+    if (!item) throw new AppError('PERMISSION_DENIED', { message: '没有此技能的有效伙伴授权。' })
     const token = await this.options.token()
     this.checkScope(scope)
     return { item, scope, token }
@@ -287,7 +287,7 @@ export class SkillLibraryService {
     const items = session.snapshot.updatedAt !== undefined || session.snapshot.items.length
       ? session.snapshot.items : await this.list()
     const item = items.find(value => value.capability.id === capabilityId)
-    if (!item) throw new AppError('PERMISSION_DENIED', { message: '没有此技能的有效员工授权。' })
+    if (!item) throw new AppError('PERMISSION_DENIED', { message: '没有此技能的有效伙伴授权。' })
     this.checkScope(scope)
     return { scope, item }
   }
@@ -418,7 +418,7 @@ export class SkillLibraryService {
     this.checkScope(scope)
     session.snapshot = { ...snapshot, updatedAt: session.snapshot.updatedAt }
     const item = snapshot.items.find(value => value.capability.id === capabilityId)
-    if (!item) throw new AppError('PERMISSION_DENIED', { message: '没有此技能的有效员工授权。' })
+    if (!item) throw new AppError('PERMISSION_DENIED', { message: '没有此技能的有效伙伴授权。' })
     return item
   }
 

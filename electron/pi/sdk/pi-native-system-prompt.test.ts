@@ -7,7 +7,7 @@ const end = 'Always read pi .md files completely and follow links to related doc
 
 describe('native Pi prompt translation', () => {
   it('translates only SDK text while retaining real tools, paths, employee rules and skills', () => {
-    const tail = '\n\n# 硅基员工节点执行要求\nAvailable tools:\n<skills>External English skill</skills>'
+    const tail = '\n\n# 硅基伙伴节点执行要求\nAvailable tools:\n<skills>External English skill</skills>'
     const prompt = `${role}\n\nAvailable tools:\n- read: Real tool description\n- media_generate_image: Custom tool\nGuidelines:\n- Unknown English rule\n- Main documentation: D:/actual/README.md\n- Additional docs: D:/actual/docs\n- Examples: D:/actual/examples (extensions, custom tools, SDK)\n- ${end}${tail}\nCurrent working directory: D:/实际工作区`
     const translated = translatePiNativeSystemPrompt(prompt)
     assert.ok(translated.startsWith('你运行在 Pi 中。你通过读取文件、执行命令、编辑代码和创建新文件来帮助用户。'))

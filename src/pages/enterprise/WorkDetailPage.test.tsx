@@ -121,7 +121,7 @@ const { WorkDetailPage } = pageModule.exports as typeof import('./WorkDetailPage
 const work: WorkItem = {
   id: 'work-media', title: '商品图片', goal: '制作商品图片', kind: 'conversation',
   workType: { state: 'resolved', kind: 'conversation' }, status: 'completed', progress: 100,
-  currentEmployeeId: 'employee-a', currentEmployeeName: '电商员工', steps: [], nextUserAction: null,
+  currentEmployeeId: 'employee-a', currentEmployeeName: '电商伙伴', steps: [], nextUserAction: null,
   createdAt: 1, startedAt: 1, completedAt: 2, updatedAt: 2, isActive: false, participants: [], deliverables: [], timeline: [], messages: [], activities: [],
   sharedContext: { goal: '制作商品图片', confirmedInputs: [], previousResults: [], userNotes: [] },
   stopReason: null, workDir: null,
@@ -333,22 +333,22 @@ it('renders a media question and an empty reply form instead of an approval acti
 it('shows each missing employee alongside parallel questions and application status', () => {
   const execution: NonNullable<WorkItem['arrangementExecution']> = { activeRunId: null, status: 'waiting-user', updatedAt: 3,
     nodes: [{ nodeId: 'missing', status: 'waiting-employee', finalFiles: [], employeeReplacement: {
-      nodeId: 'missing', originalSubscriptionId: 'old', reason: '原员工已不可用', status: 'waiting', updatedAt: 3,
-      candidates: [{ stepId: 'missing', employeeId: 'new', subscriptionId: null, source: 'platform', name: '市场分析员工',
+      nodeId: 'missing', originalSubscriptionId: 'old', reason: '原伙伴已不可用', status: 'waiting', updatedAt: 3,
+      candidates: [{ stepId: 'missing', employeeId: 'new', subscriptionId: null, source: 'platform', name: '市场分析伙伴',
         rationale: '具备市场分析技能', canExecute: false, canApply: true }],
     } }, { nodeId: 'video', status: 'interrupted', finalFiles: [], inputRequest: {
       requestId: 'question-a', kind: 'media-spec', question: '需要多长的视频？', requirements: [],
     } }] }
   const item: WorkItem = { ...work, kind: 'flow', status: 'waiting-user', arrangementExecution: execution }
   const html = renderDetail(item)
-  assert.match(html, /市场分析员工/)
-  assert.match(html, /申请员工/)
+  assert.match(html, /市场分析伙伴/)
+  assert.match(html, /申请伙伴/)
   assert.match(html, /重新查找/)
   assert.match(html, /提交补充并继续/)
   execution.nodes[0]!.employeeReplacement!.accessRequests = [{ requestId: 'req', stepId: 'missing', employeeId: 'new', subscriptionId: null,
-    source: 'platform', name: '市场分析员工', status: 'PENDING', requestedCapabilities: [], createdAt: '2026-11-02', updatedAt: '2026-11-02' }]
+    source: 'platform', name: '市场分析伙伴', status: 'PENDING', requestedCapabilities: [], createdAt: '2026-11-02', updatedAt: '2026-11-02' }]
   assert.match(renderDetail(item), /已申请，等待审批/)
-  assert.doesNotMatch(renderDetail(item), />申请员工</)
+  assert.doesNotMatch(renderDetail(item), />申请伙伴</)
 })
 
 it('keeps parallel questions available only while the arrangement can accept replies', () => {
@@ -451,7 +451,7 @@ describe('compact failure notice', () => {
 
   it('combines failed nodes into one frame without a duplicate task-failure banner', () => {
     const flow: WorkItem = { ...work, kind: 'flow', status: 'failed', stopReason: '供应商连接超时',
-      steps: ['video', 'audio'].map(id => ({ id, title: id, employeeId: 'employee-a', employeeName: '员工',
+      steps: ['video', 'audio'].map(id => ({ id, title: id, employeeId: 'employee-a', employeeName: '伙伴',
         input: '', output: '', dependsOn: [], needsConfirm: false, state: 'failed' })),
       arrangementExecution: { activeRunId: null, status: 'failed', updatedAt: 1,
         nodes: ['video', 'audio'].map(nodeId => ({ nodeId, status: 'failed', finalFiles: [] })) } };
@@ -782,7 +782,7 @@ describe('WorkDetailPage media entry', () => {
   });
 
   it('shows no pending confirmation or spinner after a scheduled run closes and lists its saved images', () => {
-    const step: WorkItem['steps'][number] = { id: 'draft', title: '生成内容', employeeId: 'employee-a', employeeName: '员工',
+    const step: WorkItem['steps'][number] = { id: 'draft', title: '生成内容', employeeId: 'employee-a', employeeName: '伙伴',
       input: '', output: '', dependsOn: [], needsConfirm: false, state: 'waiting-user' };
     const scheduledWork: WorkItem = { ...work, kind: 'flow', status: 'waiting-user', workType: { state: 'resolved', kind: 'arrangement' },
       scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' }, steps: [step, { ...step, id: 'done', state: 'done' },
@@ -886,7 +886,7 @@ describe('WorkDetailPage media entry', () => {
   it('shows the real media waiting stage instead of a fabricated percentage', () => {
     const flow: WorkItem = { ...work, kind: 'flow', status: 'running', progress: 50,
       workType: { state: 'resolved', kind: 'arrangement' },
-      steps: [{ id: 'image', title: '生成媒体', employeeId: 'employee-a', employeeName: '员工', input: '', output: '', dependsOn: [], needsConfirm: false, state: 'running' }],
+      steps: [{ id: 'image', title: '生成媒体', employeeId: 'employee-a', employeeName: '伙伴', input: '', output: '', dependsOn: [], needsConfirm: false, state: 'running' }],
       arrangementExecution: { activeRunId: 'run-1', status: 'running', updatedAt: 1,
         nodes: [{ nodeId: 'image', status: 'running', finalFiles: [] }],
         media: [{ nodeId: 'image', nodeRunId: 'run-1', kind: 'video', operation: 'text-to-video', inputs: [], pendingActions: [],
@@ -902,7 +902,7 @@ describe('WorkDetailPage media entry', () => {
   it('keeps the failed-node retry visible alongside running peers and saved media', () => {
     const flow: WorkItem = { ...work, kind: 'flow', status: 'running',
       workType: { state: 'resolved', kind: 'arrangement' },
-      steps: ['failed', 'peer'].map(id => ({ id, title: id, employeeId: 'employee-a', employeeName: '员工',
+      steps: ['failed', 'peer'].map(id => ({ id, title: id, employeeId: 'employee-a', employeeName: '伙伴',
         input: '', output: '', dependsOn: [], needsConfirm: false, state: id === 'failed' ? 'failed' : 'running' })),
       arrangementExecution: { activeRunId: 'parent', status: 'running', updatedAt: 1,
         nodes: [{ nodeId: 'failed', status: 'failed', finalFiles: [] }, { nodeId: 'peer', status: 'running', finalFiles: [] }],
@@ -933,7 +933,7 @@ describe('WorkDetailPage media entry', () => {
   it('keeps file results to the name and actions without notes or premature empty copy', () => {
     const html = renderDetail({ ...work, deliverables: [{ id: 'report', name: 'report.docx', path: 'C:\\work\\report.docx', note: '内部节点交付说明', format: 'docx' }] });
     assert.match(html, /report\.docx/);
-    assert.doesNotMatch(html, /内部节点交付说明|暂无产出结果|员工还没有产出文件/);
+    assert.doesNotMatch(html, /内部节点交付说明|暂无产出结果|伙伴还没有产出文件/);
   });
 
   it('renders registered Kdocs PDFs as online results only and ignores unsafe URLs', () => {
@@ -956,7 +956,7 @@ describe('WorkDetailPage media entry', () => {
       arrangementExecution: { activeRunId: null, status: 'completed' as const, nodes: [], updatedAt: 1, media: [] } };
     const html = renderDetail(flow);
     assert.match(html, /暂无产出结果/);
-    assert.doesNotMatch(html, /员工还没有产出文件|尚无视频任务/);
+    assert.doesNotMatch(html, /伙伴还没有产出文件|尚无视频任务/);
   });
 
   it('lists saved files under a separate unverified group even when the work failed', () => {

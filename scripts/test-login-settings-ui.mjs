@@ -32,7 +32,7 @@ function LoginFixture() {
  const [accounts, setAccounts] = React.useState([account('one@example.test'),account('two@example.test')]);
  return React.createElement(LoginPage,{encryptionAvailable:true,rememberedAccounts:accounts,onAccountListChange:setAccounts,onLoginSuccess:()=>{}});
 }
-const employee = {id:'employee-a',name:'员工甲',mark:'甲',availability:'ready',assignedToMe:true,intro:'测试职责',goodAt:[],cannotDo:[],lastWorkedAt:null,allowedModels:['model-a','model-b'],skillIds:[],permissions:[],roleName:'',department:null};
+const employee = {id:'employee-a',name:'伙伴甲',mark:'甲',availability:'ready',assignedToMe:true,intro:'测试职责',goodAt:[],cannotDo:[],lastWorkedAt:null,allowedModels:['model-a','model-b'],skillIds:[],permissions:[],roleName:'',department:null};
 window.showChat = () => root.render(React.createElement(FeedbackProvider,null,React.createElement('div',{className:'ent-shell',style:{display:'block',padding:24}},React.createElement(ArrangeWorkPage,{mode:'chat',workspace:{myEmployees:[employee],templates:[],arrangeSeed:null,busy:false,seedArrange:()=>{},navigate:()=>{},startConversation:async (...args)=>{window.calls.push(args)},chooseFolder:async()=>null}}))));
 root.render(React.createElement(FeedbackProvider,null,React.createElement(LoginFixture)));
 </script></body></html>`;
@@ -85,7 +85,7 @@ try {
   await employeePicker.getByText('通用助手',{exact:true}).waitFor();
   assert.ok(await page.getByRole('button',{name:'开始工作',exact:true}).isDisabled());
   await employeePicker.click();
-  await page.getByRole('option',{name:/员工甲/}).click();
+  await page.getByRole('option',{name:/伙伴甲/}).click();
   assert.equal(await page.getByLabel('访问权限',{exact:true}).locator('option').count(),3);
   assert.equal(await page.getByLabel('模型',{exact:true}).textContent(),'model-a');
   assert.equal(await page.getByRole('dialog').count(),0);

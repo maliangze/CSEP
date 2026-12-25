@@ -16,7 +16,7 @@ export function KnowledgeGrants({ client, base }: { client: KnowledgeClient; bas
   const mutation = useKnowledgeMutation()
   const grants = useKnowledgeQuery(client, { action: 'grants', kbId: base.id, page, pageSize: 20, keyword }, revision)
   return <section className="kb-section" aria-label="成员授权">
-    <header className="kb-toolbar"><div><h2>成员授权</h2><p>授权给本企业成员，不绑定员工订阅或部门。</p></div><button className="ent-btn primary" onClick={() => setAdding(true)}><Plus size={15} />添加成员</button></header>
+    <header className="kb-toolbar"><div><h2>成员授权</h2><p>授权给本企业成员，不绑定伙伴订阅或部门。</p></div><button className="ent-btn primary" onClick={() => setAdding(true)}><Plus size={15} />添加成员</button></header>
     <KnowledgeSearchForm placeholder="搜索已授权成员" onSearch={value => { setKeyword(value); setPage(1) }} />
     <KnowledgeErrorNotice error={grants.error || mutation.error} onRetry={() => refresh(value => value + 1)} />
     {grants.loading ? <p role="status">正在加载授权成员…</p> : grants.data && !grants.data.items.length ? <div className="kb-empty"><Users size={30} /><p>暂无匹配的授权成员。</p></div> : null}

@@ -108,14 +108,14 @@ export function MultimediaSettings() {
         const result = await window.electronAPI.getSubscriptions()
         if (cancelled) return
         if (!result.success || !result.data) {
-          setDirectory({ loading: false, employees: [], error: result.error?.message || '员工列表获取失败，请重试。' })
+          setDirectory({ loading: false, employees: [], error: result.error?.message || '伙伴列表获取失败，请重试。' })
           return
         }
         const employees = result.data.filter(employee => employee.status === 'ACTIVE')
         setSubscriptionId(current => employees.some(employee => employee.subscriptionId === current) ? current : employees[0]?.subscriptionId ?? '')
         setDirectory({ loading: false, employees, error: null })
       } catch {
-        if (!cancelled) setDirectory({ loading: false, employees: [], error: '员工列表获取失败，请重试。' })
+        if (!cancelled) setDirectory({ loading: false, employees: [], error: '伙伴列表获取失败，请重试。' })
       }
     })()
     return () => { cancelled = true }
@@ -149,9 +149,9 @@ export function MultimediaSettings() {
 
   return <div className="ent-multimedia-settings">
     <div className="ent-multimedia-toolbar">
-      <label htmlFor={`${id}-employee`}>硅基员工</label>
+      <label htmlFor={`${id}-employee`}>硅基伙伴</label>
       <select id={`${id}-employee`} value={subscriptionId} disabled={directory.loading || !directory.employees.length} onChange={event => { setSubscriptionId(event.target.value); setProfileId('') }}>
-        {!directory.employees.length ? <option value="">{directory.loading ? '正在加载' : '暂无可用员工'}</option> : directory.employees.map(employee => <option key={employee.subscriptionId} value={employee.subscriptionId}>{employee.name}</option>)}
+        {!directory.employees.length ? <option value="">{directory.loading ? '正在加载' : '暂无可用伙伴'}</option> : directory.employees.map(employee => <option key={employee.subscriptionId} value={employee.subscriptionId}>{employee.name}</option>)}
       </select>
       <button type="button" className="ent-settings-icon" title="刷新多媒体信息" aria-label="刷新多媒体信息" disabled={loading} onClick={() => setRevision(value => value + 1)}><RefreshCw size={16} className={loading ? 'ent-spin' : undefined} aria-hidden /></button>
     </div>
@@ -161,7 +161,7 @@ export function MultimediaSettings() {
         <input type="radio" name={`${id}-kind`} value={value} checked={kind === value} onChange={() => { setKind(value); setProfileId('') }} /><Icon size={16} aria-hidden /><span>{value === 'image' ? '图片' : '视频'}</span>
       </label> })}
     </fieldset>
-    {error ? <p className="ent-profile-error" role="alert">{error}</p> : loading ? <p className="ent-multimedia-status" role="status">正在获取多媒体信息…</p> : !directory.employees.length ? <p className="ent-multimedia-status">暂无可用的硅基员工</p> : kind === 'image' && data?.imageError ? <p className="ent-profile-error" role="alert">{data.imageError}</p> : !selected ? <p className="ent-multimedia-status">该员工暂无可用的{kind === 'image' ? '图片' : '视频'}能力</p> : <>
+    {error ? <p className="ent-profile-error" role="alert">{error}</p> : loading ? <p className="ent-multimedia-status" role="status">正在获取多媒体信息…</p> : !directory.employees.length ? <p className="ent-multimedia-status">暂无可用的硅基伙伴</p> : kind === 'image' && data?.imageError ? <p className="ent-profile-error" role="alert">{data.imageError}</p> : !selected ? <p className="ent-multimedia-status">该伙伴暂无可用的{kind === 'image' ? '图片' : '视频'}能力</p> : <>
       {profiles.length > 1 ? <div className="ent-multimedia-profile-select"><label htmlFor={`${id}-profile`}>模型配置</label><select id={`${id}-profile`} value={selected.profileId} onChange={event => setProfileId(event.target.value)}>{profiles.map(profile => <option key={profile.profileId} value={profile.profileId}>{profile.displayName}{profile.profileId === runtime?.defaultProfileId ? '（默认）' : ''}</option>)}</select></div> : null}
       <ProfileDetails profile={selected} isDefault={selected.profileId === runtime?.defaultProfileId} />
     </>}

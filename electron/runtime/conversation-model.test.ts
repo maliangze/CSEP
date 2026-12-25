@@ -42,7 +42,7 @@ for (const general of [false, true]) {
     const authorize = async (subscriptionId: string, modelId = 'model-a') => ({
       subscriptionId, modelId, gatewayUrl: `http://127.0.0.1:${address.port}/v1`,
       modelDisplayName: modelId === 'model-a' ? '模型甲' : undefined,
-      employeeProfile: { name: '市场分析专家（数据版）' }, systemPrompt: '员工业务要求：参考市场数据。',
+      employeeProfile: { name: '市场分析专家（数据版）' }, systemPrompt: '伙伴业务要求：参考市场数据。',
     })
     const createRuntime = () => new TaskRuntime({
       taskManager: manager, taskRunStore: runs, workPlanStore: plans,
@@ -97,11 +97,11 @@ for (const general of [false, true]) {
       for (const [index, request] of requests.entries()) {
         const system = request.messages.find(message => message.role === 'system' || message.role === 'developer')?.content
         assert.ok(typeof system === 'string')
-        const role = general ? '宇彤枢云的通用助手' : '宇彤枢云的硅基员工「市场分析专家（数据版）」'
+        const role = general ? '宇彤枢云的通用助手' : '宇彤枢云的硅基伙伴「市场分析专家（数据版）」'
         assert.ok(system.includes(`当前角色："${role}"`))
         assert.ok(system.includes(`当前模型名称："${index === 0 ? '模型甲' : 'model-b'}"`))
         assert.equal(system.split('## 当前身份与模型').length, 2)
-        assert.equal(system.includes('员工业务要求：参考市场数据。'), !general)
+        assert.equal(system.includes('伙伴业务要求：参考市场数据。'), !general)
       }
       const records = await runs.list(owner, task.id)
       assert.deepEqual(records.map(record => record.modelId).sort(), ['model-a', 'model-b', 'model-b'])

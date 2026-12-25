@@ -71,7 +71,7 @@ describe('authenticated ZIP reader', () => {
     ]) {
       const bytes = Buffer.from(base)
       mutate(bytes)
-      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), /员工技能包/)
+      assert.throws(() => readSkillZip(bytes, zipDescriptor(bytes, files)), /伙伴技能包/)
     }
   })
 
@@ -213,7 +213,7 @@ describe('authenticated ZIP reader', () => {
     for (const mutate of mutations) {
       const bytes = Buffer.from(base)
       mutate(bytes)
-      assert.throws(() => readSkillZip(bytes, { ...zipDescriptor(base, files), artifactSha256: packageSha256(bytes) }), /员工技能包/)
+      assert.throws(() => readSkillZip(bytes, { ...zipDescriptor(base, files), artifactSha256: packageSha256(bytes) }), /伙伴技能包/)
     }
     const truncated = base.subarray(0, base.length - 1)
     assert.throws(() => readSkillZip(truncated, zipDescriptor(truncated, files)), { code: 'SKILL_ZIP_FORMAT_INVALID' })

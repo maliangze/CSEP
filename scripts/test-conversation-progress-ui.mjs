@@ -100,7 +100,7 @@ try {
     await process.locator('.ent-conversation-thinking').last().locator('summary').click()
     await page.getByText('离开页面后仍在继续分析。', { exact: true }).waitFor()
     await process.locator(':scope > summary').click()
-    await page.getByRole('textbox', { name: '给员工的下一句话' }).fill('补充一份竞品对比')
+    await page.getByRole('textbox', { name: '给伙伴的下一句话' }).fill('补充一份竞品对比')
     await page.getByRole('button', { name: '发送', exact: true }).click()
     await page.getByText('等待处理 1/10', { exact: true }).waitFor()
     assert.equal(await page.locator('.feedback-dialog').count(), 0)

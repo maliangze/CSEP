@@ -101,7 +101,7 @@ export function layoutSteps(steps: WorkDraftStep[]): WorkDraftStep[] {
 }
 
 /**
- * 点员工列表（而不是拖）时新步骤摆在哪。
+ * 点伙伴列表（而不是拖）时新步骤摆在哪。
  * 键盘用户只能点，所以这个路径必须存在，不能只支持拖拽。
  */
 export function nextSpot(steps: WorkDraftStep[]): { x: number; y: number } {
@@ -132,7 +132,7 @@ export function wouldCycle(steps: WorkDraftStep[], fromId: string, toId: string)
 /** 一个步骤缺什么才不能开工。返回空数组表示这一步填全了。 */
 export function stepProblems(step: WorkDraftStep): string[] {
   const out: string[] = [];
-  if (!step.employeeId) out.push('还没有指定硅基员工');
+  if (!step.employeeId) out.push('还没有指定硅基伙伴');
   if (!step.title.trim()) out.push('还没有写工作内容');
   return out;
 }
@@ -141,7 +141,7 @@ export function stepProblems(step: WorkDraftStep): string[] {
  * 整张图能不能开工。返回第一条人话错误，null 表示可以。
  * 顺序刻意和用户的注意力一致：先说「有没有步骤」，再说「步骤填全了吗」，最后才说结构问题。
  *
- * 空步骤（还没拖人进来）返回 null：那是初始态，不是错误。界面上「添加员工」
+ * 空步骤（还没拖人进来）返回 null：那是初始态，不是错误。界面上「添加伙伴」
  * 按钮和引导区已经在说明下一步该做什么，再弹一句校验文案是重复的。
  * 调用方要区分「初始态」和「可以开工」，用 steps.length 判断，不要靠这句话。
  */

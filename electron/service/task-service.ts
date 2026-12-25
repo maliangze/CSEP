@@ -121,7 +121,7 @@ export class TaskService {
 
   /**
    * 建任务 + 落一份元数据。`task:create` 与 `conversation:create` 的公共部分
-   * 授权必须在建任务之前：建完再发现员工不可用，就留下一个永远跑不起来的任务。
+   * 授权必须在建任务之前：建完再发现伙伴不可用，就留下一个永远跑不起来的任务。
    */
   async create(input: CreateTaskInput, kind: TaskMetadata['kind']): Promise<TaskReadView> {
     const scope = this.scope()
@@ -218,7 +218,7 @@ export class TaskService {
     }
   }
 
-  /** 重试。与 execute 一样要先确认任务归属与员工可用性。 */
+  /** 重试。与 execute 一样要先确认任务归属与伙伴可用性。 */
   async retry(taskId: string, nodeId?: string, inputReply?: ArrangementInputReply): Promise<void> {
     return this.withTaskGroup(taskId, 'start', () => this.retryOnce(taskId, nodeId, inputReply))
   }
@@ -470,7 +470,7 @@ export class TaskService {
         ? await this.deps.employees.authorizeModel(modelId)
         : await this.deps.employees.authorize(subscriptionId, modelId)
       if (!grant || grant.modelId !== modelId || (input.subscriptionId !== null && grant.subscriptionId !== subscriptionId)) {
-        throw new AppError('EMPLOYEE_UNAVAILABLE', { message: '当前员工或模型不可用，请重新选择。' })
+        throw new AppError('EMPLOYEE_UNAVAILABLE', { message: '当前伙伴或模型不可用，请重新选择。' })
       }
       subscriptionId = grant.subscriptionId
       modelId = grant.modelId
@@ -836,10 +836,10 @@ export class TaskService {
   }
 
   /**
-   * 员工必须当下可用才放行。授权顺带把技能备好，结果由运行时在入队时复用（C4）。
-   * `subscriptionId` 为空说明任务没绑定员工——那是数据问题，同样不能跑。
+   * 伙伴必须当下可用才放行。授权顺带把技能备好，结果由运行时在入队时复用（C4）。
+   * `subscriptionId` 为空说明任务没绑定伙伴——那是数据问题，同样不能跑。
    *
-   * 当前错误码表仍使用 `INVALID_ARGUMENT` 表达无效员工选择；更细的错误码需要独立的
+   * 当前错误码表仍使用 `INVALID_ARGUMENT` 表达无效伙伴选择；更细的错误码需要独立的
    * 对外协议变更，不能在本服务内悄悄改变。
    */
   private async requireAuthorizedEmployee(subscriptionId: string | null | undefined): Promise<void> {

@@ -10,7 +10,7 @@ export function EmployeePortrait({ employee }: Props): React.JSX.Element {
   const appearance = employeeAppearance(employee.id);
   const pose = employee.availability;
   return <span className="employee-portrait" role="img"
-    aria-label={`${employee.name}，${EMPLOYEE_AVAILABILITY[pose].label}数字员工形象`}
+    aria-label={`${employee.name}，${EMPLOYEE_AVAILABILITY[pose].label}数字伙伴形象`}
     data-character="soft-digital-companion" data-pose={pose}
     data-appearance={`${appearance.shell}-${appearance.visor}-${appearance.ear}-${appearance.core}-${appearance.palette}-${appearance.expression}`}
     data-palette={appearance.palette} data-expression={appearance.expression}

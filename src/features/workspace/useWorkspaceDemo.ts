@@ -208,7 +208,7 @@ function mapTaskStatus(status: ClientTask['status']): TaskStatus {
   }
 }
 
-function mapClientTask(task: ClientTask, employeeName = '硅基员工', type?: TaskType, streamedText?: string): Task {
+function mapClientTask(task: ClientTask, employeeName = '硅基伙伴', type?: TaskType, streamedText?: string): Task {
   const createdAt = new Date(task.createdAt).toISOString();
   const updatedAt = new Date(task.completedAt ?? task.startedAt ?? task.createdAt).toISOString();
   const isConversation = type ?? (task.prompt.startsWith(WORKFLOW_PROMPT_MARKER) ? 'workflow' : 'conversation');
@@ -260,7 +260,7 @@ export function useWorkspaceDemo(options: { subscriptionId?: string; employeeNam
     avatar: instance.template.avatar ?? null,
     avatarAsset: instance.template.avatarAsset ?? null,
     // 旧版或当前 SEP 实例响应可能省略可选的模型列表。
-    // 保留员工显示，避免登录时整个工作区崩溃。
+    // 保留伙伴显示，避免登录时整个工作区崩溃。
     modelOptions: (Array.isArray(instance.allowedModels) ? instance.allowedModels : []).map((id, index) => ({ id, displayName: id, providerName: 'SEP Gateway', description: '授权模型', isDefault: index === 0, supportsTools: true })),
   })), [options.instances]);
   const [skills, setSkills] = useState(initialSkills);
@@ -362,7 +362,7 @@ export function useWorkspaceDemo(options: { subscriptionId?: string; employeeNam
     setError(null);
     try {
       const subscriptionId = conversationDraft.employeeId || options.subscriptionId;
-      if (!subscriptionId) throw new Error('请选择一位硅基员工');
+      if (!subscriptionId) throw new Error('请选择一位硅基伙伴');
       const result = await window.electronAPI.createTask({ title: trimmed.slice(0, 80), prompt: trimmed, workDir: conversationDraft.workspace.path || undefined, subscriptionId });
       if (!result.success || !result.task) throw new Error(result.error?.message || '创建任务失败');
       taskTypeById.current.set(result.task.id, 'conversation');

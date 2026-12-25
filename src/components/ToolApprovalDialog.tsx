@@ -92,11 +92,11 @@ function compositionApproval(input: unknown): string | undefined {
   return `在本机合成并保存 MP4？${aspect}，${resolution}p，预计 ${seconds(durationSeconds)} 秒。原素材不会被覆盖。\n\n${lines.join('\n')}`
 }
 const messages: Readonly<Record<string, string>> = {
-  bash: '允许员工在本机执行命令？此操作可能修改文件或访问系统资源。',
+  bash: '允许伙伴在本机执行命令？此操作可能修改文件或访问系统资源。',
   [CAD_BUILD_TOOL_NAME]: '允许用当前系统账号运行生成的 CAD Python 脚本？脚本可以读取或修改该账号可访问的文件，也可以访问网络。',
   [RUN_PYTHON_TOOL]: '允许运行本次生成的 Python 代码？文件访问仍遵循本次任务权限。',
-  write: '允许员工创建或覆盖文件？覆盖后原有内容可能无法恢复。',
-  edit: '允许员工修改文件内容？',
+  write: '允许伙伴创建或覆盖文件？覆盖后原有内容可能无法恢复。',
+  edit: '允许伙伴修改文件内容？',
   media_cancel_job: '允许请求平台取消图片任务？取消结果以平台返回为准，不代表退款。',
   local_media_process: '允许在本机处理所选素材并保存新文件？原素材不会被覆盖。',
   mcp__playwright__browser_navigate: '允许打开指定网页？',
@@ -164,7 +164,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny }: Props) {
     const name = toolName === OFFICE_TOOL_NAME ? 'OfficeCLI' : /^[\w.-]{1,128}$/.test(toolName) ? toolName : undefined
     let message = Object.hasOwn(messages, toolName) ? messages[toolName] : request.registeredTool === true
       ? name ? `允许本次使用 ${name}？` : '允许本次使用该工具？'
-      : `员工请求执行未知工具“${toolName}”，风险无法确认，建议拒绝。是否仍允许？`
+      : `伙伴请求执行未知工具“${toolName}”，风险无法确认，建议拒绝。是否仍允许？`
     const externalWrite = toolName === NATIVE_FIXTURE_EXTERNAL_WRITE
     let fixtureWorkspace = false
     if (externalWrite) {
@@ -216,7 +216,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny }: Props) {
     const workspaceBrowser = request.summary?.kind === 'browser-workspace'
     if (workspaceBrowser && !summaryMessage) { settle(false); return }
     message = summaryMessage ?? message
-    if (browserHandoff) message = '浏览器窗口已打开，请完成登录、扫码或验证，再点击“已完成，继续”。员工将在原页面继续操作。请在 3 分钟内完成；取消或超时会关闭此浏览器会话。'
+    if (browserHandoff) message = '浏览器窗口已打开，请完成登录、扫码或验证，再点击“已完成，继续”。伙伴将在原页面继续操作。请在 3 分钟内完成；取消或超时会关闭此浏览器会话。'
     if (detectedHandoff) message = '请在浏览器中完成登录或验证。检测到完成后会自动继续；若未自动继续，可点击“已完成，继续”。本轮读取接管后同一标签页、同一站点的网页快照无需再确认，不包括保存文件或提交操作。请在 3 分钟内完成。'
     if (input.success && ['bash', 'write', 'edit'].includes(request.toolName)) {
       const target = request.toolName === 'bash' ? input.data.command : input.data.path

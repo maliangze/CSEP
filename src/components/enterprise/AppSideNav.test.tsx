@@ -15,7 +15,7 @@ const dependencies: Record<string, unknown> = {
   'react/jsx-runtime': jsxRuntime,
   './EmployeeFace': { EmployeeFace: () => React.createElement('span', { className: 'ent-face' }) },
   './IconHint': { IconHint: ({ label, children }: { label: string; children: React.ReactElement }) => React.createElement('span', { 'data-hint': label }, children) },
-  './MarketplaceButton': { MarketplaceButton: () => React.createElement('button', { 'aria-label': '员工市场' }) },
+  './MarketplaceButton': { MarketplaceButton: () => React.createElement('button', { 'aria-label': '伙伴市场' }) },
   './icon-navigation.css': {},
 };
 const filename = fileURLToPath(new URL('./AppSideNav.tsx', import.meta.url));
@@ -76,7 +76,7 @@ test('places connectors between knowledge and compute and marks its page active'
 
 test('places the marketplace below internal navigation and above the account without selecting it', () => {
   const html = render('records');
-  assert.ok(html.indexOf('aria-label="算力中心"') < html.indexOf('aria-label="员工市场"'));
-  assert.ok(html.indexOf('aria-label="员工市场"') < html.indexOf('class="ent-side-account'));
-  assert.doesNotMatch(html, /aria-label="员工市场"[^>]*aria-current/);
+  assert.ok(html.indexOf('aria-label="算力中心"') < html.indexOf('aria-label="伙伴市场"'));
+  assert.ok(html.indexOf('aria-label="伙伴市场"') < html.indexOf('class="ent-side-account'));
+  assert.doesNotMatch(html, /aria-label="伙伴市场"[^>]*aria-current/);
 });

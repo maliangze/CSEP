@@ -119,7 +119,7 @@ function mapAuthApiError(error: AuthApiError): IpcErrorEnvelope {
     const reason = typeof nested.reason === 'string' && Object.hasOwn(reasons, nested.reason) ? reasons[nested.reason] : '技能包暂不允许安装'
     return envelope('INVALID_STATE', `${reason}，请联系平台管理员。`)
   }
-  // 技能缺失要与"员工不存在"区分开：前者管理员发布一下就能好，后者不能。
+  // 技能缺失要与"伙伴不存在"区分开：前者管理员发布一下就能好，后者不能。
   if ([401, 403].includes(error.statusCode) && error.error.diagnostic?.source === 'upstream') {
     return envelope('SERVICE_UNAVAILABLE', '上游服务拒绝了访问凭据或授权，请联系平台管理员。')
   }

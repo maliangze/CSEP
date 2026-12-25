@@ -92,12 +92,12 @@ test('empty search preserves ordering and the version filter', () => {
 test('missing employees do not crash or prevent skill metadata searches', () => {
   assert.deepEqual(ids(filterSkillLibrary(skills, [], '设计', 'all')), ['ui', 'api']);
   assert.deepEqual(filterSkillLibrary(skills, [], 'Alice', 'all'), []);
-  assert.deepEqual(filterSkillLibrary(skills, employees, '未匹配的员工', 'all'), []);
+  assert.deepEqual(filterSkillLibrary(skills, employees, '未匹配的伙伴', 'all'), []);
   assert.deepEqual(filterSkillLibrary([], employees, '前端', 'all'), []);
 });
 
 test('employee search uses the current employee list without stale names', () => {
-  const renamed = employees.map(employee => ({ ...employee, name: '新员工' }));
+  const renamed = employees.map(employee => ({ ...employee, name: '新伙伴' }));
   assert.deepEqual(filterSkillLibrary(skills, renamed, 'Alice', 'all'), []);
-  assert.deepEqual(ids(filterSkillLibrary(skills, renamed, '新员工', 'all')), ['ui', 'shared', 'api']);
+  assert.deepEqual(ids(filterSkillLibrary(skills, renamed, '新伙伴', 'all')), ['ui', 'shared', 'api']);
 });

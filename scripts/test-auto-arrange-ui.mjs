@@ -56,15 +56,15 @@ try {
    await reset('normal');await page.getByRole('button',{name:'开始自动编排'}).click();
    await page.getByText('正在分析你的工作目标',{exact:true}).waitFor();
    await page.evaluate(()=>window.emit('arrangement_employee_considering',{subscriptionId:'sub-spare'}));
-   await page.getByText('正在匹配最适合完成任务的员工……',{exact:true}).waitFor();
+   await page.getByText('正在匹配最适合完成任务的伙伴……',{exact:true}).waitFor();
    assert.equal(await page.locator('.ent-aa-team, .ent-aa-card').count(),0,'no employee identities before the result');
    assert.equal(await page.locator('.ent-aa-strip li').count(),4);
    assert.equal(await page.getByRole('button',{name:'确认并开始工作',exact:true}).count(),0);
    await page.screenshot({path:join(tmpdir(),'sep-auto-selecting-'+width+'.png')});
    await page.evaluate(()=>window.complete());
-   await page.getByRole('group',{name:'已选中的员工'}).waitFor();
+   await page.getByRole('group',{name:'已选中的伙伴'}).waitFor();
    assert.equal(await page.locator('.ent-aa-team-member').count(),2);
-   assert.equal(await page.locator('.ent-aa-team').getByText('候补员工',{exact:true}).count(),0);
+   assert.equal(await page.locator('.ent-aa-team').getByText('候补伙伴',{exact:true}).count(),0);
    await page.waitForFunction(()=>document.querySelector('.ent-aa-flow .ent-aa-link.in'));
    await page.getByRole('button',{name:'确认并开始工作',exact:true}).waitFor();
    assert.equal(await page.locator('.ent-flowcard.in').count(),2);
@@ -122,7 +122,7 @@ try {
    await selectComposerModel(page, 'model');
    await page.getByRole('button',{name:'开始自动编排'}).click();
    await page.getByText('正在分析你的工作目标',{exact:true}).waitFor();
-   await page.getByText('正在匹配最适合完成任务的员工……',{exact:true}).waitFor();
+   await page.getByText('正在匹配最适合完成任务的伙伴……',{exact:true}).waitFor();
    assert.equal(await page.locator('.ent-aa-team-member').count(),0);
    assert.equal(await page.getByRole('button',{name:'确认并开始工作',exact:true}).count(),0);
    assert.equal(await page.evaluate(()=>window.counts.start),0);
@@ -132,7 +132,7 @@ try {
    await page.getByText('正在分析你的工作目标',{exact:true}).waitFor();
    await page.evaluate(()=>window.complete());
    await page.getByRole('button',{name:'确认并开始工作',exact:true}).click();
-   await page.getByRole('dialog').filter({hasText:'所选员工当前不可用，请重新选择员工'}).waitFor();
+   await page.getByRole('dialog').filter({hasText:'所选伙伴当前不可用，请重新选择伙伴'}).waitFor();
    assert.equal(await page.evaluate(()=>window.counts.start),0);
    await page.getByRole('button',{name:'知道了',exact:true}).click();
    await page.getByRole('button',{name:'确认并开始工作',exact:true}).click();

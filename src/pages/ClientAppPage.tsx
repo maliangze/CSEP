@@ -72,7 +72,7 @@ interface Props {
   employeeStatusLoad?: EmployeeLoadState;
   unsubscribedEmployees?: UnsubscribedEmployeeStat;
   onLogout: () => void | Promise<void>;
-  /** 企业管理员才看到技能审核与员工权限入口。平台接口未开放，暂按 false。 */
+  /** 企业管理员才看到技能审核与伙伴权限入口。平台接口未开放，暂按 false。 */
   canManage?: boolean;
 }
 
@@ -256,8 +256,8 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
       />
       <div className="ent-shell-main">
         {topBar}
-        <EmployeeLoadNotice state={employeeLoad} loadingLabel="正在加载员工列表" retryLabel="重试加载员工列表" />
-        <EmployeeLoadNotice state={employeeStatusLoad} loadingLabel="正在加载员工状态" retryLabel="重试加载员工状态" />
+        <EmployeeLoadNotice state={employeeLoad} loadingLabel="正在加载伙伴列表" retryLabel="重试加载伙伴列表" />
+        <EmployeeLoadNotice state={employeeStatusLoad} loadingLabel="正在加载伙伴状态" retryLabel="重试加载伙伴状态" />
         <div
           className={`ent-scroll${contentRoute.name === 'organization' ? ' ent-scroll-no-overflow' : ''}${contentRoute.name === 'skills' ? ' ent-scroll-skills' : ''}${isHome ? ' ent-scroll-home' : ''}${['arrange', 'records', 'work'].includes(contentRoute.name) ? ' ent-scroll-work' : ''}`}
           ref={scroll}

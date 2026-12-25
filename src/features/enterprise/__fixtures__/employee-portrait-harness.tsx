@@ -30,15 +30,15 @@ function Harness() {
       .portrait-review-live .employee-portrait { width:150px;height:180px; }
       @media(max-width:680px){.portrait-review-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.portrait-review-grid .employee-portrait{height:210px;}}
     `}</style>
-    <header className="portrait-review-header"><div><h1 style={{ fontSize: 22, margin: '0 0 8px' }}>柔和立体数字伙伴 · 四种状态</h1><p style={{ margin: 0, color: 'var(--ent-ink-3)', fontSize: 13 }}>每位员工拥有固定配色与表情，真实状态决定工作动作。</p></div><button type="button" className="ent-btn" onClick={() => setDark(value => !value)}>切换主题</button></header>
-    <section className="portrait-review-grid" aria-label="四种员工状态">
+    <header className="portrait-review-header"><div><h1 style={{ fontSize: 22, margin: '0 0 8px' }}>柔和立体数字伙伴 · 四种状态</h1><p style={{ margin: 0, color: 'var(--ent-ink-3)', fontSize: 13 }}>每位伙伴拥有固定配色与表情，真实状态决定工作动作。</p></div><button type="button" className="ent-btn" onClick={() => setDark(value => !value)}>切换主题</button></header>
+    <section className="portrait-review-grid" aria-label="四种伙伴状态">
       {states.map((availability, index) => <figure key={availability}><AvailabilityChip value={availability} /><EmployeePortrait employee={{ ...employee, availability }} /><figcaption>{descriptions[index]}</figcaption></figure>)}
     </section>
-    <h2 style={{ fontSize: 17, margin: '40px 0 20px' }}>新增员工自动获得不同形象</h2>
-    <section className="portrait-review-grid" aria-label="不同员工形象">
-      {Array.from({ length: 8 }, (_, index) => <figure key={index}><EmployeePortrait employee={{ ...employee, id: `employee-${index + 1}`, name: `员工 ${index + 1}` }} /><figcaption>员工 {index + 1}</figcaption></figure>)}
+    <h2 style={{ fontSize: 17, margin: '40px 0 20px' }}>新增伙伴自动获得不同形象</h2>
+    <section className="portrait-review-grid" aria-label="不同伙伴形象">
+      {Array.from({ length: 8 }, (_, index) => <figure key={index}><EmployeePortrait employee={{ ...employee, id: `employee-${index + 1}`, name: `伙伴 ${index + 1}` }} /><figcaption>伙伴 {index + 1}</figcaption></figure>)}
     </section>
-    <section className="portrait-review-live" aria-label="动态状态预览"><label>员工姿势 <select className="ent-select" aria-label="员工姿势" value={pose} onChange={event => setPose(event.target.value as EmployeeAvailability)}>{states.map(state => <option key={state} value={state}>{EMPLOYEE_AVAILABILITY[state].label}</option>)}</select></label><div data-testid="live-portrait"><EmployeePortrait employee={{ ...employee, availability: pose }} /></div></section>
+    <section className="portrait-review-live" aria-label="动态状态预览"><label>伙伴姿势 <select className="ent-select" aria-label="伙伴姿势" value={pose} onChange={event => setPose(event.target.value as EmployeeAvailability)}>{states.map(state => <option key={state} value={state}>{EMPLOYEE_AVAILABILITY[state].label}</option>)}</select></label><div data-testid="live-portrait"><EmployeePortrait employee={{ ...employee, availability: pose }} /></div></section>
   </main>;
 }
 

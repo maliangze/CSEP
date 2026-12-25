@@ -1,8 +1,8 @@
 /**
  * 首页底部的派活框。一句话就能派活：在话里点名同事，剩下的照常说。
  *
- * 这里刻意只有一个可选设置 ——「工作场地」，也就是员工产生的文件放在哪。
- * 没有「选择员工」：员工的名字写在话里（例如「小夏，帮我整理…」），
+ * 这里刻意只有一个可选设置 ——「工作场地」，也就是伙伴产生的文件放在哪。
+ * 没有「选择伙伴」：伙伴的名字写在话里（例如「小夏，帮我整理…」），
  * 用户想跟谁说就直接叫谁，比先在下拉框里选一遍再打字快一步；
  * 框底会实时回显「交给谁」，所以点名有没有被认出来是看得见的。
  *
@@ -15,7 +15,7 @@ import { isSubmitEnter } from '../../shared/composer-shortcut';
 import type { SiliconEmployee } from '../../features/enterprise/types';
 
 interface Props {
-  /** 可以派活的员工，用于认出话里点的名字。 */
+  /** 可以派活的伙伴，用于认出话里点的名字。 */
   employees: SiliconEmployee[];
   busy: boolean;
   onSend: (employeeId: string, text: string, workDir: string) => void;
@@ -25,7 +25,7 @@ interface Props {
 
 /**
  * 认出话里点到的同事。名字长的先比：「小明」和「小明明」同时在册时不能认错人。
- * 只有一位员工时不需要点名 —— 那句话只可能是跟他说的。
+ * 只有一位伙伴时不需要点名 —— 那句话只可能是跟他说的。
  */
 function whoIn(text: string, employees: SiliconEmployee[]): SiliconEmployee | undefined {
   if (employees.length === 1) return employees[0];
@@ -63,7 +63,7 @@ export function ArrangeBar({ employees, busy, onSend, onChooseSite }: Props) {
         <textarea
           className="ent-arrangebar-input"
           value={text}
-          placeholder={`告诉我你想让员工做什么，例如：${sample}，帮我整理一下上周的运营数据`}
+          placeholder={`告诉我你想让伙伴做什么，例如：${sample}，帮我整理一下上周的运营数据`}
           aria-label="要安排的工作"
           onChange={event => { setText(event.target.value); setNotice(null); }}
           onCompositionStart={() => { composing.current = true; }}
@@ -75,7 +75,7 @@ export function ArrangeBar({ employees, busy, onSend, onChooseSite }: Props) {
           <button
             type="button"
             className={`ent-arrangebar-site${site ? ' on' : ''}`}
-            title={site ? `工作场地：${site}` : '员工产生的文件放在哪。不设就用默认工作场地。'}
+            title={site ? `工作场地：${site}` : '伙伴产生的文件放在哪。不设就用默认工作场地。'}
             onClick={() => void onChooseSite().then(path => { if (path) setSite(path); })}
           >
             <MapPin size={13} aria-hidden />

@@ -53,31 +53,31 @@ export function EmployeesPage({ workspace, scope: initialScope, state: controlle
 
   return <div className="ent-page ent-employees-page ent-paginated-directory" data-employee-view={state.view}>
     <div className="ent-toolbar ent-employees-toolbar">
-      <div className="ent-segment ent-employee-scope" role="group" aria-label="员工范围">
+      <div className="ent-segment ent-employee-scope" role="group" aria-label="伙伴范围">
         <button type="button" aria-pressed={scope === 'mine'} className={scope === 'mine' ? 'active' : undefined} onClick={() => update({ scope: 'mine', search: '', availability: '', scrollTop: 0 })}>分配给我的</button>
-        <button type="button" aria-pressed={scope === 'all'} className={scope === 'all' ? 'active' : undefined} onClick={() => update({ scope: 'all', search: '', availability: '', scrollTop: 0 })}>企业全部员工</button>
+        <button type="button" aria-pressed={scope === 'all'} className={scope === 'all' ? 'active' : undefined} onClick={() => update({ scope: 'all', search: '', availability: '', scrollTop: 0 })}>企业全部伙伴</button>
       </div>
       <div className="ent-employees-controls">
-        <label className="ent-find ent-employees-search"><Search size={14} aria-hidden /><input type="search" value={state.search} placeholder="搜索员工或技能…" aria-label="搜索员工或技能" onChange={event => update({ search: event.target.value })} /></label>
+        <label className="ent-find ent-employees-search"><Search size={14} aria-hidden /><input type="search" value={state.search} placeholder="搜索伙伴或技能…" aria-label="搜索伙伴或技能" onChange={event => update({ search: event.target.value })} /></label>
         <select className="ent-select auto" value={state.availability} onChange={event => update({ availability: event.target.value as '' | EmployeeAvailability })} aria-label="按可用状态筛选"><option value="">全部状态</option>{(['ready', 'working', 'unavailable'] as EmployeeAvailability[]).map(key => <option key={key} value={key}>{EMPLOYEE_AVAILABILITY[key].label}</option>)}</select>
         <div className="ent-segment icon" role="group" aria-label="展示方式"><button type="button" className={state.view === 'cards' ? 'active' : undefined} aria-pressed={state.view === 'cards'} onClick={() => update({ view: 'cards' })} aria-label="人物视图" title="人物视图"><LayoutGrid size={14} aria-hidden /></button><button type="button" className={state.view === 'list' ? 'active' : undefined} aria-pressed={state.view === 'list'} onClick={() => update({ view: 'list' })} aria-label="紧凑列表" title="紧凑列表"><List size={14} aria-hidden /></button></div>
       </div>
     </div>
-    <div className="ent-employees-result"><strong>{countUnavailable ? (loading ? '员工数量确认中' : '员工数量暂不可用') : state.search.trim() || state.availability ? `找到 ${list.length} / ${total} 名员工` : `${total} 名员工`}</strong>{scope === 'all' ? <span className="ent-employees-legend">企业目录中的未分配员工只能查看详情</span> : null}{state.search.trim() || state.availability ? <button type="button" className="ent-clear-filter" onClick={clearFilters}><X size={13} aria-hidden />清除筛选</button> : null}</div>
-    {loading ? <div className="ent-employees-state" role="status">正在加载员工列表…</div> : null}
+    <div className="ent-employees-result"><strong>{countUnavailable ? (loading ? '伙伴数量确认中' : '伙伴数量暂不可用') : state.search.trim() || state.availability ? `找到 ${list.length} / ${total} 名伙伴` : `${total} 名伙伴`}</strong>{scope === 'all' ? <span className="ent-employees-legend">企业目录中的未分配伙伴只能查看详情</span> : null}{state.search.trim() || state.availability ? <button type="button" className="ent-clear-filter" onClick={clearFilters}><X size={13} aria-hidden />清除筛选</button> : null}</div>
+    {loading ? <div className="ent-employees-state" role="status">正在加载伙伴列表…</div> : null}
     {employeeLoad?.error && !employeeLoad.loading ? <div className="ent-banner danger"><span>{employeeLoad.error}</span><button type="button" className="ent-btn sm" onClick={employeeLoad.retry}>重试</button></div> : null}
-    {organizationError ? <div className="ent-banner danger"><span>{workspace.organizationError ?? '企业员工目录加载失败'}</span><button type="button" className="ent-btn sm" onClick={workspace.retryOrganization}><RefreshCw size={13} aria-hidden />重试</button></div> : null}
+    {organizationError ? <div className="ent-banner danger"><span>{workspace.organizationError ?? '企业伙伴目录加载失败'}</span><button type="button" className="ent-btn sm" onClick={workspace.retryOrganization}><RefreshCw size={13} aria-hidden />重试</button></div> : null}
     {workspace.skillsLoading ? <div className="ent-employees-state" role="status">技能正在加载，搜索结果暂不完整。</div> : null}
     {workspace.skillsWarning ? <div className="ent-banner info" role="status">{workspace.skillsWarning} 技能搜索结果可能不完整。</div> : null}
-    {workspace.skillsError ? <div className="ent-banner info"><span>{workspace.skillsError}{skillsUnavailable ? ' 当前仅可搜索员工名称和介绍。' : ''}</span><button type="button" className="ent-btn sm" disabled={workspace.skillsLoading || (workspace.skillsRetrySeconds !== null && workspace.skillsRetrySeconds > 0)} onClick={() => void workspace.refreshSkills()}>{workspace.skillsRetrySeconds !== null && workspace.skillsRetrySeconds > 0 ? `${workspace.skillsRetrySeconds} 秒后重试` : '重试技能'}</button></div> : null}
-    {!loading && !directoryUnavailable && !list.length ? <Empty title={state.search.trim() || state.availability ? '没有符合条件的员工' : scope === 'all' ? '企业暂无员工' : '暂未分配员工'}>{state.search.trim() || state.availability ? <button type="button" className="link" onClick={clearFilters}>清除筛选</button> : scope === 'all' ? '企业创建员工后，会显示在这里。' : '企业为你分配员工后，会显示在这里。'}</Empty> : null}
-    {employeeStatusLoad?.error && !employeeStatusLoad.loading ? <div className="ent-banner info"><span>员工状态暂未更新，确认完成前无法开始新对话。</span><button type="button" className="ent-btn sm" onClick={employeeStatusLoad.retry}>重试</button></div> : null}
+    {workspace.skillsError ? <div className="ent-banner info"><span>{workspace.skillsError}{skillsUnavailable ? ' 当前仅可搜索伙伴名称和介绍。' : ''}</span><button type="button" className="ent-btn sm" disabled={workspace.skillsLoading || (workspace.skillsRetrySeconds !== null && workspace.skillsRetrySeconds > 0)} onClick={() => void workspace.refreshSkills()}>{workspace.skillsRetrySeconds !== null && workspace.skillsRetrySeconds > 0 ? `${workspace.skillsRetrySeconds} 秒后重试` : '重试技能'}</button></div> : null}
+    {!loading && !directoryUnavailable && !list.length ? <Empty title={state.search.trim() || state.availability ? '没有符合条件的伙伴' : scope === 'all' ? '企业暂无伙伴' : '暂未分配伙伴'}>{state.search.trim() || state.availability ? <button type="button" className="link" onClick={clearFilters}>清除筛选</button> : scope === 'all' ? '企业创建伙伴后，会显示在这里。' : '企业为你分配伙伴后，会显示在这里。'}</Empty> : null}
+    {employeeStatusLoad?.error && !employeeStatusLoad.loading ? <div className="ent-banner info"><span>伙伴状态暂未更新，确认完成前无法开始新对话。</span><button type="button" className="ent-btn sm" onClick={employeeStatusLoad.retry}>重试</button></div> : null}
     <div className="ent-directory-scroll" ref={pagination.listRef} data-employee-scroll>
     {list.length > 0 ? <div className={state.view === 'list' ? 'ent-emp-list' : 'ent-emp-grid'}>{pagination.records.map(employee => {
-      const reason = employeeChatDisabledReason(employee) ?? (employeeLoad?.loading || employeeLoad?.error ? '员工订阅正在确认或暂不可用' : statusUnavailable ? '员工状态正在确认或暂不可用' : null);
+      const reason = employeeChatDisabledReason(employee) ?? (employeeLoad?.loading || employeeLoad?.error ? '伙伴订阅正在确认或暂不可用' : statusUnavailable ? '伙伴状态正在确认或暂不可用' : null);
       return <EmployeeCard key={employee.id} employee={employee} skills={employeeSkills(workspace.skills, employee.id)} chatDisabledReason={reason} onOpen={open} onChat={reason ? undefined : chat} compact={state.view === 'list'} />;
     })}</div> : null}
     </div>
-    <ListPagination pagination={pagination} label="硅基员工分页" />
+    <ListPagination pagination={pagination} label="硅基伙伴分页" />
   </div>;
 }

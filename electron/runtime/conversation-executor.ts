@@ -2,7 +2,7 @@
  * 对话式任务的运行适配器。
  *
  * 一个 task 对应一份对话消息和一个可复用的 Pi session；每轮仍创建独立 run，
- * 通过 sessionAdapter 复用 task 级会话，因此切换员工不会把上下文拆成员工私有会话。
+ * 通过 sessionAdapter 复用 task 级会话，因此切换伙伴不会把上下文拆成伙伴私有会话。
  * 入队、工作目录锁和 IPC 推送由 TaskRuntime 负责，本类只处理会话恢复、worker 生命周期
  * 以及对话消息落盘。
  */
@@ -623,7 +623,7 @@ export class ConversationExecutor {
               if (input.mode === 'empty-text' || input.workDir !== wechat.workspace.path ||
                   (input.workspaceIdentity ?? input.localWorkspaceIdentity) !== wechat.workspace.identity ||
                   input.outputDirectory || input.actions || !isWechatScheduledFileAccess(input.permissions)) return false
-              const execution = input.mode === 'general' ? '通用助手' : input.mode === 'auto' ? '多员工编排' : '指定员工'
+              const execution = input.mode === 'general' ? '通用助手' : input.mode === 'auto' ? '多伙伴编排' : '指定伙伴'
               const tools = input.localWorkspaceIdentity ? '仅在本地工作；任务目标明确要求时可投递到绑定微信，且不使用其他外部工具。' : '到期按任务内容自动执行，可使用 CSEP 已授权的浏览器和连接器；执行记录保存在 CSEP。'
               const dataRange = input.dataRange ? `数据范围：${describeScheduledDataRange(input.dataRange)}\n` : ''
               return await approveWechat(`创建并启用定时任务「${wechatApprovalText(input.name)}」\n首次执行：${scheduleApprovalTime(input.scheduledAt, input.timezone)}\n重复规则：${scheduleRecurrenceLabel(input.recurrence)}\n${dataRange}执行方式：${execution}\n文件权限：${wechatScheduledFileAccessLabel(input.permissions)}\n工作区：${wechatApprovalText(input.workDir)}\n${tools}\n${delivery ? `${wechatApprovalText(delivery)}\n` : ''}任务内容：\n${wechatApprovalText(input.goal)}`) || 'dismissed'

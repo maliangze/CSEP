@@ -34,7 +34,7 @@ interface Props {
   onWorkCreated?: () => void;
 }
 
-/** 企业固定流程 → 一条线性的工作链。步骤内容由企业定义，员工和顺序用户可以改。 */
+/** 企业固定流程 → 一条线性的工作链。步骤内容由企业定义，伙伴和顺序用户可以改。 */
 function stepsFromTemplate(template: WorkTemplate, employees: SiliconEmployee[]): WorkDraftStep[] {
   const steps = template.steps.map((step, index) => ({
     ...createDraftStep(template.employeeIds[index] ?? employees[index % Math.max(1, employees.length)]?.id ?? ''),
@@ -56,7 +56,7 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
   const hydrated = useRef(false);
   const latestRoute = useRef(workspace.route);
   latestRoute.current = workspace.route;
-  /** 只有现在能派活的同事参与安排。暂时不可用的员工选了也开不了工。 */
+  /** 只有现在能派活的同事参与安排。暂时不可用的伙伴选了也开不了工。 */
   const employees = workspace.myEmployees.filter(item => item.availability !== 'unavailable');
   const orchestrationModels = (employees[0]?.allowedModels ?? []).filter(model => employees.every(item => item.allowedModels.includes(model)));
   const assistant = generalAssistant(employees);
@@ -206,7 +206,7 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
   if (!workspace.myEmployees.length && !planningDraftId) {
     return (
       <div className="ent-arr">
-        <Empty title="还没有可以安排的硅基员工">企业管理员给你分配员工后，就可以在这里安排工作了。</Empty>
+        <Empty title="还没有可以安排的硅基伙伴">企业管理员给你分配伙伴后，就可以在这里安排工作了。</Empty>
       </div>
     );
   }

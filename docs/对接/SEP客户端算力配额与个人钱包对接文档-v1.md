@@ -189,7 +189,7 @@ GET /compute-credit/usage-records?page=1&pageSize=20&startDate=2026-09-01&endDat
 
 可选查询参数：`page`、`pageSize`、`employeeId`、`memberId`、`startDate`、`endDate`。成员身份下，服务端强制限定为本人记录，即使请求中带了其他 `memberId` 也不会扩大数据范围。
 
-响应为分页对象：`total`、`page`、`pageSize`、`totalPages`、`records`。账单包含模型/员工、Token 用量及人民币成本和各扣费来源，例如 `costCNY`、`creditPaidCNY`、`memberWalletPaidCNY`、`walletPaidCNY`、`personalPaidCNY`、`unpaidCNY`。金额字段为元的字符串。
+响应为分页对象：`total`、`page`、`pageSize`、`totalPages`、`records`。账单包含模型/伙伴、Token 用量及人民币成本和各扣费来源，例如 `costCNY`、`creditPaidCNY`、`memberWalletPaidCNY`、`walletPaidCNY`、`personalPaidCNY`、`unpaidCNY`。金额字段为元的字符串。
 
 ### 3.5 用量分析
 
@@ -197,7 +197,7 @@ GET /compute-credit/usage-records?page=1&pageSize=20&startDate=2026-09-01&endDat
 GET /compute-credit/usage-breakdown?days=7
 ```
 
-`days` 支持 `7`、`30`、`90`；不传时使用默认区间。返回汇总、趋势、按模型/员工等维度的统计。成员视角只聚合本人数据；管理维度由服务端按角色返回。
+`days` 支持 `7`、`30`、`90`；不传时使用默认区间。返回汇总、趋势、按模型/伙伴等维度的统计。成员视角只聚合本人数据；管理维度由服务端按角色返回。
 
 ---
 

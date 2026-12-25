@@ -39,10 +39,10 @@ export function ScheduledExecutionFields({ value, employees, onChange, onChooseF
             const selection = automaticPlanningSelection(available, value.settings.modelId, value.subscriptionId, defaultModelId)
             onChange({ mode, subscriptionId: selection.subscriptionId, settings: { modelId: selection.modelId } })
           } else onChange({ mode: 'general', subscriptionId: '', settings: { modelId: '' } })
-        }}><option value="employee">指定员工</option><option value="auto">多员工编排</option></select></label> : null}
+        }}><option value="employee">指定伙伴</option><option value="auto">多伙伴编排</option></select></label> : null}
         {!naturalLanguage && !automatic && <ConversationEmployeePicker employees={[generalAssistant([]), ...available]}
-          employeeId={general ? GENERAL_ASSISTANT_ID : value.subscriptionId} label="执行员工"
-          currentName={!general && value.subscriptionId && !employee ? '原员工暂不可用' : undefined}
+          employeeId={general ? GENERAL_ASSISTANT_ID : value.subscriptionId} label="执行伙伴"
+          currentName={!general && value.subscriptionId && !employee ? '原伙伴暂不可用' : undefined}
           onChange={id => {
             if (id === GENERAL_ASSISTANT_ID) onChange({ mode: 'general', subscriptionId: '', settings: { modelId: '' } })
             else onChange({ mode: 'employee', subscriptionId: id, settings: { modelId: resolveTaskModel(available.find(item => item.id === id)?.allowedModels ?? [], defaultModelId) } })

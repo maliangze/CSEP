@@ -2,11 +2,11 @@
  * 「安排工作」的视觉。按设计稿的尺寸、颜色和时间来，没有一处是自己发挥的。
  *
  * 三条贯穿全局的约定：
- * 1. 动效快、轻、有目的。hover 180ms、换页 200ms、抽屉 250ms、员工筛选 560ms、
+ * 1. 动效快、轻、有目的。hover 180ms、换页 200ms、抽屉 250ms、伙伴筛选 560ms、
  *    流程生成 380ms，一律 ease-out / cubic-bezier(.22,1,.36,1)。没有 bounce、
  *    没有 3D、没有粒子、没有彩色光效。
  * 2. 简单状态只给必要信息，复杂设置点开再说（运行设置固定在窗口底部）。
- * 3. 视觉中心是员工，不是流程节点 —— 所以员工卡有头像和名字，连线只有 1.5px。
+ * 3. 视觉中心是伙伴，不是流程节点 —— 所以伙伴卡有头像和名字，连线只有 1.5px。
  *
  * Arrange uses the enterprise semantic palette; these aliases keep page-specific
  * styling aligned with the shared light and dark theme tokens.
@@ -208,7 +208,7 @@
 
 .ent-aa-flow { display: flex; flex-direction: column; align-items: center; margin: 8px 0 0; }
 
-/* 链条顶上的工作目标。它不是一位员工，所以底色浅一档、没有序号。 */
+/* 链条顶上的工作目标。它不是一位伙伴，所以底色浅一档、没有序号。 */
 .ent-aa-goalnode { display: flex; width: min(520px, 100%); flex-direction: column; gap: 4px; padding: 12px 16px; border: 1px dashed var(--arr-card-hover); border-radius: 12px; background: var(--ent-brand-softer); opacity: 0; transform: translateY(6px); transition: opacity 300ms ease-out, transform 300ms ease-out; }
 .ent-aa-goalnode.in { opacity: 1; transform: none; }
 .ent-aa-goalnode span { color: var(--ent-brand-ink); font-size: 12px; font-weight: 600; }
@@ -225,7 +225,7 @@
 @keyframes arr-draw { to { stroke-dashoffset: 0; } }
 @keyframes arr-tip { to { opacity: 1; } }
 
-/* 最终流程卡。序号在左，员工、工作名称、工作描述在右，一共三行，不做高。 */
+/* 最终流程卡。序号在左，伙伴、工作名称、工作描述在右，一共三行，不做高。 */
 .ent-flowcard { display: grid; width: min(520px, 100%); grid-template-columns: 34px minmax(0, 1fr); gap: 2px 4px; padding: 13px 16px 14px; border: 1px solid var(--arr-card-line); border-radius: 12px; background: var(--ent-panel); box-shadow: var(--arr-shadow); opacity: 0; transform: translateY(6px); transition: opacity 300ms ease-out, transform 300ms ease-out; }
 .ent-flowcard.in { opacity: 1; transform: none; }
 .ent-flowcard-no { color: var(--ent-ink-3); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }

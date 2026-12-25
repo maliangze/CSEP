@@ -6,12 +6,12 @@ import { usePrefersReducedMotion } from '../../../features/enterprise/use-reduce
 import { EmployeeFace } from '../EmployeeFace';
 
 type Phase = 'analyzing' | 'planning' | 'matching' | 'flowing' | 'done';
-const STRIP = ['分析目标', '制定计划', '匹配员工', '生成流程'];
-const THINKING = ['分析任务内容', '识别需要完成的工作', '匹配员工能力'];
+const STRIP = ['分析目标', '制定计划', '匹配伙伴', '生成流程'];
+const THINKING = ['分析任务内容', '识别需要完成的工作', '匹配伙伴能力'];
 const TITLES: Record<Phase, string> = {
   analyzing: '正在分析你的工作目标',
   planning: '正在制定执行计划',
-  matching: '正在匹配最适合完成任务的员工……',
+  matching: '正在匹配最适合完成任务的伙伴……',
   flowing: '正在安排工作流程',
   done: '自动编排完成',
 };
@@ -50,7 +50,7 @@ export function AutoArrangeEmployees({ nodes, employees, ready, exiting = false,
   const selectedIds = [...new Set(nodes.map(node => node.subscriptionId))];
   const timing = getTeamAnimationTiming(selectedIds.length, reducedMotion);
   return (
-    <div className={`ent-aa-team${exiting ? ' exiting' : ''}`} role="group" aria-label="已选中的员工" style={{
+    <div className={`ent-aa-team${exiting ? ' exiting' : ''}`} role="group" aria-label="已选中的伙伴" style={{
       '--aa-frame-duration': `${timing.frameMs}ms`,
       '--aa-exit-duration': `${timing.exitMs}ms`,
     } as CSSProperties}>
@@ -162,8 +162,8 @@ export function AutoArrangeAnimation({ draft, employees, planning, planningEvent
     return (
       <section className="ent-arr-auto ent-aa-content" aria-busy={planning}>
         <header className="ent-aa-head" aria-live="polite">
-          <h1>还缺少员工，当前编排已暂停</h1>
-          <p>员工申请是异步处理的，不会阻塞客户端其他功能。</p>
+          <h1>还缺少伙伴，当前编排已暂停</h1>
+          <p>伙伴申请是异步处理的，不会阻塞客户端其他功能。</p>
         </header>
         {children}
       </section>
@@ -191,7 +191,7 @@ export function AutoArrangeAnimation({ draft, employees, planning, planningEvent
       </ol>
       <header className="ent-aa-head" aria-live="polite">
         <h1>{phase === 'done' ? <span className="ent-aa-ok" aria-hidden><Check size={12} /></span> : null}{phase === 'matching' && ready ? '正在组建工作团队' : TITLES[phase]}</h1>
-        {phase === 'done' ? <p>已为你的任务安排 {selectedCount} 名员工，并拆分为 {nodeCount} 个工作阶段。</p> : null}
+        {phase === 'done' ? <p>已为你的任务安排 {selectedCount} 名伙伴，并拆分为 {nodeCount} 个工作阶段。</p> : null}
       </header>
     </>
   );

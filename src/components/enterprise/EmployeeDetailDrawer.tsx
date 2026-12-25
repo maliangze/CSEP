@@ -35,7 +35,7 @@ export function EmployeeDetailDrawer(props: Props): React.JSX.Element {
   return <dialog
     ref={dialog}
     className="ent-employee-drawer"
-    aria-label="员工详情"
+    aria-label="伙伴详情"
     aria-modal="true"
     onCancel={event => { event.preventDefault(); close(); }}
     onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}
@@ -43,8 +43,8 @@ export function EmployeeDetailDrawer(props: Props): React.JSX.Element {
   >
     <div className="ent-employee-drawer-panel">
       <header className="ent-employee-drawer-heading">
-        <h2>员工详情</h2>
-        <button ref={closeButton} type="button" className="ent-top-icon" aria-label="关闭员工详情" onClick={close}><X size={18} aria-hidden /></button>
+        <h2>伙伴详情</h2>
+        <button ref={closeButton} type="button" className="ent-top-icon" aria-label="关闭伙伴详情" onClick={close}><X size={18} aria-hidden /></button>
       </header>
       <div className="ent-employee-drawer-body"><EmployeeDetailPage {...props} /></div>
     </div>

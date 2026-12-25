@@ -1,6 +1,6 @@
 ---
 name: SEP 宇彤枢云
-description: 面向企业协作的硅基员工桌面工作台
+description: 面向企业协作的硅基伙伴桌面工作台
 colors:
   brand-red: "#ae383d"
   brand-red-deep: "#8f2d34"

@@ -121,7 +121,7 @@ it('shows a directory error before declaring an employee missing and retries it'
   const { workspace, calls } = makeWorkspace({ employees: [], organizationEmployees: [], organizationStatus: 'error', organizationError: '目录加载失败' });
   const html = renderToStaticMarkup(createElement(EmployeeDetailPage, { workspace, employeeId: employee.id }));
   assert.match(html, /目录加载失败/);
-  assert.doesNotMatch(html, /找不到这位员工/);
+  assert.doesNotMatch(html, /找不到这位伙伴/);
   (button(workspace, 'ent-btn').onClick as () => void)();
   assert.deepEqual(calls, ['retry-directory']);
 });
@@ -154,7 +154,7 @@ it('does not confirm empty skills when partial library data was skipped', () => 
 it('shows organization refresh errors while preserving a cached employee', () => {
   const { workspace, calls } = makeWorkspace({ organizationStatus: 'error', organizationError: '企业目录刷新失败' });
   const html = renderToStaticMarkup(createElement(EmployeeDetailPage, { workspace, employeeId: employee.id }));
-  assert.match(html, /企业目录刷新失败，已保留当前员工信息/);
+  assert.match(html, /企业目录刷新失败，已保留当前伙伴信息/);
   assert.match(html, /市场分析师/);
   const retry = button(workspace, 'ent-btn sm');
   (retry.onClick as () => void)();

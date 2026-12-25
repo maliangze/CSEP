@@ -13,7 +13,7 @@ const REASONS: Readonly<Record<string, string>> = {
   ADAPTER_UNAVAILABLE: '当前生成通道尚未完成适配', ADAPTER_FIELD_UNMAPPED: '当前生成通道无法传递指定规格字段',
   PRICE_UNAVAILABLE: '无法取得这套规格的可靠报价', UPSTREAM_SPEC_UNSUPPORTED: '生成服务不支持本次请求规格',
   OUTPUT_SPEC_MISMATCH: '实际产物与约定规格不一致', CONFIG_CHANGED: '生成模型配置已变更',
-  EMPLOYEE_UNAVAILABLE: '所选员工当前不可用', MODEL_NOT_ALLOWED: '所选员工没有当前模型的使用权限',
+  EMPLOYEE_UNAVAILABLE: '所选伙伴当前不可用', MODEL_NOT_ALLOWED: '所选伙伴没有当前模型的使用权限',
   SUBMISSION_UNKNOWN: '提交结果尚未确认', NOT_SUBMITTED: '任务尚未提交', TRACKING_STOPPED: '本地跟踪已停止',
   TRACKING_LIMIT: '本轮任务跟踪已达时长或查询上限', QUERY_UNAVAILABLE: '平台当前无法查询原任务',
   RESULT_EXPIRED: '平台保存的生成结果已过期', DOWNLOAD_UNAVAILABLE: '平台当前不允许下载原结果',

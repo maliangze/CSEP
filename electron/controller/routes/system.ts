@@ -102,7 +102,7 @@ export const systemRoutes = [
       if (!url) throw new Error('Invalid SEP Web URL')
       await shell.openExternal(url)
     } catch (cause) {
-      throw appError('SERVICE_UNAVAILABLE', { message: '无法打开员工市场，请重试', cause })
+      throw appError('SERVICE_UNAVAILABLE', { message: '无法打开伙伴市场，请重试', cause })
     }
     return { success: true }
   }, { ...trusted, errorShape: 'ipc' }),

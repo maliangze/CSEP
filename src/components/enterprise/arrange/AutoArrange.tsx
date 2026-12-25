@@ -227,8 +227,8 @@ export function AutoArrange({ employees, busy, onStart, onPlanningStart, setting
             <section className="ent-aa-waiting">
               <div className="ent-aa-waiting-head">
                 <div>
-                  <h2>还缺少员工，当前编排已暂停</h2>
-                  <p>申请员工不会阻塞客户端。申请通过后点击“重新检查”，系统会复用当前草稿继续匹配。</p>
+                  <h2>还缺少伙伴，当前编排已暂停</h2>
+                  <p>申请伙伴不会阻塞客户端。申请通过后点击“重新检查”，系统会复用当前草稿继续匹配。</p>
                 </div>
                 <button type="button" className="ent-arr-primary" disabled={planning || requestingKey !== null || refreshingRequestId !== null} onClick={() => void recheck()}>
                   <RefreshCw size={14} aria-hidden />重新检查
@@ -248,16 +248,16 @@ export function AutoArrange({ employees, busy, onStart, onPlanningStart, setting
                         return (
                           <div className="ent-aa-candidate" key={key}>
                             <span className="ent-aa-candidate-mark">{candidate.name.slice(0, 1) || '?'}</span>
-                            <span className="ent-aa-candidate-info"><strong>{candidate.name}</strong><small>{candidate.source === 'enterprise' ? '企业员工' : '平台员工'} · {candidate.rationale}</small></span>
+                            <span className="ent-aa-candidate-info"><strong>{candidate.name}</strong><small>{candidate.source === 'enterprise' ? '企业伙伴' : '平台伙伴'} · {candidate.rationale}</small></span>
                             {statusText ? <span className={`ent-aa-request-status ${request?.status?.toLowerCase() ?? ''}`}>{statusText}</span> : null}
                             {!request || request.status === 'REJECTED' || request.status === 'CANCELLED' ? (
-                              <button type="button" className="ent-btn" disabled={requestingKey !== null || refreshingRequestId !== null} onClick={() => void requestAccess(step.stepId, candidate.employeeId)}>{requestingKey === key ? '提交中…' : '申请员工'}</button>
+                              <button type="button" className="ent-btn" disabled={requestingKey !== null || refreshingRequestId !== null} onClick={() => void requestAccess(step.stepId, candidate.employeeId)}>{requestingKey === key ? '提交中…' : '申请伙伴'}</button>
                             ) : request.status === 'PENDING' ? (
                               <button type="button" className="ent-btn" disabled={requestingKey !== null || refreshingRequestId !== null} onClick={() => void refreshRequest(request.requestId)}>{refreshingRequestId === request.requestId ? '查询中…' : '查询状态'}</button>
                             ) : null}
                           </div>
                         );
-                      }) : <p className="ent-aa-empty">暂未找到可申请的员工，请调整目标后重新编排。</p>}
+                      }) : <p className="ent-aa-empty">暂未找到可申请的伙伴，请调整目标后重新编排。</p>}
                     </article>
                   );
                 })}

@@ -273,7 +273,7 @@ export class MediaService {
     const capabilities = subscriptionId ? this.caps.get(key) ?? null : null
     return { capabilities, unavailableReason: capabilities ? null : !this.options.gateway
       ? 'SEP 图片执行接口尚未接通，当前不能生成图片，普通对话不受影响。'
-      : subscriptionId ? '当前员工未提供可用的图片能力，普通对话不受影响。' : '此任务仅能通过已授权的定时运行生成新图。',
+      : subscriptionId ? '当前伙伴未提供可用的图片能力，普通对话不受影响。' : '此任务仅能通过已授权的定时运行生成新图。',
       assets: assets.map(asset => this.viewAsset(asset)), selectedReferenceIds: this.selectedReferences.get(key) ?? [],
       jobs: jobs.map(job => this.viewJob(job, assets)), archived }
   }

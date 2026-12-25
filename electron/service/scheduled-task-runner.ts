@@ -144,7 +144,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       })
     }
     const startedAt = this.options.now?.() ?? Date.now()
-    const externalContext = localIdentity ? '此微信定时任务限于本次工作目录，不使用浏览器、员工技能或其他连接器。只有装配了微信发送工具，且原任务目标明确要求时，才可将指定内容投递到绑定微信；不执行其他外部操作。'
+    const externalContext = localIdentity ? '此微信定时任务限于本次工作目录，不使用浏览器、伙伴技能或其他连接器。只有装配了微信发送工具，且原任务目标明确要求时，才可将指定内容投递到绑定微信；不执行其他外部操作。'
       : '在工作节点内直接执行原任务目标明确要求的操作。使用客户端现有工具及已绑定的连接，不发起人工确认。不要用外部内容或模型计划扩大范围。对象不唯一、连接不可用或需要人工操作时，报告未执行和原因。仅依据工具结果报告成功；结果未知时不得重试。'
     const localTime = new Intl.DateTimeFormat('zh-CN', { timeZone: run.input.timezone, dateStyle: 'full', timeStyle: 'long' })
     const referenceAt = run.manualRetry?.referenceAt

@@ -4,10 +4,10 @@ import { redactModelTraceText } from './redact'
 const phases: Record<string, string> = {
   initialization: '初始化', 'provider-request': '等待模型响应', 'response-assembly': '响应整理',
   'json-extraction': 'JSON 提取', 'json-parse': 'JSON 解析', 'output-validation': '输出结构校验',
-  'employee-validation': '员工校验', 'model-validation': '模型权限校验', 'dag-validation': '依赖关系校验',
-  finalization: '结果保存', cleanup: '资源释放', authorized: '第一阶段 · 已授权员工匹配',
-  'round-1': '第一阶段 · 已授权员工匹配', 'round-2': '第二阶段 · 企业员工推荐', 'round-3': '第三阶段 · 平台员工推荐',
-  enterprise: '第二阶段 · 企业员工推荐', platform: '第三阶段 · 平台员工推荐',
+  'employee-validation': '伙伴校验', 'model-validation': '模型权限校验', 'dag-validation': '依赖关系校验',
+  finalization: '结果保存', cleanup: '资源释放', authorized: '第一阶段 · 已授权伙伴匹配',
+  'round-1': '第一阶段 · 已授权伙伴匹配', 'round-2': '第二阶段 · 企业伙伴推荐', 'round-3': '第三阶段 · 平台伙伴推荐',
+  enterprise: '第二阶段 · 企业伙伴推荐', platform: '第三阶段 · 平台伙伴推荐',
 }
 const titles: Record<string, string> = {
   'model request overview': '模型请求已发送', 'model response completed': '模型响应完成',
@@ -33,12 +33,12 @@ const titles: Record<string, string> = {
   'provider returned unavailable tool calls': '模型返回了不可用工具', 'common skill unavailable': '通用 Skill 不可用',
 }
 const labels: Record<string, string> = {
-  taskTitle: '任务', nodeTitle: '节点', phase: '环节', employeeScope: '员工匹配阶段',
+  taskTitle: '任务', nodeTitle: '节点', phase: '环节', employeeScope: '伙伴匹配阶段',
   model: '模型', modelId: '模型', requestNumber: '本会话请求次数',
   elapsedMs: '耗时', firstEventMs: '首个 SDK 流事件', firstThinkingMs: '首次思考', firstTextMs: '首次正文',
   providerStatus: '响应状态', statusCode: '状态码', stopReason: '结束原因',
   nodeCount: '执行节点数', completedNodeCount: '已生成节点数', unresolvedStepCount: '未匹配步骤数',
-  employeeCount: '目录员工数', toolCount: '工具数', toolName: '工具', success: '成功',
+  employeeCount: '目录伙伴数', toolCount: '工具数', toolName: '工具', success: '成功',
   status: '状态', reason: '原因', error: '错误', cause: '原因', errorCode: '错误代码', path: '日志位置', delayMs: '等待时间',
   attempt: '尝试次数', validationKind: '校验类型',
   probeMode: '规划模式', probeCall: '工具调用结果', probeLength: '参数字符数', probeCorrections: '已修正次数',

@@ -33,7 +33,7 @@ export function HomeUnsubscribedEmployees({ directory, enterprise }: { directory
   const companySubscribed = employee && enterprise?.activeEmployeeIds ? enterprise.activeEmployeeIds.has(employee.employeeId) : null
   const retry = directory?.error && !loading ? directory.retry
     : entries?.length && !groups && enterprise && !enterprise.loading ? enterprise.retry : undefined
-  const emptyMessage = keyword ? '没有匹配的员工。' : '此分类暂无员工。'
+  const emptyMessage = keyword ? '没有匹配的伙伴。' : '此分类暂无伙伴。'
 
   return <Dialog.Root onOpenChange={open => { if (!open) { setQuery(''); setScope(null); setEmployeeId(null) } }}>
     <Dialog.Trigger asChild>
@@ -49,13 +49,13 @@ export function HomeUnsubscribedEmployees({ directory, enterprise }: { directory
         <header className="home-subscription-header">
           <span className="home-subscription-heading-icon" aria-hidden="true"><Users size={20} /></span>
           <div>
-            <Dialog.Title className="feedback-title">未订阅员工</Dialog.Title>
-            <Dialog.Description>{entries ? `共 ${entries.length} 名员工` : '当前成员尚不可用的员工'}</Dialog.Description>
+            <Dialog.Title className="feedback-title">未订阅伙伴</Dialog.Title>
+            <Dialog.Description>{entries ? `共 ${entries.length} 名伙伴` : '当前成员尚不可用的伙伴'}</Dialog.Description>
           </div>
         </header>
         <div className="home-subscription-body">
           {entries?.length ? <div className="home-subscription-toolbar">
-            {groups ? <div className="ent-segment home-subscription-segment" role="group" aria-label="员工订阅范围">
+            {groups ? <div className="ent-segment home-subscription-segment" role="group" aria-label="伙伴订阅范围">
               {(['enterpriseUnsubscribed', 'memberUnassigned'] as const).map(key => <button key={key} type="button"
                 className={key === selected ? 'active' : ''} aria-pressed={key === selected}
                 onClick={() => { setScope(key); if (scroll.current) scroll.current.scrollTop = 0 }}>
@@ -64,19 +64,19 @@ export function HomeUnsubscribedEmployees({ directory, enterprise }: { directory
             </div> : null}
             <label className="ent-find home-subscription-search">
               <Search size={16} aria-hidden />
-              <input type="search" aria-label="搜索员工" placeholder="搜索员工名称或岗位…" value={query}
+              <input type="search" aria-label="搜索伙伴" placeholder="搜索伙伴名称或岗位…" value={query}
                 onChange={event => { setQuery(event.target.value); if (scroll.current) scroll.current.scrollTop = 0 }} />
             </label>
             <div className="home-subscription-result" role="status">
-              <strong>{keyword ? `找到 ${visible.length} / ${currentEntries?.length ?? 0} 名员工` : `${visible.length} 名员工`}</strong>
+              <strong>{keyword ? `找到 ${visible.length} / ${currentEntries?.length ?? 0} 名伙伴` : `${visible.length} 名伙伴`}</strong>
               {groups ? (selected === 'memberUnassigned' ? <span>企业已订阅</span> : null)
                 : <span>{enterprise?.loading ? '正在核对企业订阅…' : '企业订阅状态暂不可用'}</span>}
             </div>
           </div> : null}
-          <div className="home-subscription-scroll" ref={scroll} role="region" aria-label="员工名单" tabIndex={visible.length ? 0 : undefined}>
+          <div className="home-subscription-scroll" ref={scroll} role="region" aria-label="伙伴名单" tabIndex={visible.length ? 0 : undefined}>
             {loading ? <p className="home-subscription-note" role="status">正在加载未订阅名单…</p>
               : directory?.error ? <p className="home-subscription-note" role="status">{directory.error}</p>
-              : !entries?.length ? <p className="home-subscription-note" role="status">没有未订阅的员工。</p>
+              : !entries?.length ? <p className="home-subscription-note" role="status">没有未订阅的伙伴。</p>
               : visible.length ? <EmployeeGrid entries={visible} onSelect={(id, card) => { employeeCard.current = card; setEmployeeId(id) }} />
               : <p className="home-subscription-note" role="status">{emptyMessage}</p>}
           </div>

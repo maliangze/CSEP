@@ -5,7 +5,7 @@ import type { SkillLibraryItem } from '../../shared/skill-library';
 import { mergeEmployeeDirectory, employeeSkills, filterEmployees, recentEmployeeWorks, employeeChatDisabledReason, subscriptionAvailability } from './employee-view-model';
 
 const employee = (id: string, patch: Partial<SiliconEmployee> = {}): SiliconEmployee => ({
-  id, name: '同名员工', avatar: null, avatarAsset: null, mark: '同', roleName: '', department: null,
+  id, name: '同名伙伴', avatar: null, avatarAsset: null, mark: '同', roleName: '', department: null,
   availability: 'ready', assignedToMe: true, intro: '', goodAt: [], cannotDo: [], lastWorkedAt: null,
   allowedModels: [], skillIds: [], permissions: [], templateVersion: '', ...patch,
 });

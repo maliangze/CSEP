@@ -1,7 +1,7 @@
 /**
  * electron/service/conversation-service.ts — 对话任务用例
  *
- * 对话与普通任务的差别只在两件事上：多轮追加（`continue`）与中途换员工
+ * 对话与普通任务的差别只在两件事上：多轮追加（`continue`）与中途换伙伴
  * （`switchEmployee`）。建任务的公共部分下沉到 `TaskService.create()`，
  * 这里只保留对话专属用例。
  */
@@ -73,7 +73,7 @@ export class ConversationService {
     if (input.attachmentRefs?.length && (!input.attachmentSessionId || !this.deps.attachments)) throw new AppError('INVALID_ARGUMENT', { message: '附件需要有效的导入会话。' })
     const task = await this.deps.taskManager.getTask(input.taskId)
     if (!task || !task.subscriptionId || task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId) {
-      throw new AppError('NOT_FOUND', { message: '未找到任务或其硅基员工绑定。' })
+      throw new AppError('NOT_FOUND', { message: '未找到任务或其硅基伙伴绑定。' })
     }
     if (task.wechatOrigin) throw new AppError('INVALID_STATE')
     if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { feedback: { reason: 'scheduled-send-unsupported' } })
@@ -143,7 +143,7 @@ export class ConversationService {
   }
 
   /**
-   * 中途换员工。更新执行配置后切换运行时，失败时恢复配置；
+   * 中途换伙伴。更新执行配置后切换运行时，失败时恢复配置；
    * 成功后再更新元数据里的参与者名单。
    */
   async switchEmployee(taskId: string, target: ConversationHandoffTarget): Promise<WorkPlan | undefined> {

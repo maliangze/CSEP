@@ -172,7 +172,7 @@ export function buildArrangementNodePrompt(plan: WorkPlan, node: ArrangementNode
       finalDeliverables: (node.deliverables ?? []).map(file => ({ id: file.id, path: file.path })),
       ...(mediaDeliverables.length ? { mediaDeliverables: mediaDeliverables.map(file => ({ deliverableId: file.id, artifactId: 'MEDIA_ARTIFACT_ID' })) } : {}),
     }
-    return `你正在执行编排工作计划中的一个节点，是该节点的硅基员工。
+    return `你正在执行编排工作计划中的一个节点，是该节点的硅基伙伴。
 
 【当前工作】
 总体目标：${plan.goal}
@@ -192,11 +192,11 @@ export function buildArrangementNodePrompt(plan: WorkPlan, node: ArrangementNode
 
 不得假装操作、编造结果或用文字代替实际文件。
 
-【员工能力与 skill】
-skill 是硅基员工能力的主要载体，是员工专业方法、执行流程和产出规范的能力表现，不是可忽略的附加信息。
+【伙伴能力与 skill】
+skill 是硅基伙伴能力的主要载体，是伙伴专业方法、执行流程和产出规范的能力表现，不是可忽略的附加信息。
 开始执行前，检查可用 skill 的描述，读取与当前工作相关的 SKILL.md 完整内容，按照其中的流程、约束和文件生成要求执行。
 不能只看 skill 名称或描述就认为没有用，也不能不读取内容便声称已使用 skill。skill 引用的必要资料应按需继续读取。
-同一会话已读取且内容仍可用时可以复用；压缩后丢失执行细节时重新读取。没有相关 skill 时如实处理，不得虚构 skill 或扩大员工职责。
+同一会话已读取且内容仍可用时可以复用；压缩后丢失执行细节时重新读取。没有相关 skill 时如实处理，不得虚构 skill 或扩大伙伴职责。
 
 【前置最终成果】
 ${dependencies.length ? dependencies.map(dependency => `前置节点：${dependency.node.title}（${dependency.node.id}）\n${(dependency.files ?? []).map(file => `最终文档：${file.path}${file.readPath ? `\n读取快照：${file.readPath}` : ''}${file.snapshot?.source === 'workspace-recovery' ? '\n历史任务恢复版本：当前有效文件与原验收版本有差异，以此恢复快照为准。' : ''}`).join('\n')}`).join('\n\n') : '无'}
@@ -710,10 +710,10 @@ export class ArrangementExecutor {
         const search = await this.options.findReplacement?.({ taskId, planningId: nodeRunId, taskGoal: plan.goal, node, signal })
         checkControl()
         const replacement = search?.replacement
-        if (!replacement) throw new EmployeeReplacementRequiredError(originalSubscriptionId, '原执行员工已不可用，未找到可直接执行该节点的替代员工。', search?.candidates)
+        if (!replacement) throw new EmployeeReplacementRequiredError(originalSubscriptionId, '原执行伙伴已不可用，未找到可直接执行该节点的替代伙伴。', search?.candidates)
         const authorizedReplacement = await this.options.authorizeEmployee(replacement.subscriptionId, node.modelId)
         checkControl()
-        if (!authorizedReplacement) throw new EmployeeReplacementRequiredError(originalSubscriptionId, '候选替代员工在最终授权校验时已不可用。')
+        if (!authorizedReplacement) throw new EmployeeReplacementRequiredError(originalSubscriptionId, '候选替代伙伴在最终授权校验时已不可用。')
         await saveReplacement({ nodeId: node.id, originalSubscriptionId, replacementSubscriptionId: replacement.subscriptionId,
           previousSubscriptionIds: [...new Set([...(checkpoint.employeeReplacement?.previousSubscriptionIds ?? []),
             ...(checkpoint.employeeReplacement ? [checkpoint.employeeReplacement.originalSubscriptionId] : []), originalSubscriptionId])],

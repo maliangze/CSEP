@@ -129,7 +129,7 @@ async function localGateway(row: Row, names: readonly MediaToolName[]) {
       assert.deepEqual(tools.map(tool => tool.name).filter(name => name !== 'get_current_time').sort(), [...names].sort())
       assert.equal(system.split('【图片生成与交付】').length, 2)
       assert.equal(system.includes('【后续对话中的重新生成】'), !row.arrangement)
-      assert.equal(system.includes('# 硅基员工节点执行要求'), row.arrangement)
+      assert.equal(system.includes('# 硅基伙伴节点执行要求'), row.arrangement)
       let output: object[]
       if (++steps === 1) output = toolOutput('media_generate_image', generation, 'original')
       else {
@@ -188,7 +188,7 @@ async function run(row: Row, live?: ModelAccess) {
   const capabilities = { ...structuredClone(MOCK_MEDIA_CAPABILITIES), protocolVersion: 3 as const }
   capabilities.profiles[0]!.capabilities.recoverByRequestId = row.recoverable
   const employee = { subscriptionId: binding.subscriptionId, modelId, gatewayUrl: 'mock://no-media-network', media: capabilities,
-    employeeProfile: { name: '商品图设计员工', description: '设计和交付商品概念图。' } }
+    employeeProfile: { name: '商品图设计伙伴', description: '设计和交付商品概念图。' } }
   const store = new MediaStore(join(root, 'media-state'))
   const approve = async () => true
   const service = new MediaService({ scope: { currentScope: () => scope }, store, gateway,

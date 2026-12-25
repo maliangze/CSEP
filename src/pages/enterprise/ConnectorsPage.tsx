@@ -73,7 +73,7 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart, onOpenConve
             : connected ? (['qqmail', 'github', 'douyin'].includes(selected.id) && state.accountLabel) || `${selected.name}账号已连接`
             : selected.id === 'github' ? authorizing ? '验证 GitHub 中' : '个人访问令牌连接'
             : selected.id === 'wangdiantong' ? authorizing ? '正在验证连接' : '旗舰版 OpenAPI 连接'
-            : selected.id === 'yutong' ? authorizing ? '正在验证连接' : '员工 API Key 连接'
+            : selected.id === 'yutong' ? authorizing ? '正在验证连接' : '伙伴 API Key 连接'
             : selected.id === 'qqmail' ? authorizing ? '验证邮箱中' : '邮箱授权码连接'
             : authorizing ? douyin ? '个人账号扫码授权' : '等待浏览器授权'
             : selected.id === 'wecom' ? '企业微信扫码授权' : '个人账号授权'}</span>

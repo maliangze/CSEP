@@ -16,7 +16,7 @@ import { useFeedback } from '../../components/feedback/FeedbackProvider';
  *
  * 数据来源分三类：
  * 1. 真实 IPC —— 订阅目录、本地工作、工作事件。
- * 2. 本地设置 —— 本机操作权限、个人技能版本、当前活跃员工。
+ * 2. 本地设置 —— 本机操作权限、个人技能版本、当前活跃伙伴。
  * 3. 占位数据 —— 见 placeholder.ts，平台接口补齐后逐项替换。
  *
  * 页面组件只消费这里返回的对象，不直接调用 window.electronAPI。
@@ -63,13 +63,13 @@ interface ConversationConfigurationChange {
 }
 
 /**
- * 谁被一项正在跑的工作占着 —— 处在其中的员工不算「空闲」。
+ * 谁被一项正在跑的工作占着 —— 处在其中的伙伴不算「空闲」。
  *
  * 判定口径是「他名下有一项工作正在跑」，不是「他是当前负责人」：一项流程工作跑起来之后，
  * 参与其中的同事都在这项工作里，只认当前那一位会让其余人显示成空闲。
  *
- * 「等你拍板」和「中断了」不算：那些工作已经不在推进了，这位员工现在确实能接新活。
- * 这两件事由员工卡上状态旁边的小图标、顶栏铃铛和工作记录来说。
+ * 「等你拍板」和「中断了」不算：那些工作已经不在推进了，这位伙伴现在确实能接新活。
+ * 这两件事由伙伴卡上状态旁边的小图标、顶栏铃铛和工作记录来说。
  */
 function busyEmployeeIds(works: WorkItem[]): Set<string> {
   const busy = new Set<string>();
@@ -91,9 +91,9 @@ export interface ArrangeWorkDraft {
   templateId?: string;
   workDir: string;
   steps: WorkDraftStep[];
-  /** 用户已确认可以交给员工的资料说明。 */
+  /** 用户已确认可以交给伙伴的资料说明。 */
   confirmedInputs: string[];
-  /** 整个工作共享的技能。这一版只跟着工作一起记住，不下发给员工。 */
+  /** 整个工作共享的技能。这一版只跟着工作一起记住，不下发给伙伴。 */
   sharedSkillIds: string[];
   attachmentSessionId?: string;
   attachmentCandidates?: DraftAttachmentCandidate[];
@@ -173,7 +173,7 @@ interface Options {
 /**
  * 「已查阅」记账，按企业隔离存在本机。
  *
- * 首页员工卡上那个「某项工作做完了，请查阅」的气泡要在用户看过之后消失，
+ * 首页伙伴卡上那个「某项工作做完了，请查阅」的气泡要在用户看过之后消失，
  * 而平台没有「已读」这种字段，所以本机记下 workId → 当时的更新时间：
  * 记的是时间而不是布尔值，工作完成之后又有新进展时会再提醒一次。
  */
@@ -203,16 +203,16 @@ export interface EnterpriseWorkspace extends SkillLibraryWorkspace {
   modelCatalog?: readonly ModelCatalogEntry[];
   modelCatalogLoad?: { loading: boolean; error: string | null; retry: () => void };
   overview: EnterpriseOverview;
-  /** 当前账号的员工订阅，含本机工作与技能信息。 */
+  /** 当前账号的伙伴订阅，含本机工作与技能信息。 */
   employees: SiliconEmployee[];
-  /** 我可以直接安排的员工。 */
+  /** 我可以直接安排的伙伴。 */
   myEmployees: SiliconEmployee[];
   templates: WorkTemplate[];
   /** 用户自己保存的常用工作，和企业预设流程并排出现在首页。 */
   savedFlows: SavedWorkFlow[];
   works: WorkItem[];
   /**
-   * 已经做完、但用户还没打开看过的工作。首页员工卡的提醒气泡按它显示。
+   * 已经做完、但用户还没打开看过的工作。首页伙伴卡的提醒气泡按它显示。
    * 打开工作详情即视为查阅过，所以这里不需要额外的「标记已读」操作。
    */
   unreviewedWorkIds: ReadonlySet<string>;
@@ -414,9 +414,9 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     latestRunByTask.current.delete(taskId);
   }, []);
 
-  // ── 员工 ─────────────────────────────────────────────────────────────
+  // ── 伙伴 ─────────────────────────────────────────────────────────────
   const myEmployees = useMemo<SiliconEmployee[]>(() => instances.map(instance => {
-    const roleName = instance.template.name || '硅基员工';
+    const roleName = instance.template.name || '硅基伙伴';
     const platformStatus = employeeStatuses.find(item => item.employeeId === instance.employeeId)?.status;
     const permissions = permissionOverrides[instance.subscriptionId] ?? defaultPermissions();
     const availability = subscriptionAvailability(instance.status, platformStatus);
@@ -475,7 +475,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     return mergePlanningRecords(namedItems, planningRecords, deletedTaskIds);
   }, [scopedTasks, myEmployees, activeEmployeeByWork, arrangement.plans, arrangement.events, arrangement.executions, planningRecords, deletedTaskIds, scriptJobs]);
 
-  /** 员工是否正在处理工作，用于卡片状态。 */
+  /** 伙伴是否正在处理工作，用于卡片状态。 */
   const employees = useMemo<SiliconEmployee[]>(() => {
     const busyIds = busyEmployeeIds(works);
     const lastWorked = new Map<string, number>();
@@ -510,14 +510,14 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     name: organizationData?.enterprise.name ?? enterpriseName,
     logo: organizationData?.enterprise.logo ?? null,
     mark: (organizationData?.enterprise.name ?? enterpriseName).slice(0, 1) || '企',
-    // TODO 平台接口未开放：企业员工总数。至少不小于我可用的数量。
+    // TODO 平台接口未开放：企业伙伴总数。至少不小于我可用的数量。
     totalEmployees: myEmployees.length,
     availableToMe: myEmployees.length,
     activeWorkCount: works.filter(work => work.isActive === true).length,
     needsMeCount: works.filter(work => work.status === 'waiting-user' || work.status === 'failed').length,
   }), [enterpriseId, enterpriseName, organizationData, myEmployees.length, works]);
 
-  /** 模板的默认参与员工按职能匹配到我可用的员工上。 */
+  /** 模板的默认参与伙伴按职能匹配到我可用的伙伴上。 */
   const templates = useMemo<WorkTemplate[]>(() => WORK_TEMPLATES.map(template => ({
     ...template,
     employeeIds: template.steps.map((_, index) => myEmployees[index % Math.max(1, myEmployees.length)]?.id ?? '').filter(Boolean),
@@ -773,14 +773,14 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     const employee = employeeId === GENERAL_ASSISTANT_ID
       ? generalAssistant(myEmployees.filter(item => item.availability !== 'unavailable'))
       : myEmployees.find(item => item.id === employeeId);
-    if (!employee) { notice.show('请选择需要使用的员工', 'warning'); return false; }
+    if (!employee) { notice.show('请选择需要使用的伙伴', 'warning'); return false; }
     const api = window.electronAPI;
     const title = prompt.length > 40 ? `${prompt.slice(0, 40)}…` : prompt || '附件消息';
     conversationStartPending.current = true;
     setBusy(true);
     try {
       const modelId = options?.modelId || resolveTaskModel(employee.allowedModels, defaultModelId);
-      if (!modelId || !employee.allowedModels.includes(modelId)) throw new UserFeedbackError(employeeId === GENERAL_ASSISTANT_ID ? '通用助手没有可用的模型授权，请更换员工或联系平台管理员配置模型。' : '所选员工不支持当前模型，请重新选择');
+      if (!modelId || !employee.allowedModels.includes(modelId)) throw new UserFeedbackError(employeeId === GENERAL_ASSISTANT_ID ? '通用助手没有可用的模型授权，请更换伙伴或联系平台管理员配置模型。' : '所选伙伴不支持当前模型，请重新选择');
       const permissions = options?.permissions ?? defaultConversationRunSettings(defaultConversationPermission).permissions;
       const fullFileAccess = permissions.preset === 'full-local';
       if (fullFileAccess && defaultConversationPermission !== 'full-local'
@@ -952,7 +952,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
         const preceding = await previous?.tail;
         if (!notice.isCurrent()) return { success: false };
         if (kind === 'model' && preceding && !preceding.success) {
-          notice.show('员工切换未成功，请为当前员工重新选择模型。', 'warning');
+          notice.show('伙伴切换未成功，请为当前伙伴重新选择模型。', 'warning');
           return { success: false };
         }
         const result = await action(preceding?.plan);
@@ -982,8 +982,8 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   const switchEmployee = useCallback(async (workId: string, employeeId: string) => {
     const notice = captureFeedback();
     const general = employeeId === GENERAL_ASSISTANT_ID ? generalAssistant(myEmployees.filter(item => item.availability !== 'unavailable')) : undefined;
-    if (!general && !myEmployees.some(item => item.id === employeeId)) { notice.show('所选员工当前不可用，请重新选择员工'); return; }
-    if (general && !general.allowedModels.length) { notice.show('通用助手没有可用的模型授权，请更换员工或联系平台管理员配置模型。'); return; }
+    if (!general && !myEmployees.some(item => item.id === employeeId)) { notice.show('所选伙伴当前不可用，请重新选择伙伴'); return; }
+    if (general && !general.allowedModels.length) { notice.show('通用助手没有可用的模型授权，请更换伙伴或联系平台管理员配置模型。'); return; }
     await queueConfigurationChange(workId, 'employee', employeeId, precedingPlan => {
       const conversation = (precedingPlan ?? arrangement.plans[workId])?.conversation;
       const currentModel = conversation?.kind === 'general' ? conversation.modelId : conversation?.participants.find(item => item.subscriptionId === conversation.activeSubscriptionId)?.modelId;
@@ -1190,7 +1190,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   const runSavedFlow = useCallback((flowId: string) => {
     const flow = savedFlows.find(item => item.id === flowId);
     if (!flow) return;
-    // 保存时的员工可能已经不归我用了，进页面前先剔掉，让用户重新指派。
+    // 保存时的伙伴可能已经不归我用了，进页面前先剔掉，让用户重新指派。
     const available = new Set(myEmployees.map(employee => employee.id));
     setArrangeSeed({
       title: flow.name,

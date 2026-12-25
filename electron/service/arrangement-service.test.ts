@@ -49,7 +49,7 @@ describe('public arrangement preflight reasons', () => {
     const mismatch = new ArrangementService(serviceDeps({ employees: { async list() { return [{ ...employee(), allowedModels: ['different-model'] }] } }, drafts: { async get() { return stored } } }))
     const blocked = await mismatch.preflightDraft(stored.id, stored.revision)
     assert.equal(blocked.issues[0]?.code, 'MODEL_NOT_ALLOWED')
-    assert.equal(blocked.message, '所选员工不支持当前模型，请重新选择')
+    assert.equal(blocked.message, '所选伙伴不支持当前模型，请重新选择')
   })
 })
 
@@ -542,7 +542,7 @@ function awaitingEmployeeDraft(): ArrangementDraft {
     unresolvedSteps: [{ stepId: 'step-1', reason: '缺少客户分析能力', requiredCapabilities: ['客户分析'] }],
     candidateMatches: [{
       stepId: 'step-1', employeeId: 'employee-enterprise', subscriptionId: 'sub-enterprise',
-      source: 'enterprise', name: '企业分析员工', rationale: '具备客户分析能力', canExecute: false, canApply: true,
+      source: 'enterprise', name: '企业分析伙伴', rationale: '具备客户分析能力', canExecute: false, canApply: true,
     }],
   })
 }
@@ -550,7 +550,7 @@ function awaitingEmployeeDraft(): ArrangementDraft {
 function accessRequest(status: EmployeeAccessRequest['status'] = 'PENDING'): EmployeeAccessRequest {
   return {
     requestId: 'request-a', status, targetType: 'ENTERPRISE_SUBSCRIPTION',
-    employee: { employeeId: 'employee-enterprise', subscriptionId: 'sub-enterprise', name: '企业分析员工' },
+    employee: { employeeId: 'employee-enterprise', subscriptionId: 'sub-enterprise', name: '企业分析伙伴' },
     requestedCapabilities: ['客户分析'], createdAt: '2026-09-29T00:00:00.000Z', updatedAt: '2026-09-29T00:00:00.000Z',
   }
 }
@@ -1105,7 +1105,7 @@ describe('ArrangementService', () => {
       ...awaitingEmployeeDraft(),
       employeeAccessRequests: [{
         requestId: 'request-a', stepId: 'step-1', employeeId: 'employee-enterprise', subscriptionId: 'sub-enterprise',
-        source: 'enterprise', name: '企业分析员工', status: 'PENDING', requestedCapabilities: ['客户分析'],
+        source: 'enterprise', name: '企业分析伙伴', status: 'PENDING', requestedCapabilities: ['客户分析'],
         createdAt: '2026-09-29T00:00:00.000Z', updatedAt: '2026-09-29T00:00:00.000Z',
       }],
     }
@@ -1132,7 +1132,7 @@ describe('ArrangementService', () => {
       ...awaitingEmployeeDraft(),
       employeeAccessRequests: [{
         requestId: 'request-a', stepId: 'step-1', employeeId: 'employee-enterprise', subscriptionId: 'sub-enterprise',
-        source: 'enterprise', name: '企业分析员工', status: 'PENDING', requestedCapabilities: ['客户分析'],
+        source: 'enterprise', name: '企业分析伙伴', status: 'PENDING', requestedCapabilities: ['客户分析'],
         createdAt: '2026-09-29T00:00:00.000Z', updatedAt: '2026-09-29T00:00:00.000Z',
       }],
     }
@@ -1162,12 +1162,12 @@ describe('ArrangementService', () => {
       return { title: '客户反馈分析', nodes: [{ ...plannedNode, id: 'approved-node', stepId: 'step-1', subscriptionId: 'sub-enterprise' }], unresolvedSteps: [] }
     }, { employees: {
       async refresh() { refreshed = true },
-      async list() { assert.ok(refreshed); return [{ ...employee(), employeeId: 'employee-enterprise', subscriptionId: 'sub-enterprise', name: '企业分析员工' }, employee()] },
+      async list() { assert.ok(refreshed); return [{ ...employee(), employeeId: 'employee-enterprise', subscriptionId: 'sub-enterprise', name: '企业分析伙伴' }, employee()] },
     } })
     const source = awaitingEmployeeDraft()
     harness.setStored(persisted({ ...source, employeeAccessRequests: [{
       requestId: 'request-a', stepId: 'step-1', employeeId: 'employee-enterprise', subscriptionId: 'enterprise:old-subscription',
-      source: 'enterprise', name: '企业分析员工', status: 'APPROVED', requestedCapabilities: ['客户分析'],
+      source: 'enterprise', name: '企业分析伙伴', status: 'APPROVED', requestedCapabilities: ['客户分析'],
       createdAt: '2026-09-29T00:00:00.000Z', updatedAt: '2026-09-29T00:00:00.000Z',
     }] }))
 
@@ -1308,12 +1308,12 @@ describe('ArrangementService', () => {
       }
     })
     harness.addCandidates([{
-      subscriptionId: 'sub-enterprise', employeeId: 'emp-enterprise', name: '企业检索员工', status: 'ACTIVE', allowedModels: [],
+      subscriptionId: 'sub-enterprise', employeeId: 'emp-enterprise', name: '企业检索伙伴', status: 'ACTIVE', allowedModels: [],
       source: 'enterprise', canExecute: false, canApply: true,
       capabilities: [{ id: 'cap-search', name: '联网搜索', description: '检索公开网页信息' }],
     }])
     harness.addPlatformCandidates([{
-      subscriptionId: 'platform:emp-market', employeeId: 'emp-market', name: '市场检索员工', status: 'APPROVED', allowedModels: [],
+      subscriptionId: 'platform:emp-market', employeeId: 'emp-market', name: '市场检索伙伴', status: 'APPROVED', allowedModels: [],
       source: 'platform', canExecute: false, canApply: true,
       capabilities: [{ id: 'cap-search', name: '联网搜索', description: '检索公开网页信息' }],
     }])
@@ -1378,7 +1378,7 @@ describe('ArrangementService', () => {
         { id: 'step-2', title: '法务客户接待', requiredCapabilities: ['法务客户接待'], dependsOn: ['step-1'] },
       ],
     }
-    const unresolvedSteps = [{ stepId: 'step-2', reason: '等待员工授权', requiredCapabilities: ['法务客户接待'] }]
+    const unresolvedSteps = [{ stepId: 'step-2', reason: '等待伙伴授权', requiredCapabilities: ['法务客户接待'] }]
     const authorizedNode = { ...plannedNode, stepId: 'step-1' }
     const rounds: number[] = []
     const harness = planningHarness(async input => {
@@ -1387,7 +1387,7 @@ describe('ArrangementService', () => {
       assert.equal(input.planningStage, ['authorized', 'enterprise', 'platform'][round - 1])
       if (round === 1) return { title: '法务客户接待', intentAnalysis, unresolvedSteps, nodes: [authorizedNode] }
       const prompt = buildArrangementPlannerPrompt(input.draft, input.employees, input.planningStage)
-      assert.match(prompt, round === 2 ? /第二阶段：企业待授权员工推荐/ : /第三阶段：平台待授权员工推荐/)
+      assert.match(prompt, round === 2 ? /第二阶段：企业待授权伙伴推荐/ : /第三阶段：平台待授权伙伴推荐/)
       if (round === 3) assert.deepEqual(input.draft.candidateMatches?.map(match => match.employeeId), ['emp-enterprise'])
       assert.deepEqual(input.draft.nodes, [authorizedNode])
       return parseArrangementPlannerOutput(JSON.stringify({

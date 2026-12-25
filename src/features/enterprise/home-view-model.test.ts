@@ -34,7 +34,7 @@ describe('unsubscribed employees', () => {
 });
 
 const employee = (id: string, patch: Partial<SiliconEmployee> = {}): SiliconEmployee => ({
-  id, name: id, avatar: null, avatarAsset: null, mark: id, roleName: '员工', department: null,
+  id, name: id, avatar: null, avatarAsset: null, mark: id, roleName: '伙伴', department: null,
   availability: 'ready', assignedToMe: true, intro: '', goodAt: [], cannotDo: [], lastWorkedAt: null,
   allowedModels: [], skillIds: [], permissions: [], templateVersion: '1', ...patch,
 });

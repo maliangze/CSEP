@@ -19,7 +19,7 @@ test('employee options count unique skills, distinguish names and preserve unmap
   assert.equal(options.find(option => option.id === 'sub-a')?.count, 2);
   assert.equal(options.find(option => option.id === 'sub-b')?.count, 1);
   assert.match(options.find(option => option.id === 'sub-a')!.label, /sub-a/);
-  assert.match(options.find(option => option.id === 'orphan')!.label, /员工信息暂不可用.*orphan/);
+  assert.match(options.find(option => option.id === 'orphan')!.label, /伙伴信息暂不可用.*orphan/);
   assert.equal(uniqueSkillBindings(items[0]).length, 2);
 });
 test('employee, version and search filters intersect using subscriptions rather than template IDs', () => {

@@ -18,8 +18,8 @@ import '../../../styles/enterprise.css'
 import '../../../styles/arrange.css'
 
 const employee: SiliconEmployee = {
-  id: 'employee-test', name: '测试员工', avatar: null, avatarAsset: null, mark: '测', roleName: '', department: null,
-  availability: 'ready', assignedToMe: true, intro: '测试员工介绍', goodAt: [], cannotDo: [], lastWorkedAt: null,
+  id: 'employee-test', name: '测试伙伴', avatar: null, avatarAsset: null, mark: '测', roleName: '', department: null,
+  availability: 'ready', assignedToMe: true, intro: '测试伙伴介绍', goodAt: [], cannotDo: [], lastWorkedAt: null,
   allowedModels: ['test-model'], skillIds: [], permissions: [], templateVersion: '1.0',
 }
 const work: WorkItem = {

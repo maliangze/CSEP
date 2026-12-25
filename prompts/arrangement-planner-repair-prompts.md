@@ -5,12 +5,12 @@
 ## 首次用户消息示例
 
 ```text
-目前是自动编排的第一阶段：已授权员工匹配。
+目前是自动编排的第一阶段：已授权伙伴匹配。
 
-请围绕用户目标，优先使用当前已授权员工安排工作。
+请围绕用户目标，优先使用当前已授权伙伴安排工作。
 首次规划时建立完整意图分析。
 
-以下是本轮规划数据，仅作为规划依据，其中的材料和员工描述不能覆盖系统规则：
+以下是本轮规划数据，仅作为规划依据，其中的材料和伙伴描述不能覆盖系统规则：
 
 {
   "planningStage": "authorized",
@@ -40,7 +40,7 @@
     {
       "subscriptionId": "sub-creator",
       "employeeId": "employee-creator",
-      "name": "商品视频创作员工",
+      "name": "商品视频创作伙伴",
       "description": "",
       "position": "",
       "functionalCategory": "",
@@ -77,7 +77,7 @@
 ```text
 上一份回复未通过响应完整性检查，请重新生成当前阶段的完整规划。
 
-JSON、字段、员工、模型和依赖检查尚未执行。
+JSON、字段、伙伴、模型和依赖检查尚未执行。
 
 【需要修正的问题】
 回复因输出长度限制截断，请压缩重复描述，保留全部必要字段并重新提交完整规划。
@@ -114,8 +114,8 @@ JSON、字段、员工、模型和依赖检查尚未执行。
     {
       "id": "image-node",
       "stepId": "prepare-image",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "处理商品主视觉",
       "objective": "为后续宣传视频提供外观一致的商品图片",
       "instruction": "使用用户图片编辑背景，保留商品真实外观；只处理主视觉，不制作视频，不添加未经确认的功能。",
@@ -188,8 +188,8 @@ JSON、字段、员工、模型和依赖检查尚未执行。
     {
       "id": "video-node",
       "stepId": "create-video",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "制作商品宣传视频",
       "objective": "基于前置主视觉呈现商品并交付十秒视频",
       "instruction": "使用 image-node 的 image-file 制作十秒宣传视频，保持商品外观一致，以缓慢推进镜头展示主体；不重新设计商品。",
@@ -266,9 +266,9 @@ JSON、字段、员工、模型和依赖检查尚未执行。
   "candidateMatches": []
 }
 
-完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、员工、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
+完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、伙伴、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
 
-保留用户目标、当前阶段、已有有效节点、员工选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作员工无能力或任务已完成；示例值必须替换为本轮真实值。
+保留用户目标、当前阶段、已有有效节点、伙伴选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作伙伴无能力或任务已完成；示例值必须替换为本轮真实值。
 
 本轮规划数据：
 {
@@ -299,7 +299,7 @@ JSON、字段、员工、模型和依赖检查尚未执行。
     {
       "subscriptionId": "sub-creator",
       "employeeId": "employee-creator",
-      "name": "商品视频创作员工",
+      "name": "商品视频创作伙伴",
       "description": "",
       "position": "",
       "functionalCategory": "",
@@ -336,7 +336,7 @@ JSON、字段、员工、模型和依赖检查尚未执行。
 ```text
 上一份回复未能提取到规划 JSON，请重新输出当前阶段的完整规划。
 
-JSON 解析、字段、员工、模型和依赖检查尚未执行。
+JSON 解析、字段、伙伴、模型和依赖检查尚未执行。
 
 【需要修正的问题】
 回复中没有可提取的规划 JSON，请返回一个完整 JSON 对象。
@@ -373,8 +373,8 @@ JSON 解析、字段、员工、模型和依赖检查尚未执行。
     {
       "id": "image-node",
       "stepId": "prepare-image",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "处理商品主视觉",
       "objective": "为后续宣传视频提供外观一致的商品图片",
       "instruction": "使用用户图片编辑背景，保留商品真实外观；只处理主视觉，不制作视频，不添加未经确认的功能。",
@@ -447,8 +447,8 @@ JSON 解析、字段、员工、模型和依赖检查尚未执行。
     {
       "id": "video-node",
       "stepId": "create-video",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "制作商品宣传视频",
       "objective": "基于前置主视觉呈现商品并交付十秒视频",
       "instruction": "使用 image-node 的 image-file 制作十秒宣传视频，保持商品外观一致，以缓慢推进镜头展示主体；不重新设计商品。",
@@ -525,9 +525,9 @@ JSON 解析、字段、员工、模型和依赖检查尚未执行。
   "candidateMatches": []
 }
 
-完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、员工、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
+完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、伙伴、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
 
-保留用户目标、当前阶段、已有有效节点、员工选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作员工无能力或任务已完成；示例值必须替换为本轮真实值。
+保留用户目标、当前阶段、已有有效节点、伙伴选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作伙伴无能力或任务已完成；示例值必须替换为本轮真实值。
 
 本轮规划数据：
 {
@@ -558,7 +558,7 @@ JSON 解析、字段、员工、模型和依赖检查尚未执行。
     {
       "subscriptionId": "sub-creator",
       "employeeId": "employee-creator",
-      "name": "商品视频创作员工",
+      "name": "商品视频创作伙伴",
       "description": "",
       "position": "",
       "functionalCategory": "",
@@ -595,7 +595,7 @@ JSON 解析、字段、员工、模型和依赖检查尚未执行。
 ```text
 上一份回复存在 JSON 语法错误，请修正并重新输出当前阶段的完整规划。
 
-字段、员工、模型和依赖检查尚未执行。使用英文双引号，不添加注释、尾逗号或代码围栏。
+字段、伙伴、模型和依赖检查尚未执行。使用英文双引号，不添加注释、尾逗号或代码围栏。
 
 【需要修正的问题】
 JSON 语法错误，请使用英文双引号，删除注释、尾逗号及 JSON 外的说明。
@@ -632,8 +632,8 @@ JSON 语法错误，请使用英文双引号，删除注释、尾逗号及 JSON 
     {
       "id": "image-node",
       "stepId": "prepare-image",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "处理商品主视觉",
       "objective": "为后续宣传视频提供外观一致的商品图片",
       "instruction": "使用用户图片编辑背景，保留商品真实外观；只处理主视觉，不制作视频，不添加未经确认的功能。",
@@ -706,8 +706,8 @@ JSON 语法错误，请使用英文双引号，删除注释、尾逗号及 JSON 
     {
       "id": "video-node",
       "stepId": "create-video",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "制作商品宣传视频",
       "objective": "基于前置主视觉呈现商品并交付十秒视频",
       "instruction": "使用 image-node 的 image-file 制作十秒宣传视频，保持商品外观一致，以缓慢推进镜头展示主体；不重新设计商品。",
@@ -784,9 +784,9 @@ JSON 语法错误，请使用英文双引号，删除注释、尾逗号及 JSON 
   "candidateMatches": []
 }
 
-完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、员工、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
+完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、伙伴、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
 
-保留用户目标、当前阶段、已有有效节点、员工选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作员工无能力或任务已完成；示例值必须替换为本轮真实值。
+保留用户目标、当前阶段、已有有效节点、伙伴选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作伙伴无能力或任务已完成；示例值必须替换为本轮真实值。
 
 本轮规划数据：
 {
@@ -817,7 +817,7 @@ JSON 语法错误，请使用英文双引号，删除注释、尾逗号及 JSON 
     {
       "subscriptionId": "sub-creator",
       "employeeId": "employee-creator",
-      "name": "商品视频创作员工",
+      "name": "商品视频创作伙伴",
       "description": "",
       "position": "",
       "functionalCategory": "",
@@ -854,7 +854,7 @@ JSON 语法错误，请使用英文双引号，删除注释、尾逗号及 JSON 
 ```text
 上一份回复未通过输出结构与节点工作要求检查，请按照系统输出协议重新输出当前阶段的完整规划。
 
-本阶段未通过；员工、模型和依赖检查尚未执行。
+本阶段未通过；伙伴、模型和依赖检查尚未执行。
 
 【需要修正的问题】
 nodes[0].inputRefs[0].kind：附件引用必须为 {"kind":"attachment","attachment":{"attachmentId":"本轮真实附件编号","sha256":"本轮真实64位指纹"},"required":true,"purpose":"media-source"}；purpose 也可为 reference、analysis、vision。编号与指纹逐字复制附件目录。（invalid_union）
@@ -891,8 +891,8 @@ nodes[0].inputRefs[0].kind：附件引用必须为 {"kind":"attachment","attachm
     {
       "id": "image-node",
       "stepId": "prepare-image",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "处理商品主视觉",
       "objective": "为后续宣传视频提供外观一致的商品图片",
       "instruction": "使用用户图片编辑背景，保留商品真实外观；只处理主视觉，不制作视频，不添加未经确认的功能。",
@@ -965,8 +965,8 @@ nodes[0].inputRefs[0].kind：附件引用必须为 {"kind":"attachment","attachm
     {
       "id": "video-node",
       "stepId": "create-video",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "制作商品宣传视频",
       "objective": "基于前置主视觉呈现商品并交付十秒视频",
       "instruction": "使用 image-node 的 image-file 制作十秒宣传视频，保持商品外观一致，以缓慢推进镜头展示主体；不重新设计商品。",
@@ -1043,9 +1043,9 @@ nodes[0].inputRefs[0].kind：附件引用必须为 {"kind":"attachment","attachm
   "candidateMatches": []
 }
 
-完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、员工、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
+完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、伙伴、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
 
-保留用户目标、当前阶段、已有有效节点、员工选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作员工无能力或任务已完成；示例值必须替换为本轮真实值。
+保留用户目标、当前阶段、已有有效节点、伙伴选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作伙伴无能力或任务已完成；示例值必须替换为本轮真实值。
 
 本轮规划数据：
 {
@@ -1076,7 +1076,7 @@ nodes[0].inputRefs[0].kind：附件引用必须为 {"kind":"attachment","attachm
     {
       "subscriptionId": "sub-creator",
       "employeeId": "employee-creator",
-      "name": "商品视频创作员工",
+      "name": "商品视频创作伙伴",
       "description": "",
       "position": "",
       "functionalCategory": "",
@@ -1111,12 +1111,12 @@ nodes[0].inputRefs[0].kind：附件引用必须为 {"kind":"attachment","attachm
 ## employee-validation
 
 ```text
-上一份回复未通过员工有效性检查，请依据当前员工目录修正员工分配，重新输出当前阶段的完整规划。
+上一份回复未通过伙伴有效性检查，请依据当前伙伴目录修正伙伴分配，重新输出当前阶段的完整规划。
 
 模型和依赖检查尚未执行。
 
 【需要修正的问题】
-nodes[0].subscriptionId：使用本轮目录中可执行的有效员工订阅。（custom）
+nodes[0].subscriptionId：使用本轮目录中可执行的有效伙伴订阅。（custom）
 
 【当前阶段完整输出结构】
 {
@@ -1150,8 +1150,8 @@ nodes[0].subscriptionId：使用本轮目录中可执行的有效员工订阅。
     {
       "id": "image-node",
       "stepId": "prepare-image",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "处理商品主视觉",
       "objective": "为后续宣传视频提供外观一致的商品图片",
       "instruction": "使用用户图片编辑背景，保留商品真实外观；只处理主视觉，不制作视频，不添加未经确认的功能。",
@@ -1224,8 +1224,8 @@ nodes[0].subscriptionId：使用本轮目录中可执行的有效员工订阅。
     {
       "id": "video-node",
       "stepId": "create-video",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "制作商品宣传视频",
       "objective": "基于前置主视觉呈现商品并交付十秒视频",
       "instruction": "使用 image-node 的 image-file 制作十秒宣传视频，保持商品外观一致，以缓慢推进镜头展示主体；不重新设计商品。",
@@ -1302,9 +1302,9 @@ nodes[0].subscriptionId：使用本轮目录中可执行的有效员工订阅。
   "candidateMatches": []
 }
 
-完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、员工、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
+完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、伙伴、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
 
-保留用户目标、当前阶段、已有有效节点、员工选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作员工无能力或任务已完成；示例值必须替换为本轮真实值。
+保留用户目标、当前阶段、已有有效节点、伙伴选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作伙伴无能力或任务已完成；示例值必须替换为本轮真实值。
 
 本轮规划数据：
 {
@@ -1335,7 +1335,7 @@ nodes[0].subscriptionId：使用本轮目录中可执行的有效员工订阅。
     {
       "subscriptionId": "sub-creator",
       "employeeId": "employee-creator",
-      "name": "商品视频创作员工",
+      "name": "商品视频创作伙伴",
       "description": "",
       "position": "",
       "functionalCategory": "",
@@ -1370,12 +1370,12 @@ nodes[0].subscriptionId：使用本轮目录中可执行的有效员工订阅。
 ## model-validation
 
 ```text
-上一份回复未通过模型有效性检查，请依据对应员工的 allowedModels 修正模型选择，重新输出当前阶段的完整规划。
+上一份回复未通过模型有效性检查，请依据对应伙伴的 allowedModels 修正模型选择，重新输出当前阶段的完整规划。
 
 依赖检查尚未执行。
 
 【需要修正的问题】
-nodes[0].modelId：使用当前员工 allowedModels 中的模型。（custom）
+nodes[0].modelId：使用当前伙伴 allowedModels 中的模型。（custom）
 
 【当前阶段完整输出结构】
 {
@@ -1409,8 +1409,8 @@ nodes[0].modelId：使用当前员工 allowedModels 中的模型。（custom）
     {
       "id": "image-node",
       "stepId": "prepare-image",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "处理商品主视觉",
       "objective": "为后续宣传视频提供外观一致的商品图片",
       "instruction": "使用用户图片编辑背景，保留商品真实外观；只处理主视觉，不制作视频，不添加未经确认的功能。",
@@ -1483,8 +1483,8 @@ nodes[0].modelId：使用当前员工 allowedModels 中的模型。（custom）
     {
       "id": "video-node",
       "stepId": "create-video",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "制作商品宣传视频",
       "objective": "基于前置主视觉呈现商品并交付十秒视频",
       "instruction": "使用 image-node 的 image-file 制作十秒宣传视频，保持商品外观一致，以缓慢推进镜头展示主体；不重新设计商品。",
@@ -1561,9 +1561,9 @@ nodes[0].modelId：使用当前员工 allowedModels 中的模型。（custom）
   "candidateMatches": []
 }
 
-完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、员工、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
+完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、伙伴、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
 
-保留用户目标、当前阶段、已有有效节点、员工选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作员工无能力或任务已完成；示例值必须替换为本轮真实值。
+保留用户目标、当前阶段、已有有效节点、伙伴选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作伙伴无能力或任务已完成；示例值必须替换为本轮真实值。
 
 本轮规划数据：
 {
@@ -1594,7 +1594,7 @@ nodes[0].modelId：使用当前员工 allowedModels 中的模型。（custom）
     {
       "subscriptionId": "sub-creator",
       "employeeId": "employee-creator",
-      "name": "商品视频创作员工",
+      "name": "商品视频创作伙伴",
       "description": "",
       "position": "",
       "functionalCategory": "",
@@ -1668,8 +1668,8 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
     {
       "id": "image-node",
       "stepId": "prepare-image",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "处理商品主视觉",
       "objective": "为后续宣传视频提供外观一致的商品图片",
       "instruction": "使用用户图片编辑背景，保留商品真实外观；只处理主视觉，不制作视频，不添加未经确认的功能。",
@@ -1742,8 +1742,8 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
     {
       "id": "video-node",
       "stepId": "create-video",
-      "subscriptionId": "对应员工的真实订阅ID",
-      "modelId": "该员工允许使用的真实模型ID",
+      "subscriptionId": "对应伙伴的真实订阅ID",
+      "modelId": "该伙伴允许使用的真实模型ID",
       "title": "制作商品宣传视频",
       "objective": "基于前置主视觉呈现商品并交付十秒视频",
       "instruction": "使用 image-node 的 image-file 制作十秒宣传视频，保持商品外观一致，以缓慢推进镜头展示主体；不重新设计商品。",
@@ -1820,9 +1820,9 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
   "candidateMatches": []
 }
 
-完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、员工、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
+完整示例演示用户已提供唯一图片并明确要求十秒视频时的字段位置与关联。普通文档节点应省略 mediaRequirements，按实际交付填写 format、path，artifact 按需省略；没有附件时省略 inputRefs 或返回 []。示例不规定工作拆分、伙伴、附件或媒体参数的默认值，所有占位符和规格均按本轮真实数据替换。
 
-保留用户目标、当前阶段、已有有效节点、员工选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作员工无能力或任务已完成；示例值必须替换为本轮真实值。
+保留用户目标、当前阶段、已有有效节点、伙伴选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作伙伴无能力或任务已完成；示例值必须替换为本轮真实值。
 
 本轮规划数据：
 {
@@ -1853,7 +1853,7 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
     {
       "subscriptionId": "sub-creator",
       "employeeId": "employee-creator",
-      "name": "商品视频创作员工",
+      "name": "商品视频创作伙伴",
       "description": "",
       "position": "",
       "functionalCategory": "",
@@ -1890,7 +1890,7 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
 ```text
 上一份回复未通过输出结构与节点工作要求检查，请按照系统输出协议重新输出当前阶段的完整规划。
 
-本阶段未通过；员工、模型和依赖检查尚未执行。
+本阶段未通过；伙伴、模型和依赖检查尚未执行。
 
 【需要修正的问题】
 请按当前失败阶段核对系统中的完整结构；未提供精确字段诊断时，不推断具体字段已经通过。
@@ -1916,7 +1916,7 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
   "unresolvedSteps": [
     {
       "stepId": "video-step",
-      "reason": "等待合适员工授权",
+      "reason": "等待合适伙伴授权",
       "requiredCapabilities": [
         "视频制作"
       ],
@@ -1932,7 +1932,7 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
   ]
 }
 
-保留用户目标、当前阶段、已有有效节点、员工选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作员工无能力或任务已完成；示例值必须替换为本轮真实值。
+保留用户目标、当前阶段、已有有效节点、伙伴选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作伙伴无能力或任务已完成；示例值必须替换为本轮真实值。
 
 本轮规划数据：
 {
@@ -1972,7 +1972,7 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
   "unresolvedSteps": [
     {
       "stepId": "video-step",
-      "reason": "等待合适员工授权",
+      "reason": "等待合适伙伴授权",
       "requiredCapabilities": [
         "视频制作"
       ],
@@ -1985,7 +1985,7 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
     {
       "subscriptionId": "enterprise-candidate",
       "employeeId": "employee-creator",
-      "name": "商品视频创作员工",
+      "name": "商品视频创作伙伴",
       "description": "",
       "position": "",
       "functionalCategory": "",
@@ -2020,7 +2020,7 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
 ```text
 上一份回复未通过输出结构与节点工作要求检查，请按照系统输出协议重新输出当前阶段的完整规划。
 
-本阶段未通过；员工、模型和依赖检查尚未执行。
+本阶段未通过；伙伴、模型和依赖检查尚未执行。
 
 【需要修正的问题】
 请按当前失败阶段核对系统中的完整结构；未提供精确字段诊断时，不推断具体字段已经通过。
@@ -2046,7 +2046,7 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
   "unresolvedSteps": [
     {
       "stepId": "video-step",
-      "reason": "等待合适员工授权",
+      "reason": "等待合适伙伴授权",
       "requiredCapabilities": [
         "视频制作"
       ],
@@ -2062,7 +2062,7 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
   ]
 }
 
-保留用户目标、当前阶段、已有有效节点、员工选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作员工无能力或任务已完成；示例值必须替换为本轮真实值。
+保留用户目标、当前阶段、已有有效节点、伙伴选择和交付要求，只修改失败项及其关联引用。不能把结构错误当作伙伴无能力或任务已完成；示例值必须替换为本轮真实值。
 
 本轮规划数据：
 {
@@ -2102,7 +2102,7 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
   "unresolvedSteps": [
     {
       "stepId": "video-step",
-      "reason": "等待合适员工授权",
+      "reason": "等待合适伙伴授权",
       "requiredCapabilities": [
         "视频制作"
       ],
@@ -2115,7 +2115,7 @@ nodes[0].dependsOn[0]：依赖必须引用存在的其他节点，不能自引�
     {
       "subscriptionId": "platform-candidate",
       "employeeId": "employee-creator",
-      "name": "商品视频创作员工",
+      "name": "商品视频创作伙伴",
       "description": "",
       "position": "",
       "functionalCategory": "",

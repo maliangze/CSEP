@@ -27,7 +27,7 @@ const MODES: {
     mode: 'chat',
     icon: MessageSquare,
     title: '对话式',
-    desc: '与一个员工直接沟通，边聊边完成工作。适合第一次使用或目标还不够明确的工作。',
+    desc: '与一个伙伴直接沟通，边聊边完成工作。适合第一次使用或目标还不够明确的工作。',
     cta: '开始对话',
     badge: '推荐',
     className: 'recommended',
@@ -36,7 +36,7 @@ const MODES: {
     mode: 'auto',
     icon: Sparkles,
     title: '自动编排',
-    desc: '告诉系统你的工作目标，AI 自动选择员工并安排工作。适合多人协作或流程较复杂的工作。',
+    desc: '告诉系统你的工作目标，AI 自动选择伙伴并安排工作。适合多人协作或流程较复杂的工作。',
     cta: '开始自动编排',
     badge: '高级模式',
     className: 'advanced',
@@ -45,7 +45,7 @@ const MODES: {
     mode: 'manual',
     icon: Workflow,
     title: '自己编排',
-    desc: '自己选择员工，并决定员工之间如何协作。适合已经明确流程和分工的工作。',
+    desc: '自己选择伙伴，并决定伙伴之间如何协作。适合已经明确流程和分工的工作。',
     cta: '自己设计流程',
     badge: '高级模式',
     className: 'advanced',
@@ -63,7 +63,7 @@ export function ModeCards({ leaving, onPick }: Props) {
 
       <ol className="ent-arr-steps" aria-label="安排工作流程">
         <li className="active"><span>01</span>选择方式</li>
-        <li><span>02</span>选择员工</li>
+        <li><span>02</span>选择伙伴</li>
         <li><span>03</span>描述目标</li>
         <li><span>04</span>确认并开始</li>
       </ol>

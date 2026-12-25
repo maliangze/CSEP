@@ -4,7 +4,7 @@ import type { WorkActivity } from '../../shared/work-activity'
 import type { KnowledgeSelection } from '../../shared/knowledge-selection'
 
 /**
- * 客户端业务域模型 —— 面向「企业 / 硅基员工 / 工作」而非「Agent / 任务 / DAG」。
+ * 客户端业务域模型 —— 面向「企业 / 硅基伙伴 / 工作」而非「Agent / 任务 / DAG」。
  *
  * 这一层刻意不复用 shared/types.ts 的传输结构：IPC 契约随平台演进，
  * 而界面表达要稳定在业务语言上。两者的映射集中在 useEnterpriseWorkspace。
@@ -19,9 +19,9 @@ export interface EnterpriseOverview {
   logo: string | null;
   /** 企业标识文字，取企业名首字，用于顶栏方形标记。 */
   mark: string;
-  /** 企业硅基员工总数。平台接口未开放，暂由占位数据提供。 */
+  /** 企业硅基伙伴总数。平台接口未开放，暂由占位数据提供。 */
   totalEmployees: number;
-  /** 当前成员被授权的员工数，来自订阅目录，真实数据。 */
+  /** 当前成员被授权的伙伴数，来自订阅目录，真实数据。 */
   availableToMe: number;
   /** 正在进行的工作数，来自本地任务。 */
   activeWorkCount: number;
@@ -29,9 +29,9 @@ export interface EnterpriseOverview {
   needsMeCount: number;
 }
 
-// ────────────────────────────── 硅基员工 ──────────────────────────────
+// ────────────────────────────── 硅基伙伴 ──────────────────────────────
 
-/** 员工可用状态。展示上同时使用颜色、图标和文字，不依赖单一颜色。 */
+/** 伙伴可用状态。展示上同时使用颜色、图标和文字，不依赖单一颜色。 */
 export type EmployeeAvailability = 'ready' | 'working' | 'unavailable' | 'needs-auth';
 
 /** 用户可自行设置的本机操作权限。开启时提醒，不出现工具名与协议参数。 */
@@ -40,7 +40,7 @@ export type OperationPermissionId = 'read-files' | 'write-files' | 'browser' | '
 export interface OperationPermission {
   id: OperationPermissionId;
   label: string;
-  /** 面向非技术用户的一句话说明：员工能做什么。 */
+  /** 面向非技术用户的一句话说明：伙伴能做什么。 */
   summary: string;
   risk: 'low' | 'medium' | 'high';
   enabled: boolean;
@@ -66,9 +66,9 @@ export interface SiliconEmployee {
   roleName: string;
   department: string | null;
   availability: EmployeeAvailability;
-  /** 是否已分配给当前用户。未分配的员工只用于展示企业规模，不作为操作对象。 */
+  /** 是否已分配给当前用户。未分配的伙伴只用于展示企业规模，不作为操作对象。 */
   assignedToMe: boolean;
-  /** 员工介绍。平台接口未开放，占位。 */
+  /** 伙伴介绍。平台接口未开放，占位。 */
   intro: string;
   /** 擅长的工作类型。平台接口未开放，占位。 */
   goodAt: string[];
@@ -78,7 +78,7 @@ export interface SiliconEmployee {
   allowedModels: string[];
   skillIds: string[];
   permissions: OperationPermission[];
-  /** 员工版本，仅在详情页作为次要信息展示。 */
+  /** 伙伴版本，仅在详情页作为次要信息展示。 */
   templateVersion: string;
 }
 
@@ -115,7 +115,7 @@ export interface WorkStep {
  * 编排画布上的一个工作步骤。和运行期的 WorkStep 分开：
  * 坐标只在编排时有意义，状态只在运行时有意义，混在一个类型里两边都要写假字段。
  *
- * 员工与步骤是两个概念：同一位员工可以承担多个步骤，所以 id 独立于 employeeId。
+ * 伙伴与步骤是两个概念：同一位伙伴可以承担多个步骤，所以 id 独立于 employeeId。
  */
 export interface WorkDraftStep {
   id: string;
@@ -135,7 +135,7 @@ export interface WorkDraftStep {
   knowledgeQuery?: string;
 }
 
-/** 切换员工时同步给下一位员工的共享背景。 */
+/** 切换伙伴时同步给下一位伙伴的共享背景。 */
 export interface SharedContext {
   goal: string;
   confirmedInputs: string[];
@@ -147,7 +147,7 @@ export interface WorkMessage {
   id: string;
   role: 'user' | 'employee' | 'system';
   runId?: string;
-  /** 本轮回复员工，用户消息可携带此字段以显示尚无正文的回复。 */
+  /** 本轮回复伙伴，用户消息可携带此字段以显示尚无正文的回复。 */
   employeeId?: string;
   employeeName?: string;
   content: string;
@@ -176,7 +176,7 @@ export type { WorkActivity, WorkActivityState } from '../../shared/work-activity
 export interface WorkTimelineEntry {
   id: string;
   at: number;
-  /** 动作发起方的展示名，例如「资料整理员工」或「你」。 */
+  /** 动作发起方的展示名，例如「资料整理伙伴」或「你」。 */
   actor: string;
   text: string;
   kind: 'create' | 'employee' | 'user' | 'deliver' | 'stop' | 'fail';
@@ -256,7 +256,7 @@ export interface WorkTemplate {
   id: string;
   name: string;
   goal: string;
-  /** 默认参与员工，按顺序对应工作步骤。 */
+  /** 默认参与伙伴，按顺序对应工作步骤。 */
   employeeIds: string[];
   requiredInputs: WorkTemplateInput[];
   /** 最终输出形式，例如「Word 报告」。 */
@@ -283,14 +283,14 @@ export interface SavedWorkFlow {
   version?: 1 | 2;
   /** 保存时的工作步骤，重新使用时原样带回安排工作页。 */
   steps: WorkDraftStep[];
-  /** 保存时已确认可以交给员工的资料说明。 */
+  /** 保存时已确认可以交给伙伴的资料说明。 */
   confirmedInputs: string[];
   /** 整个工作共享的技能。 */
   sharedSkillIds?: string[];
   savedAt: number;
 }
 
-// ─────────────────────────────── 员工技能 ───────────────────────────────
+// ─────────────────────────────── 伙伴技能 ───────────────────────────────
 
 // ─────────────────────────────── 导航 ────────────────────────────────
 
@@ -307,10 +307,10 @@ export type ArrangeMode = 'pick' | 'chat' | 'auto' | 'manual';
 export type AppRoute =
   | { name: 'organization' }
   | { name: 'home' }
-  /** scope 决定员工页默认看哪一批人：首页「企业硅基员工」进来看全部，「已分配给我」进来只看自己的。 */
+  /** scope 决定伙伴页默认看哪一批人：首页「企业硅基伙伴」进来看全部，「已分配给我」进来只看自己的。 */
   | { name: 'employees'; scope?: 'mine' | 'all' }
   | { name: 'employee'; employeeId: string }
-  /** employeeId 只在 chat 下有意义：从员工页点「安排工作」时预选那位同事。 */
+  /** employeeId 只在 chat 下有意义：从伙伴页点「安排工作」时预选那位同事。 */
   | { name: 'arrange'; templateId?: string; mode?: ArrangeMode; employeeId?: string }
   | { name: 'records'; bucket?: 'all' | 'active' | 'mine' | 'done' | 'stopped'; workType?: 'all' | 'conversation' | 'arrangement'; search?: string }
   | { name: 'scheduled'; taskId?: string; view?: 'new' | 'edit' | 'configuration' | 'history' | 'creations'; runId?: string; editSection?: 'data-range' }

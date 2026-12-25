@@ -73,7 +73,7 @@ export const conversationRoutes = [
     const target = input.kind === 'general' ? { kind: input.kind, modelId: input.modelId } : input.subscriptionId
     const plan = await ctx.conversations.switchEmployee(input.taskId, target)
     return { success: true, ...(plan ? { plan } : {}) }
-  }, { invalidMessage: '需要有效的任务与硅基员工。' }),
+  }, { invalidMessage: '需要有效的任务与硅基伙伴。' }),
 
   route(INVOKE_CHANNELS.TASK_SWITCH_MODEL, switchModelInput, async (ctx, input) => {
     const plan = await ctx.conversations.switchModel(input.taskId, input.modelId)

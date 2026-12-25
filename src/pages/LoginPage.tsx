@@ -267,7 +267,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             <img className="login-brand-watermark" src={logoImage} alt="" aria-hidden="true" />
             <div className="login-brand-content">
               <img className="login-brand-image" src={logoImage} alt="宇彤枢云标志" />
-              <h1>让每一位员工，<br /><span>都有一个 AI 同行者</span></h1>
+              <h1>让每一位伙伴，<br /><span>都有一个 AI 同行者</span></h1>
               <p className="login-brand-description">连接知识、工具与行动<br />让想法走向交付，让协作自然发生。</p>
             </div>
             <p className="login-brand-values">
@@ -282,7 +282,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <header className="login-card-header">
                 <p className="login-form-eyebrow">欢迎回来</p>
                 <h2 className="login-title">登录宇彤枢云</h2>
-                <p className="login-subtitle">进入你的数字员工工作台</p>
+                <p className="login-subtitle">进入你的数字伙伴工作台</p>
               </header>
 
               <form noValidate onSubmit={handleSubmit} className="login-form">

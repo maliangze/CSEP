@@ -21,10 +21,10 @@
 ### 1.1 交付形态
 
 - 唯一面向用户的安装物仍是 SEP 客户端。Windows 使用现有 NSIS `.exe`，macOS 使用现有 `.dmg`。已有用户升级，未安装者下载安装同一产品，不提供第二个“扫描助手”安装包。
-- 客户端新增“本机 Skills 导入”模式，可在登录前使用，也可在已有员工工作区内打开。它显示站点、网页发起者、设备确认、扫描范围、进度、取消和授权管理。
-- 消费端继续使用现有企业登录、订阅、员工、任务和个人 Skill 版本流程。扫描模块不要求注册企业、购买员工、创建消费者账号，也不修改现有 `enterprise_missing` 校验。
+- 客户端新增“本机 Skills 导入”模式，可在登录前使用，也可在已有伙伴工作区内打开。它显示站点、网页发起者、设备确认、扫描范围、进度、取消和授权管理。
+- 消费端继续使用现有企业登录、订阅、伙伴、任务和个人 Skill 版本流程。扫描模块不要求注册企业、购买伙伴、创建消费者账号，也不修改现有 `enterprise_missing` 校验。
 - 当前首次创建 Skill 仍限定全局 `ADMIN`，最终上传归属由 Web 发起者决定。客户端即使已登录另一人，也不切换或借用该人的消费端 token。
-- 首期一次导入一个 Skill，保留 Web ZIP 上传。不做批量创建、执行技能、自动发布、自动安装依赖或自动绑定员工。
+- 首期一次导入一个 Skill，保留 Web ZIP 上传。不做批量创建、执行技能、自动发布、自动安装依赖或自动绑定伙伴。
 
 ### 1.2 明确能发现哪些文件
 
@@ -121,7 +121,7 @@ bootstrap 负责构造、原生选择器/加密适配器、深链接和生命周
 domain 定义端口与状态，不依赖 Electron 或业务登录
 ```
 
-服务层不导入 `node:fs`/`node:path`、不拼磁盘路径、不导入 Pi SDK。文件操作在 data 层；系统目录选择在 controller/bootstrap；HTTP 适配器由组合根注入。扫描不调用模型，不加载 `task-runtime`，也不读取现有员工技能 scope。
+服务层不导入 `node:fs`/`node:path`、不拼磁盘路径、不导入 Pi SDK。文件操作在 data 层；系统目录选择在 controller/bootstrap；HTTP 适配器由组合根注入。扫描不调用模型，不加载 `task-runtime`，也不读取现有伙伴技能 scope。
 
 ### 4.2 拟新增客户端文件
 
@@ -142,7 +142,7 @@ domain 定义端口与状态，不依赖 Electron 或业务登录
 
 每个核心 `.ts` 模块配对应 `*.test.ts`。已存在的 `src/shared/ipc.ts`、`electron/preload.ts`、`controller/channels.ts`、`routes/index.ts`、`request-context.ts`、`bootstrap/build-backend.ts`、`renderer-bridge.ts`、`main.ts`、`src/App.tsx`、`src/pages/LoginPage.tsx`、打包/更新文件按后文任务修改。
 
-`App.tsx` 中的扫描视图作为独立于账号恢复状态的本地 overlay/顶层视图状态管理，不能被 `restoringAuth`、记住密码读取错误或无企业账号阻塞。若工作区已经挂载，打开扫描层保留其组件与当前账号状态，不用卸载/重新登录实现模式切换；冷启动直接到扫描页也不能先等待员工目录或订阅接口成功。
+`App.tsx` 中的扫描视图作为独立于账号恢复状态的本地 overlay/顶层视图状态管理，不能被 `restoringAuth`、记住密码读取错误或无企业账号阻塞。若工作区已经挂载，打开扫描层保留其组件与当前账号状态，不用卸载/重新登录实现模式切换；冷启动直接到扫描页也不能先等待伙伴目录或订阅接口成功。
 
 ### 4.3 扫描核心复用
 
@@ -170,7 +170,7 @@ sep-import://skills/v1?instanceId=<registered-instance-id>&sessionId=<opaque-ses
 2. 用 `requestSingleInstanceLock()` 管理同一用户数据目录的单实例；第二实例只递交经解析的导入请求后退出，不能再组装后端、启动扫描或覆盖设备保险库。
 3. Windows 从首次 `process.argv` 与后续 `second-instance` 参数中查找严格匹配的协议项，不假设最后一个 argv 永远是 URL，不把命令行当 shell 执行。
 4. 组合根、IPC 和窗口就绪后消费队列。renderer 通过 `getSkillImportState()` 取得当前状态，再订阅事件；不能依赖页面订阅前已经发出的单次事件。
-5. 若客户端已有员工任务，只聚焦同一窗口中的扫描视图或独立的本地 overlay，保留企业账号和在跑任务；离开扫描视图可回工作区。首期不新增第二个带完整业务 preload 的窗口。
+5. 若客户端已有伙伴任务，只聚焦同一窗口中的扫描视图或独立的本地 overlay，保留企业账号和在跑任务；离开扫描视图可回工作区。首期不新增第二个带完整业务 preload 的窗口。
 6. 重复唤起同一 session 聚焦当前视图；另一 session 返回忙碌并提示回网页重试，不自动取消当前任务。
 
 Electron 的协议唤起需要系统注册和正确打包；macOS 的 Info.plist/系统关联与 Windows 安装后的注册必须用真实安装物验证，开发服务器测试不能替代。[官方依据见第 13 节 E1/E2]
@@ -242,7 +242,7 @@ scope/rootIds 在本地界面回显后提交，主进程必须与当前会话请
 - ZIP UTF-8 文件名、路径层级、CRC、中文文件名和空目录等必须与实际后端往返验证。`treeHash` 表示候选内容，不当作服务端 ZIP `sha256`；最终以服务端返回值为准。
 - 权威预算来自 [`skill-content-schema.ts`](../../backend/src/shared/skill-content-schema.ts)：`SKILL.md` 2 MiB，ZIP 100 MiB，解包总量 500 MiB，最多 10,000 条目。候选清单 Web 每页 25，文件清单每页最多 100；纯摘要/文件清单分页响应最多 1 MiB。包含入口正文或上传结果 `content` 的响应上限 16 MiB，入口 UTF-8 原文仍最多 2 MiB，预留 JSON 最坏转义与元数据空间；不要把多个完整技能正文累积到同一轮询响应。
 - 使用分块异步文件读取、流式 ZIP 和有界背压写临时文件/HTTP body，避免一次将 100 MiB ZIP 和 500 MiB目录读进主进程内存。复用已有 `fflate` streaming 或经测试的 ZIP 写入逻辑，不使用阻塞式整包同步压缩。打包前与写入中都检查预算。
-- 快照与 ZIP 放 data 层管理的专用临时目录，操作 ID 随机、权限收紧；终态和应用启动时回收过期临时文件。不将源 Skill 复制到员工安装目录，不修改源文件。
+- 快照与 ZIP 放 data 层管理的专用临时目录，操作 ID 随机、权限收紧；终态和应用启动时回收过期临时文件。不将源 Skill 复制到伙伴安装目录，不修改源文件。
 
 预览正文经云端传到 Web，属于用户明确选择后的读取；绝对路径默认只在客户端展示，Web 使用“个人/Claude”等 root 标签与相对路径。云端会话数据短期保存，访问日志不记录正文和文件清单。
 

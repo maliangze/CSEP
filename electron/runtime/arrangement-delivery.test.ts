@@ -130,8 +130,8 @@ describe('automatic arrangement final file handover', () => {
         assert.ok(!prompt.includes(value), `User message must not repeat ${value}`)
       }
       assert.ok(system.includes(`当前节点：${node.title}（${id}）`))
-      assert.match(system, /员工资料：[\s\S]*"name": "Researcher"/)
-      assert.ok(system.includes('当前角色："宇彤枢云的硅基员工「Researcher」"'))
+      assert.match(system, /伙伴资料：[\s\S]*"name": "Researcher"/)
+      assert.ok(system.includes('当前角色："宇彤枢云的硅基伙伴「Researcher」"'))
       assert.ok(system.includes(`当前模型名称："${id}"`))
       assert.match(system, /## 四、执行原则/)
       assert.match(system, new RegExp(`检索问题：Internal guidance for ${id}`))

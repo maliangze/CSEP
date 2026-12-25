@@ -19,7 +19,7 @@ describe('arrangement node system prompt', () => {
   it('uses actual employee, node, predecessor snapshots and knowledge data with an annotated final manifest', () => {
     const employee: EmployeeRuntimeConfig = {
       subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'https://invalid', systemPrompt: 'Old override',
-      employeeProfile: { name: '策略员工', position: '电商顾问', functionalCategory: '运营', description: '制定电商策略' },
+      employeeProfile: { name: '策略伙伴', position: '电商顾问', functionalCategory: '运营', description: '制定电商策略' },
       runtimeSnapshot: {
         manifestVersion: 1, subscriptionId: 'employee', enterpriseId: 'enterprise', employeeId: 'employee-id',
         templateVersion: 'v1', employeeVersion: 'v1', maxSteps: 10, systemPrompt: 'Old override', modelId: 'model', allowedModels: ['model'], approvedSkills: [],
@@ -31,7 +31,7 @@ describe('arrangement node system prompt', () => {
       node: { ...node, id: 'node-a', title: '市场研究' },
       files: [{ id: 'research', path: 'deliverables/研究.docx', readPath: 'D:/snapshots/research.docx', format: 'docx', size: 50, sha256: 'a'.repeat(64), nodeRunId: 'run-a', validatedAt: 1, snapshot: { source: 'workspace-recovery', size: 50, sha256: 'b'.repeat(64) } }],
     }], employee, knowledge)
-    for (const text of ['硅基员工节点执行要求', '策略员工', '电商顾问', '运营', '制定电商策略', 'capabilities', 'cap-1', '策略方法', '新品上市', '策略方案（node-b）', node.objective!, node.instruction, '市场研究（node-a）', 'deliverables/研究.docx', '读取快照：D:/snapshots/research.docx', '历史任务恢复版本', knowledge]) assert.ok(result.includes(text), text)
+    for (const text of ['硅基伙伴节点执行要求', '策略伙伴', '电商顾问', '运营', '制定电商策略', 'capabilities', 'cap-1', '策略方法', '新品上市', '策略方案（node-b）', node.objective!, node.instruction, '市场研究（node-a）', 'deliverables/研究.docx', '读取快照：D:/snapshots/research.docx', '历史任务恢复版本', knowledge]) assert.ok(result.includes(text), text)
     assert.ok(result.indexOf('本节点知识库参考') > result.indexOf('最终输出'))
     for (const file of node.deliverables!) assert.ok(result.includes(JSON.stringify(file.path)))
     assert.match(result, /"nodeId": "node-b", \/\/ 当前节点/)
@@ -50,7 +50,7 @@ describe('arrangement node system prompt', () => {
 
   it('does not invent missing employee capabilities, dependencies or knowledge results', () => {
     const result = buildArrangementNodeSystemPrompt({ goal: '新品上市' } as WorkPlan, node, [], {
-      subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'https://invalid', employeeProfile: { name: '策略员工' },
+      subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'https://invalid', employeeProfile: { name: '策略伙伴' },
     })
     assert.match(result, /"capabilities": \[\]/)
     assert.match(result, /前置依赖成果：\n无/)

@@ -73,10 +73,10 @@ compileFunction(source, ['require', 'exports', 'module'], { filename })((id: str
 const { WorkConversation } = componentModule.exports as typeof import('../../components/enterprise/WorkTalkDrawer')
 
 function render(status: WorkItem['status'] = 'completed', employeeId = 'employee', mediaRetryState?: mediaRetry.MediaRetryState, goal = '原始消息', scheduledFollowup?: WorkItem['scheduledFollowup']) {
-  const work = { id: 'task', title: '测试', goal, currentEmployeeId: 'employee', currentEmployeeName: '电商员工',
+  const work = { id: 'task', title: '测试', goal, currentEmployeeId: 'employee', currentEmployeeName: '电商伙伴',
     kind: 'conversation', status, modelId: 'model-a', isActive: status === 'running', messages: [], scheduledFollowup } as unknown as WorkItem
   work.currentEmployeeId = employeeId
-  const workspace = { employees: [], myEmployees: [{ id: 'employee', name: '电商员工', allowedModels: ['model-a', 'model-b'] }], busy: false, pendingEmployeeId: () => undefined, isSwitchingModel: () => false, attachmentScopeKey: 'account' } as unknown as EnterpriseWorkspace
+  const workspace = { employees: [], myEmployees: [{ id: 'employee', name: '电商伙伴', allowedModels: ['model-a', 'model-b'] }], busy: false, pendingEmployeeId: () => undefined, isSwitchingModel: () => false, attachmentScopeKey: 'account' } as unknown as EnterpriseWorkspace
   const previousReact = Object.getOwnPropertyDescriptor(globalThis, 'React')
   Object.defineProperty(globalThis, 'React', { configurable: true, value: React })
   try {
@@ -94,7 +94,7 @@ test('conversation shows persisted pending text and attachment names, count and 
   assert.match(html, /等待处理 1\/10/)
   assert.match(html, /分析销量/)
   assert.match(html, /附件：销量.xlsx/)
-  assert.match(html, /<button aria-label="换一位员工接手" disabled=""/)
+  assert.match(html, /<button aria-label="换一位伙伴接手" disabled=""/)
   assert.match(html, /补充信息将排队依次处理/)
   assert.match(html, /data-attachment-drop-zone="conversation-task"/)
   assert.doesNotMatch(html, /重试并继续|继续处理<\/button>/)
@@ -103,7 +103,7 @@ test('conversation shows persisted pending text and attachment names, count and 
 test('linked scheduled chats show quick prompts above the existing message input', () => {
   queue = { paused: false, failed: null, items: [] }
   const html = render('completed', 'employee', undefined, '原始消息', { taskId: 'source', definitionId: 'schedule', occurrenceId: 'run' })
-  assert.match(html, /定时任务快捷操作.*>总结成果<.*>查看执行过程<.*>重新执行<.*给员工的下一句话/u)
+  assert.match(html, /定时任务快捷操作.*>总结成果<.*>查看执行过程<.*>重新执行<.*给伙伴的下一句话/u)
   assert.match(html, /追问文件权限 · 待确认/u)
   assert.doesNotMatch(html, /不继承原定时任务权限/u)
   assert.doesNotMatch(render(), /定时任务快捷操作|追问文件权限/u)
@@ -132,11 +132,11 @@ test('existing employee and general conversations show the saved model and lock 
 test('general assistant conversations expose the same employee picker and keep the busy and queue guards', () => {
   queue = { paused: false, failed: null, items: [] }
   for (const employeeId of ['employee', GENERAL_ASSISTANT_ID]) {
-    assert.match(render('completed', employeeId), /<button aria-label="换一位员工接手" data-employees="builtin:general-assistant,employee"><\/button>/)
-    assert.match(render('running', employeeId), /<button aria-label="换一位员工接手" disabled=""/)
+    assert.match(render('completed', employeeId), /<button aria-label="换一位伙伴接手" data-employees="builtin:general-assistant,employee"><\/button>/)
+    assert.match(render('running', employeeId), /<button aria-label="换一位伙伴接手" disabled=""/)
   }
   queue = { paused: true, failed: null, items: [{ id: 'pending', prompt: '等待处理', createdAt: 1, attachmentNames: [] }] }
-  assert.match(render('completed', GENERAL_ASSISTANT_ID), /<button aria-label="换一位员工接手" disabled=""/)
+  assert.match(render('completed', GENERAL_ASSISTANT_ID), /<button aria-label="换一位伙伴接手" disabled=""/)
 })
 
 test('paused failed work offers retry first; a restored pending queue offers explicit continuation', () => {
@@ -164,7 +164,7 @@ test('only a live background preparation is shown as preparing; restored unstart
 test('a newly created empty conversation accepts its first message without a separate start action', () => {
   queue = { preparing: false, paused: false, items: [], failed: null }
   const idle = render('arranging', 'employee', undefined, '')
-  assert.match(idle, /给员工的下一句话/)
+  assert.match(idle, /给伙伴的下一句话/)
   assert.doesNotMatch(idle, />开始执行<\/button>|正在准备执行|ent-ask-stop/)
 })
 
@@ -205,7 +205,7 @@ test('unverified media suppresses queue replay and offers skipping after the med
       const html = render('failed', 'employee', state)
       assert.match(html, /正在核实媒体任务状态|勿重复提交/)
       assert.doesNotMatch(html, /本轮回复中断，请查看提示后重试|>重试并继续<|>重建会话并继续</)
-      assert.match(html, /aria-label="给员工的下一句话"/)
+      assert.match(html, /aria-label="给伙伴的下一句话"/)
       if (state === 'checking') assert.doesNotMatch(html, /跳过本轮，继续对话/)
       else assert.match(html, /跳过本轮，继续对话/)
     }

@@ -842,7 +842,7 @@ describe('submit_plan with the installed SDK and a local simulated gateway', () 
     it(`rechecks a compound scheduling refusal labelled ${code}`, async () => {
       const goal = '在指定时间通过钉钉向测试收件人发送“测试”并核验。'
       const refusal = JSON.stringify({ ...plan, nodes: [], unresolvedSteps: [{ stepId: 'step', reasonCode: code,
-        reason: '没有明确具备在指定时间执行并核验发送结果的员工；同时用户未提供具体发送时间。', requiredCapabilities: [] }] })
+        reason: '没有明确具备在指定时间执行并核验发送结果的伙伴；同时用户未提供具体发送时间。', requiredCapabilities: [] }] })
       const corrected = JSON.stringify({ ...plan, nodes: [{ ...task, instruction: '通过钉钉向测试收件人发送“测试”并核验。' }] })
       const answer = await run(fallback ? [{ reject: 'tools' }, { body: refusal }, { body: corrected }]
         : [{ args: refusal }, { args: corrected }], 'scheduled', goal)

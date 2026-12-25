@@ -441,10 +441,10 @@ describe('real SDK model request awareness', () => {
         response.end(JSON.stringify({ error: { message: 'Try again', type: 'server_error' } }))
       } else answer(response, 'Result')
     }, undefined, {
-      systemPrompt: 'OLD_EMPLOYEE_OVERRIDE', employeeProfile: { name: '研究员工', description: '研究职责' }, additionalSkillPaths: [],
+      systemPrompt: 'OLD_EMPLOYEE_OVERRIDE', employeeProfile: { name: '研究伙伴', description: '研究职责' }, additionalSkillPaths: [],
       useNativeSystemPrompt: true, modelRequestAwareness: false,
       transformSystemPrompt: translatePiNativeSystemPrompt,
-      fixedSystemPrompt: '# 硅基员工节点执行要求\n员工：研究员工\n节点：node-a\n知识库：实际检索片段',
+      fixedSystemPrompt: '# 硅基伙伴节点执行要求\n伙伴：研究伙伴\n节点：node-a\n知识库：实际检索片段',
     })
     await writeFile(join(f.root, 'input.txt'), 'Actual data')
     await f.session.prompt('请开始执行当前节点。')
@@ -458,8 +458,8 @@ describe('real SDK model request awareness', () => {
     for (const request of f.requests) {
       const system = request.messages.find(message => message.role === 'system')!.content
       assert.ok(system.startsWith('你运行在 Pi 中。你通过读取文件、执行命令、编辑代码和创建新文件来帮助用户。'))
-      assert.equal(system.split('# 硅基员工节点执行要求').length, 2)
-      for (const text of ['可用工具：', '主要文档：', '附加文档：', '示例：', '当前工作目录：', f.root.replace(/\\/g, '/'), '研究员工', 'node-a', '实际检索片段']) assert.ok(system.includes(text), text)
+      assert.equal(system.split('# 硅基伙伴节点执行要求').length, 2)
+      for (const text of ['可用工具：', '主要文档：', '附加文档：', '示例：', '当前工作目录：', f.root.replace(/\\/g, '/'), '研究伙伴', 'node-a', '实际检索片段']) assert.ok(system.includes(text), text)
       assert.doesNotMatch(system, /OLD_EMPLOYEE_OVERRIDE|OLD_DISCOVERED_OVERRIDE|employee_profile|responsibility_judgment|当前节点执行情况|自动编排规划 Agent|expert coding assistant/)
     }
     assert.deepEqual(f.payloadErrors, [])
@@ -518,7 +518,7 @@ describe('real SDK model request awareness', () => {
         callMediaTool(response, `poster-${steps}`, 'media_generate_image', input)
       }, undefined, {
         ...(arrangement ? { useNativeSystemPrompt: true, arrangementNodeId: 'poster-node', transformSystemPrompt: translatePiNativeSystemPrompt,
-          fixedSystemPrompt: '交付清单：deliverables/longdao-20th-anniversary-poster.png' } : { systemPrompt: '员工职责：设计海报。' }),
+          fixedSystemPrompt: '交付清单：deliverables/longdao-20th-anniversary-poster.png' } : { systemPrompt: '伙伴职责：设计海报。' }),
         mediaTools: { names: ['media_generate_image'], async execute(_name, input) {
           executions.push(input)
           return { jobId: 'job-a', taskId: 'task-a', runId: 'run', profileId: 'profile-a', operation: 'generate',
@@ -595,7 +595,7 @@ describe('real SDK model request awareness', () => {
           answer(response, text)
         }, undefined, {
           ...(arrangement ? { useNativeSystemPrompt: true, arrangementNodeId: 'image-node', transformSystemPrompt: translatePiNativeSystemPrompt,
-            fixedSystemPrompt: '交付清单：deliverables/picture.png' } : { systemPrompt: '员工职责：生成商品图片。' }),
+            fixedSystemPrompt: '交付清单：deliverables/picture.png' } : { systemPrompt: '伙伴职责：生成商品图片。' }),
           mediaTools: { names: ['media_generate_image', 'media_get_job', ...(!arrangement ? ['media_replace_images' as const] : [])],
             async execute(name, raw, signal) {
               assert.ok(host)

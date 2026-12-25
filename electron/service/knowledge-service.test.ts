@@ -13,13 +13,13 @@ describe('knowledge service identity and cancellation', () => {
       const path = String(url)
       if (path.endsWith('/sources/s1')) { calls.push({ action: 'source', sourceId: 's1' }); return Response.json({ sourceId: 's1', knowledgeBaseId: 'kb-a', documentId: 'd', documentName: '制度.md', versionId: 'v', content: 'trusted body', location: {}, isCurrent: true }) }
       if (path.endsWith('/search')) { const body = JSON.parse(String(init?.body)); calls.push({ action: 'search', knowledgeBaseIds: body.knowledgeBaseIds }); return Response.json({ status: 'NO_MATCH', results: [], actualStrategy: 'LEXICAL', degraded: false, partial: false, durationMs: 1 }) }
-      return Response.json({ id: 'kb-a', name: '员工手册', permissions: {} })
+      return Response.json({ id: 'kb-a', name: '伙伴手册', permissions: {} })
     } }) })
     await service.searchForRuntime({ query: '公司制度', knowledgeBaseIds: ['kb-a'] })
     const result = await service.searchForRuntime({ query: '公司制度', knowledgeBaseIds: ['kb-a'], sources: [{ knowledgeBaseId: 'kb-a', sourceId: 's1' }] })
     assert.deepEqual(calls, [{ action: 'search', knowledgeBaseIds: ['kb-a'] }, { action: 'source', sourceId: 's1' }])
     assert.equal(result.results[0]?.content, 'trusted body')
-    assert.equal(result.results[0]?.knowledgeBaseName, '员工手册')
+    assert.equal(result.results[0]?.knowledgeBaseName, '伙伴手册')
   })
   it('rejects empty runtime scopes and out-of-scope citations before I/O', async () => {
     let calls = 0
@@ -55,7 +55,7 @@ describe('knowledge service identity and cancellation', () => {
     let calls = 0
     const service = new KnowledgeService({ scope: { currentScope: () => scope }, api: new KnowledgeApi({ getAccessToken: async () => 'token', fetch: async () => {
       calls++; scope = { memberId: 'b', enterpriseId: 'e' }
-      return Response.json({ id: 'kb-a', name: '员工手册', permissions: {} })
+      return Response.json({ id: 'kb-a', name: '伙伴手册', permissions: {} })
     } }) })
     await assert.rejects(service.searchForRuntime({ query: 'policy', knowledgeBaseIds: ['kb-a'], sources: [{ knowledgeBaseId: 'kb-a', sourceId: 's' }] }))
     assert.equal(calls, 1)

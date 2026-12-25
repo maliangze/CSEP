@@ -64,8 +64,8 @@ function App(){
   React.useEffect(()=>{workspace.navigate({name:'arrange',mode:'auto'});},[workspace.navigate]);
   const hub=['arrange','records','work'].includes(workspace.route.name);
   return React.createElement('div',{className:'ent-shell',style:{height:'100vh',display:'flex',flexDirection:'column'}},
-    React.createElement('nav',{style:{display:'flex',gap:12,padding:8}},...['首页','员工','工作'].map((label,i)=>React.createElement('button',{key:label,onClick:()=>workspace.navigate(i===0?{name:'home'}:i===1?{name:'employees'}:{name:'records'})},label))),
-    hub?React.createElement(WorkHubPage,{workspace}):React.createElement('main',null,workspace.route.name==='home'?'首页内容':'员工内容'));
+    React.createElement('nav',{style:{display:'flex',gap:12,padding:8}},...['首页','伙伴','工作'].map((label,i)=>React.createElement('button',{key:label,onClick:()=>workspace.navigate(i===0?{name:'home'}:i===1?{name:'employees'}:{name:'records'})},label))),
+    hub?React.createElement(WorkHubPage,{workspace}):React.createElement('main',null,workspace.route.name==='home'?'首页内容':'伙伴内容'));
 }
 createRoot(document.getElementById('root')).render(React.createElement(FeedbackProvider,null,React.createElement(App)));
 </script></body></html>

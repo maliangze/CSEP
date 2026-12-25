@@ -92,7 +92,7 @@ npm run package:stable
 编辑 `electron/bootstrap/main-window.ts`：
 ```typescript
 const window = new BrowserWindow({
-  title: '龙硅·数字员工平台',  // 可选：更详细的标题
+  title: '龙硅·数字伙伴平台',  // 可选：更详细的标题
   // ...
 })
 ```

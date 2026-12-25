@@ -35,12 +35,12 @@ export function skillEmployeeOptions(skills: readonly SkillLibraryItem[], employ
   }
   const names = new Map<string, number>();
   for (const id of counts.keys()) {
-    const name = employeeById.get(id)?.name.trim() || '员工信息暂不可用';
+    const name = employeeById.get(id)?.name.trim() || '伙伴信息暂不可用';
     names.set(name, (names.get(name) ?? 0) + 1);
   }
   return [...counts].map(([id, ids]) => {
     const employee = employeeById.get(id);
-    const name = employee?.name.trim() || '员工信息暂不可用';
+    const name = employee?.name.trim() || '伙伴信息暂不可用';
     return { id, name, label: !employee || (names.get(name) ?? 0) > 1 ? `${name}（${id}）` : name, count: ids.size, employee };
   }).sort((a, b) => collator.compare(a.name, b.name) || compareId(a.id, b.id));
 }

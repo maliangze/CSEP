@@ -41,9 +41,9 @@ describe('arrangement planner prompt separation', () => {
   })
 
   for (const [stage, heading] of [
-    ['authorized', '第一阶段：已授权员工匹配'],
-    ['enterprise', '第二阶段：企业待授权员工推荐'],
-    ['platform', '第三阶段：平台待授权员工推荐'],
+    ['authorized', '第一阶段：已授权伙伴匹配'],
+    ['enterprise', '第二阶段：企业待授权伙伴推荐'],
+    ['platform', '第三阶段：平台待授权伙伴推荐'],
   ] as const) it(`uses the approved first user message for ${stage}`, () => {
     const input = buildArrangementPlannerInput(draft, [], stage)
     const prompt = buildArrangementPlannerUserPrompt(input)
@@ -59,10 +59,10 @@ describe('arrangement planner prompt separation', () => {
     const prompt = buildArrangementPlannerUserPrompt(buildArrangementPlannerInput(draft, [], 'platform'))
     assert.match(prompt, /逐一检查 unresolvedSteps/)
     assert.match(prompt, /能力最接近且能够完成该步骤预期交付/)
-    assert.match(prompt, /必须为该步骤补齐至少一名候选员工/)
+    assert.match(prompt, /必须为该步骤补齐至少一名候选伙伴/)
     assert.match(prompt, /不得仅因职位、行业、技能名称不完全一致或缺少对应 Skill 而放弃推荐/)
     assert.match(prompt, /rationale.*具体胜任依据/)
-    assert.match(prompt, /同一员工可以承担多个步骤/)
+    assert.match(prompt, /同一伙伴可以承担多个步骤/)
   })
 
   it('keeps platform fallback within real candidates, authorization and delivery constraints', () => {
@@ -72,17 +72,17 @@ describe('arrangement planner prompt separation', () => {
     assert.match(prompt, /nodes 必须为 \[\]/)
     assert.match(prompt, /保留 unresolvedSteps 并说明等待授权/)
     assert.match(prompt, /保留已有意图分析、执行节点和候选推荐/)
-    assert.match(prompt, /不同员工总数最多 6 名/)
+    assert.match(prompt, /不同伙伴总数最多 6 名/)
     assert.match(prompt, /allowedModels 为空或媒体工具状态为 unknown/)
     assert.match(prompt, /必需工具明确不可用且无可行替代/)
-    assert.match(prompt, /不得虚构员工、能力或权限/)
+    assert.match(prompt, /不得虚构伙伴、能力或权限/)
     assert.match(prompt, /不得.*降低交付要求/)
   })
 
   it('does not add the platform fallback policy to the first or second stage', () => {
     const expected = {
-      authorized: '目前是自动编排的第一阶段：已授权员工匹配。\n\n请围绕用户目标，优先使用当前已授权员工安排工作。\n首次规划时建立完整意图分析。',
-      enterprise: '目前是自动编排的第二阶段：企业待授权员工推荐。\n\n上一阶段仍有未解决工作，请从当前企业员工目录中推荐适合申请授权的员工。\n保留已有意图分析和已确定的工作。',
+      authorized: '目前是自动编排的第一阶段：已授权伙伴匹配。\n\n请围绕用户目标，优先使用当前已授权伙伴安排工作。\n首次规划时建立完整意图分析。',
+      enterprise: '目前是自动编排的第二阶段：企业待授权伙伴推荐。\n\n上一阶段仍有未解决工作，请从当前企业伙伴目录中推荐适合申请授权的伙伴。\n保留已有意图分析和已确定的工作。',
     }
     for (const stage of ['authorized', 'enterprise'] as const) {
       const prompt = buildArrangementPlannerUserPrompt(buildArrangementPlannerInput(draft, [], stage))
@@ -146,7 +146,7 @@ describe('arrangement planner prompt separation', () => {
   for (const [phase, phrase] of [
     ['response-assembly', '响应完整性检查'], ['json-extraction', '未能提取到规划 JSON'],
     ['json-parse', 'JSON 语法错误'], ['output-validation', '输出结构与节点工作要求检查'],
-    ['employee-validation', '员工有效性检查'], ['model-validation', '模型有效性检查'],
+    ['employee-validation', '伙伴有效性检查'], ['model-validation', '模型有效性检查'],
     ['dag-validation', '草稿与执行节点依赖检查'],
   ] as const) it(`repairs ${phase} with stage-specific structure and the same trusted data`, () => {
     for (const stage of ['authorized', 'enterprise', 'platform'] as ArrangementPlanningStage[]) {
@@ -172,7 +172,7 @@ describe('arrangement planner prompt separation', () => {
 
   it('keeps the fixed rules synchronized with the approved document', async () => {
     const document = await readFile(new URL('../../prompts/arrangement-planner-prompts.md', import.meta.url), 'utf8')
-    const rules = document.slice(document.indexOf('# 硅基员工自动编排规划 Agent')).trim()
+    const rules = document.slice(document.indexOf('# 硅基伙伴自动编排规划 Agent')).trim()
     assert.equal(ARRANGEMENT_PLANNER_RULES, rules.replace(/\r\n/g, '\n').replace('"path": "deliverables/具体文件"', '"path": "deliverables/具体文件.docx"'))
   })
 })

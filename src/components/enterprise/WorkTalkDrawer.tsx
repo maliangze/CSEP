@@ -221,7 +221,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
   const hasStreamingReply = work.messages.some(message => message.id === `${work.id}-streaming`);
   const blockedRetry = !skipped && mediaRetryState !== 'clear' && (!!queued.queue.failed || work.status === 'failed' || work.status === 'paused');
   const canSkip = blockedRetry && mediaRetryState !== 'checking' && !!queued.queue.skipToken && !isReplying;
-  const statusText = switchingEmployee ? switchingModel ? '正在切换员工和模型…' : '正在切换员工…'
+  const statusText = switchingEmployee ? switchingModel ? '正在切换伙伴和模型…' : '正在切换伙伴…'
     : switchingModel ? '正在切换模型…'
     : skipped && !isReplying ? (queued.queue.paused ? '未完成的请求已跳过，新消息队列已暂停' : '已跳过未完成的请求，可以发送新消息')
     : blockedRetry && !isReplying ? mediaRetryNotice(mediaRetryState)
@@ -366,7 +366,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
                 className="ent-ask-input"
                 value={draft}
                 placeholder={canSkip ? '队列已暂停，跳过本轮后可发送新消息' : queued.queue.paused ? blockedRetry ? '新消息将排队，当前队列已暂停' : '可继续添加信息，点击继续处理后依次执行' : isReplying ? '补充信息将排队依次处理' : `告诉 ${work.currentEmployeeName} 下一步要做什么`}
-                aria-label="给员工的下一句话"
+                aria-label="给伙伴的下一句话"
                 {...mention.editorAria}
                 onChange={event => mention.change(event.currentTarget, (event.nativeEvent as InputEvent).inputType)}
                 onCompositionStart={() => { speech.inputProps.onCompositionStart(); mention.compositionStart(); }}
@@ -379,20 +379,20 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
                   <AttachmentComposer operationsRef={attachmentOps} visibleAttachments={mention.unreferencedAttachments} addFileRef={importFileRef} connectorId={savedSession.connectorId} onConnectorChange={savedSession.setConnector} key={savedSession.attachmentEpoch} listContainer={attachmentListContainer} target={{ kind: 'compose', composerId }} bindingKey={`${workspace.attachmentScopeKey}:${work.id}`} retainedState={retainedAttachments} disabled={workspace.busy || sending || speech.busy} onChange={setAttachments} onSessionChange={setAttachmentSession} onBusyChange={setAttachmentsBusy} onPasteEdit={onPasteEdit} />
                   <FileMentionPicker mention={mention} />
                   {/* 换人只对对话式工作有意义：流程工作的每一步都各自写了由谁来做，
-                      在这里换掉「当前员工」会和步骤上的安排对不上。 */}
+                      在这里换掉「当前伙伴」会和步骤上的安排对不上。 */}
                   {work.kind === 'conversation' ? (
                     <ConversationEmployeePicker
                       employees={[generalAssistant(workspace.myEmployees.filter(item => item.availability !== 'unavailable')), ...workspace.myEmployees]}
                       employeeId={work.currentEmployeeId}
                       currentEmployee={workspace.employees.find(item => item.id === work.currentEmployeeId)}
                       currentName={work.currentEmployeeName}
-                      label="换一位员工接手"
+                      label="换一位伙伴接手"
                       disabled={configurationLocked || switchingEmployee}
                       onChange={employeeId => void workspace.switchEmployee(work.id, employeeId)}
                     />
                   ) : null}
                   <KnowledgeSelector value={knowledge} onChange={setKnowledge} disabled={workspace.busy || sending} scopeKey={workspace.attachmentScopeKey} />
-                  {work.kind === 'conversation' ? <ModelSelector models={models} value={work.modelId ?? ''} title={configurationLocked ? '请等待当前回复和排队消息处理完毕后切换模型' : switchingEmployee ? '选择新员工的模型，员工切换完成后生效' : work.modelId || '选择模型'} allowEmpty={false} disabled={configurationLocked || switchingModel} onChange={modelId => { if (switchingEmployee || modelId !== work.modelId) void workspace.switchModel(work.id, modelId); }} /> : null}
+                  {work.kind === 'conversation' ? <ModelSelector models={models} value={work.modelId ?? ''} title={configurationLocked ? '请等待当前回复和排队消息处理完毕后切换模型' : switchingEmployee ? '选择新伙伴的模型，伙伴切换完成后生效' : work.modelId || '选择模型'} allowEmpty={false} disabled={configurationLocked || switchingModel} onChange={modelId => { if (switchingEmployee || modelId !== work.modelId) void workspace.switchModel(work.id, modelId); }} /> : null}
                   {modelFeedback}
                 </div>
                 <div className="ent-ask-actions">

@@ -102,7 +102,7 @@ describe('arrangement work contract IPC', () => {
   it('returns validated public preflight reasons without exposing internal diagnostics', async () => {
     const route = loadRoutes().find(entry => entry.channel === INVOKE_CHANNELS.ARRANGE_PREFLIGHT_DRAFT)!
     const publicFields = { preflightId: 'check-a', draftId: 'draft-a', draftRevision: 1, valid: false, canStart: false,
-      issues: [{ code: 'MODEL_NOT_ALLOWED', message: '所选员工不支持当前模型，请重新选择' }], message: '所选员工不支持当前模型，请重新选择' }
+      issues: [{ code: 'MODEL_NOT_ALLOWED', message: '所选伙伴不支持当前模型，请重新选择' }], message: '所选伙伴不支持当前模型，请重新选择' }
     const context = { arrangements: { preflightDraft: async () => ({ ...publicFields, blockingIssues: ['private-sub:model-not-allowed'], modelIssues: ['private-node:model-not-allowed'], subscriptions: [{ subscriptionId: 'private-sub' }] }) } }
     const result = await route.handle(context as never, { draftId: 'draft-a', expectedRevision: 1 } as never)
     assert.deepEqual(result, { success: true, preflight: publicFields })

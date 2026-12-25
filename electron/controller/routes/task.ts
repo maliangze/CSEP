@@ -2,7 +2,7 @@
  * electron/controller/routes/task.routes.ts — 13 条任务路由
  *
  * 每条只做三件事：schema 声明入参、调服务、把成功值组成响应。
- * scope 校验、员工授权、NOT_FOUND / INVALID_STATE 的判定全在 `service/`。
+ * scope 校验、伙伴授权、NOT_FOUND / INVALID_STATE 的判定全在 `service/`。
  */
 import { z } from 'zod'
 import { arrangementInputReplySchema } from '../../../src/shared/arrangement-input'

@@ -82,7 +82,7 @@
   --ent-side-w-collapsed: 80px;
   --ent-shell-gap: 12px;
   /**
-   * 员工墙两侧渐隐带的宽度，同时也是首页内容的左右内边距 ——
+   * 伙伴墙两侧渐隐带的宽度，同时也是首页内容的左右内边距 ——
    * 整墙用等宽的负 margin 顶到内边距外面，卡片区就正好和统计格左右对齐，
    * 被裁掉的相邻列露在内容区外侧的留白里（设计稿如此）。
    */
@@ -230,7 +230,7 @@
   background: transparent;
 }
 
-/* 首页需要更宽的空间展示员工墙 */
+/* 首页需要更宽的空间展示伙伴墙 */
 .ent-scroll-home {
   max-width: 1800px;
 }
@@ -635,7 +635,7 @@
 
 /*
  * ── 工作详情页里的对话 ─────────────────────────────────────────────────
- * 你说的话靠右、浅红气泡；员工说的话靠左、浅灰气泡 + 头像（设计稿如此）。
+ * 你说的话靠右、浅红气泡；伙伴说的话靠左、浅灰气泡 + 头像（设计稿如此）。
  * 两边的圆角都是 12，说话的那一侧收一个角，指向说话的人。
  */
 .ent-talk { display: flex; max-height: 400px; flex-direction: column; gap: 14px; margin-bottom: 12px; overflow-y: auto; }
@@ -644,7 +644,7 @@
 .ent-say > p { margin: 0; padding: 10px 14px; border-radius: 12px 12px 12px 4px; background: #f5f5f7; color: var(--ent-ink); font-size: var(--ent-fs-body); line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ent-say.user { align-items: flex-end; margin-left: auto; }
 .ent-say.user > p { border-radius: 12px 12px 4px 12px; background: var(--ent-brand-soft); }
-/* 连续同一位员工说话只在第一条写名字，不然名字比内容还密。 */
+/* 连续同一位伙伴说话只在第一条写名字，不然名字比内容还密。 */
 .ent-say-who { display: inline-flex; align-items: center; gap: 7px; color: var(--ent-ink-2); font-size: var(--ent-fs-ui); font-weight: 600; }
 
 /*
@@ -680,7 +680,7 @@
 .ent-ask-input { width: 100%; min-height: 56px; max-height: 168px; padding: 13px 15px 4px; border: 0; border-radius: var(--ent-radius-lg) var(--ent-radius-lg) 0 0; color: var(--ent-ink); background: none; font-family: inherit; font-size: var(--ent-fs-composer); line-height: 1.75; resize: none; outline: none; }
 .ent-ask-input::placeholder { color: var(--ent-ink-3); }
 .ent-ask-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px 10px 12px; }
-/* 换员工在这里，因为「换个人做」和「说下一句」是同一件事。 */
+/* 换伙伴在这里，因为「换个人做」和「说下一句」是同一件事。 */
 .ent-ask-who { position: relative; display: inline-flex; align-items: center; gap: 7px; padding: 3px 8px 3px 4px; border-radius: var(--ent-radius-pill); color: var(--ent-ink-2); font-size: var(--ent-fs-ui); cursor: pointer; transition: background var(--ent-ease); }
 .ent-ask-who:hover { background: var(--ent-panel-subtle); }
 .ent-ask-stop { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border: 0; border-radius: var(--ent-radius-pill); color: var(--ent-ink-3); background: none; font-size: var(--ent-fs-ui); cursor: pointer; transition: color var(--ent-ease), background var(--ent-ease); }
@@ -766,7 +766,7 @@
 .ent-load-message { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ent-load-retry { flex-shrink: 0; }
 
-/* ── 员工卡片 ────────────────────────────────────────────────────────── */
+/* ── 伙伴卡片 ────────────────────────────────────────────────────────── */
 
 .ent-emp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(272px, 1fr)); gap: 14px; }
 .ent-emp-card { position: relative; display: flex; flex-direction: column; gap: 11px; padding: 16px; overflow: hidden; transition: border-color var(--ent-ease), box-shadow var(--ent-ease), transform var(--ent-ease); }
@@ -794,7 +794,7 @@
 .ent-emp-row-name small { color: var(--ent-ink-3); font-size: var(--ent-fs-note); }
 .ent-emp-row-time { color: var(--ent-ink-3); font-size: var(--ent-fs-note); text-align: right; }
 
-/* ── 员工列表页 ──────────────────────────────────────────────────────── */
+/* ── 伙伴列表页 ──────────────────────────────────────────────────────── */
 
 .ent-employees-page { padding-top: 26px; }
 .ent-employees-toolbar { justify-content: space-between; gap: 14px; padding-bottom: 15px; border-bottom: 1px solid var(--ent-line-soft); }
@@ -839,14 +839,14 @@
   .ent-employees-page .ent-emp-row-skills { grid-column: 3; grid-row: 3; }
 }
 
-/* ── 首页 · 员工概览 ─────────────────────────────────────────────────── */
+/* ── 首页 · 伙伴概览 ─────────────────────────────────────────────────── */
 
 /*
- * 三段，自上而下：员工统计（两格数字）、员工卡片墙（两行、左右翻页）、派活框。
- * 尺寸按设计稿：统计格 192×68、员工卡 ≥160×130、卡片圆角 10、头像片 52×64。
- * 视觉重点是员工，不是统计 —— 所以统计格刻意做小，只占一行的一小段。
+ * 三段，自上而下：伙伴统计（两格数字）、伙伴卡片墙（两行、左右翻页）、派活框。
+ * 尺寸按设计稿：统计格 192×68、伙伴卡 ≥160×130、卡片圆角 10、头像片 52×64。
+ * 视觉重点是伙伴，不是统计 —— 所以统计格刻意做小，只占一行的一小段。
  */
-/* 左右内边距用渐隐带的宽度，员工墙靠负 margin 顶出去（见 .ent-wall）。 */
+/* 左右内边距用渐隐带的宽度，伙伴墙靠负 margin 顶出去（见 .ent-wall）。 */
 /* ── 个人工作台首页 ───────────────────────────────────────────────────── */
 .ent-home-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; padding: 4px 0 2px; }
 .ent-home-eyebrow { display: block; margin-bottom: 6px; color: var(--ent-brand-ink); font-size: var(--ent-fs-note); font-weight: 600; }
@@ -866,7 +866,7 @@
 
 .ent-home { display: flex; flex-direction: column; gap: 18px; padding-inline: var(--ent-wall-fade); padding-bottom: 8px; }
 
-/* 统计格。整块可点，点进员工页对应的范围 —— 数字后面就该能跟到人。 */
+/* 统计格。整块可点，点进伙伴页对应的范围 —— 数字后面就该能跟到人。 */
 .ent-figures { display: flex; flex-wrap: wrap; gap: 14px; }
 .ent-figure { display: flex; width: 192px; min-height: 62px; flex: 0 0 auto; align-items: center; gap: 11px; padding: 0 16px 0 13px; border: 1px solid var(--ent-line); border-radius: var(--ent-radius); background: var(--ent-panel); box-shadow: var(--ent-shadow); text-align: left; cursor: pointer; transition: border-color var(--ent-ease), box-shadow var(--ent-ease); }
 .ent-figure:hover { border-color: var(--ent-brand-border); box-shadow: var(--ent-shadow-lift); }
@@ -879,7 +879,7 @@
 .ent-figure-copy strong em { margin-left: 4px; color: var(--ent-ink-3); font-size: var(--ent-fs-ui); font-style: normal; font-weight: 500; }
 
 /*
- * 员工墙。设计稿是「两行 + 左右圆箭头 + 两侧被裁掉的员工卡渐隐」。
+ * 伙伴墙。设计稿是「两行 + 左右圆箭头 + 两侧被裁掉的伙伴卡渐隐」。
  *
  * 整墙用负 margin 顶到 .ent-home 的左右内边距外面，两条内边距就成了两侧的渐隐窄带 ——
  * 于是第一张整卡的左边缘正好落在统计格的左边缘上，被裁的卡露在内容区外侧的留白里。
@@ -941,7 +941,7 @@
 .ent-wall-arrow:hover { border-color: var(--ent-brand-border); color: var(--ent-brand); background: var(--ent-brand-tint); }
 .ent-wall-arrow:active { background: var(--ent-brand-soft); }
 
-/* SEP 员工头像（见 EmployeeFace）。尺寸在这里定，组件内部只管 URL 回退。 */
+/* SEP 伙伴头像（见 EmployeeFace）。尺寸在这里定，组件内部只管 URL 回退。 */
 .ent-face { display: block; flex: 0 0 auto; overflow: hidden; border-radius: 8px; background: var(--ent-brand-soft); }
 .ent-face > img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .ent-face.placeholder { display: grid; place-items: center; color: var(--ent-brand-ink); font-size: 0.72em; font-weight: 700; }
@@ -949,19 +949,19 @@
 .ent-face.md { width: 40px; height: 40px; border-radius: 9px; }
 .ent-face.lg { width: 52px; height: 52px; border-radius: 10px; }
 .ent-face.xl { width: 60px; height: 60px; border-radius: 10px; }
-/* 员工卡上的那张片子：58×70 的圆角矩形，是卡片里最大的一块（设计稿如此）。 */
+/* 伙伴卡上的那张片子：58×70 的圆角矩形，是卡片里最大的一块（设计稿如此）。 */
 .ent-face.card { width: 58px; height: 70px; border-radius: 10px; }
 .ent-face.round { border-radius: 50%; }
 
 /*
- * 员工卡。设计稿：左边头像片，右边姓名 / 职位 / 状态标签，
+ * 伙伴卡。设计稿：左边头像片，右边姓名 / 职位 / 状态标签，
  * 下面一行「今日工作 x/y」，卡片最下沿一条细进度条。
  * 「在干活」只由那颗「工作中」标签表达 —— 不做发光、不做呼吸，全页没有一处在闪；
  * 卡片上沿也不浮任何东西，要提醒的事都收进状态旁边那几颗小图标里。
  */
 .ent-desk { display: flex; width: 100%; max-width: var(--ent-desk-w, 190px); min-height: 138px; flex-direction: column; gap: 9px; padding: 12px; border: 1px solid var(--ent-line); border-radius: var(--ent-radius); background: var(--ent-panel); box-shadow: var(--ent-shadow); transition: border-color var(--ent-ease), box-shadow var(--ent-ease), transform var(--ent-ease); }
 .ent-desk:hover { border-color: var(--ent-brand-border); box-shadow: var(--ent-shadow-lift); transform: translateY(-2px); }
-/* 暂时不可用的员工整张卡沉下去：还能点开看他手上的工作，但不再像「能派活」。 */
+/* 暂时不可用的伙伴整张卡沉下去：还能点开看他手上的工作，但不再像「能派活」。 */
 .ent-desk.off { background: var(--ent-panel-subtle); box-shadow: none; }
 .ent-desk.off:hover { border-color: var(--ent-line-strong); box-shadow: none; transform: none; }
 
@@ -1009,9 +1009,9 @@
 
 /*
  * 派活框。设计稿里它是页面最后一段：一行输入 + 一排工具按钮 + 右侧发送键。
- * 员工多到要滚动时它 sticky 在底边（滚到哪派活入口都在原地），
+ * 伙伴多到要滚动时它 sticky 在底边（滚到哪派活入口都在原地），
  * 上边缘一条渐变把滚上来的内容化掉，不画硬线。
- * 框里只有一个可选设置（工作场地）—— 选员工靠在话里点名，见 ArrangeBar。
+ * 框里只有一个可选设置（工作场地）—— 选伙伴靠在话里点名，见 ArrangeBar。
  */
 .ent-arrangebar { position: sticky; z-index: 4; bottom: 0; padding: 12px 0 10px; background: var(--ent-canvas); }
 .ent-arrangebar::before { content: ''; position: absolute; right: 0; bottom: 100%; left: 0; height: 20px; background: linear-gradient(to top, var(--ent-canvas), rgb(247 248 252 / 0%)); pointer-events: none; }
@@ -1035,13 +1035,13 @@
 /* 发送键按设计稿：小圆角方块，不是圆形。 */
 .ent-arrangebar .ent-ask-send { width: 46px; height: 36px; border-radius: var(--ent-radius-btn); }
 
-/* .ent-ask-spacer 是通用的工具条撑开件，员工页与工作页都在用。 */
+/* .ent-ask-spacer 是通用的工具条撑开件，伙伴页与工作页都在用。 */
 .ent-ask-spacer { flex: 1; }
 
 /*
  * ── 侧边抽屉 ──────────────────────────────────────────────────────────
- * 点开一位员工时从右侧推进来：头像抬头 + 三个页签 + 工作卡列表（设计稿如此）。
- * 做成抽屉而不是居中弹窗，是因为它要能一边看列表一边看底下的员工墙 ——
+ * 点开一位伙伴时从右侧推进来：头像抬头 + 三个页签 + 工作卡列表（设计稿如此）。
+ * 做成抽屉而不是居中弹窗，是因为它要能一边看列表一边看底下的伙伴墙 ——
  * 居中弹窗会把整页盖住，用户失去「我刚点的是谁」的上下文。
  * 抽屉整体从 translateX(100%) 推到位（260ms），遮罩同时淡入（200ms）。
  */
@@ -1053,7 +1053,7 @@
 .ent-drawer-id { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
 .ent-drawer-id h2 { margin: 0; font-size: 17px; font-weight: 600; }
 .ent-drawer-id small { color: var(--ent-ink-3); font-size: var(--ent-fs-ui); }
-/* 「正在工作」用一个圆点 + 文字，和员工卡上的标签是同一套语义色。 */
+/* 「正在工作」用一个圆点 + 文字，和伙伴卡上的标签是同一套语义色。 */
 .ent-drawer-live { display: inline-flex; align-items: center; gap: 6px; margin-top: 3px; color: var(--ent-ready); font-size: var(--ent-fs-note); }
 .ent-drawer-live > i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .ent-drawer-live.work { color: var(--ent-brand-ink); }
@@ -1133,7 +1133,7 @@
  * 设计稿是一张「工作报表」：抬头一行说清是什么工作、什么状态、能做什么；
  * 中间三格分别回答「谁在做 / 在哪做 / 做到哪了」；下面两格是过程和产物。
  *
- * 多人协作和单人工作共用这一套骨架，只换中间三格的内容（成员表 ↔ 执行员工，
+ * 多人协作和单人工作共用这一套骨架，只换中间三格的内容（成员表 ↔ 执行伙伴，
  * 进度圆环 ↔ 完成面板）—— 两套页面各写一遍的话，改一处就要改两处。
  */
 .ent-wk { display: flex; flex-direction: column; gap: 14px; }
@@ -1147,7 +1147,7 @@
 .ent-wk-meta > span + span::before { content: ''; width: 1px; height: 11px; background: var(--ent-line-strong); }
 /* 三格 30 / 40 / 30，两格 60 / 40（设计稿的比例）。 */
 /*
- * 三格这一排不写行高，还是原来那个高度（由「工作信息」「执行员工」自己的内容定）。
+ * 三格这一排不写行高，还是原来那个高度（由「工作信息」「执行伙伴」自己的内容定）。
  * 成员名单不再参与撑高 —— 它是滚动容器，条目多了在框里滚，不会把这一排顶高。
  *
  * 两格这一排原来是 align-items: start，所以「最终产物」总比「工作过程」矮一截。
@@ -1386,7 +1386,7 @@
 .ent-skill-mini > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 3px; }
 .ent-skill-mini em { color: var(--ent-ink-3); font-size: var(--ent-fs-ui); font-style: normal; }
 
-/* ── 表单零件（技能页、员工详情页在用） ───────────────────────────────── */
+/* ── 表单零件（技能页、伙伴详情页在用） ───────────────────────────────── */
 
 .ent-field small { color: var(--ent-ink-3); font-size: var(--ent-fs-ui); line-height: 1.6; }
 
@@ -1441,7 +1441,7 @@
 
 /*
  * 窄窗这一档：工作详情页的三格和两格都落成单列（三格并排时每格不到 300 就读不了），
- * 你说的话允许占得更宽一点。员工墙每行几张由 Wall 量宽度算，不在这里写死。
+ * 你说的话允许占得更宽一点。伙伴墙每行几张由 Wall 量宽度算，不在这里写死。
  */
 @media (max-width: 1080px) {
   .ent-wk-grid, .ent-wk-two { grid-template-columns: minmax(0, 1fr); }
@@ -1493,7 +1493,7 @@
 .ent-edge-live { fill: none; stroke: var(--ent-brand); stroke-width: 1.5; stroke-dasharray: 5 4; marker-end: url(#ent-arrow-on); }
 
 /*
- * 节点 = 一位硅基员工正在负责的一项具体工作。
+ * 节点 = 一位硅基伙伴正在负责的一项具体工作。
  * 先是人（头像、姓名、职位），再是这项工作的内容和能力 —— 不是 Agent 节点。
  */
 .ent-node { position: absolute; top: 0; left: 0; display: flex; width: 248px; height: 128px; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--ent-line-strong); border-radius: var(--ent-radius); background: var(--ent-panel); box-shadow: var(--ent-shadow); cursor: grab; transition: border-color var(--ent-ease), box-shadow var(--ent-ease); }
@@ -1631,7 +1631,7 @@
   .ent-figure:hover, .ent-desk:hover, .ent-emp-card:hover,
   .ent-worktile:hover > svg:last-child { transform: none; }
   /*
-   * 进出场和循环动画一律不做：整页、员工卡、抽屉与遮罩都直接是终态。
+   * 进出场和循环动画一律不做：整页、伙伴卡、抽屉与遮罩都直接是终态。
    * 进度条的白色斜纹和正在进行那颗转圈的图标也停住 —— 它们是一直在动的，
    * 在要求减少动态效果的系统上是最刺眼的两处。斜纹本身留着，只是不流动。
    */
@@ -1652,7 +1652,7 @@
 
 /* ── 组织架构 ───────────────────────────────────────────────────────── */
 
-/* 组织页把样板图的「关系图 + 详情」结构接到当前客户端的员工模型上。 */
+/* 组织页把样板图的「关系图 + 详情」结构接到当前客户端的伙伴模型上。 */
 .ent-organization { width: 100%; max-width: 1440px; padding-top: 20px; }
 .org-page-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 15px; }
 .org-page-heading h1 { margin: 3px 0 4px; color: var(--ent-ink); font-size: var(--ent-fs-display); font-weight: 600; line-height: 1.25; }
@@ -1768,7 +1768,7 @@
   .org-employee-card:hover { transform: none; }
 }
 
-/* 组织架构的新数据层：企业是根节点，碳基员工是第一层成员。 */
+/* 组织架构的新数据层：企业是根节点，碳基伙伴是第一层成员。 */
 .ent-organization { width: 100%; max-width: 1440px; padding-top: 16px; }
 .org-page-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .org-demo-badge { margin-top: 0; }
@@ -2388,7 +2388,7 @@
 
 
 
-/* ── 企业组织横向树：公司 → 部门 → 碳基员工 → 硅基员工 ──────── */
+/* ── 企业组织横向树：公司 → 部门 → 碳基伙伴 → 硅基伙伴 ──────── */
 .ent-organization.org-tree-page { width: 100%; max-width: none; height: 100%; min-height: 0; padding: 18px 22px 22px; overflow: hidden; }
 .org-tree-view { --org-tree-connector: color-mix(in srgb, var(--ent-line-strong) 78%, var(--ent-brand-border)); display: flex; min-width: 0; min-height: 0; height: 100%; flex-direction: column; gap: 10px; }
 .org-tree-toolbar { display: flex; flex: 0 0 auto; justify-content: flex-end; min-height: 38px; }
@@ -2585,7 +2585,7 @@
   .org-tree-silicon-collapsed { animation: none; }
 }
 
-/* ── 首页新工作台布局：欢迎区 + 统计卡 + 单排员工墙 + 快速派活 ─────── */
+/* ── 首页新工作台布局：欢迎区 + 统计卡 + 单排伙伴墙 + 快速派活 ─────── */
 .ent-home-welcome { min-width: 0; }
 .ent-home-welcome h1 { display: flex; align-items: center; gap: 6px; }
 .ent-home-welcome h1 span { display: inline-block; font-size: .82em; transform: translateY(1px); }
@@ -2631,9 +2631,9 @@
 .ent-home-content { height: auto; flex: 1 1 auto; grid-template-rows: auto auto minmax(0, 1fr); }
 
 /* ── 首页布局修正：顶部信息同层，内容按自然高度收束 ─────────────────────
- * 之前首页用「三行撑满 + 派活框贴底」的固定首屏布局，欢迎区、统计卡和员工墙
- * 被推到不同的视觉层级，员工卡下面也会留下无法解释的空白。这里改成工作台式
- * 的自然流：顶部欢迎与统计同层，员工墙紧跟其后，派活框与员工墙保持同一节奏。
+ * 之前首页用「三行撑满 + 派活框贴底」的固定首屏布局，欢迎区、统计卡和伙伴墙
+ * 被推到不同的视觉层级，伙伴卡下面也会留下无法解释的空白。这里改成工作台式
+ * 的自然流：顶部欢迎与统计同层，伙伴墙紧跟其后，派活框与伙伴墙保持同一节奏。
  */
 .ent-scroll:has(.ent-home) {
   overflow-x: hidden;
@@ -2742,7 +2742,7 @@
   }
 }
 
-/* 首页最终收束：所有模块按内容高度排列，禁止 flex/grid 把员工区撑成大空白。 */
+/* 首页最终收束：所有模块按内容高度排列，禁止 flex/grid 把伙伴区撑成大空白。 */
 .ent-home-content {
   display: flex;
   flex: 0 0 auto;
@@ -2778,7 +2778,7 @@
   .ent-home-summary { width: 100%; }
 }
 
-/* 首页会话区复用“安排工作 · 会话”的同一套 Composer，不再与员工墙贴成一块。 */
+/* 首页会话区复用“安排工作 · 会话”的同一套 Composer，不再与伙伴墙贴成一块。 */
 .ent-home-composer {
   width: min(820px, 100%);
   min-width: 0;
@@ -2810,7 +2810,7 @@
   }
 }
 
-/* 首页员工墙：完整列表在同一条轨道内浏览，轨道外的按钮不改变内容对齐线。 */
+/* 首页伙伴墙：完整列表在同一条轨道内浏览，轨道外的按钮不改变内容对齐线。 */
 .ent-home-employee-carousel {
   position: relative;
   min-width: 0;
@@ -2873,7 +2873,7 @@
 .ent-home-carousel-arrow.left { left: 0; }
 .ent-home-carousel-arrow.right { right: 0; }
 
-/* 会话 Composer 与员工墙共用首页内容宽度，避免底部形成另一条视觉边界。 */
+/* 会话 Composer 与伙伴墙共用首页内容宽度，避免底部形成另一条视觉边界。 */
 .ent-home-composer {
   width: 100%;
   max-width: none;
@@ -3052,10 +3052,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* —— 部门节点：可用硅基员工数 —— */
+/* —— 部门节点：可用硅基伙伴数 —— */
 
 /* 徽标取部门色，和该行的图标、连线、色条同色，读起来是「同一件事」。
- * 部门没有可用硅基员工时整个徽标不渲染，所以有色徽标 = 有 AI 同事。 */
+ * 部门没有可用硅基伙伴时整个徽标不渲染，所以有色徽标 = 有 AI 同事。 */
 .org-tree-dept-silicon {
   display: inline-flex;
   flex: 0 0 auto;
@@ -3092,7 +3092,7 @@
   box-shadow: 0 3px 10px rgb(185 54 63 / 22%);
 }
 
-/* —— 成员与硅基员工行：用主题色统一连线，弱化底纹 —— */
+/* —— 成员与硅基伙伴行：用主题色统一连线，弱化底纹 —— */
 
 .org-tree-member-flow::before,
 .org-tree-member-row::before,
@@ -3133,7 +3133,7 @@
 
 /*
  * ── 工作详情：信息条 + 主从双栏 ────────────────────────────────────────
- * 原来「员工 / 开始 / 耗时 / 工作目录」占一整张卡片（约 150px），内容只有四条短事实；
+ * 原来「伙伴 / 开始 / 耗时 / 工作目录」占一整张卡片（约 150px），内容只有四条短事实；
  * 下面的对话或工作报表再各占一块，于是整页一定要滚动才能看完。
  * 现在把这四条压成一条 56px 的信息条，省下的高度给内容：左边是主体（对话 / 报表，
  * 内部自己滚），右边是产出与工作信息，页面本身不滚 —— 与首页同一套「固定首屏」做法。

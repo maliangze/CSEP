@@ -29,7 +29,7 @@ export function ResultFilesHarness() {
   const work: WorkItem = {
     id: 'results-test', title: '商品主图与展示视频', goal: '制作商品主图与展示视频', kind: 'flow',
     workType: { state: 'resolved', kind: 'arrangement' }, status: 'completed', progress: 100,
-    currentEmployeeId: 'employee', currentEmployeeName: '商品创作员工', steps: [], nextUserAction: null,
+    currentEmployeeId: 'employee', currentEmployeeName: '商品创作伙伴', steps: [], nextUserAction: null,
     createdAt: 1, startedAt: 1, completedAt: 2, updatedAt: 2, isActive: false, participants: [], deliverables: files, timeline: [], messages: [], activities: [],
     sharedContext: { goal: '商品主图与展示视频', confirmedInputs: [], previousResults: [], userNotes: [] },
     stopReason: null, workDir: null,

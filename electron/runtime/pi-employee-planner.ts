@@ -52,11 +52,11 @@ export class PiEmployeePlanner {
     const schema = employeePlanSchemaForGoal(input.goal, input.clientImages).superRefine((plan, context) => {
       if (input.requiredFiles?.length && !plan.deliverables.length) context.addIssue({ code: 'custom', path: ['deliverables'], message: '不能省略用户明确要求的文件。' })
     })
-    return this.generate({ subscriptionId, modelId: input.modelId }, buildEmployeePlanningPrompt(input, employee), input.mode === 'general' ? '请分析任务需求，生成通用助手可直接复用的工作计划。' : '请分析指定员工职责和任务需求，生成一次确认、以后直接复用的工作计划。', value => schema.parse(value), '规划未返回有效的执行计划，请重新生成。', signal,
+    return this.generate({ subscriptionId, modelId: input.modelId }, buildEmployeePlanningPrompt(input, employee), input.mode === 'general' ? '请分析任务需求，生成通用助手可直接复用的工作计划。' : '请分析指定伙伴职责和任务需求，生成一次确认、以后直接复用的工作计划。', value => schema.parse(value), '规划未返回有效的执行计划，请重新生成。', signal,
       'Return only the complete ready work plan from the system prompt, not a blocked result. Use deliverables: [] when no files are required. Put external connection, permission, tool availability and target checks in the execution instructions; do not verify them here or remove requested actions. Do not execute work.', true, report)
   }
   async interpretTime(input: ScheduleTimeRequest, signal: AbortSignal): Promise<ScheduleTimeResult> {
-    const prompt = `你是定时任务的时间解析器，只理解时间，不执行任务，不调用工具，不配置员工、工作目录、权限或工作内容。
+    const prompt = `你是定时任务的时间解析器，只理解时间，不执行任务，不调用工具，不配置伙伴、工作目录、权限或工作内容。
 将用户描述转换成标准五字段 Cron（分钟 小时 日期 月份 星期）。仅使用数字、星号、逗号、横线和斜线；星期日是0。不要同时约束日期和星期；不允许秒、宏、随机时间或代码。
 有明确且可表达的规则时返回严格 JSON：{"status":"ready","expression":"30 9 1,15,30 * *"}。
 时间有歧义、缺少具体钟点、仅指定一次日期、规则无法用五字段 Cron 准确表达时返回 {"status":"blocked","reasons":["请具体说明需要补充的时间信息"]}。不得猜测，不得静默简化条件；不存在的日期跳过，不转成月末。
@@ -299,7 +299,7 @@ function buildOutputCorrection(stage: 'response' | 'json' | 'fields', reason: st
   const issues = error instanceof z.ZodError ? (workPlan ? workPlanFieldIssues(error.issues, value) : outputFieldIssues(error.issues, value)).slice(0, 20) : []
   return [description, ...(issues.length ? ['【需要修正的问题】\n' + issues.join('\n')] : []),
     '【当前返回约定】\n' + contract,
-    '保留用户已有需求、已明确的员工和时间约束，只修正解析结果。不要执行工作、调用工具、创建文件或改变配置；不要编造缺少的信息。重新提交完整 JSON，不只提交修改部分。',
+    '保留用户已有需求、已明确的伙伴和时间约束，只修正解析结果。不要执行工作、调用工具、创建文件或改变配置；不要编造缺少的信息。重新提交完整 JSON，不只提交修改部分。',
   ].join('\n\n')
 }
 
