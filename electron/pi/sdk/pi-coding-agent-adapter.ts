@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isContextOverflow, lazyStream, type Api, type AssistantMessage, type AssistantMessageEvent, type Context, type Message, type Model, type SimpleStreamOptions, type StreamFunction } from '@earendil-works/pi-ai'
 import {
@@ -1576,10 +1576,157 @@ class PiCodingAgentSession implements PiAgentSession {
     return usage
   }
 
+  private async persistActiveBranchToDisk(): Promise<void> {
+    const sm = this.session.sessionManager
+    if (!sm.isPersisted()) return
+    const sessionFile = sm.getSessionFile()
+    const header = sm.getHeader()
+    if (!sessionFile || !header) return
+    const kept = sm.getLeafId() ? sm.getBranch() : []
+    const content = [header, ...kept].map(entry => JSON.stringify(entry)).join('\n') + '\n'
+    const dir = dirname(sessionFile)
+    await mkdir(dir, { recursive: true })
+    const temp = join(dir, `.session-branch-${process.pid}-${randomUUID()}.tmp`)
+    const retryDelays = [20, 50, 100, 200] as const
+    try {
+      await writeFile(temp, content, { encoding: 'utf8', mode: 0o600 })
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await rename(temp, sessionFile)
+          break
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          const delayMs = retryDelays[attempt]
+          if (delayMs === undefined || !['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '')) throw error
+          await new Promise<void>(resolve => setTimeout(resolve, delayMs))
+        }
+      }
+    } catch (error) {
+      await unlink(temp).catch(() => undefined)
+      throw error
+    }
+    sm.setSessionFile(sessionFile)
+    this.session.agent.state.messages = sm.buildSessionContext().messages
+  }
+
   async restoreContextCheckpoint(checkpoint: string | null): Promise<void> {
-    if (checkpoint) this.session.sessionManager.branch(checkpoint)
-    else this.session.sessionManager.resetLeaf()
-    this.session.agent.state.messages = this.session.sessionManager.buildSessionContext().messages
+    const sm = this.session.sessionManager
+    if (checkpoint) sm.branch(checkpoint)
+    else sm.resetLeaf()
+    this.session.agent.state.messages = sm.buildSessionContext().messages
+    await this.persistActiveBranchToDisk()
+  }
+
+  async preserveInterruptedTurnInContext(checkpoint: string | null, partialText?: string): Promise<void> {
+    const sm = this.session.sessionManager
+    const branch = sm.getLeafId() ? sm.getBranch() : []
+    const checkpointIndex = checkpoint ? branch.findIndex(entry => entry.id === checkpoint) : -1
+    if (checkpoint && checkpointIndex < 0) {
+      await this.restoreContextCheckpoint(checkpoint)
+      return
+    }
+    const turnEntries = checkpoint ? branch.slice(checkpointIndex + 1) : branch
+
+    // Keep complete, protocol-valid entries from the interrupted turn; drop aborted/error assistant
+    // replies and incomplete tool-call batches so every provider accepts the resumed history.
+    const safeTurn: typeof turnEntries = []
+    let pendingToolIds: Set<string> | null = null
+    let pendingAssistantIndex = -1
+    let abortedAssistantText = ''
+
+    for (const entry of turnEntries) {
+      if (entry.type !== 'message') {
+        if (!pendingToolIds) safeTurn.push(entry)
+        continue
+      }
+      const message = entry.message
+      if (message.role === 'assistant') {
+        if (pendingToolIds) {
+          safeTurn.splice(pendingAssistantIndex)
+          pendingToolIds = null
+          pendingAssistantIndex = -1
+        }
+        if (message.stopReason === 'aborted' || message.stopReason === 'error') {
+          abortedAssistantText = message.content
+            .filter((part): part is { type: 'text'; text: string } => part.type === 'text' && typeof part.text === 'string')
+            .map(part => part.text)
+            .join('')
+          break
+        }
+        const toolCallIds = message.content
+          .filter((part): part is { type: 'toolCall'; id: string; name: string; arguments: Record<string, unknown> } => part.type === 'toolCall')
+          .map(part => part.id)
+        if (toolCallIds.length > 0) {
+          pendingToolIds = new Set(toolCallIds)
+          pendingAssistantIndex = safeTurn.length
+        }
+        safeTurn.push(entry)
+        continue
+      }
+      if (message.role === 'toolResult') {
+        if (!pendingToolIds) continue
+        pendingToolIds.delete(message.toolCallId)
+        safeTurn.push(entry)
+        if (pendingToolIds.size === 0) {
+          pendingToolIds = null
+          pendingAssistantIndex = -1
+        }
+        continue
+      }
+      if (pendingToolIds) {
+        safeTurn.splice(pendingAssistantIndex)
+        pendingToolIds = null
+        pendingAssistantIndex = -1
+      }
+      safeTurn.push(entry)
+    }
+
+    if (pendingToolIds) {
+      safeTurn.splice(pendingAssistantIndex)
+    }
+
+    const hasUserMessage = safeTurn.some(entry => entry.type === 'message' && entry.message.role === 'user')
+    if (!hasUserMessage) {
+      await this.restoreContextCheckpoint(checkpoint)
+      return
+    }
+
+    const lastSafeEntry = safeTurn.at(-1)!
+    sm.branch(lastSafeEntry.id)
+
+    const lastMessageEntry = [...safeTurn].reverse().find(entry => entry.type === 'message')
+    const alreadyClosedByAssistant = lastMessageEntry?.type === 'message'
+      && lastMessageEntry.message.role === 'assistant'
+      && lastMessageEntry.message.stopReason !== 'toolUse'
+
+    if (!alreadyClosedByAssistant) {
+      const preservedText = (partialText ?? '').trim() || abortedAssistantText.trim()
+      const notice = preservedText
+        ? `${preservedText}\n\n[以上回复已被用户中途打断]`
+        : '[本轮回复尚未输出即被用户中途打断]'
+      const model = this.session.model
+      const assistantMessage: AssistantMessage = {
+        role: 'assistant',
+        content: [{ type: 'text', text: notice }],
+        api: model?.api ?? 'openai-completions',
+        provider: model?.provider ?? 'sep',
+        model: model?.id ?? 'unknown',
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'stop',
+        timestamp: Date.now(),
+      }
+      sm.appendMessage(assistantMessage)
+    }
+
+    this.session.agent.state.messages = sm.buildSessionContext().messages
+    await this.persistActiveBranchToDisk()
   }
 
   async prompt(text: string, options?: Parameters<PiAgentSession['prompt']>[1]): Promise<void> {

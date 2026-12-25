@@ -34,6 +34,7 @@ class FakeSession implements PiAgentSession {
   aborted = false
   checkpoint: string | null = 'before-turn'
   restoredCheckpoints: Array<string | null> = []
+  preservedTurns: Array<{ checkpoint: string | null; partialText?: string }> = []
 
   async prompt(_prompt?: string): Promise<void> {
     this.listener?.({ type: 'agent_start', data: {} })
@@ -43,6 +44,9 @@ class FakeSession implements PiAgentSession {
   async abort(): Promise<void> { this.aborted = true }
   getContextCheckpoint(): string | null { return this.checkpoint }
   async restoreContextCheckpoint(checkpoint: string | null): Promise<void> { this.restoredCheckpoints.push(checkpoint) }
+  async preserveInterruptedTurnInContext(checkpoint: string | null, partialText?: string): Promise<void> {
+    this.preservedTurns.push({ checkpoint, partialText })
+  }
 
   subscribe(listener: (event: { type: string; data: unknown; failure?: string }) => void): () => void {
     this.listener = listener
@@ -128,6 +132,22 @@ describe('PiTaskWorker', () => {
       assert.deepEqual(runtime.session.restoredCheckpoints, ['before-turn'])
       await worker.discardCurrentTurnFromContext()
       assert.deepEqual(runtime.session.restoredCheckpoints, ['before-turn'])
+    } finally { await worker.dispose() }
+  })
+
+  it('preserves partial reply context at the pre-turn checkpoint when steering an interrupted turn', async () => {
+    const runtime = new FakeRuntime()
+    const worker = new PiTaskWorker({
+      context: context(await makeDirectory()), runtime, createTokenManager: () => new FakeTokenManager(),
+      getRefreshToken: () => 'mock', onAuthenticationRequired() {}, onApprovalRequest: async () => false, onEvent() {},
+    })
+    try {
+      await worker.run('steered prompt')
+      runtime.session.checkpoint = 'after-turn'
+      await worker.preserveInterruptedTurnInContext('第一点：先做需求评审')
+      assert.deepEqual(runtime.session.preservedTurns, [{ checkpoint: 'before-turn', partialText: '第一点：先做需求评审' }])
+      await worker.preserveInterruptedTurnInContext('ignored second call')
+      assert.deepEqual(runtime.session.preservedTurns, [{ checkpoint: 'before-turn', partialText: '第一点：先做需求评审' }])
     } finally { await worker.dispose() }
   })
 

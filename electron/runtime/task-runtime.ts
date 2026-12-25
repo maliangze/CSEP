@@ -892,9 +892,9 @@ export class TaskRuntime {
     await active.completion
   }
 
-  async interruptConversation(taskId: string, expectedRunId: string): Promise<void> {
+  async interruptConversation(taskId: string, expectedRunId: string, mode: 'steer' | 'discard' = 'steer'): Promise<void> {
     const abortActive = async (active: NonNullable<ReturnType<WorkerRegistry['active']>>) => {
-      active.control = 'priority-interrupt'
+      active.control = mode === 'discard' ? 'discard-interrupt' : 'priority-interrupt'
       active.abortController?.abort()
       this.approvals.denyRun(active.runId)
       await Promise.all([active.worker.abort(), this.media?.stopTask(taskId), this.video?.stopTask(taskId), this.conversationExecutor.closeBrowser(taskId)])

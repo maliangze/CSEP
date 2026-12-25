@@ -1027,7 +1027,7 @@ export class ConversationExecutor {
       })
       if (active) {
         if (queued.signal?.aborted && active.control === 'none') {
-          active.control = !wechat && !wecom && !queued.scriptSummary && runCreated ? 'priority-interrupt' : 'interrupt'
+          active.control = !wechat && !wecom && !queued.scriptSummary && runCreated ? 'discard-interrupt' : 'interrupt'
         }
         if (!artifactsScanned) {
           await this.collectConversationArtifacts(taskId, runId, task.workDir ?? this.options.workspaceRoot(), artifactDirectory, startedAt, scope)
@@ -1375,7 +1375,7 @@ export class ConversationExecutor {
   ): Promise<void> {
     let outcome: TaskRunOutcome = active.control === 'cancel'
       ? 'cancelled'
-      : active.control === 'interrupt' || active.control === 'priority-interrupt'
+      : active.control === 'interrupt' || active.control === 'priority-interrupt' || active.control === 'discard-interrupt'
         ? 'interrupted'
         : active.control === 'pause'
           ? 'stopped'
@@ -1427,12 +1427,18 @@ export class ConversationExecutor {
         data: outcome === 'failed' && diagnosticAvailable ? { error, diagnosticAvailable: true } : error ? { error } : null,
       }))
     }
-    if (active.control === 'priority-interrupt' && runCreated) {
+    let buffered: string | undefined
+    if ((active.control === 'priority-interrupt' || active.control === 'discard-interrupt') && runCreated) {
       await persist('event-drain-before-context-rollback', () => this.options.events.drain(active.taskId))
+      buffered = this.options.events.takeResponse(active.runId)
       if (!finalizationFailure) {
         try {
-          if (!active.worker.discardCurrentTurnFromContext) throw new Error('The worker cannot restore its conversation checkpoint.')
-          await active.worker.discardCurrentTurnFromContext()
+          if (active.control === 'priority-interrupt' && active.worker.preserveInterruptedTurnInContext) {
+            await active.worker.preserveInterruptedTurnInContext(buffered)
+          } else {
+            if (!active.worker.discardCurrentTurnFromContext) throw new Error('The worker cannot restore its conversation checkpoint.')
+            await active.worker.discardCurrentTurnFromContext()
+          }
         } catch (cause) {
           outcome = 'failed'
           error = '中断后无法恢复对话上下文，队列已暂停。'
@@ -1445,10 +1451,13 @@ export class ConversationExecutor {
         outcome = 'failed'
         error = '中断后无法安全恢复对话上下文，队列已暂停。'
       }
+    } else {
+      buffered = this.options.events.takeResponse(active.runId)
     }
-    const buffered = this.options.events.takeResponse(active.runId)
-    const response = queued.wechatBinding ? (outcome === 'completed' ? validatedReply : undefined) :
-      queued.wechatTurn && outcome === 'completed' ? validatedReply ?? buffered : buffered
+    const response = active.control === 'discard-interrupt'
+      ? undefined
+      : queued.wechatBinding ? (outcome === 'completed' ? validatedReply : undefined) :
+        queued.wechatTurn && outcome === 'completed' ? validatedReply ?? buffered : buffered
     if (response && !queued.wechatBinding) {
       await cleanupRun(active.taskId, active.runId, [['monitor-output', () => this.options.onOutput?.({
         taskId: active.taskId,

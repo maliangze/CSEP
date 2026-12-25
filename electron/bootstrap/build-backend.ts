@@ -543,9 +543,9 @@ class BackendRuntime {
         return plan?.mode === 'conversation' && !!plan.inputSnapshot?.attachments.length
       },
       isBusy: taskId => this.runtime.peek()?.hasConversationRun(taskId) ?? false,
-      interruptCurrent: async (taskId, runId) => {
+      interruptCurrent: async (taskId, runId, mode) => {
         const runtime = await this.getTaskRuntime()
-        await runtime.interruptConversation(taskId, runId)
+        await runtime.interruptConversation(taskId, runId, mode)
       },
       startInitial: async (taskId, signal, fullFileAccess) => {
         const runtime = await this.getTaskRuntime()

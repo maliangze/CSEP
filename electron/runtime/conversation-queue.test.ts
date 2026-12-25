@@ -1258,7 +1258,7 @@ test('deleting a queued message right as it starts interrupts the run and rolls 
     store: new ConversationQueueStore(data),
     getTask: id => manager.getTask(id),
     isBusy: id => runtime.hasConversationRun(id),
-    interruptCurrent: (id, runId) => runtime.interruptConversation(id, runId),
+    interruptCurrent: (id, runId, mode) => runtime.interruptConversation(id, runId, mode),
     start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
     retry: (id, signal) => runtime.retryTask(id, { conversation: true, signal }),
   })
@@ -1280,6 +1280,88 @@ test('deleting a queued message right as it starts interrupts the run and rolls 
   } finally {
     firstDone.resolve()
     secondRelease.resolve()
+    queue.stop()
+    await runtime.stopAll()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('priority send-now preserves partial reply context instead of discarding the interrupted turn', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'conversation-queue-steer-'))
+  const workspace = join(root, 'workspace'), data = join(root, 'data')
+  await mkdir(workspace)
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const manager = new TaskManager(data), runs = new TaskRunStore(data)
+  await manager.initialize()
+  await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+  const employee = { subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'http://unused' }
+  const task = await manager.createTask('steer context', '请列三点方案', workspace, employee.subscriptionId)
+  const firstStreaming = scriptJobDeferred<void>()
+  const firstRelease = scriptJobDeferred<void>()
+  const steerDone = scriptJobDeferred<void>()
+  let preservedPartial: string | undefined
+  let discarded = false
+  const runtime: TaskRuntime = new TaskRuntime({
+    taskManager: manager,
+    taskRunStore: runs,
+    userDataDir: data,
+    getTaskWorkspaceRoot: () => workspace,
+    resolveEmployee: () => employee,
+    authorizeEmployee: async () => employee,
+    getRefreshToken: () => 'fixture',
+    onAuthenticationRequired() {},
+    onEvent() {},
+    onApprovalRequest() {},
+    onConversationSettled: (id, runId) => queue.settled(id, runId),
+    createWorker: options => ({
+      async run() {
+        const ctx = options.context
+        if (ctx.runId === 'steer-msg') {
+          await options.onEvent({ taskId: task.id, runId: ctx.runId, subscriptionId: ctx.subscriptionId,
+            type: 'text_delta', sequence: 1, occurredAt: Date.now(), data: { text: '好的，已改为先做原型。' } })
+          steerDone.resolve()
+          return
+        }
+        await mkdir(ctx.sessionDir, { recursive: true })
+        const file = join(ctx.sessionDir, 'session.jsonl')
+        await writeFile(file, '{"type":"session","version":3,"id":"shared","timestamp":"2026-01-01T00:00:00.000Z","cwd":"."}\n')
+        await options.onSessionCreated?.({ sessionId: 'shared', sessionFile: file })
+        await options.onEvent({ taskId: task.id, runId: ctx.runId, subscriptionId: ctx.subscriptionId,
+          type: 'text_delta', sequence: 1, occurredAt: Date.now(), data: { text: '第一点：先做需求评审' } })
+        firstStreaming.resolve()
+        await firstRelease.promise
+      },
+      async abort() { firstRelease.resolve() },
+      async discardCurrentTurnFromContext() { discarded = true },
+      async preserveInterruptedTurnInContext(partialText) { preservedPartial = partialText },
+      async dispose() {},
+    }),
+  })
+  const queue: ConversationQueueService = new ConversationQueueService({
+    scope: { currentScope: () => manager.getCurrentUserScope() },
+    store: new ConversationQueueStore(data),
+    getTask: id => manager.getTask(id),
+    isBusy: id => runtime.hasConversationRun(id),
+    interruptCurrent: (id, runId, mode) => runtime.interruptConversation(id, runId, mode),
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
+    retry: (id, signal) => runtime.retryTask(id, { conversation: true, signal }),
+  })
+  try {
+    await runtime.executeTask(task.id, { conversation: true })
+    await firstStreaming.promise
+    await queue.enqueue(task.id, { id: 'steer-msg', prompt: '停，第一点改成先做原型' }, async () => ({}))
+    await queue.prioritize(task.id, 'steer-msg')
+    await steerDone.promise
+    await waitFor(async () => (await manager.getTask(task.id))?.status === 'completed' && !runtime.hasConversationRun(task.id))
+
+    assert.equal(preservedPartial, '第一点：先做需求评审')
+    assert.equal(discarded, false)
+    const view = await queue.view(task.id)
+    assert.equal(view.failed, null)
+    assert.equal(view.paused, false)
+    assert.deepEqual(view.items, [])
+  } finally {
+    firstRelease.resolve()
     queue.stop()
     await runtime.stopAll()
     await rm(root, { recursive: true, force: true })

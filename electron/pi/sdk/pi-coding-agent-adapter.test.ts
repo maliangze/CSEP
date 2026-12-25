@@ -413,6 +413,114 @@ it('restoring a conversation checkpoint excludes an interrupted turn from the ne
   assert.match(JSON.stringify(nextRequest.messages), /priority message/)
 })
 
+it('persists checkpoint rollback and steer preservation across session dispose and reopen', async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'sep-pi-interrupt-persist-'))
+  const restoreLog = setLogSink(() => {})
+  const bodies: Array<{ messages: Array<{ role: string; content: string | unknown[] | null }> }> = []
+  let abortOnRequest: number | null = null
+  const server = createServer((request, response) => {
+    let body = ''
+    request.on('data', chunk => { body += String(chunk) })
+    request.on('end', () => {
+      bodies.push(fixtureTranscript(JSON.parse(body)) as { messages: Array<{ role: string; content: string | unknown[] | null }> })
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (abortOnRequest === bodies.length) {
+        writeResponseDelta(response, { role: 'assistant', content: '第一点：先做需求评审' }, null)
+        return
+      }
+      writeResponseDelta(response, { role: 'assistant', content: `reply-${bodies.length}` }, null)
+      writeResponseDelta(response, {}, 'stop')
+      endResponse(response)
+    })
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const adapter = new PiCodingAgentAdapter()
+  const baseConfig = (runId: string, resumeSessionFile?: string): PiAgentSessionConfig => ({
+    runId, modelId: 'model-a', gatewayUrl: `http://127.0.0.1:${address.port}/v1`,
+    workspaceDir: root, agentDir: join(root, 'agent'), sessionDir: join(root, 'sessions'), mcpServers: [],
+    resumeSessionFile,
+    getAccessToken: async () => 'test-token',
+    authorizeTool: async () => false,
+  })
+  let session: Awaited<ReturnType<PiCodingAgentAdapter['createSession']>> | undefined
+  try {
+    // 1. Turn 1 succeeds -> Turn 2 is deleted (discard) -> session disposes and reopens cleanly with Turn 1 intact and Turn 2 gone.
+    session = await adapter.createSession(baseConfig('run-1'))
+    await session.prompt('记住项目代号：龙道一号')
+    const sessionFile = session.sessionFile
+    assert.ok(sessionFile)
+    const checkpointAfterTurn1 = session.getContextCheckpoint?.()
+    assert.ok(checkpointAfterTurn1)
+    await session.dispose()
+
+    session = await adapter.createSession(baseConfig('run-2', sessionFile))
+    await session.prompt('删除我这条误发消息')
+    await session.restoreContextCheckpoint?.(checkpointAfterTurn1)
+    await session.dispose()
+    session = undefined
+
+    session = await adapter.createSession(baseConfig('run-3', sessionFile))
+    const checkpointBeforeSteer = session.getContextCheckpoint?.()
+    assert.equal(checkpointBeforeSteer, checkpointAfterTurn1)
+    await session.prompt('确认我的项目代号')
+    const afterDiscardMessages = JSON.stringify(bodies.at(-1)!.messages)
+    assert.match(afterDiscardMessages, /记住项目代号：龙道一号/)
+    assert.doesNotMatch(afterDiscardMessages, /删除我这条误发消息/)
+    const checkpointAfterTurn3 = session.getContextCheckpoint?.()
+    assert.ok(checkpointAfterTurn3)
+    await session.dispose()
+
+    // 2. Turn 4 is interrupted mid-stream by "立即发送" (steer) -> partial reply is persisted cleanly across dispose/reopen.
+    session = await adapter.createSession(baseConfig('run-4', sessionFile))
+    abortOnRequest = bodies.length + 1
+    const abortedPrompt = session.prompt('请列出三点实施方案')
+    await new Promise(resolve => setTimeout(resolve, 60))
+    await session.abort()
+    await abortedPrompt.catch(() => undefined)
+    abortOnRequest = null
+    await session.preserveInterruptedTurnInContext?.(checkpointAfterTurn3, '第一点：先做需求评审')
+    await session.dispose()
+    session = undefined
+
+    session = await adapter.createSession(baseConfig('run-5', sessionFile))
+    await session.prompt('停，刚才第一点改成先做原型')
+    const afterSteerMessages = bodies.at(-1)!.messages
+    const afterSteerText = JSON.stringify(afterSteerMessages)
+    assert.match(afterSteerText, /记住项目代号：龙道一号/)
+    assert.match(afterSteerText, /请列出三点实施方案/)
+    assert.match(afterSteerText, /第一点：先做需求评审/)
+    assert.match(afterSteerText, /以上回复已被用户中途打断/)
+    assert.match(afterSteerText, /停，刚才第一点改成先做原型/)
+    await session.dispose()
+    session = undefined
+
+    // 3. First-turn rollback before any assistant flush still leaves a valid readable JSONL file on disk.
+    const freshConfig = baseConfig('run-fresh')
+    freshConfig.sessionDir = join(root, 'sessions-fresh')
+    session = await adapter.createSession(freshConfig)
+    const freshFile = session.sessionFile
+    assert.ok(freshFile)
+    const initialCheckpoint = session.getContextCheckpoint?.() ?? null
+    await session.restoreContextCheckpoint?.(initialCheckpoint)
+    const afterInitialRollback = await readFile(freshFile, 'utf8')
+    assert.ok(afterInitialRollback.trim().split('\n').length >= 1)
+    assert.equal(JSON.parse(afterInitialRollback.trim().split('\n')[0]!).type, 'session')
+    await session.restoreContextCheckpoint?.(null)
+    await session.dispose()
+    session = undefined
+    const freshContent = await readFile(freshFile, 'utf8')
+    assert.equal(freshContent.trim().split('\n').length, 1)
+    assert.equal(JSON.parse(freshContent.trim()).type, 'session')
+  } finally {
+    await session?.dispose()
+    server.close()
+    await rm(root, { recursive: true, force: true })
+    restoreLog()
+  }
+})
+
 const mediaNames: MediaToolName[] = ['media_get_capabilities', 'media_generate_image', 'media_get_job', 'media_cancel_job']
 const generationInput = {
   profileId: 'profile-a', operation: 'generate', localAssetIds: [], creativeBrief: 'A product photo',

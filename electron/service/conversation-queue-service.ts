@@ -20,7 +20,7 @@ interface Options {
   start(taskId: string, entry: ConversationQueueEntry, signal: AbortSignal): Promise<void>
   retry(taskId: string, signal: AbortSignal): Promise<void>
   assertReplayAllowed?(owner: TaskOwnerScope, task: ClientTask, runId?: string | null): Promise<void>
-  interruptCurrent?(taskId: string, runId: string): Promise<void>
+  interruptCurrent?(taskId: string, runId: string, mode?: 'steer' | 'discard'): Promise<void>
   startInitial?(taskId: string, signal: AbortSignal, fullFileAccess?: boolean): Promise<void>
   onInitialFailure?(taskId: string, error: unknown, scope: TaskOwnerScope, signal: AbortSignal): Promise<void>
   onFailure?(taskId: string, entry: ConversationQueueEntry, error: unknown, scope: TaskOwnerScope, subscriptionId: string): void
@@ -356,7 +356,7 @@ export class ConversationQueueService {
     }
     if (!this.options.interruptCurrent) throw new AppError('INVALID_STATE')
     try {
-      await this.options.interruptCurrent(taskId, shouldInterrupt)
+      await this.options.interruptCurrent(taskId, shouldInterrupt, 'steer')
       await this.access(taskId, async (record, task, assert) => {
         if (record.priorityInterruptRunId !== shouldInterrupt) return
         const interrupted = record.entries.find(entry => entry.runId === shouldInterrupt && entry.status === 'active')
@@ -431,7 +431,7 @@ export class ConversationQueueService {
     const runId = plan.interruptRunId!
     let alreadyFinished = false
     try {
-      await this.options.interruptCurrent!(taskId, runId)
+      await this.options.interruptCurrent!(taskId, runId, 'discard')
       const view = await this.access(taskId, async (record, task, assert) => {
         const entry = record.entries.find(item => item.id === entryId && item.runId === runId)
         const completed = task.lastRunId === runId && task.status === 'completed'

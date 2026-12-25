@@ -957,7 +957,7 @@ const PUBLIC_SIGNATURES = [
   'async switchConversationEmployee(taskId: string, subscriptionId: string, authorization?:',
   'async retryTask(taskId: string, options: { conversation?: boolean; nodeId?: string; inputReply?: ArrangementInputReply; signal?: AbortSignal } = {}): Promise<void> {',
   'async pauseTask(taskId: string): Promise<void> {',
-  'async interruptConversation(taskId: string, expectedRunId: string): Promise<void> {',
+  'async interruptConversation(taskId: string, expectedRunId: string, mode: \'steer\' | \'discard\' = \'steer\'): Promise<void> {',
   'async cancelTask(taskId: string, reason?: string): Promise<void> {',
   'async stopAll(): Promise<void> {',
   'releaseTaskResources(taskId: string, scope:',
