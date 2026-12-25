@@ -165,6 +165,7 @@ export function toEnvelope(error: unknown, context: { authenticated?: boolean; f
   if (error instanceof KnowledgeApiError || error instanceof AuthApiError && error.resource !== 'login') {
     const message = platformDiagnosticMessage(diagnostic, error.statusCode)
     if (message) return { ...publicResult, message }
+    if (error instanceof KnowledgeApiError && error.platformMessage) return { ...publicResult, message: error.platformMessage }
   }
   return publicResult
 }

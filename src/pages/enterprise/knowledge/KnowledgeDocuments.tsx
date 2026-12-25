@@ -8,11 +8,14 @@ import { useKnowledgeMutation, useKnowledgeQuery } from '../../../features/knowl
 import { useKnowledgeDocuments } from '../../../features/knowledge/use-knowledge-documents'
 import { KnowledgeDialog, KnowledgeErrorNotice, KnowledgePager } from './KnowledgeUI'
 
-export function KnowledgeDocuments({ client, base }: { client: KnowledgeClient; base: KnowledgeBase }) {
+export function KnowledgeDocuments({ client, base, isEnterpriseAdmin }: { client: KnowledgeClient; base: KnowledgeBase; isEnterpriseAdmin: boolean }) {
   const [revision, refresh] = useState(0)
   const [selected, setSelected] = useState<KnowledgeDocument | null>(null)
   const [operation, setOperation] = useState<{ action: 'retryDocument' | 'deleteDocument'; doc: KnowledgeDocument; etag: string; key: string } | null>(null)
   const [replacement, setReplacement] = useState<KnowledgeDocument | null>(null)
+  const [downloadError, setDownloadError] = useState<unknown>(null)
+  const [downloadNotice, setDownloadNotice] = useState<string | null>(null)
+  const [downloadingId, setDownloadingId] = useState<string | null>(null)
   const mutation = useKnowledgeMutation()
   const docs = useKnowledgeDocuments(client, base.id, revision)
   const manage = canManageKnowledge(base.permissions, 'upload')
@@ -23,17 +26,33 @@ export function KnowledgeDocuments({ client, base }: { client: KnowledgeClient; 
       setOperation({ action, doc: latest, etag: latest.etag, key: crypto.randomUUID() })
     })
   }
+  async function downloadOriginal(doc: KnowledgeDocument): Promise<void> {
+    if (downloadingId) return
+    setDownloadError(null); setDownloadNotice(null); setDownloadingId(doc.id)
+    try {
+      const result = await window.electronAPI.downloadKnowledgeDocument({ knowledgeBaseId: base.id, documentId: doc.id })
+      if (!result.success) {
+        const detail = result.error ?? { message: '原文件下载失败。' }
+        throw new KnowledgeClientError(detail.statusCode === 404 ? { ...detail, message: '原文件不可下载' } : detail)
+      }
+      if (!result.cancelled) setDownloadNotice('已保存')
+    } catch (error) {
+      if (!(error instanceof KnowledgeClientError && error.cancelled)) setDownloadError(error)
+    } finally { setDownloadingId(null) }
+  }
   return <section className="kb-section" aria-label="文档管理">
     <div className="kb-toolbar"><div><h2>文档</h2><p>支持 PDF、DOCX、TXT、MD，每个文件不超过 {KNOWLEDGE_MAX_FILE_MIB} MiB。扫描件与 OCR 暂不支持。</p></div><button className="ent-btn" onClick={() => refresh(value => value + 1)}><RefreshCw size={15} />刷新状态</button></div>
     {manage ? <KnowledgeUploads key={replacement?.id ?? 'upload'} client={client} kbId={base.id} replacement={replacement} onUploaded={() => refresh(value => value + 1)} onCloseReplacement={() => setReplacement(null)} /> : null}
     <KnowledgeErrorNotice error={docs.error || mutation.error} onRetry={() => refresh(value => value + 1)} />
+    <KnowledgeErrorNotice error={downloadError} />
+    {downloadNotice ? <p className="kb-info" role="status">{downloadNotice}</p> : null}
     {docs.expired ? <p className="kb-info">已停止自动查询。平台可能仍在处理，请刷新查看最新状态。</p> : null}
     {docs.loading ? <p role="status">正在加载文档…</p> : !docs.error && !docs.data.length ? <div className="kb-empty"><FileText size={30} /><h3>知识库中还没有文档</h3><p>{manage ? '上传企业资料后即可建立检索索引。' : '等待管理员上传资料。'}</p></div> : null}
     <div className="kb-doc-list">{docs.data.map(doc => {
       const state = documentPresentation(doc)
       return <article key={doc.id} className="kb-doc-row"><FileText size={22} /><div className="kb-doc-main"><button className="kb-text-button" onClick={() => setSelected(doc)}>{documentName(doc)}</button><div className="kb-badges"><span className={state.processing ? 'kb-badge busy' : doc.latestVersion?.status === 'FAILED' || doc.status === 'FAILED' ? 'kb-badge failed' : 'kb-badge'}>{state.label}</span><span>{state.availability}</span></div>
         {doc.latestVersion?.errorMessage || doc.errorMessage ? <p className="kb-document-error">{doc.latestVersion?.errorMessage ?? doc.errorMessage}</p> : null}
-      </div><div className="kb-actions"><button className="ent-btn sm" onClick={() => setSelected(doc)}>查看</button>{manage ? <>
+      </div><div className="kb-actions"><button className="ent-btn sm" onClick={() => setSelected(doc)}>查看</button>{isEnterpriseAdmin ? <button className="ent-btn sm" disabled={downloadingId === doc.id} onClick={() => void downloadOriginal(doc)}>{downloadingId === doc.id ? '正在下载…' : '下载原件'}</button> : null}{manage ? <>
         <button className="ent-btn sm" disabled={mutation.busy || state.processing} onClick={() => setReplacement(doc)}>替换版本</button>
         {state.retryable ? <button className="ent-btn sm" disabled={mutation.busy} onClick={() => void confirmOperation('retryDocument', doc)}>重试处理</button> : null}
         <button className="ent-btn sm kb-danger" disabled={mutation.busy} onClick={() => void confirmOperation('deleteDocument', doc)}>删除</button>
@@ -135,7 +154,7 @@ function KnowledgeDocumentDetail({ client, kbId, docId, name, onClose }: { clien
   const preview = useKnowledgeQuery(client, doc.data && (doc.data.searchable || previewVersion) ? { action: 'preview', kbId, docId, page, pageSize: 20, ...(previewVersion ? { versionId: previewVersion } : {}) } : null, revision)
   useEffect(() => { if (!versionId && preview.data) setVersionId(preview.data.versionId) }, [preview.data, versionId])
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose() }}><Dialog.Portal><Dialog.Overlay className="kb-overlay" /><Dialog.Content className="kb-document-drawer">
-    <header><div><Dialog.Title>{name}</Dialog.Title><Dialog.Description>解析内容预览与文档版本；不提供原件下载。</Dialog.Description></div><Dialog.Close className="ent-icon-btn" aria-label="关闭文档详情"><X size={20} /></Dialog.Close></header>
+    <header><div><Dialog.Title>{name}</Dialog.Title><Dialog.Description>解析内容预览与文档版本。</Dialog.Description></div><Dialog.Close className="ent-icon-btn" aria-label="关闭文档详情"><X size={20} /></Dialog.Close></header>
     <KnowledgeErrorNotice error={doc.error || versions.error} onRetry={() => refresh(value => value + 1)} />
     {doc.data ? <div className="kb-badges"><span>{documentPresentation(doc.data).label}</span><span>{documentPresentation(doc.data).availability}</span></div> : null}
     <div className="kb-version-list"><h3>版本历史</h3>{versions.loading ? <p role="status">正在加载版本…</p> : null}{versions.data?.map(version => <button key={version.id} className={`ent-btn sm${previewVersion === version.id ? ' primary' : ''}`} disabled={version.status !== 'READY'} onClick={() => { setVersionId(version.id); setPage(1) }}>

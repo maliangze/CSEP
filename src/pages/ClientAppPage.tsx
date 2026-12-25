@@ -264,7 +264,7 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
         >
           <ConversationSessionsContext.Provider value={conversationSessions}>
             <ModelCatalogProvider models={contentWorkspace.modelCatalog} error={contentWorkspace.modelCatalogLoad?.error} retry={contentWorkspace.modelCatalogLoad?.retry}>
-              <PageBody workspace={contentWorkspace} userName={displayUserName} employeeLoad={employeeLoad} employeeStatusLoad={employeeStatusLoad} unsubscribedEmployees={unsubscribedEmployees} draft={homeDraft} />
+              <PageBody workspace={contentWorkspace} userName={displayUserName} employeeLoad={employeeLoad} employeeStatusLoad={employeeStatusLoad} unsubscribedEmployees={unsubscribedEmployees} draft={homeDraft} isEnterpriseAdmin={canManage} />
             </ModelCatalogProvider>
           </ConversationSessionsContext.Provider>
         </div>
@@ -325,7 +325,7 @@ function EmployeeLoadNotice({ state, loadingLabel, retryLabel }: { state?: Emplo
   return <div className="ent-load-bar" role="status"><LoaderCircle size={14} aria-hidden /><span>{loadingLabel}</span></div>;
 }
 
-function PageBody({ workspace, userName, employeeLoad, employeeStatusLoad, unsubscribedEmployees, draft }: { workspace: ReturnType<typeof useEnterpriseWorkspace>; userName: string; employeeLoad?: EmployeeLoadState; employeeStatusLoad?: EmployeeLoadState; unsubscribedEmployees?: UnsubscribedEmployeeStat; draft: ReturnType<typeof useHomeDraftOwner> }) {
+function PageBody({ workspace, userName, employeeLoad, employeeStatusLoad, unsubscribedEmployees, draft, isEnterpriseAdmin }: { workspace: ReturnType<typeof useEnterpriseWorkspace>; userName: string; employeeLoad?: EmployeeLoadState; employeeStatusLoad?: EmployeeLoadState; unsubscribedEmployees?: UnsubscribedEmployeeStat; draft: ReturnType<typeof useHomeDraftOwner>; isEnterpriseAdmin: boolean }) {
   const { route } = workspace;
   switch (route.name) {
     case 'organization':
@@ -353,7 +353,7 @@ function PageBody({ workspace, userName, employeeLoad, employeeStatusLoad, unsub
     case 'connectors':
       return <ConnectorsPage key={workspace.attachmentScopeKey} onOpenConversation={workId => workspace.navigate({ name: 'work', workId })} onDouyinStart={prompt => workspace.startConversation(GENERAL_ASSISTANT_ID, withComposerConnector(prompt, 'douyin'))} />;
     case 'knowledge':
-      return <KnowledgePage kbId={route.kbId} navigate={workspace.navigate} />;
+      return <KnowledgePage kbId={route.kbId} navigate={workspace.navigate} isEnterpriseAdmin={isEnterpriseAdmin} />;
     default:
       return <HomePage workspace={workspace} userName={userName} employeeLoad={employeeLoad} employeeStatusLoad={employeeStatusLoad} unsubscribedEmployees={unsubscribedEmployees} draft={draft} />;
   }

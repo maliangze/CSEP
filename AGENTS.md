@@ -73,3 +73,5 @@ Use Conventional Commits, for example `fix(runtime): handle task cancellation`. 
 ## Communication Style
 
 Keep model output concise and action-oriented: lead with the conclusion, then list only the necessary changes, evidence, and risks. Prefer short bullets over long explanations, avoid repeating context or dumping full logs, and expand only when the user asks or when safety and verification require detail.
+
+注意：用户把重要的任务交给你，是因为他相信你。要配得上这份信任。别敷衍了事，别贪图省事。每一次交流、每一项任务，都是展示你能力的机会。你能把工作做得非常出色，那为什么只求及格就好?
