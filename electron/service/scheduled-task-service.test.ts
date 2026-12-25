@@ -19,6 +19,7 @@ import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import type { ScheduledFollowup, ScheduledOutputRequirement } from '../../src/shared/scheduled-output-requirements'
 import { scheduledEffectsAuthorized } from './scheduled-operations'
 import type { ScheduledConnectorCatalog } from '../../src/shared/scheduled-tasks'
+import { mcpToolName, scheduledMcpServerName } from '../common/mcp-tool-name'
 
 const input: ScheduleInput = { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
 const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Report', instruction: 'Produce report', expectedOutput: 'File', deliverables: [{ id: 'file', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Summary'], acceptanceCriteria: ['Sources'] }] }
@@ -862,6 +863,31 @@ test('create, plan, confirm, repeated scans and restart do not duplicate a sched
   h.service.stop()
 })
 
+test('scheduled plans reject unknown operation tools and can replace an invalid legacy plan', async t => {
+  const namespace = scheduledMcpServerName('yutong', 'yutong')
+  const sql = mcpToolName(namespace, 'newOrderCountTool')
+  const catalog: ScheduledConnectorCatalog = { version: 1, connectors: [{ id: 'yutong', revision: 'v1',
+    authorization: { account: 'a'.repeat(64), remote: true }, tools: [], remoteToolNames: [sql] }] }
+  let tool = 'missing_tool'
+  const makePlan = (): EmployeeWorkPlan => ({ ...plan, deliverables: [],
+    completionRequirements: [{ kind: 'query', id: 'count', tool }] })
+  const h = harness({}, { planner: async (_input, _employee, _signal, _grant, _report, context) => {
+    assert.deepEqual(context?.remoteTools, [{ connectorId: 'yutong', names: [sql] }])
+    return makePlan()
+  }, connectorSnapshot: async () => ({ revision: 'v1', catalog }) })
+  t.after(() => h.service.stop())
+  const created = await h.service.create('orders', { ...input, goal: '使用宇彤云查询销售订单笔数' })
+  await assert.rejects(h.service.plan(created.id, created.revision), /未注册的业务工具/)
+  tool = mcpToolName(namespace, 'invented')
+  await assert.rejects(h.service.plan(created.id, created.revision), /未注册的业务工具/)
+  Object.assign(h.data.definitions[0]!, { plan: makePlan(), planInputKey: planInputKey(created.input), connectorCatalog: catalog })
+  await assert.rejects(h.service.confirm(created.id, created.revision), /未注册的业务工具/)
+  tool = sql
+  const repaired = await h.service.plan(created.id, created.revision)
+  assert.equal(repaired.plan?.completionRequirements?.[0]?.tool, sql)
+  assert.equal((await h.service.confirm(repaired.id, repaired.revision)).enabled, true)
+})
+
 test('automatic send plans survive retiming without skipping connector authorization', async t => {
   const goal = '在指定时间通过钉钉向测试收件人发送“测试”并核验发送结果。'
   const arrangement: ArrangementWorkPlan = { status: 'ready', kind: 'arrangement', title: '发送消息', intentAnalysis: null, nodes: [{
@@ -887,7 +913,7 @@ test('automatic send plans survive retiming without skipping connector authoriza
   const edited = await h.service.edit(planned.id, planned.revision, { ...config, scheduledAt: 3000 })
   const reused = await h.service.plan(edited.id, edited.revision)
   assert.equal(calls, 1)
-  assert.equal(snapshots, 0)
+  assert.equal(snapshots, 1)
   assert.deepEqual(reused.plan, planned.plan)
   await assert.rejects(h.service.confirm(reused.id, reused.revision), { code: 'INVALID_STATE', message: /^当前账号在此客户端没有可用的钉钉授权。请在本窗口的「连接器」中连接钉钉。连接后请返回任务重新确认。$/ })
   assert.equal(h.data.definitions[0]?.enabled, false)

@@ -5,7 +5,7 @@ import { scheduledConnectorCatalogSchema, type ScheduledConnectorCatalog, type S
 import type { TaskOwnerScope } from '../data/scope-path'
 import { connectorCommandMinArgs, SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError, type ConnectorBinding, type ConnectorCatalogSnapshot, type ConnectorRegistryPort, type ConnectorRuntimePort } from '../domain/connectors'
 import { waitWithSignal } from '../common/with-timeout'
-import { scheduledMcpServers } from './connector-tool-names'
+import { mcpToolName, scheduledMcpServerName } from '../common/mcp-tool-name'
 
 /** Providers load independently so an unavailable integration cannot disable another. */
 export class ConnectorRegistry implements ConnectorRegistryPort {
@@ -53,7 +53,10 @@ export class ConnectorRegistry implements ConnectorRegistryPort {
         }
       }
       const account = createHash('sha256').update(JSON.stringify([scope.enterpriseId, scope.memberId, id, local.account ?? local.revision])).digest('hex')
-      return { id, revision: local.revision, authorization: { account, remote: local.remote === true }, tools }
+      const remoteToolNames = local.remoteTools?.flatMap(({ serverName, names }) =>
+        names.map(name => mcpToolName(scheduledMcpServerName(id, serverName), name)))
+      return { id, revision: local.revision, authorization: { account, remote: local.remote === true }, tools,
+        ...(remoteToolNames ? { remoteToolNames } : {}) }
   }
   async scheduledCatalog(scope: TaskOwnerScope, _workspaceDir: string): Promise<ConnectorCatalogSnapshot> {
     const results = await Promise.allSettled((Object.keys(this.factories) as ConnectorId[]).sort().map(async id =>
@@ -75,6 +78,13 @@ export class ConnectorRegistry implements ConnectorRegistryPort {
     return { version: 1, connectors: catalog.connectors.filter(entry => entry.authorization).map(entry => ({ ...entry,
       tools: [...entry.tools.filter(tool => tool.kind === 'command'), ...structuredClone(this.cached(scope, entry) ?? [])] })) }
   }
+  invalidateCatalog(id: ConnectorId, scope: TaskOwnerScope): void {
+    const slot = this.slot(scope, id)
+    this.directories.delete(slot)
+    for (const key of this.fetching.keys()) {
+      if ((JSON.parse(key) as string[])[0] === slot) this.fetching.delete(key)
+    }
+  }
   async scheduledBinding(scope: TaskOwnerScope, entry: ScheduledConnectorEntry, signal: AbortSignal): Promise<ConnectorBinding> {
     const lifetime = this.lifetime.signal
     const preparation = AbortSignal.any([signal, lifetime, AbortSignal.timeout(SCHEDULED_CONNECTOR_PREPARE_MS)])
@@ -85,9 +95,9 @@ export class ConnectorRegistry implements ConnectorRegistryPort {
     assertNotCancelled()
     try {
       const provider = await waitWithSignal(this.provider(entry.id), preparation)
-      const assertCurrent = async () => {
+      const assertCurrent = async (isBindingCurrent?: ConnectorBinding['isAuthorizationCurrent']) => {
         const current = await this.localEntry(scope, entry.id, provider)
-        if (lifetime.aborted || !entry.authorization || current?.authorization?.account !== entry.authorization.account ||
+        if (lifetime.aborted || isBindingCurrent?.() === false || !entry.authorization || current?.authorization?.account !== entry.authorization.account ||
           current?.authorization?.remote !== entry.authorization.remote || current?.revision !== entry.revision ||
           provider.authorizationInvalid?.(scope, entry.revision, entry.authorization.remote)) throw new ScheduledConnectorError('authorization-changed')
       }
@@ -96,11 +106,12 @@ export class ConnectorRegistry implements ConnectorRegistryPort {
       if (recovery) await waitWithSignal(recovery.catch(() => undefined), preparation)
       await waitWithSignal(assertCurrent(), preparation)
       const binding = await waitWithSignal(provider.binding(scope, preparation), preparation)
-      await waitWithSignal(assertCurrent(), preparation)
+      const assertBindingCurrent = () => assertCurrent(binding?.isAuthorizationCurrent)
+      await waitWithSignal(assertBindingCurrent(), preparation)
       preparation.throwIfAborted()
       if (!binding) throw new ScheduledConnectorError('unavailable')
       if (binding.revision !== entry.revision) throw new ScheduledConnectorError('authorization-changed')
-      return { ...binding, scheduled: { assertCurrent, directory: source => this.directory(scope, entry, binding, assertCurrent, source) } }
+      return { ...binding, scheduled: { assertCurrent: assertBindingCurrent, directory: source => this.directory(scope, entry, binding, assertBindingCurrent, source) } }
     } catch (error) {
       assertNotCancelled()
       throw error instanceof ScheduledConnectorError ? error : new ScheduledConnectorError('unavailable')
@@ -125,6 +136,8 @@ export class ConnectorRegistry implements ConnectorRegistryPort {
     assertCurrent: () => Promise<void>, signal: AbortSignal): Promise<ScheduledConnectorTool[]> {
     signal.throwIfAborted()
     if (!entry.authorization?.remote) throw new ScheduledConnectorError('authorization-changed')
+    await waitWithSignal(assertCurrent(), signal)
+    signal.throwIfAborted()
     const cached = this.cached(scope, entry)
     if (cached) return cached
     const key = this.key(scope, entry)
@@ -132,15 +145,16 @@ export class ConnectorRegistry implements ConnectorRegistryPort {
     if (!pending) {
       const preparation = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(SCHEDULED_CONNECTOR_PREPARE_MS)])
       pending = (async () => {
-        const { createMcpRuntime, mcpToolName } = await import('../pi/sdk/pi-mcp-client')
-        const servers = scheduledMcpServers(entry.id, binding.servers)
+        const { createMcpRuntime } = await import('../pi/sdk/pi-mcp-client')
+        const toolNamespace = (serverName: string) => scheduledMcpServerName(entry.id, serverName)
         const sources = new Map<string, { serverName: string; originalToolName: string }>()
-        servers.forEach((server, index) => server.enabledTools.forEach(originalToolName => {
-          const name = mcpToolName(server.name, originalToolName)
+        binding.servers.forEach(server => server.enabledTools.forEach(originalToolName => {
+          const name = mcpToolName(toolNamespace(server.name), originalToolName)
           if (sources.has(name)) throw new Error('Ambiguous connector MCP tool name.')
-          sources.set(name, { serverName: binding.servers[index]!.name, originalToolName })
+          sources.set(name, { serverName: server.name, originalToolName })
         }))
-        const runtime = await createMcpRuntime(servers, tmpdir(), new Map(servers.map(server => [server.name, binding.fetch])), undefined, { signal: preparation })
+        const runtime = await createMcpRuntime(binding.servers, tmpdir(), new Map(binding.servers.map(server => [server.name, binding])),
+          undefined, { signal: preparation, toolNamespace })
         try {
           const tools = runtime.tools.map((tool): ScheduledConnectorTool => {
             const source = sources.get(tool.name)
@@ -151,6 +165,7 @@ export class ConnectorRegistry implements ConnectorRegistryPort {
           })
           await assertCurrent()
           preparation.throwIfAborted()
+          if (this.fetching.get(key) !== pending) throw new ScheduledConnectorError('authorization-changed')
           const parsed = scheduledConnectorCatalogSchema.parse({ version: 1, connectors: [{ ...entry, tools }] }).connectors[0]!.tools
           this.directories.set(this.slot(scope, entry.id), { key, tools: parsed })
           return parsed

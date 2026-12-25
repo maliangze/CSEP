@@ -1,10 +1,13 @@
+import { scheduledAttachmentEvidence, selectScheduledDeliveryEvent } from '../../src/shared/scheduled-delivery-evidence'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduledOccurrence, ScheduledIssue } from '../../src/shared/scheduled-tasks'
 import { hasScheduledFullFileAccess, retiredScheduledExecutionMessage, scheduledWebsiteSources } from '../../src/shared/scheduled-tasks'
+import { scheduledCompletionIssue, scheduledOutcomeMissing } from '../../src/shared/scheduled-assessment'
+import { isScheduledLocalCompletionTool, scheduledCompletionContractIssue } from '../domain/scheduled-task'
 import { missingScheduledConnectors } from '../domain/scheduled-connector-intent'
 import { ScheduledConnectorError } from '../domain/connectors'
-import { ScheduledFailureEvidence } from '../domain/scheduled-failure-evidence'
+import { ScheduledFailureEvidence, scheduledExternalWorkTool } from '../domain/scheduled-failure-evidence'
 import type { TaskManager } from '../runtime/task-manager'
 import type { ScheduledNativeAdmission } from '../runtime/run-types'
 import type { WorkPlanStore } from '../data/work-plan-store'
@@ -97,6 +100,8 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     if (run.input.permissions.preset === 'full-local' && !fullFileAccess) throw new ScheduledPathDeniedError()
     if (run.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
     if (run.input.actions?.length) throw new AppError('INVALID_STATE', { message: '旧版附加发送已停用，请把收件人和正文写入工作目标后重新启用。' })
+    const completionIssue = scheduledCompletionContractIssue(run.plan, run.connectorCatalog)
+    if (completionIssue) throw new AppError('INVALID_STATE', { message: completionIssue })
     if (missingScheduledImageContract(run.input.goal, run.plan)) throw new ScheduledImageContractError()
     const general = run.input.mode === 'general'
     const arrangement = run.plan.kind === 'arrangement' ? run.plan as ArrangementWorkPlan : null
@@ -257,8 +262,42 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     if (task.status === 'running') return { state: 'running' }
     if (task.status === 'waiting_approval') return { state: 'waiting_approval' }
     if (task.status === 'pending') return { state: task.scheduledAdmission && !task.activeRunId ? 'interrupted' : 'pending' }
-    // A completed run is authoritative. Only an actual output copy still needs to run.
+    // Verify required external outcomes before publishing the completed task's files.
     if (task.status === 'completed') {
+      const fresh = (await this.options.storage.read(scope)).occurrences.find(item => item.id === run.id && item.revision === run.revision) ?? run
+      this.guard(scope)
+      const requirements = fresh.plan.completionRequirements?.filter(item => !isScheduledLocalCompletionTool(item.tool))
+      const attachments = requirements?.filter(item => item.kind === 'action' && item.attachment) ?? []
+      const checkpoint = attachments.length ? await this.options.checkpoints.get(scope, task.id) : undefined
+      this.guard(scope)
+      const execution = attachments.length ? { nodes: checkpoint?.planHash === `${run.id}:${run.revision}`
+        ? checkpoint.state.nodes.map(node => ({ nodeId: node.nodeId, status: node.status, finalFiles: node.delivery?.finalFiles ?? [] })) : [] } : undefined
+      const timelineEvidence = []
+      if (attachments.some(item => item.tool === 'dingtalk_execute' && item.action === 'chat +messages-send')) {
+        for (const nodeRun of await this.options.runs.list(scope, task.id)) {
+          this.guard(scope)
+          const events = await this.options.runs.events.getTimeline(scope, task.id, nodeRun.id)
+          this.guard(scope)
+          const projected = events.flatMap(event => {
+            const selected = selectScheduledDeliveryEvent(event)
+            return selected ? [selected] : []
+          })
+          timelineEvidence.push(...scheduledAttachmentEvidence(projected, task.id))
+        }
+      }
+      const contractIssue = scheduledCompletionContractIssue(fresh.plan, fresh.connectorCatalog)
+      const completion = contractIssue ? scheduledOutcomeMissing(contractIssue)
+        : requirements?.length ? scheduledCompletionIssue({ ...fresh, plan: { ...fresh.plan, completionRequirements: requirements } },
+        execution, timelineEvidence) : undefined
+      if (completion?.action === 'fail') {
+        const operation = scheduledOperationIssue(fresh)
+        return operation?.outcomeUncertain ? { state: 'interrupted', error: operation } : { state: 'failed', error: completion }
+      }
+      if (!requirements?.length && fresh.operations?.some(item => item.tool === scheduledExternalWorkTool && item.status === 'not-executed')) {
+        const operation = scheduledOperationIssue(fresh)
+        if (operation?.outcomeUncertain) return { state: 'interrupted', error: operation }
+        return { state: 'failed', error: scheduledOutcomeMissing('本次执行未完成必要的查询或外部操作，请查看执行记录。') }
+      }
       const expectedNodes = run.plan.kind === 'arrangement' ? run.plan.nodes : [{ id: 'employee-work', deliverables: run.plan.deliverables }]
       if (!expectedNodes.some(node => node.deliverables?.length)) return { state: 'completed' }
       let publication: Awaited<ReturnType<ScheduledTaskRunner['publicationTarget']>>

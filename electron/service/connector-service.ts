@@ -99,6 +99,7 @@ export class ConnectorService {
     try {
       const registry = await this.runtime()
       await (await registry.provider('yutong')).connect(owner, parsed.data)
+      registry.invalidateCatalog?.('yutong', owner)
     }
     catch (error) { throw appError('INVALID_ARGUMENT', { message: error instanceof ConnectorInputError ? error.message : '宇彤云连接失败，请检查网络、API Key 和 HTTP 服务后重试。' }) }
   }

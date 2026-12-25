@@ -1,11 +1,14 @@
 import { z } from 'zod'
 import { connectorIdSchema } from '../../src/shared/connectors'
-import type { ScheduleInput } from '../../src/shared/scheduled-tasks'
+import type { ScheduleInput, ScheduledConnectorCatalog } from '../../src/shared/scheduled-tasks'
 import { planningFieldFailure } from '../errors/planning-diagnostics'
 
-export function scheduledPlanningContext(input: Pick<ScheduleInput, 'timezone'>) {
+export function scheduledPlanningContext(input: Pick<ScheduleInput, 'timezone'>, catalog?: ScheduledConnectorCatalog) {
   // The validated trigger stays in ScheduleInput; the work plan survives rescheduling.
-  return { managedBy: 'client', triggerConfigured: true, timezone: input.timezone, executionPhase: 'after-trigger' } as const
+  const remoteTools = catalog?.connectors.flatMap(entry => entry.authorization?.remote && entry.remoteToolNames
+    ? [{ connectorId: entry.id, names: [...entry.remoteToolNames] }] : [])
+  return { managedBy: 'client', triggerConfigured: true, timezone: input.timezone, executionPhase: 'after-trigger',
+    ...(remoteTools?.length ? { remoteTools } : {}) } as const
 }
 
 export type ScheduledPlanningContext = ReturnType<typeof scheduledPlanningContext>

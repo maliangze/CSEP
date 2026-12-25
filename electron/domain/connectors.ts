@@ -10,6 +10,14 @@ export class ConnectorInputError extends Error {
 /** WeCom accepts an exact dotted method as a single argv item. */
 export function connectorCommandMinArgs(id: ConnectorId): number { return id === 'wecom' ? 1 : 2 }
 
+// Published read contracts on the built-in Yutong HTTP endpoint. Generic write
+// calls and future tools require their own verified effect classification.
+export const YUTONG_READ_ONLY_TOOLS = [
+  'whoAmI', 'askDataQuestion', 'listDepartments', 'findUserByPhone',
+  'listTables', 'describeTable', 'businessGlossary', 'runReadOnlySql',
+  'callBusinessApi', 'queryDepartments', 'queryOpenData',
+] as const
+
 export type ScheduledConnectorFailure = 'unavailable' | 'authorization-changed' | 'cancelled'
 export const SCHEDULED_CONNECTOR_PREPARE_MS = 5_000
 export class ScheduledConnectorError extends ConnectorInputError {
@@ -26,6 +34,7 @@ export interface LocalConnectorAuthorization {
   account?: string
   command?: Pick<ConnectorCommandBinding, 'id' | 'name' | 'instructions'>
   remote?: true
+  remoteTools?: readonly { serverName: string; names: readonly string[] }[]
 }
 
 export interface ConnectorStdioServer {
@@ -39,6 +48,9 @@ export interface ConnectorBinding {
   revision: string
   servers: readonly { name: string; transport: { type: 'streamable-http'; url: string }; enabledTools: string[] }[]
   remoteReadOnlyTools?: Readonly<Record<string, readonly string[]>>
+  /** Recheck authorization-time contracts before using dynamically granted read-only behavior. */
+  verifyRemoteTool?: Readonly<Record<string, (tool: { name: string; inputSchema: unknown; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }) => boolean>>
+  isAuthorizationCurrent?(): boolean
   /** Host-defined translations of service-specific business errors in MCP results. */
   remoteToolErrors?: Readonly<Record<string, (result: unknown) => string | undefined>>
   /** Exact plaintext endpoint exceptions supplied only by built-in host connectors. */
@@ -79,6 +91,8 @@ export interface ConnectorWorkspaceOutput {
 }
 export interface ScheduledExternalOperation {
   identity: readonly unknown[]; target?: string
+  /** A successful remote response can prove a matching planned query while retaining submission tracking. */
+  recordSuccessfulQuery?: true
   action?: string
   wechatItem?: import('./scheduled-wechat-delivery').ScheduledWechatItem
   // Set only by an adapter that has verified both the destination and the actual payload.
@@ -106,6 +120,7 @@ export type BindScheduledTools = (scope: TaskOwnerScope, origin: import('../../s
 export type ConnectorCommandDecision = { kind: 'read' } | { kind: 'approval'; summary: ToolApprovalSummary }
 export interface ConnectorCommandResult {
   text: string; isError: boolean; executionUncertain?: true; notExecuted?: true
+  failureMessage?: string
   connectorFailure?: ScheduledConnectorFailure
   cloudDocument?: import('../../src/shared/cloud-document-result').CloudDocumentResult
   scheduledReason?: import('../../src/shared/scheduled-tasks').ScheduledOperation['reason']
@@ -120,6 +135,7 @@ export interface ConnectorRegistryPort {
   scheduledBinding?(scope: TaskOwnerScope, entry: import('../../src/shared/scheduled-tasks').ScheduledConnectorEntry, signal: AbortSignal): Promise<ConnectorBinding>
   withCachedTools?(scope: TaskOwnerScope, catalog: import('../../src/shared/scheduled-tasks').ScheduledConnectorCatalog): import('../../src/shared/scheduled-tasks').ScheduledConnectorCatalog
   warmCatalog?(id: ConnectorId, scope: TaskOwnerScope): void
+  invalidateCatalog?(id: ConnectorId, scope: TaskOwnerScope): void
   cancel(): void
 }
 export interface ConnectorRuntimePort {

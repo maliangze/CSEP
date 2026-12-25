@@ -41,7 +41,8 @@ export const scheduledConnectorAuthorizationSchema = z.object({
 export const scheduledConnectorCatalogSchema = z.object({
   version: z.literal(1),
   connectors: z.array(z.object({ id: connectorIdSchema, revision: z.string().min(1).max(4096),
-    authorization: scheduledConnectorAuthorizationSchema.optional(), tools: z.array(scheduledConnectorToolSchema).max(512) }).strict()).max(connectorIdSchema.options.length),
+    authorization: scheduledConnectorAuthorizationSchema.optional(), tools: z.array(scheduledConnectorToolSchema).max(512),
+    remoteToolNames: z.array(z.string().min(1).max(64)).max(512).optional() }).strict()).max(connectorIdSchema.options.length),
 }).strict().superRefine((catalog, context) => {
   if (new Set(catalog.connectors.map(item => item.id)).size !== catalog.connectors.length) context.addIssue({ code: 'custom', path: ['connectors'], message: 'Duplicate connector' })
   const names = new Set<string>()

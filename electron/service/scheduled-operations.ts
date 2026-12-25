@@ -171,34 +171,32 @@ export class ScheduledOperations {
       if (item.kind === 'file' && intent.file && scheduledWechatFileTargets(run.plan, intent.file).some(target => target.nodeId === item.nodeId && target.fileId === item.fileId)) return run
       return undefined
     }
-    const recordQuery: NonNullable<ScheduledToolExecution['recordQuery']> = async (tool, action, result, signal) => {
-      if (!currentOwner() || signal?.aborted) return
+    const recordQueryResult = (run: ScheduledOccurrence, tool: string, action: string | undefined, result: ConnectorCommandResult) => {
       if (tool === 'dingtalk_execute' && !action?.startsWith('aitable record ') && action !== 'aitable psql') return
-      const snapshot = active(await this.repository.read(scope), signal)
-      const requirements = snapshot?.plan?.completionRequirements ?? []
+      const requirements = run.plan?.completionRequirements ?? []
       const queries = requirements.filter(item => item.kind === 'query' && item.tool === tool && (!item.action || item.action === action))
       if (!queries.length) return
       if (result.isError || result.notExecuted || result.executionUncertain || result.connectorFailure || !result.text.trim()) {
-        await this.repository.update(scope, data => {
-          const run = active(data, signal)
-          if (run?.queryEvidence) run.queryEvidence = run.queryEvidence.filter(entry => !queries.some(query => query.id === entry.id))
-        })
+        if (run.queryEvidence) run.queryEvidence = run.queryEvidence.filter(entry => !queries.some(query => query.id === entry.id))
         return
       }
       let json: unknown
       try { json = JSON.parse(result.text) } catch { /* Plain text cannot satisfy a structured condition. */ }
       const key = createHash('sha256').update(JSON.stringify([tool, action, result.text])).digest('hex')
+      const evidence = run.queryEvidence ??= []
+      const query = queries.find(item => !evidence.some(entry => entry.id === item.id)) ?? queries[0]
+      const conditions = requirements.flatMap(item => {
+        if (item.kind !== 'action' || item.when?.queryId !== query.id) return []
+        const met = evaluateCondition(json, item.when)
+        return met === undefined ? [] : [{ actionId: item.id, met }]
+      })
+      run.queryEvidence = [...evidence.filter(entry => entry.id !== query.id), { id: query.id, key, conditions }]
+    }
+    const recordQuery: NonNullable<ScheduledToolExecution['recordQuery']> = async (tool, action, result, signal) => {
+      if (!currentOwner() || signal?.aborted) return
       await this.repository.update(scope, data => {
         const run = active(data, signal)
-        if (!run) return
-        const evidence = run.queryEvidence ??= []
-        const query = queries.find(item => !evidence.some(entry => entry.id === item.id)) ?? queries[0]
-        const conditions = requirements.flatMap(item => {
-          if (item.kind !== 'action' || item.when?.queryId !== query.id) return []
-          const met = evaluateCondition(json, item.when)
-          return met === undefined ? [] : [{ actionId: item.id, met }]
-        })
-        run.queryEvidence = [...evidence.filter(entry => entry.id !== query.id), { id: query.id, key, conditions }]
+        if (run) recordQueryResult(run, tool, action, result)
       })
     }
     return { isActive: async signal => !!active(await this.repository.read(scope), signal), recordQuery,
@@ -284,13 +282,17 @@ export class ScheduledOperations {
       try {
         await this.repository.update(scope, data => {
           if (!currentOwner()) throw new Error('Scheduled operation owner changed.')
-          const entry = occurrence(data)?.operations?.find(item => item.key === key)
+          const run = occurrence(data)
+          const entry = run?.operations?.find(item => item.key === key)
           if (!entry || entry.status !== 'submitting') throw new Error('Scheduled operation no longer active.')
           entry.status = result.executionUncertain ? 'unknown' : result.notExecuted ? 'not-executed' : result.isError ? 'failed' : 'succeeded'
           const reason = reasonForResult(result)
           if (reason) entry.reason = reason
           if (rejectedDiagnostic) entry.impact = 'auxiliary'
           if (delivery) entry.delivery = delivery
+          if (run && entry.status === 'succeeded' && operation.recordSuccessfulQuery && result.text.trim() && active(data, signal) === run) {
+            recordQueryResult(run, tool, undefined, result)
+          }
         })
       } catch {
         return { text: '无法保存外部操作结果，请核实后处理，不自动重发。', isError: true, executionUncertain: true }

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { scheduleTimeResultSchema, type ScheduleTimeRequest, type ScheduleTimeResult, type EmployeeWorkPlan, type ModelScheduledInput } from '../../src/shared/scheduled-tasks'
 import { buildEmployeePlanningPrompt, employeePlanSchemaForGoal } from '../domain/scheduled-task'
+import type { ScheduledPlanningContext } from '../domain/scheduled-planning'
 import { scheduleInterpretationSchema, type ScheduleInterpretation, type ScheduledCreationInterpreterInput } from '../../src/shared/scheduled-creation'
 import { buildScheduleCreationPrompt } from '../domain/scheduled-creation'
 import { imageRequestedSpecSchema } from '../../src/shared/media-spec-contract'
@@ -46,13 +47,13 @@ export interface EmployeePlannerOptions {
 /** Planning uses the existing worker, with business tools explicitly disabled. */
 export class PiEmployeePlanner {
   constructor(private readonly options: EmployeePlannerOptions) {}
-  async plan(input: ModelScheduledInput, employee: unknown, signal: AbortSignal, modelGrantId?: string, report?: ReportCorrection): Promise<EmployeeWorkPlan> {
+  async plan(input: ModelScheduledInput, employee: unknown, signal: AbortSignal, modelGrantId?: string, report?: ReportCorrection, context?: ScheduledPlanningContext): Promise<EmployeeWorkPlan> {
     const subscriptionId = input.mode === 'general' ? modelGrantId : input.subscriptionId
     if (!subscriptionId) throw new AppError('MODEL_NOT_ALLOWED')
     const schema = employeePlanSchemaForGoal(input.goal, input.clientImages).superRefine((plan, context) => {
       if (input.requiredFiles?.length && !plan.deliverables.length) context.addIssue({ code: 'custom', path: ['deliverables'], message: '不能省略用户明确要求的文件。' })
     })
-    return this.generate({ subscriptionId, modelId: input.modelId }, buildEmployeePlanningPrompt(input, employee), input.mode === 'general' ? '请分析任务需求，生成通用助手可直接复用的工作计划。' : '请分析指定员工职责和任务需求，生成一次确认、以后直接复用的工作计划。', value => schema.parse(value), '规划未返回有效的执行计划，请重新生成。', signal,
+    return this.generate({ subscriptionId, modelId: input.modelId }, buildEmployeePlanningPrompt(input, employee, context), input.mode === 'general' ? '请分析任务需求，生成通用助手可直接复用的工作计划。' : '请分析指定员工职责和任务需求，生成一次确认、以后直接复用的工作计划。', value => schema.parse(value), '规划未返回有效的执行计划，请重新生成。', signal,
       'Return only the complete ready work plan from the system prompt, not a blocked result. Use deliverables: [] when no files are required. Put external connection, permission, tool availability and target checks in the execution instructions; do not verify them here or remove requested actions. Do not execute work.', true, report)
   }
   async interpretTime(input: ScheduleTimeRequest, signal: AbortSignal): Promise<ScheduleTimeResult> {
