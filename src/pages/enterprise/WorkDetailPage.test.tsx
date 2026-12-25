@@ -232,7 +232,7 @@ it('keeps script jobs in the process panel without a status strip above the conv
       state: 'unknown', background: true, createdAt: 1, endedAt: 2, version: 1 }] });
   assert.doesNotMatch(html, /ent-script-job-status|查看进度|1 项待核实/);
   assert.match(html, /aria-label="查看工作过程"/);
-  assert.match(html, /aria-label="工作过程"[^>]*>.*aria-label="后台脚本任务".*Python · 待核实/);
+  assert.match(html, /aria-label="工作过程"[^>]*>.*aria-label="后台脚本任务".*data-tone="attention">待核实<\/span><span>Python<\/span>/);
 });
 
 it('omits the redundant top back button in the work detail header', () => {
