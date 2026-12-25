@@ -373,6 +373,10 @@ export class PiTaskWorker {
       }
     })
     try {
+      if (!this.turnCheckpointCaptured) {
+        this.turnCheckpoint = session.getContextCheckpoint?.() ?? null
+        this.turnCheckpointCaptured = true
+      }
       stage = 'session-persist'
       await this.duringSetup(Promise.resolve(this.onSessionCreated?.({ sessionId: session.sessionId, sessionFile: session.sessionFile })))
       const usage = session.getContextUsage?.()
@@ -466,6 +470,17 @@ export class PiTaskWorker {
   async discardCurrentTurnFromContext(): Promise<void> {
     if (!this.turnCheckpointCaptured) return
     await this.session?.restoreContextCheckpoint?.(this.turnCheckpoint)
+    this.turnCheckpoint = null
+    this.turnCheckpointCaptured = false
+  }
+
+  async preserveInterruptedTurnInContext(partialText?: string): Promise<void> {
+    if (!this.turnCheckpointCaptured) return
+    if (this.session?.preserveInterruptedTurnInContext) {
+      await this.session.preserveInterruptedTurnInContext(this.turnCheckpoint, partialText)
+    } else {
+      await this.session?.restoreContextCheckpoint?.(this.turnCheckpoint)
+    }
     this.turnCheckpoint = null
     this.turnCheckpointCaptured = false
   }

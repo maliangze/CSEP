@@ -67,6 +67,7 @@ export const INVOKE_CHANNELS = {
   WINDOWS_WECHAT_SHARE_OPEN_CERTIFICATE: 'windows-wechat-share:open-certificate',
   WINDOWS_WECHAT_SHARE_CANCEL_SIGNING: 'windows-wechat-share:cancel-signing',
   KNOWLEDGE_REQUEST: 'knowledge:request',
+  KNOWLEDGE_DOWNLOAD_DOCUMENT: 'knowledge:download-document',
   CONNECTOR_STATE: 'connector:state',
   WECOM_CHANNEL_CONFIGURE: 'connector:wecom-channel-configure',
   CONNECTOR_CONNECT: 'connector:connect',

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -7,9 +6,10 @@ import { ErrorCode, McpError, type CallToolResult, type Tool } from '@modelconte
 import { Type } from 'typebox'
 import type { RegisteredToolPermissions } from '../../../pi-extension/guard'
 import { logger } from '../../common/logger'
+import { mcpToolName } from '../../common/mcp-tool-name'
 import { redactText } from '../../common/redact'
 import { withTimeout } from '../../common/with-timeout'
-import type { ConnectorBinding } from '../../domain/connectors'
+import { ScheduledConnectorError, type ConnectorBinding } from '../../domain/connectors'
 import type { ToolApprovalSummary } from '../../../src/shared/tool-approval'
 import type { McpServerConfig } from './pi-agent-runtime'
 import { parseMcpServers, YUTONG_HTTP_ENDPOINT } from './pi-mcp-config'
@@ -21,7 +21,6 @@ const CLOSE_TIMEOUT_MS = 2_000
 const STDIO_CLOSE_TIMEOUT_MS = 5_000
 const MAX_TOOL_PAGES = 32
 const MAX_DISCOVERED_TOOLS = 512
-const MAX_TOOL_NAME_LENGTH = 64
 const MAX_TOOL_RESULT_CHARS = 128_000
 const PUBLIC_RUNTIME_ENV = new Map([['ELECTRON_RUN_AS_NODE', '1'], ['OFFICECLI_SKIP_UPDATE', '1'],
   ['OFFICECLI_NO_AUTO_RESIDENT', '1'], ['OFFICECLI_RESIDENT_FLUSH', 'each'],
@@ -34,6 +33,7 @@ export interface McpToolResult {
   /** Host-only, removed before the result reaches Pi session events and storage. */
   browserImage?: { type: 'image'; mimeType: 'image/jpeg'; data: string }
   details: { serverName: string; toolName: string; isError: boolean; executionUncertain?: true; notExecuted?: true; browserSessionClosed?: true; scheduledReadOnly?: true; scheduledAttachmentSha256?: string;
+    failureMessage?: string
     websiteAuthenticationRequired?: true
     browserTiming?: { connectMs: number; connections: number; reuses: number; actionMs: number; downloadMs: number; publishMs: number; steps: number
       collection?: import('./browser-table-collection').TableProgress }
@@ -58,14 +58,6 @@ function safeText(text: string, config: McpServerConfig, maxLength?: number): st
   return redactText(scrubbed, maxLength)
 }
 
-export function mcpToolName(serverName: string, originalName: string): string {
-  const prefix = `mcp__${serverName}__`
-  const available = MAX_TOOL_NAME_LENGTH - prefix.length
-  if (/^[a-zA-Z0-9_-]+$/.test(originalName) && originalName.length <= available) return prefix + originalName
-  const hash = createHash('sha256').update(originalName).digest('hex').slice(0, 10)
-  return prefix + originalName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, available - hash.length - 1) + '_' + hash
-}
-
 function resultFor(config: McpServerConfig, name: string, result: CallToolResult): McpToolResult {
   const text = result.content.filter(item => item.type === 'text').map(item => item.text)
   if (result.structuredContent !== undefined) text.push(JSON.stringify(result.structuredContent))
@@ -78,8 +70,8 @@ function resultFor(config: McpServerConfig, name: string, result: CallToolResult
   }
 }
 
-function createTool(config: McpServerConfig, client: Client, tool: Tool, toolError?: (result: unknown) => string | undefined) {
-  const name = mcpToolName(config.name, tool.name)
+function createTool(config: McpServerConfig, client: Client, tool: Tool, toolError?: (result: unknown) => string | undefined, toolNamespace = config.name) {
+  const name = mcpToolName(toolNamespace, tool.name)
   return {
     name, label: `${config.name}: ${tool.name}`,
     description: safeText(tool.description ?? `调用 ${config.name} MCP 服务上的 ${tool.name} 工具。`, config),
@@ -106,6 +98,9 @@ function createTool(config: McpServerConfig, client: Client, tool: Tool, toolErr
         const message = signal?.aborted ? 'MCP tool call cancelled.' : error instanceof Error ? error.message : 'Unknown MCP error'
         // Returned as a tool result, never retried here. The Pi extension sets isError.
         const result = resultFor(config, tool.name, { isError: true, content: [{ type: 'text', text: `MCP tool failed (${name}): ${message}` }] })
+        if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) {
+          result.details.failureMessage = 'MCP 服务在时限内未返回结果。'
+        }
         if (dispatched) result.details.executionUncertain = true
         else result.details.notExecuted = true
         if (config.name === 'playwright' && !controller.signal.aborted && error instanceof McpError && error.code === ErrorCode.RequestTimeout) {
@@ -260,10 +255,10 @@ export async function probeMcpServer(...args: Parameters<typeof discoverMcpServe
   await discoverMcpServerTools(...args)
 }
 
-export type McpFetches = ReadonlyMap<string, typeof fetch | Pick<ConnectorBinding, 'fetch' | 'remoteToolErrors' | 'remotePlainHttpEndpoints'>>
+export type McpFetches = ReadonlyMap<string, typeof fetch | Pick<ConnectorBinding, 'fetch' | 'remoteToolErrors' | 'remotePlainHttpEndpoints' | 'verifyRemoteTool'>>
 
 export async function createMcpRuntime(servers: readonly McpServerConfig[], workspaceDir: string, fetches?: McpFetches, localConnections?: ReadonlyMap<string, LocalMcpConnection>,
-  preparation?: { signal: AbortSignal; directory?: ReadonlyMap<string, Tool[]>; expectedVersion?: string }): Promise<McpRuntime> {
+  preparation?: { signal: AbortSignal; directory?: ReadonlyMap<string, Tool[]>; expectedVersion?: string; toolNamespace?(serverName: string): string }): Promise<McpRuntime> {
   const yutong = fetches?.get('yutong')
   const allowYutongHttp = typeof yutong === 'object' && typeof yutong.fetch === 'function' &&
     yutong.remotePlainHttpEndpoints?.yutong === YUTONG_HTTP_ENDPOINT &&
@@ -301,11 +296,14 @@ export async function createMcpRuntime(servers: readonly McpServerConfig[], work
       if (preparation?.expectedVersion && connection.client.getServerVersion()?.version !== preparation.expectedVersion) {
         throw new Error('Unexpected MCP server version.')
       }
-      const discovered = preparation?.directory ? preparation.directory.get(config.name) ?? [] : await discover(connection, preparation?.signal)
+      const verify = typeof source === 'object' ? source.verifyRemoteTool?.[config.name] : undefined
+      const discovered = preparation?.directory && !verify
+        ? preparation.directory.get(config.name) ?? [] : await discover(connection, preparation?.signal)
       const missing = config.enabledTools.filter(name => !discovered.some(tool => tool.name === name))
       if (missing.length) throw new Error(`MCP ${config.name}: configured tools missing: ${missing.join(', ')}`)
       for (const tool of discovered.filter(item => config.enabledTools?.includes(item.name))) {
-        const definition = createTool(config, connection.client, tool, toolError)
+        if (verify && !verify(tool)) throw new ScheduledConnectorError('authorization-changed')
+        const definition = createTool(config, connection.client, tool, toolError, preparation?.toolNamespace?.(config.name))
         if (permissions.has(definition.name)) throw new Error(`MCP tool name collision: ${definition.name}`)
         permissions.set(definition.name, config.autoApproveTools?.includes(tool.name) ? 'auto-approve' : 'confirm-each')
         tools.push(definition)
@@ -315,6 +313,7 @@ export async function createMcpRuntime(servers: readonly McpServerConfig[], work
   } catch (error) {
     if (preparation?.signal.aborted && !preparation.expectedVersion) void dispose()
     else await dispose()
+    if (error instanceof ScheduledConnectorError) throw error
     const message = configs.reduce((text, config) => safeText(text, config), String(error))
     throw new Error(`MCP initialization failed: ${message}`)
   } finally { preparing = false }

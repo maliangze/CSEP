@@ -43,6 +43,8 @@ import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from '../../shared/python-tool';
 import { ScheduledOperationResults } from '../../components/enterprise/scheduled/ScheduledOperationResults';
 import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
 import { ScheduledFollowupSource } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
+import { ScheduledRunTimepoints } from '../../components/enterprise/scheduled/ScheduledRunTimepoints';
+import { ScheduledTaskConfiguration } from '../../components/enterprise/scheduled/ScheduledTaskConfiguration';
 import * as scheduledTaskModel from '../../features/enterprise/scheduled-task-model';
 import type { ScheduledOccurrence } from '../../shared/scheduled-tasks';
 
@@ -97,6 +99,8 @@ const dependencies: Record<string, unknown> = {
   '../../features/enterprise/scheduled-task-model': scheduledTaskModel,
   '../../components/enterprise/scheduled/ScheduledAssessment': { ScheduledAssessment },
   '../../components/enterprise/scheduled/ScheduledResultFollowup': { ScheduledFollowupSource },
+  '../../components/enterprise/scheduled/ScheduledRunTimepoints': { ScheduledRunTimepoints },
+  '../../components/enterprise/scheduled/ScheduledTaskConfiguration': { ScheduledTaskConfiguration },
   '../../components/enterprise/scheduled/ScheduledFollowupComposer': {
     ScheduledFollowupComposer: () => React.createElement('textarea', { 'aria-label': '对本次产物的修改意见' }) },
   '../../features/enterprise/work-process': workProcess,
@@ -232,7 +236,7 @@ it('keeps script jobs in the process panel without a status strip above the conv
       state: 'unknown', background: true, createdAt: 1, endedAt: 2, version: 1 }] });
   assert.doesNotMatch(html, /ent-script-job-status|查看进度|1 项待核实/);
   assert.match(html, /aria-label="查看工作过程"/);
-  assert.match(html, /aria-label="工作过程"[^>]*>.*aria-label="后台脚本任务".*Python · 待核实/);
+  assert.match(html, /aria-label="工作过程"[^>]*>.*aria-label="后台脚本任务".*data-tone="attention">待核实<\/span><span>Python<\/span>/);
 });
 
 it('omits the redundant top back button in the work detail header', () => {

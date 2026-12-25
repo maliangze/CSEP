@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { scheduledCompletionContractIssue, scheduledCompletionRemoteConnector } from '../domain/scheduled-task'
 import { connectorNames } from '../../src/shared/connectors'
 import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
 import { sameLoginSite } from '../common/browser-workspace-navigation'
@@ -14,6 +15,7 @@ import type { ScheduledRepository } from '../data/scheduled-task-store'
 import { WriteChain } from '../data/write-chain'
 import { TimeoutError, withTimeout } from '../common/with-timeout'
 import { ScheduledPlanningTimeout } from '../errors/scheduled-planning'
+import { scheduledPlanningContext, type ScheduledPlanningContext } from '../domain/scheduled-planning'
 import { ScheduledDispatcher, type ScheduledRunnerPort, type ScheduledRunIntent } from './scheduled-dispatcher'
 import { ScheduledTimer } from './scheduled-timer'
 import { logger } from '../common/logger'
@@ -88,8 +90,8 @@ export interface ScheduledServiceOptions {
   scope: { currentScope(): TaskOwnerScope | null }
   employee(subscriptionId: string, modelId: string): Promise<unknown>
   authorizeModel?(modelId: string): Promise<{ subscriptionId: string }>
-  planner(input: ModelScheduledInput, employee: unknown, signal: AbortSignal, modelGrantId?: string, report?: ReportCorrection): Promise<EmployeeWorkPlan>
-  arrangementPlanner?(input: ScheduleInput, signal: AbortSignal, report?: ReportCorrection): Promise<ArrangementWorkPlan | { status: 'blocked'; reasons: string[] }>
+  planner(input: ModelScheduledInput, employee: unknown, signal: AbortSignal, modelGrantId?: string, report?: ReportCorrection, context?: ScheduledPlanningContext): Promise<EmployeeWorkPlan>
+  arrangementPlanner?(input: ScheduleInput, signal: AbortSignal, report?: ReportCorrection, context?: ScheduledPlanningContext): Promise<ArrangementWorkPlan | { status: 'blocked'; reasons: string[] }>
   timeInterpreter?(input: ScheduleTimeRequest, signal: AbortSignal): Promise<ScheduleTimeResult>
   runner: ScheduledRunnerPort
   /** Isolated Windows candidate only. Never sourced from schedule input. */
@@ -261,6 +263,24 @@ export class ScheduledTaskService {
     log.info('scheduled definition created', { scheduledTaskId: result.id, revision: result.revision })
     return result
   }
+  async createAndEnable(requestId: string, input: ScheduleInput, guard?: () => void): Promise<ScheduledDefinition> {
+    let created: ScheduledDefinition
+    try {
+      created = await this.create(requestId, input, undefined, guard)
+    } catch (error) {
+      if (!(error instanceof AppError) || error.code !== 'CONFLICT') throw error
+      const scope = this.scope()
+      const id = occurrenceId(`definition:${requestId}`, 0)
+      const data = await this.options.repository.read(scope)
+      const existing = data.definitions.find(value => value.id === id)
+      if (!existing || existing.enabled || existing.pausedAt != null || existing.deleted ||
+        (existing.plan?.kind === 'arrangement' && existing.plan.source)) throw error
+      created = await this.edit(existing.id, existing.revision, input, undefined, guard)
+    }
+    if (created.enabled || created.pausedAt != null) return created
+    const planned = await this.plan(created.id, created.revision, undefined, guard)
+    return this.confirm(planned.id, planned.revision, guard)
+  }
   async edit(id: string, revision: number, raw: ScheduleInput, creation?: { id: string; revision: number; guard?: () => void }, guard?: () => void): Promise<ScheduledDefinition> {
     const scope = this.scope()
     const generation = this.generation
@@ -307,6 +327,11 @@ export class ScheduledTaskService {
     log.info('scheduled definition edited', { scheduledTaskId: id, revision: result.revision })
     return result
   }
+  async editAndEnable(id: string, revision: number, input: ScheduleInput, guard?: () => void): Promise<ScheduledDefinition> {
+    const edited = await this.edit(id, revision, input, undefined, guard)
+    const planned = await this.plan(edited.id, edited.revision, undefined, guard)
+    return this.confirm(planned.id, planned.revision, guard)
+  }
   async plan(id: string, revision: number, signal?: AbortSignal, guard?: () => void, creation?: CreationDeliveryReference): Promise<ScheduledDefinition> {
     const scope = this.scope()
     const generation = this.generation
@@ -318,7 +343,13 @@ export class ScheduledTaskService {
     if (snapshot.enabled) throw new AppError('INVALID_STATE')
     const wechatFile = (snapshot.wechatIntent ?? (snapshot.pausedAt == null
       ? previewScheduledWechatIntent(creation?.wechatGoal ?? snapshot.input.goal).intent : undefined))?.file
-    if (snapshot.plan && snapshot.planInputKey === planInputKey(snapshot.input) && !missingScheduledImageContract(snapshot.input.goal, snapshot.plan) &&
+    const connectorCatalog = snapshot.plan && await this.completionConnectorCatalog(scope, snapshot.input, snapshot.plan)
+    this.assertScope(scope, generation)
+    guard?.()
+    creation?.guard?.()
+    signal?.throwIfAborted()
+    if (snapshot.plan && snapshot.planInputKey === planInputKey(snapshot.input) && !scheduledCompletionContractIssue(snapshot.plan, connectorCatalog ?? snapshot.connectorCatalog) &&
+      !missingScheduledImageContract(snapshot.input.goal, snapshot.plan) &&
       !scheduledClientImageMismatch(snapshot.input.clientImages, snapshot.plan) &&
       (!wechatFile || !scheduledWechatFileMismatch(snapshot.plan, wechatFile))) return snapshot
     return this.withPlanning(id, signal, async planningSignal => {
@@ -366,17 +397,20 @@ export class ScheduledTaskService {
     let result: NonNullable<ScheduledDefinition['plan']> | { status: 'blocked'; reasons: string[] }
     const planSchema = raw.clientImages ? employeePlanSchema : employeePlanSchemaForGoal(raw.goal)
     if (input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
+    const connectorCatalog = input.localWorkspaceIdentity ? undefined : (await this.options.connectorSnapshot?.(scope, input.workDir))?.catalog
+    check()
+    const context = scheduledPlanningContext(input, connectorCatalog)
     if (input.mode === 'general') {
       if (!this.options.authorizeModel) throw new AppError('INVALID_STATE')
       const grant = await withTimeout(this.options.authorizeModel(input.modelId), 60000, 'scheduled-model-authorization')
       check()
-      result = planSchema.parse(await withTimeout(this.options.planner(input, null, signal, grant.subscriptionId, report), planningTimeoutMs, 'scheduled-general-planning'))
+      result = planSchema.parse(await withTimeout(this.options.planner(input, null, signal, grant.subscriptionId, report, context), planningTimeoutMs, 'scheduled-general-planning'))
     } else if (input.mode === 'auto') {
       if (!this.options.arrangementPlanner) throw new AppError('INVALID_STATE', { message: 'Multi-employee planning is unavailable' })
       await withTimeout(this.options.employee(input.subscriptionId, input.modelId), 60000, 'arrangement-planning-authorization')
       check()
       const arrangementInput = input.clientImages ? { ...input, goal: `${input.goal}\n\n${scheduledClientImagePlanningRule(input.clientImages)}` } : input
-      result = scheduledPlanResultSchema.parse(await withTimeout(this.options.arrangementPlanner(arrangementInput, signal, report), planningTimeoutMs, 'scheduled-arrangement-planning'))
+      result = scheduledPlanResultSchema.parse(await withTimeout(this.options.arrangementPlanner(arrangementInput, signal, report, context), planningTimeoutMs, 'scheduled-arrangement-planning'))
       check()
       if ('kind' in result && result.kind === 'arrangement') {
         if (result.source) throw new AppError('INVALID_ARGUMENT')
@@ -388,10 +422,12 @@ export class ScheduledTaskService {
     } else {
       const employee = await withTimeout(this.options.employee(input.subscriptionId, input.modelId), 60000, 'employee-planning-authorization')
       check()
-      result = planSchema.parse(await withTimeout(this.options.planner(input, employee, signal, undefined, report), planningTimeoutMs, 'employee-planning'))
+      result = planSchema.parse(await withTimeout(this.options.planner(input, employee, signal, undefined, report, context), planningTimeoutMs, 'employee-planning'))
     }
     check()
     if (result.status === 'blocked') throw new AppError('INVALID_ARGUMENT', { message: result.reasons.join('；') })
+    const completionIssue = scheduledCompletionContractIssue(result, connectorCatalog)
+    if (completionIssue) throw new AppError('PLANNING_FAILED', { message: completionIssue })
     if (scheduledReadOnlyOutputDenied(raw, result)) throw new AppError('INVALID_ARGUMENT', { message: scheduledReadOnlyOutputIssue.message })
     const deliveryCount = result.kind === 'arrangement' ? result.nodes.reduce((count, node) => count + node.deliverables.length, 0) : result.deliverables.length
     if (raw.requiredFiles?.length && !deliveryCount) throw new AppError('PLANNING_FAILED', { message: '执行计划遗漏了用户明确要求的文件，请重新生成。' })
@@ -408,6 +444,11 @@ export class ScheduledTaskService {
     const work = { ...plan, ...(assessmentItems ? { assessmentItems } : {}) }
     const requiredConnectors = scheduledConnectorDependencies(raw.goal, work)
     return requiredConnectors.length ? { ...work, requiredConnectors } : work
+  }
+  private async completionConnectorCatalog(scope: TaskOwnerScope, input: ScheduleInput, plan: NonNullable<ScheduledDefinition['plan']>): Promise<ScheduledConnectorCatalog | undefined> {
+    if (!input.localWorkspaceIdentity && plan.completionRequirements?.some(item => scheduledCompletionRemoteConnector(item.tool))) {
+      return (await this.options.connectorSnapshot?.(scope, input.workDir))?.catalog
+    }
   }
   private assertConnectorAuthorization(input: ScheduleInput, plan: NonNullable<ScheduledDefinition['plan']>, catalog: ScheduledConnectorCatalog): void {
     const missing = missingScheduledConnectors(input.goal, plan, catalog)
@@ -520,6 +561,8 @@ export class ScheduledTaskService {
       throw new AppError('INVALID_STATE', { message: '微信定时任务仅支持本地文件工作，不启用包含外部操作或媒体生成的计划。' })
     }
     const connectorSnapshot = snapshot.input.localWorkspaceIdentity ? undefined : await this.options.connectorSnapshot?.(scope, snapshot.input.workDir)
+    const completionIssue = snapshot.plan && scheduledCompletionContractIssue(snapshot.plan, connectorSnapshot?.catalog)
+    if (completionIssue) throw new AppError('INVALID_STATE', { message: completionIssue })
     if (snapshot.plan && connectorSnapshot) this.assertConnectorAuthorization(snapshot.input, snapshot.plan, connectorSnapshot.catalog)
     const connectorRevision = snapshot.input.localWorkspaceIdentity ? null : connectorSnapshot?.revision ?? null
     this.assertScope(scope, generation)

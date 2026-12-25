@@ -1,20 +1,19 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowLeft, ArrowUp, CalendarClock, ChevronDown, History, LoaderCircle, MoreHorizontal, Pause, Pencil, Play, Plus, Search, Trash2, UserRound, Users, X, Zap } from 'lucide-react'
+import { ArrowLeft, ArrowUp, CalendarClock, ChevronDown, Plus, Search, Sparkles, UserRound, Users, X } from 'lucide-react'
 import scheduledClock from '../../../assets/scheduled-clock.png'
 import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
 import { hasScheduledFullFileAccess } from '../../../shared/scheduled-tasks'
-import { groupScheduledTasks, indexScheduledRuns, scheduledTaskGroupLabels, scheduledTaskGroups, scheduledTaskState, type ScheduledTaskEntry, type ScheduledTaskGroup } from '../../../shared/scheduled-task-state'
+import { groupScheduledTasks, indexScheduledRuns } from '../../../shared/scheduled-task-state'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
-import { definitionLabel, localDateTime, recurrenceLabel, scheduledTaskActions } from '../../../features/enterprise/scheduled-task-model'
-import { authorizedScheduledModels, emptyScheduledTaskDraft, isScheduledEmployeeAvailable, scheduledCreationLabels, scheduledPermissionsForPreset, SCHEDULE_EXAMPLES } from '../../../features/enterprise/scheduled-task-home'
-import { isScheduledCreationWorking, ownsScheduledDefinition, scheduledCreationProgressAction, type ScheduledCreation, type ScheduledCreationExecution, type ScheduledCreationRequest } from '../../../shared/scheduled-creation'
+import { authorizedScheduledModels, emptyScheduledTaskDraft, isScheduledEmployeeAvailable, scheduledPermissionsForPreset, SCHEDULE_EXAMPLES } from '../../../features/enterprise/scheduled-task-home'
+import { ownsScheduledDefinition, scheduledCreationProgressAction, type ScheduledCreation, type ScheduledCreationExecution, type ScheduledCreationRequest } from '../../../shared/scheduled-creation'
 import { creationAccepted } from '../../../features/enterprise/scheduled-task-client'
+import { scheduledHistoryRoute, scheduledTaskRuns } from '../../../features/enterprise/scheduled-task-model'
 import { previewScheduledWechatIntent, describeScheduledWechatIntent, scheduledWechatRequestText } from '../../../shared/scheduled-wechat-delivery'
 import { ScheduledExecutionFields } from './ScheduledExecutionFields'
 import { ScheduledCreationList } from './ScheduledCreationList'
-import { CreationProgress } from './CreationProgress'
 import { ScheduledTaskDetail } from './ScheduledTaskDetail'
 import { ComposerResizeHandle } from '../ComposerResizeHandle'
 import { ConversationEmployeePicker } from '../ConversationEmployeePicker'
@@ -24,29 +23,27 @@ import { resolveTaskModel } from '../../../shared/model-preferences'
 import { FileMentionChips, FileMentionPicker } from '../attachments/FileMentionPicker'
 import { FileMentionEditor } from '../attachments/FileMentionEditor'
 import { useTextReferenceComposer } from '../attachments/use-text-reference-composer'
+import { ScheduledTaskBoard } from './ScheduledTaskBoard'
+import { ScheduledRunsTable } from './ScheduledRunsTable'
 import { ContentActionMenu, type ContentMenuItem } from '../../ContentCopyMenu'
 import { useOperationFeedback } from '../../feedback/use-operation-feedback'
 
 interface Props { workspace: EnterpriseWorkspace; model: ScheduledTasksModel; selectedDefinition?: ScheduledDefinition; defaultDirectory?: string; onCreate(): void }
 type Example = typeof SCHEDULE_EXAMPLES[number]
 const defaultExecution = { mode: 'general' } satisfies ScheduledCreationExecution
-const taskMenuItems = {
-  'run-now': { label: '立即执行', icon: Zap },
-  edit: { label: '编辑任务', icon: Pencil },
-  pause: { label: '暂停后续调度', icon: Pause },
-  resume: { label: '恢复调度', icon: Play },
-  history: { label: '查看执行记录', icon: History },
-  reschedule: { label: '重新安排', icon: CalendarClock },
-  archive: { label: '删除任务', icon: Trash2, separator: true, danger: true },
-} satisfies Record<ReturnType<typeof scheduledTaskActions>[number]['id'], ContentMenuItem>
+type CreateTaskAction = ContentMenuItem & { id: 'describe' | 'manual' }
+const createTaskActions: CreateTaskAction[] = [
+  { id: 'describe', label: '描述创建', description: '输入目标，由 AI 生成定时任务配置', icon: Sparkles },
+  { id: 'manual', label: '手动创建', description: '直接填写任务内容、执行时间和权限', icon: CalendarClock },
+]
 
 export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaultDirectory = '', onCreate }: Props) {
   const { capture } = useOperationFeedback(workspace.attachmentScopeKey)
   const [searching, setSearching] = useState(false)
   const [search, setSearch] = useState('')
-  const [progressExpanded, setProgressExpanded] = useState(false)
-  const progressSectionId = useId()
-  const groupElements = useRef<Partial<Record<ScheduledTaskGroup, HTMLDetailsElement | null>>>({})
+  const [batch, setBatch] = useState(false)
+  const [returnToRuns, setReturnToRuns] = useState(false)
+  const batchToggle = useRef<HTMLButtonElement>(null)
   const [draft, setDraft] = useState(emptyScheduledTaskDraft)
   const [execution, setExecution] = useState<ScheduledCreationExecution>(defaultExecution)
   const [replacement, setReplacement] = useState<Example | null>(null)
@@ -94,16 +91,20 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     const owned = new Set(data?.creations?.filter(item => ownsScheduledDefinition(item)).map(item => item.definitionId))
     return groupScheduledTasks(data?.definitions.filter(item => !owned.has(item.id)) ?? [], runsByDefinition)
   }, [data?.creations, data?.definitions, runsByDefinition])
-  const selectedGroup = selectedDefinition && scheduledTaskState(selectedDefinition, runsByDefinition.get(selectedDefinition.id) ?? []).group
-  const selectedId = selectedDefinition?.id
-  const selectedRevision = selectedDefinition?.revision
+  const route = workspace.route.name === 'scheduled' ? workspace.route : { name: 'scheduled' as const }
   const searchTerm = search.trim().toLocaleLowerCase()
+  const creationsView = route.view === 'creations'
+  const compose = route.view === 'compose'
+  const runsView = route.view === 'runs'
+  const missingTask = Boolean(route.taskId && !selectedDefinition)
+  const detail = !creationsView && !(route.view === 'edit' && route.returnToBoard) && selectedDefinition
+  const board = !detail && !creationsView && !compose && !runsView && !missingTask
   useEffect(() => {
-    if (selectedGroup) groupElements.current[selectedGroup]?.setAttribute('open', '')
-  }, [selectedGroup, selectedId, selectedRevision])
+    if (!board) setBatch(false)
+  }, [board])
   useEffect(() => {
-    if (searchTerm) for (const group of scheduledTaskGroups) groupElements.current[group]?.setAttribute('open', '')
-  }, [searchTerm])
+    if (compose) input.current?.focus({ preventScroll: true })
+  }, [compose])
   const applyExample = (example: Example) => {
     setDraft(value => ({ ...value, goal: example.prompt }))
     lastExample.current = example.prompt
@@ -137,6 +138,15 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     focusComposer()
   }
   const open = (id: string) => workspace.navigate({ name: 'scheduled', taskId: id, view: 'history' })
+  const openCard = (item: ScheduledDefinition, fallback: 'configuration' | 'history') => {
+    const worksById = new Map(workspace.works.map(work => [work.id, work]))
+    const latest = scheduledTaskRuns(data, item.id).find(run => {
+      const work = worksById.get(run.taskId)
+      return work?.workType.state === 'resolved' && work.workType.kind === 'arrangement' &&
+        work.scheduledOrigin?.definitionId === run.definitionId && work.scheduledOrigin.occurrenceId === run.id
+    })
+    workspace.navigate(latest ? { name: 'work', workId: latest.taskId } : { name: 'scheduled', taskId: item.id, view: fallback })
+  }
   const runTaskNow = async (item: ScheduledDefinition) => {
     const binding = capture()
     const result = await model.runNow(item, crypto.randomUUID())
@@ -153,8 +163,8 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     if (!result?.success) binding.show(result?.error?.message || '删除结果未确认，请刷新后重试。')
   }
   const focusComposer = () => {
-    workspace.replaceRoute({ name: 'scheduled' })
-    requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
+    if (compose) input.current?.focus({ preventScroll: true })
+    else workspace.navigate({ name: 'scheduled', view: 'compose' })
   }
   const scrollWithComposer = useCallback(() => {
     if (resizeScrollFrame.current !== null) return
@@ -168,82 +178,74 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     })
   }, [])
   useEffect(() => () => { if (resizeScrollFrame.current !== null) cancelAnimationFrame(resizeScrollFrame.current) }, [])
-  const matches = ({ definition }: ScheduledTaskEntry) => `${definition.input.name} ${definition.input.goal}`.toLocaleLowerCase().includes(searchTerm)
-  const list = (items: ScheduledTaskEntry[], group: ScheduledTaskGroup) => items.map(({ definition: item, status }) => {
-    const inHistory = group === 'history'
-    const time = group === 'disabled' ? item.input.scheduledAt : item.nextRunAt
-    const timing = time == null ? recurrenceLabel(item) : `${recurrenceLabel(item)} · ${localDateTime(time, item.input.timezone).replace('T', ' ')}`
-    const command = model.taskCommands.get(item.id)
-    const operation = command?.pending ? command.action : undefined
-    const commandError = command?.action === 'save' ? undefined : command?.error
-    const label = operation === 'plan' ? '正在生成计划' : commandError ? '操作未完成' : status.state !== 'enabled' ? definitionLabel(status) : undefined
-    return <ContentActionMenu key={item.id} className="ent-sch-nav-row"
-        label="定时任务操作" triggerLabel={`更多操作：${item.input.name}`} triggerClassName="ent-sch-nav-menu"
-        triggerIcon={<MoreHorizontal size={16} aria-hidden />}
-        items={scheduledTaskActions(item, runsByDefinition.get(item.id) ?? [], { inHistory, operation, schedulerState: data?.schedulerState }).map(action => ({ ...taskMenuItems[action.id], ...action }))}
-        onSelect={({ id }) => {
-          switch (id) {
-            case 'run-now': void runTaskNow(item); break
-            case 'edit': case 'reschedule': workspace.navigate({ name: 'scheduled', taskId: item.id, view: 'edit' }); break
-            case 'history': open(item.id); break
-            case 'pause': void model.pause(item); break
-            case 'resume': void model.confirm(item); break
-            case 'archive': void deleteTask(item); break
-          }
-        }}>
-      <button type="button" className="ent-sch-nav-task" aria-current={selectedId === item.id ? 'page' : undefined} onClick={() => workspace.navigate({ name: 'scheduled', taskId: item.id, view: group === 'disabled' ? 'configuration' : 'history' })}>
-        <span className="ent-sch-nav-task-title"><strong title={item.input.name}>{item.input.name}</strong></span>
-        <span className="ent-sch-nav-task-meta"><span className="ent-sch-nav-task-recurrence" title={timing}>{timing}</span>{label && <span className="ent-sch-state" title={commandError}>{label}</span>}</span>
-      </button>
-    </ContentActionMenu>
-  })
   const hasCreations = Boolean(data?.creations?.some(item => !item.deleted) || pending.length)
-  const creationsView = workspace.route.name === 'scheduled' && workspace.route.view === 'creations'
-  const openCreations = () => workspace.replaceRoute({ name: 'scheduled', view: 'creations' })
-  const pendingIds = new Set(pending.map(item => item.request.requestId))
-  const progress = (data?.creations ?? []).filter(item => !item.deleted && !pendingIds.has(item.id) && (isScheduledCreationWorking(item.stage) || scheduledCreationProgressAction(item)))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .map(item => ({ id: item.id, title: item.interpretation?.task.title ?? item.request.message, label: isScheduledCreationWorking(item.stage) ? <CreationProgress label={item.correction ? `正在修正（${item.correction.attempt}/2）` : scheduledCreationLabels[item.stage]} reason={item.correction?.reason} startedAt={item.correction?.startedAt ?? item.updatedAt} /> : scheduledCreationLabels[item.stage], working: isScheduledCreationWorking(item.stage) }))
-  const progressRows = [...pending.map(item => ({ id: item.request.requestId, title: item.request.message, label: item.sending ? '正在提交任务' : '发送结果未确认', working: item.sending })), ...progress]
-    .filter(item => item.title.toLocaleLowerCase().includes(searchTerm))
-  const progressWorking = pending.some(item => item.sending) || progress.some(item => item.working)
   const wechatPreview = previewScheduledWechatIntent(scheduledWechatRequestText(continuation?.messages ?? [], mention.submissionText))
-  const progressToggleLabel = progressExpanded ? '收起创建进度明细' : '展开创建进度明细'
-  const missingTask = workspace.route.name === 'scheduled' && workspace.route.taskId && !selectedDefinition
-  const home = !creationsView && !selectedDefinition && !missingTask
-  const detail = !creationsView && selectedDefinition
+  const closeBatch = () => {
+    setBatch(false)
+    batchToggle.current?.focus()
+  }
+  const openList = (showRuns: boolean) => {
+    setReturnToRuns(false)
+    setSearching(false)
+    setSearch('')
+    workspace.replaceRoute(showRuns ? { name: 'scheduled', view: 'runs' } : { name: 'scheduled' })
+  }
 
-  return <div className="ent-sch-workspace">
-    <aside className="ent-sch-sidebar" aria-label="定时任务导航">
-      <header><h2>定时任务</h2><button className="ent-sch-close" type="button" aria-label="搜索定时任务" title="搜索定时任务" aria-expanded={searching} onClick={() => { setSearching(value => !value); setSearch('') }}><Search size={17} /></button></header>
-      {searching ? <label className="ent-sch-search"><Search size={14} aria-hidden /><input autoFocus type="search" aria-label="搜索任务名称或内容" value={search} onChange={event => setSearch(event.target.value)} /></label> : null}
-      <button type="button" className="ent-sch-nav-new" onClick={focusComposer}><Plus size={18} />新建任务</button>
-      {hasCreations || creationsView ? <div className="ent-sch-nav-progress">
-        <button type="button" className="ent-sch-nav-new" aria-current={creationsView ? 'page' : undefined} onClick={openCreations}><History size={18} aria-hidden />创建进度{progressWorking && <LoaderCircle className="ent-sch-spin" size={14} aria-hidden />}</button>
-        {pending.length || progress.length ? <button type="button" className="ent-sch-close" aria-label={progressToggleLabel} title={progressToggleLabel} aria-expanded={progressExpanded} aria-controls={progressSectionId} onClick={() => setProgressExpanded(value => !value)}><ChevronDown size={15} aria-hidden /></button> : null}
-      </div> : null}
-      <div className="ent-sch-nav-scroll" aria-label="定时任务概览" tabIndex={0}>
-        <section id={progressSectionId} className="ent-sch-nav-group" aria-label="定时任务创建进度" hidden={!progressExpanded || !progressRows.length}>{progressRows.map(item =>
-          <button type="button" key={item.id} className="ent-sch-nav-task" onClick={openCreations}>
-            <span className="ent-sch-nav-task-title"><strong title={item.title}>{item.title}</strong></span>
-            <span className="ent-sch-nav-task-meta">{item.working ? <LoaderCircle className="ent-sch-spin" size={13} aria-hidden /> : null}<span className="ent-sch-state" role="status">{item.label}</span></span>
-          </button>)}</section>
-        {scheduledTaskGroups.map(group => {
-          const items = groups[group].filter(matches)
-          return <details key={group} ref={element => { groupElements.current[group] = element }} className="ent-sch-nav-fold" open={group !== 'history'}>
-            <summary>{scheduledTaskGroupLabels[group]}<ChevronDown size={14} aria-hidden /><small>{items.length}</small></summary>
-            {items.length ? <section className="ent-sch-nav-group" aria-label={`${scheduledTaskGroupLabels[group]}的定时任务`}>{list(items, group)}</section> : null}
-          </details>
-        })}
-        {searchTerm && !progressRows.length && !scheduledTaskGroups.some(group => groups[group].some(matches)) ? <p className="ent-sch-search-empty">没有匹配的任务</p> : null}
+  const listNavigation = <div className="ent-sch-board-pages" role="group" aria-label="定时任务页面">
+    <button type="button" aria-pressed={board} onClick={() => { if (!board) openList(false) }}>定时任务</button>
+    <button type="button" aria-pressed={runsView} onClick={() => { if (!runsView) openList(true) }}>运行记录</button>
+  </div>
+
+  return <section ref={mainPane} className={'ent-sch-main-pane ent-sch-board-pane' + (compose ? ' ent-sch-compose-pane' : detail ? ' ent-sch-detail-pane' : '')} aria-label="定时任务内容">
+    {board && <header className="ent-sch-board-header">
+      {listNavigation}
+      <div className="ent-sch-board-toolbar">
+          {searching && <label className="ent-sch-search"><Search size={14} aria-hidden />
+            <input autoFocus type="search" aria-label="搜索任务名称或内容" value={search}
+              onChange={event => setSearch(event.target.value)} />
+          </label>}
+          <button className="ent-sch-close" type="button" aria-label="搜索定时任务" title="搜索"
+            aria-expanded={searching} onClick={() => { setSearching(value => !value); setSearch('') }}><Search size={17} aria-hidden /></button>
+          <button ref={batchToggle} type="button" className="ent-btn ent-sch-batch-toggle" aria-pressed={batch}
+            onClick={() => setBatch(value => !value)}>{batch ? <><X size={15} aria-hidden />取消批量管理</> : '批量管理'}</button>
+          <ContentActionMenu<CreateTaskAction> label="新建定时任务方式" triggerLabel="新建定时任务" triggerTitle="新建"
+            triggerClassName="ent-btn primary" triggerIcon={<><Plus size={16} aria-hidden />新建<ChevronDown size={14} aria-hidden /></>}
+            items={createTaskActions} onSelect={action => { if (action.id === 'manual') onCreate(); else focusComposer() }} />
       </div>
-    </aside>
-    <section ref={mainPane} className={`ent-sch-main-pane${home ? ' ent-sch-compose-pane' : detail ? ' ent-sch-detail-pane' : ''}`} aria-label="定时任务内容">
-      {!home ? <><button type="button" className="ent-btn ghost sm" onClick={() => workspace.replaceRoute({ name: 'scheduled' })}><ArrowLeft size={14} />返回首页</button>{detail ? <ScheduledTaskDetail key={detail.id} definition={detail} workspace={workspace} model={model} onDelete={deleteTask} /> : creationsView ? hasCreations ? <ScheduledCreationList model={model} onResume={resume} onOpen={open} /> : <p role="status">暂无创建进度。</p> : <p role="status">未找到这项任务，请返回首页。</p>}</> : <>
+    </header>}
+    {board && <ScheduledTaskBoard entries={[...groups.enabled, ...groups.disabled, ...groups.history]}
+      runsByDefinition={runsByDefinition} model={model} search={searchTerm} batch={batch} onExitBatch={closeBatch}
+      onCreate={focusComposer} onOpenCard={openCard} scopeKey={workspace.attachmentScopeKey} container={container}
+      onAction={(action, item) => {
+        switch (action) {
+          case 'run-now': void runTaskNow(item); break
+          case 'edit': case 'reschedule': workspace.navigate({ name: 'scheduled', taskId: item.id, view: 'edit', returnToBoard: true }); break
+          case 'history': open(item.id); break
+          case 'configuration': workspace.navigate({ name: 'scheduled', taskId: item.id, view: 'configuration' }); break
+          case 'pause': void model.pause(item); break
+          case 'resume': void model.confirm(item); break
+          case 'archive': void deleteTask(item); break
+        }
+      }} />}
+    {runsView && data && <ScheduledRunsTable data={data} works={workspace.works} navigation={listNavigation} onOpen={(run, hasWork) => {
+      if (hasWork) {
+        workspace.navigate({ name: 'work', workId: run.taskId })
+        return
+      }
+      setReturnToRuns(true)
+      workspace.navigate(scheduledHistoryRoute({ definitionId: run.definitionId, occurrenceId: run.id }))
+    }} />}
+    {!board && !runsView && <button type="button" className="ent-sch-back" onClick={() => openList(Boolean(detail && returnToRuns))}>
+      <ArrowLeft size={14} aria-hidden />{detail && returnToRuns ? '返回运行记录' : '返回首页'}
+    </button>}
+    {detail ? <ScheduledTaskDetail key={detail.id} definition={detail} workspace={workspace} model={model} onDelete={deleteTask} />
+      : creationsView ? hasCreations ? <ScheduledCreationList model={model} onResume={resume} onOpen={open} /> : <p role="status">暂无创建进度。</p>
+      : missingTask ? <p role="status">未找到这项任务，请返回首页。</p>
+      : compose && <>
       <div className="ent-sch-home-content" tabIndex={0} aria-label="定时任务创建区">
-        <div className="ent-sch-welcome"><img className="ent-sch-clock" src={scheduledClock} width={80} height={80} alt="" /><h2>安排任务</h2>
+        <div className="ent-sch-welcome"><img className="ent-sch-clock" src={scheduledClock} width={80} height={80} alt="" /><h2>今天想安排什么工作？</h2><p>选择常用任务开始，或直接描述希望元机定期完成的工作。</p>
         <section className="ent-sch-examples" aria-label="定时任务示例"><h3>常用任务</h3>
-        <div className="ent-sch-home-grid">{SCHEDULE_EXAMPLES.map(example => <button type="button" key={example.id} className="ent-sch-example" aria-label={`使用示例：${example.title}`} onClick={() => selectExample(example)}><span><strong>{example.title}</strong><span>{example.description}</span></span><Plus size={19} aria-hidden /></button>)}</div>
+        <div className="ent-sch-home-grid">{SCHEDULE_EXAMPLES.map(example => <button type="button" key={example.id} className="ent-sch-example" aria-label={`使用示例：${example.title}`} onClick={() => selectExample(example)}><span><strong>{example.title}</strong><span>{example.description}</span></span><Plus size={19} aria-hidden /></button>)}<button type="button" className="ent-sch-example ent-sch-manual-example" aria-label="手动创建定时任务" onClick={onCreate}><span><strong>手动创建</strong><span>从空白任务开始，自行设置工作内容和执行安排</span></span><CalendarClock size={19} aria-hidden /></button></div>
         </section>
         </div>
       </div>
@@ -269,7 +271,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
               setDraft(value => ({ ...value, settings: { ...value.settings, modelId } }))
             }} />}
         </div>
-        <button type="button" className="ent-btn ghost sm" title="设置任务时间和执行权限" onClick={onCreate}>手动设置</button>
+
       </div>
       {!models.length && execution.mode !== 'employee' && <small role="status">暂无可用于解析描述的模型。</small>}
       {continuation ? <div className="ent-sch-replying"><span>补充：{continuation.interpretation?.task.title ?? continuation.request.message}</span><button type="button" aria-label="退出补充" title="退出补充" disabled={awaiting} onClick={() => { setContinuationId(null); setDraft(emptyScheduledTaskDraft()); setExecution(defaultExecution) }}><X size={14} /></button></div> : null}
@@ -290,7 +292,6 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
       {error ? <p role="alert" className="ent-sch-modal-error">{error}</p> : null}
     </form>
       </>}
-    </section>
     <Dialog.Root open={replacement !== null} onOpenChange={open => { if (!open) setReplacement(null) }}><Dialog.Portal container={container}><Dialog.Overlay className="ent-sch-modal-overlay" /><Dialog.Content role="alertdialog" className="ent-sch-replace-dialog" onCloseAutoFocus={event => { event.preventDefault(); input.current?.focus({ preventScroll: true }) }}><Dialog.Title>替换当前内容？</Dialog.Title><Dialog.Description>当前内容已编辑，使用新示例会替换工作内容，其他设置保持不变。</Dialog.Description><footer><Dialog.Close asChild><button type="button" className="ent-btn">保留内容</button></Dialog.Close><button type="button" className="ent-btn primary" onClick={() => { if (replacement) applyExample(replacement) }}>替换内容</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
-  </div>
+  </section>
 }

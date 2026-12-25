@@ -33,8 +33,7 @@ import { ScheduledTaskRunner } from '../service/scheduled-task-runner'
 import { ScheduledOperations } from '../service/scheduled-operations'
 import { attachConnectorTools } from '../pi/sdk/pi-connector-tools'
 import type { McpRuntime, McpToolResult } from '../pi/sdk/pi-mcp-client'
-import { mcpToolName } from '../pi/sdk/pi-mcp-client'
-import { scheduledMcpServerName } from './connector-tool-names'
+import { mcpToolName, scheduledMcpServerName } from '../common/mcp-tool-name'
 import type { ScheduledConnectorCatalog } from '../../src/shared/scheduled-tasks'
 import { describeScheduledDingTalkOperation, dingTalkFailureReason, evaluateDingTalkCommand, isScheduledDingTalkReadOnly, validateDingTalkArgs } from './dingtalk-command'
 import { PiCodingAgentAdapter } from '../pi/sdk/pi-coding-agent-adapter'
@@ -477,7 +476,8 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       occurrence = (await service.list()).occurrences[0]!
     }
     const interrupted = mode === 'uncertain-interruption'
-    assert.equal(occurrence.status, interrupted ? 'failed' : mode === 'stopped-before-submit' ? 'cancelled' : 'completed', occurrence.error?.message)
+    const missingOutcome = mode === 'self-report' || externalWorkBlocked || mode === 'missed-recipient' || mode === 'changed-account'
+    assert.equal(occurrence.status, interrupted || missingOutcome ? 'failed' : mode === 'stopped-before-submit' ? 'cancelled' : 'completed', occurrence.error?.message)
     assert.equal(occurrence.error?.outcomeUncertain === true, interrupted)
     if (boundWorkspace) {
       assert.equal(occurrence.input.workspaceIdentity, boundWorkspace.identity)
@@ -485,6 +485,14 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     }
     if (interrupted) {
       assert.equal(occurrence.error?.code, 'SCHEDULED_OPERATION_UNKNOWN')
+    } else if (missingOutcome) {
+      assert.equal(occurrence.error?.code, 'SCHEDULED_OUTCOME_MISSING')
+      assert.equal(occurrence.attempts[0].status, 'failed')
+      if (mode === 'report-only') {
+        assert.equal(occurrence.plan.completionRequirements?.length ?? 0, 0)
+        assert.match(occurrence.error!.message, /未完成必要的查询或外部操作/u)
+      }
+      if (!fileless) assert.equal((await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0].delivery?.finalFiles[0]?.path, reportPath)
     } else if (mode !== 'stopped-before-submit') {
       assert.equal((await tasks.getTask(occurrence.taskId))?.status, 'completed')
       assert.equal(occurrence.error, null)

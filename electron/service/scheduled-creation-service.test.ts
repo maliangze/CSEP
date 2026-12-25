@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { captureWechatWorkspace } from '../data/wechat-workspace'
-import type { ScheduledSnapshot, EmployeeWorkPlan, ModelScheduledInput } from '../../src/shared/scheduled-tasks'
+import type { ScheduledSnapshot, EmployeeWorkPlan } from '../../src/shared/scheduled-tasks'
 import { defaultScheduledPermissions, scheduledWebsiteSources } from '../../src/shared/scheduled-tasks'
 import { browserWorkspaceSourceUrls } from '../../src/shared/browser-workspace'
 import { scheduleInterpretationSchema, scheduledCreationSchema, type ScheduledCreationInterpreterInput, type ScheduledCreationRequest, type ScheduleInterpretation } from '../../src/shared/scheduled-creation'
@@ -13,7 +13,7 @@ import type { ScheduledRepository } from '../data/scheduled-task-store'
 import { WriteChain } from '../data/write-chain'
 import { planInputKey } from '../domain/scheduled-task'
 import { PiEmployeePlanner } from '../runtime/pi-employee-planner'
-import { ScheduledTaskService } from './scheduled-task-service'
+import { ScheduledTaskService, type ScheduledServiceOptions } from './scheduled-task-service'
 import { ScheduledCreationService } from './scheduled-creation-service'
 import { AppError } from '../errors/app-error'
 
@@ -44,7 +44,7 @@ function harness(connectorRevision?: string) {
   let now = Date.parse('2026-10-21T08:00:00Z')
   let interpretations = 0, plans = 0, launches = 0
   let interpret: (input: ScheduledCreationInterpreterInput) => Promise<ScheduleInterpretation> = async () => interpretation
-  let planner: (input: ModelScheduledInput, employee: unknown, signal: AbortSignal, grantId?: string, report?: import('../../src/shared/scheduled-creation').ReportCorrection) => Promise<EmployeeWorkPlan> = async () => plan
+  let planner: ScheduledServiceOptions['planner'] = async () => plan
   let validate: () => Promise<void> = async () => undefined
   let fault: 'before-enable' | 'after-enable' | null = null
   const writes = new WriteChain()

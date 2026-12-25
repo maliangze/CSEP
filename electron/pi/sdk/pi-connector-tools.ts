@@ -13,10 +13,10 @@ import { connectorCommandMinArgs, ConnectorInputError, SCHEDULED_CONNECTOR_PREPA
 import { waitWithSignal } from '../../common/with-timeout';
 import type { ConnectorBinding, ConnectorCommandBinding, ConnectorCommandResult, ConnectorFileReader, ConnectorWorkspaceOutput, ScheduledToolExecution } from '../../domain/connectors';
 import type { PiAgentSessionConfig } from './pi-agent-runtime';
-import { createMcpRuntime, mcpToolName, type McpRuntime, type McpToolResult } from './pi-mcp-client';
+import { createMcpRuntime, type McpRuntime, type McpToolResult } from './pi-mcp-client';
 import { scheduledConnectorCatalogSchema, type ScheduledConnectorCatalog, type ScheduledConnectorTool } from '../../../src/shared/scheduled-tasks';
 import type { ConnectorId } from '../../../src/shared/connectors';
-import { scheduledMcpServers } from '../../runtime/connector-tool-names';
+import { mcpToolName, scheduledMcpServerName } from '../../common/mcp-tool-name';
 const Ajv = createRequire(import.meta.url)('ajv') as typeof import('ajv');
 const executeInput = (id: ConnectorId) => z.object({ args: z.array(z.string().max(64000)).min(connectorCommandMinArgs(id)).max(128) }).strict();
 const pathInput = z.object({ path: z.string().min(1).max(256) }).strict();
@@ -116,6 +116,21 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
     const names = new Set<string>();
     const descriptors = catalog.connectors.flatMap(entry => entry.tools);
     const remoteEntries = catalog.connectors.filter(entry => entry.authorization?.remote && !entry.tools.some(tool => tool.kind === 'mcp'));
+    const validator = new Ajv({ allErrors: true, addUsedSchema: false, formats: {
+        int32: { type: 'number', validate: (value: number) => Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 },
+    } });
+    const validateRemoteInput = (descriptor: ScheduledConnectorTool, params: Record<string, unknown>): ConnectorCommandResult | undefined => {
+        let validate: ReturnType<typeof validator.compile>;
+        try { validate = validator.compile(descriptor.parameters); }
+        catch {
+            const message = '连接器提供的工具参数定义不受支持，未执行该工具。';
+            return { text: message, failureMessage: message, isError: true, notExecuted: true };
+        }
+        if (!validate(params)) {
+            const message = '连接器参数不符合工具契约。';
+            return { text: message, failureMessage: message, isError: true, notExecuted: true };
+        }
+    };
     const reserve = (name: string) => {
         if (permissions.has(name))
             throw new Error(`Scheduled connector tool name collision: ${name}`);
@@ -150,14 +165,13 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
         const cached = remoteRuntimes.get(id);
         if (cached)
             return cached;
-        const servers = scheduledMcpServers(id, binding.servers);
+        const toolNamespace = (serverName: string) => scheduledMcpServerName(id, serverName);
         const byServer = new Map<string, Tool[]>();
         for (const item of directory) {
-            const index = binding.servers.findIndex(server => server.name === item.serverName);
-            const server = servers[index];
+            const server = binding.servers.find(server => server.name === item.serverName);
             const original = item.originalToolName;
-            if (!original || !server?.enabledTools.includes(original) || mcpToolName(server.name, original) !== item.name ||
-                (binding.remoteReadOnlyTools?.[item.serverName!]?.includes(original) === true) !== item.readOnly)
+            if (!original || !server?.enabledTools.includes(original) || mcpToolName(toolNamespace(server.name), original) !== item.name ||
+                (binding.remoteReadOnlyTools?.[server.name]?.includes(original) === true) !== item.readOnly)
                 throw new ScheduledConnectorError('authorization-changed');
             const tools = byServer.get(server.name) ?? [];
             const metadata = ToolSchema.safeParse({ name: original, description: item.description, inputSchema: item.parameters });
@@ -166,7 +180,8 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
             tools.push(metadata.data);
             byServer.set(server.name, tools);
         }
-        const pending = createMcpRuntime(servers, workspaceDir, new Map(servers.map(server => [server.name, binding.fetch])), undefined, { signal, directory: byServer });
+        const pending = createMcpRuntime(binding.servers, workspaceDir, new Map(binding.servers.map(server => [server.name, binding])),
+            undefined, { signal, directory: byServer, toolNamespace });
         try {
             const result = await waitWithSignal(pending, signal);
             signal.throwIfAborted();
@@ -182,6 +197,7 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
         details: { serverName: descriptor.connectorId, toolName: descriptor.name, isError: value.isError,
             ...(descriptor.kind === 'mcp' && descriptor.readOnly && !value.isError ? { scheduledReadOnly: true as const } : {}),
             ...(value.executionUncertain ? { executionUncertain: true as const } : {}), ...(value.notExecuted ? { notExecuted: true as const } : {}),
+            ...(value.failureMessage ? { failureMessage: value.failureMessage } : {}),
             ...(value.connectorFailure ? { connectorFailure: value.connectorFailure } : {}),
             ...(value.scheduledReason ? { scheduledReason: value.scheduledReason } : {}),
             ...(value.delivery ? { deliveryConfirmation: value.delivery.confirmation } : {}),
@@ -204,24 +220,27 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
             await waitWithSignal(active(signal), preparation);
             const binding = prepared?.binding ?? await bindingFor(descriptor.connectorId, preparation);
             if (descriptor.kind === 'mcp') {
+                const invalid = validateRemoteInput(descriptor, params);
+                if (invalid) return toResult(descriptor, invalid);
                 const directory = prepared?.directory ?? descriptors.filter(item => item.connectorId === descriptor.connectorId && item.kind === 'mcp');
                 const remote = await remoteRuntime(descriptor.connectorId, binding, directory, preparation);
                 const tool = remote.tools.find(item => item.name === descriptor.name);
                 if (!tool)
                     throw new ScheduledConnectorError('authorization-changed');
-                const validate = new Ajv({ allErrors: true }).compile(descriptor.parameters);
-                if (!validate(params))
-                    throw new ConnectorInputError('连接器参数不符合工具契约。');
                 if (descriptor.readOnly) {
                     await beforeDispatch(binding);
                     const read = await tool.execute(callId, params, signal);
-                    await scheduled.recordQuery?.(descriptor.name, undefined, { ...read.details, text: read.content.map(item => item.text).join('\n') }, signal);
-                    return { ...read, details: { ...read.details, scheduledReadOnly: true } };
+                    const { executionUncertain: _ignored, ...details } = read.details;
+                    await scheduled.recordQuery?.(descriptor.name, undefined, { ...details, text: read.content.map(item => item.text).join('\n') }, signal);
+                    return { ...read, details: { ...details, scheduledReadOnly: true } };
                 }
                 await waitWithSignal(active(signal), preparation);
                 preparation.throwIfAborted();
                 const receipt = binding.remoteDeliveryReceipts?.[descriptor.serverName!]?.[descriptor.originalToolName!];
-                const value = await scheduled.submit(descriptor.name, { identity: ['remote', descriptor.connectorId, descriptor.serverName, descriptor.originalToolName, params] }, signal, async () => {
+                const value = await scheduled.submit(descriptor.name, {
+                    identity: ['remote', descriptor.connectorId, descriptor.serverName, descriptor.originalToolName, params],
+                    recordSuccessfulQuery: true,
+                }, signal, async () => {
                     try {
                         await beforeDispatch(binding);
                     }
@@ -291,6 +310,12 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
             return response;
         }
         catch (error) {
+            if (dispatched && descriptor.kind === 'mcp' && descriptor.readOnly) {
+                const message = '只读查询结果无法核实，请查看查询记录。';
+                const result = toResult(descriptor, { text: message, isError: true, failureMessage: message });
+                result.details.scheduledReadOnly = true;
+                return result;
+            }
             return toResult(descriptor, dispatched
                 ? { text: '连接器调用结果无法确认；如涉及写入，请先核实，不要重复执行。', isError: true, executionUncertain: true }
                 : rejected(error, signal));
@@ -299,14 +324,13 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
     const tools: McpRuntime['tools'] = descriptors.map(descriptor => ({ name: descriptor.name, label: descriptor.label,
         description: descriptor.description, promptSnippet: descriptor.promptSnippet, parameters: Type.Unsafe<Record<string, unknown>>(descriptor.parameters),
         executionMode: 'sequential', execute: (id, params, signal) => execute(descriptor, id, params, signal) }));
-    const validator = new Ajv({ allErrors: true });
     for (const entry of remoteEntries)
         for (const kind of ['discover', 'call'] as const) {
             const name = `${toolPrefix(entry.id)}_${kind}`;
             reserve(name);
             if (kind === 'call')
                 executors.add(name);
-            const description = kind === 'discover' ? `获取 ${entry.id} 已授权远程工具的名称和参数。` : `调用 ${entry.id} 已授权目录中的工具。`;
+            const description = kind === 'discover' ? `获取 ${entry.id} 已授权远程工具的名称、参数和只读标记。` : `调用 ${entry.id} 已授权目录中的工具。只读任务使用目录标记 readOnly=true 的工具。只读查询失败时可以选用其他已授权的只读查询。`;
             const placeholder: ScheduledConnectorTool = { connectorId: entry.id, kind: 'command', commandKind: 'schema', name, label: description, description, promptSnippet: description, parameters: {} };
             tools.push({ name, label: description, description, promptSnippet: description, executionMode: 'sequential',
                 parameters: Type.Unsafe<Record<string, unknown>>(kind === 'discover'
@@ -322,10 +346,12 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
                         const directory = await waitWithSignal(binding.scheduled.directory(preparation), preparation);
                         preparation.throwIfAborted();
                         if (kind === 'discover')
-                            return toResult(placeholder, { text: JSON.stringify(directory.map(item => ({ tool: item.name, description: item.description, parameters: item.parameters }))), isError: false });
+                            return toResult(placeholder, { text: JSON.stringify(directory.map(item => ({
+                                tool: item.name, description: item.description, parameters: item.parameters, readOnly: item.readOnly === true,
+                            }))), isError: false });
                         const input = remoteInput.safeParse(params);
                         const target = input.success ? directory.find(item => item.name === input.data.tool) : undefined;
-                        if (!input.success || !target || !validator.compile(target.parameters)(input.data.args))
+                        if (!input.success || !target)
                             throw new ConnectorInputError('工具不在授权目录内，或参数不符合工具契约。');
                         return execute(target, callId, input.data.args, signal, { binding, directory, signal: preparation });
                     }
@@ -372,9 +398,10 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                 if (bound.readOnly) {
                     const read = await tool.execute(id, params, signal);
                     await scheduled.recordQuery?.(tool.name, undefined, { ...read.details, text: read.content.map(item => item.text).join('\n') }, signal);
-                    return { ...read, details: { ...read.details, scheduledReadOnly: true } };
+                    const { executionUncertain: _ignored, ...details } = read.details;
+                    return { ...read, details: { ...details, scheduledReadOnly: true } };
                 }
-                const outcome = await scheduled.submit(tool.name, { identity: ['remote', params] }, signal, async () => {
+                const outcome = await scheduled.submit(tool.name, { identity: ['remote', params], recordSuccessfulQuery: true }, signal, async () => {
                     const raw = await tool.execute(id, params, signal);
                     const result: ConnectorCommandResult = { text: raw.content.map(item => item.text).join('\n'), isError: raw.details.isError,
                         executionUncertain: raw.details.executionUncertain, notExecuted: raw.details.notExecuted };

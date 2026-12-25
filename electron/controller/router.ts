@@ -123,6 +123,7 @@ function toFailure(route: Route, error: unknown, input?: unknown): unknown {
   if (route.channel === INVOKE_CHANNELS.CONVERSATION_QUEUE && input && typeof input === 'object' && 'action' in input) {
     if (input.action === 'skip') feedbackOperation = 'workSkip'
     else if (input.action === 'resume' || input.action === 'recover' || input.action === 'prioritize') feedbackOperation = 'workRetry'
+    else if (input.action === 'remove' || input.action === 'update' || input.action === 'reorder') feedbackOperation = 'workQueueUpdate'
   }
   if (feedbackOperation) return reportFailure(route.channel, error, { authenticated: true, feedbackOperation })
   switch (route.errorShape) {

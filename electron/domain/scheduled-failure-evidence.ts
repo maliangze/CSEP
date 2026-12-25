@@ -5,6 +5,7 @@ import type { ArrangementExecutionState } from './arrangement-execution'
 import { ScheduledConnectorError } from './connectors'
 
 const genericFailures = new Set(['SCHEDULED_OUTCOME_MISSING', 'SCHEDULED_OPERATION_NOT_EXECUTED', 'SCHEDULED_OPERATION_FAILED'])
+export const scheduledExternalWorkTool = 'scheduled_external_work'
 
 /** Live settlement and checkpoint inspection must interpret the same run evidence. */
 export class ScheduledFailureEvidence {
@@ -14,7 +15,7 @@ export class ScheduledFailureEvidence {
   observe(event: TaskExecutionEvent): void {
     if (!event.data || typeof event.data !== 'object') return
     const { toolName, operation, outcome } = event.data as Record<string, unknown>
-    if (event.type === 'scheduled_operation_failed' && toolName === 'scheduled_external_work') this.blockedRuns.add(event.runId)
+    if (event.type === 'scheduled_operation_failed' && toolName === scheduledExternalWorkTool) this.blockedRuns.add(event.runId)
     if (event.type !== 'scheduled_connector_outcome' || typeof operation !== 'string' || !operation) return
     if (outcome === 'succeeded') this.connectors.delete(operation)
     else if (outcome === 'unavailable' || outcome === 'authorization-changed') this.connectors.set(operation, outcome)

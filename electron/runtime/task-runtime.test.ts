@@ -503,7 +503,7 @@ describe('conversation task lifecycle', () => {
           }
         },
         updateConversationSchedule: unexpected, pause: unexpected, plan: unexpected, confirm: unexpected,
-        interpretTime: unexpected, workSource: unexpected, create: unexpected, edit: unexpected, createFromWork: unexpected,
+        interpretTime: unexpected, workSource: unexpected, create: unexpected, createAndEnable: unexpected, edit: unexpected, createFromWork: unexpected,
         editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
         runScheduledTaskNow: unexpected, rerunScheduledRun: unexpected,
       },
@@ -957,7 +957,7 @@ const PUBLIC_SIGNATURES = [
   'async switchConversationEmployee(taskId: string, subscriptionId: string, authorization?:',
   'async retryTask(taskId: string, options: { conversation?: boolean; nodeId?: string; inputReply?: ArrangementInputReply; signal?: AbortSignal } = {}): Promise<void> {',
   'async pauseTask(taskId: string): Promise<void> {',
-  'async interruptConversation(taskId: string, expectedRunId: string): Promise<void> {',
+  'async interruptConversation(taskId: string, expectedRunId: string, mode: \'steer\' | \'discard\' = \'steer\'): Promise<void> {',
   'async cancelTask(taskId: string, reason?: string): Promise<void> {',
   'async stopAll(): Promise<void> {',
   'releaseTaskResources(taskId: string, scope:',

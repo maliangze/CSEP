@@ -53,7 +53,7 @@ test('one-off wall times use the selected timezone, rejecting DST gaps and ambig
   }
 })
 
-test('homepage groups include each task exactly once and prioritize pending confirmation', () => {
+test('homepage groups include each task exactly once and show disabled tasks as paused', () => {
   const base = { enabled: false, deleted: false, nextRunAt: null, plan: {}, updatedAt: 1, input: { scheduledAt: 100 } } as ScheduledDefinition
   const items = [
     { ...base, id: 'draft', plan: null, updatedAt: 20 }, { ...base, id: 'unconfirmed' },
@@ -68,7 +68,7 @@ test('homepage groups include each task exactly once and prioritize pending conf
   ] as const
   const grouped = groupScheduledTasks(items, indexScheduledRuns(runs))
   const summary = (rows: typeof grouped.disabled) => rows.map(({ definition, status }) => [definition.id, definitionLabel(status)])
-  assert.deepEqual(summary(grouped.disabled), [['unconfirmed', '待启用'], ['draft', '待生成计划'], ['paused', '已暂停']])
+  assert.deepEqual(summary(grouped.disabled), [['paused', '已暂停'], ['draft', '已暂停'], ['unconfirmed', '已暂停']])
   assert.deepEqual(summary(grouped.enabled), [['enabled', '已启用'], ['executing', '等待重试']])
   assert.deepEqual(summary(grouped.history), [['finished', '已结束'], ['deleted', '已删除']])
 })
@@ -76,9 +76,9 @@ test('homepage groups include each task exactly once and prioritize pending conf
 test('rescheduling a single or recurring task does not classify it by old executions', () => {
   const base = { enabled: false, deleted: false, plan: {}, input: { scheduledAt: 200 } } as ScheduledDefinition
   const oldRun = { scheduledAt: 100, status: 'completed' } as const
-  assert.deepEqual(scheduledTaskState(base, [oldRun]), { group: 'disabled', state: 'pending' })
+  assert.deepEqual(scheduledTaskState(base, [oldRun]), { group: 'disabled', state: 'paused' })
   const recurring = { ...base, input: { ...base.input, recurrence: { frequency: 'daily' as const, interval: 1 } } }
-  assert.deepEqual(scheduledTaskState(recurring, [oldRun]), { group: 'disabled', state: 'pending' })
+  assert.deepEqual(scheduledTaskState(recurring, [oldRun]), { group: 'disabled', state: 'paused' })
   assert.deepEqual(scheduledTaskState(base, [{ scheduledAt: 200, status: 'missed' }]), { group: 'history', state: 'ended' })
 })
 

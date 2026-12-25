@@ -274,7 +274,7 @@ for (const outcome of ['completed', 'failed', 'cancelled', 'logout'] as const) {
   })
 }
 
-test('empty-queue retry admission failure restores the pause and preserves the error', async () => {
+test('empty-queue retry admission failure restores the pause and preserves the error, while a fresh message runs immediately', async () => {
   const f = await fixture()
   const failure = new Error('worker unavailable')
   const service = new ConversationQueueService({ ...f.options, retry: async () => { throw failure } })
@@ -282,9 +282,10 @@ test('empty-queue retry admission failure restores the pause and preserves the e
     f.task.status = 'failed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
     await assert.rejects(service.resume('task', { retryOriginal: true }), error => error === failure)
     assert.equal((await service.view('task')).paused, true)
-    await service.enqueue('task', { id: 'later', prompt: 'later' }, async () => ({}))
-    await service.view('task')
-    assert.deepEqual(f.started, [])
+    const sent = await service.enqueue('task', { id: 'later', prompt: 'later' }, async () => ({}))
+    assert.equal(sent.queued, false)
+    assert.equal((await service.view('task')).paused, false)
+    assert.deepEqual(f.started, ['later'])
   } finally { service.stop(); await f.cleanup() }
 })
 
@@ -371,7 +372,11 @@ for (const kind of ['original', 'follow-up'] as const) {
 test('skip rejects stale confirmations and refuses to interrupt an active or disposing run', async () => {
   const f = await fixture()
   let busy = false
-  const service = new ConversationQueueService({ ...f.options, isBusy: () => busy })
+  const service = new ConversationQueueService({
+    ...f.options,
+    isBusy: () => busy,
+    assertReplayAllowed: async () => { throw new AppError('MEDIA_REPLAY_BLOCKED') },
+  })
   try {
     f.task.status = 'failed'; f.task.activeRunId = null; f.task.lastRunId = 'failed-run'
     const { skipToken } = await service.view('task')
@@ -418,8 +423,8 @@ test('worker cleanup still requires waiting even after the active run id is clea
 test('an existing waiting message reports queuing even when no run is active', async () => {
   const f = await fixture()
   try {
-    f.task.status = 'failed'; f.task.activeRunId = null
     await f.enqueue('waiting')
+    await f.finish(true)
     assert.equal((await f.enqueue('later')).queued, true)
     assert.deepEqual(f.started, [])
   } finally { f.service.stop(); await f.cleanup() }
@@ -483,9 +488,10 @@ test('failure retry does not turn ten waiting items into eleven, and worker clea
     await service.settled('task', 'initial')
     assert.deepEqual(f.started, ['one'])
     const failedRun = f.task.activeRunId!
+    await service.enqueue('task', { id: 'next-0', prompt: 'next-0' }, async () => ({}))
     f.task.lastRunId = failedRun; f.task.activeRunId = null; f.task.status = 'failed'
     await service.settled('task', failedRun)
-    for (let i = 0; i < 10; i++) await service.enqueue('task', { id: `next-${i}`, prompt: `next-${i}` }, async () => ({}))
+    for (let i = 1; i < 10; i++) await service.enqueue('task', { id: `next-${i}`, prompt: `next-${i}` }, async () => ({}))
     await service.resume('task')
     assert.equal((await service.view('task')).items.length, 10)
     assert.deepEqual(f.started, ['one', 'one'])
@@ -568,7 +574,286 @@ test('queue recovery IPC requires explicit confirmation and a concrete failed me
   for (const invalid of [
     { taskId: 'task', action: 'recover', messageId: 'one' },
     { taskId: 'task', action: 'recover', messageId: 'one', confirmRecovery: false },
+    { taskId: 'task', action: 'recover', messageId: 'one', confirmRecovery: true, extra: true },
     { taskId: 'task', action: 'recover', confirmRecovery: true },
     { taskId: 'task', action: 'resume', confirmRecovery: true },
   ]) assert.equal(conversationQueueInputSchema.safeParse(invalid).success, false)
+})
+
+for (const settleTiming of ['during-interrupt', 'after-interrupt'] as const) {
+  test(`prioritizing a queued message cancels the interrupted follow-up without leaving a zombie failed item (${settleTiming})`, async () => {
+    const f = await fixture()
+    const service = new ConversationQueueService({
+      ...f.options,
+      interruptCurrent: async (taskId, runId) => {
+        f.task.activeRunId = null
+        f.task.lastRunId = runId
+        f.task.status = 'interrupted'
+        if (settleTiming === 'during-interrupt') await service.settled(taskId, runId)
+      },
+    })
+    try {
+      f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+      await service.enqueue('task', { id: 'first', prompt: '我打开了，你现在可以尝试操控我的电脑' }, async () => ({}))
+      await service.view('task')
+      assert.equal(f.task.activeRunId, 'first')
+
+      await service.enqueue('task', { id: 'second', prompt: '先帮我查一下今天的日程' }, async () => ({}))
+      await service.prioritize('task', 'second')
+      assert.equal(f.task.activeRunId, 'second')
+
+      if (settleTiming === 'after-interrupt') await service.settled('task', 'first')
+
+      f.task.activeRunId = null
+      f.task.lastRunId = 'second'
+      f.task.status = 'completed'
+      await service.settled('task', 'second')
+
+      const view = await service.view('task')
+      assert.equal(view.paused, false)
+      assert.equal(view.failed, null)
+      assert.deepEqual(view.items, [])
+      let idleRan = false
+      await service.whenIdle('task', async () => { idleRan = true })
+      assert.equal(idleRan, true)
+    } finally { service.stop(); await f.cleanup() }
+  })
+}
+
+test('prioritize pauses the queue and preserves the failed item when context rollback fails', async () => {
+  const f = await fixture()
+  const service = new ConversationQueueService({
+    ...f.options,
+    interruptCurrent: async (_taskId, runId) => {
+      f.task.activeRunId = null
+      f.task.lastRunId = runId
+      f.task.status = 'failed'
+    },
+  })
+  try {
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    await service.enqueue('task', { id: 'first', prompt: '原消息' }, async () => ({}))
+    await service.view('task')
+    await service.enqueue('task', { id: 'second', prompt: '插队消息' }, async () => ({}))
+
+    await service.prioritize('task', 'second')
+
+    const view = await service.view('task')
+    assert.equal(view.paused, true)
+    assert.equal(view.failed?.id, 'first')
+    assert.deepEqual(view.items.map(item => item.id), ['second'])
+    assert.equal(f.task.activeRunId, null)
+  } finally { service.stop(); await f.cleanup() }
+})
+
+test('waiting messages can be edited, reordered, and deleted individually while a turn is running', async () => {
+  const f = await fixture()
+  const refs = [{ attachmentId: 'doc-1', sha256: 'a'.repeat(64) }]
+  const scheduleDraftAction = { kind: 'review' as const, draft: { id: '11111111-1111-4111-8111-111111111111', revision: 1 } }
+  try {
+    await f.service.enqueue('task', { id: 'one', prompt: '第一条' }, async () => ({}))
+    await f.service.enqueue('task', { id: 'two', prompt: '第二条' }, async () => ({ attachmentRefs: refs, attachmentNames: ['材料.pdf'] }))
+    await f.service.enqueue('task', { id: 'three', prompt: '第三条' }, async () => ({ scheduleDraftAction }))
+
+    const initial = await f.service.view('task')
+    assert.equal(initial.items[0]?.editable, undefined)
+    assert.equal(initial.items[2]?.editable, false)
+
+    const updated = await f.service.update('task', 'one', '修改后的第一条')
+    assert.equal(updated.items[0]?.prompt, '修改后的第一条')
+    await assert.rejects(() => f.service.update('task', 'one', '   '), { code: 'INVALID_ARGUMENT' })
+    const attachmentOnly = await f.service.update('task', 'two', '  ')
+    assert.equal(attachmentOnly.items[1]?.prompt, '')
+    assert.deepEqual(attachmentOnly.items[1]?.attachmentNames, ['材料.pdf'])
+    await assert.rejects(() => f.service.update('task', 'three', '改草稿'), { code: 'INVALID_STATE' })
+
+    const reordered = await f.service.reorder('task', 'three', 0)
+    assert.deepEqual(reordered.items.map(item => item.id), ['three', 'one', 'two'])
+
+    const removed = await f.service.remove('task', 'three')
+    assert.deepEqual(removed.items.map(item => item.id), ['one', 'two'])
+    // Removing an already-cancelled item is idempotent and never reports a missing work.
+    assert.deepEqual((await f.service.remove('task', 'three')).items.map(item => item.id), ['one', 'two'])
+    await assert.rejects(() => f.service.update('task', 'three', '不存在'), { code: 'CONFLICT' })
+    await assert.rejects(() => f.service.reorder('task', 'three', 0), { code: 'CONFLICT' })
+
+    await f.finish()
+    assert.deepEqual(f.started, ['one'])
+    await f.finish()
+    assert.deepEqual(f.started, ['one', 'two'])
+    await f.finish()
+    assert.deepEqual((await f.service.view('task')).items, [])
+  } finally { await f.cleanup() }
+})
+
+test('removing the last waiting item on a paused completed task clears the stale pause', async () => {
+  const f = await fixture()
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  try {
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    await f.store.save(owner, {
+      version: 1, taskId: 'task', owner, paused: true,
+      entries: [{ id: 'waiting-only', runId: 'waiting-only', prompt: '待发消息', createdAt: 1, status: 'waiting', attachmentNames: [] }],
+    })
+    const before = await f.service.view('task')
+    assert.equal(before.paused, true)
+    assert.equal(before.items.length, 1)
+
+    const after = await f.service.remove('task', 'waiting-only')
+    assert.equal(after.paused, false)
+    assert.deepEqual(after.items, [])
+  } finally { await f.cleanup() }
+})
+
+test('deleting a message right as it starts interrupts execution instead of failing with missing work', async () => {
+  const f = await fixture()
+  const interrupted: string[] = []
+  const service = new ConversationQueueService({
+    ...f.options,
+    interruptCurrent: async (taskId, runId) => {
+      interrupted.push(runId)
+      f.task.activeRunId = null
+      f.task.lastRunId = runId
+      f.task.status = 'interrupted'
+      await service.settled(taskId, runId)
+    },
+  })
+  try {
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    await service.enqueue('task', { id: 'just-started', prompt: '删除我，不要执行' }, async () => ({}))
+    await service.view('task')
+    assert.equal(f.task.activeRunId, 'just-started')
+
+    await service.enqueue('task', { id: 'next-safe', prompt: '下一条正常消息' }, async () => ({}))
+    const view = await service.remove('task', 'just-started')
+    assert.deepEqual(interrupted, ['just-started'])
+    assert.equal(view.failed, null)
+    assert.equal(view.paused, false)
+    assert.equal(f.task.activeRunId, 'next-safe')
+    assert.deepEqual(f.started, ['just-started', 'next-safe'])
+  } finally { service.stop(); await f.cleanup() }
+})
+
+test('deleting a message while its start handshake is still in flight aborts before execution', async () => {
+  const f = await fixture()
+  let releaseStart!: () => void
+  const startEntered = new Promise<void>(resolve => {
+    const original = f.options.start
+    f.options.start = async (taskId, entry, signal) => {
+      if (entry.id === 'in-flight') {
+        resolve()
+        await new Promise<void>(r => { releaseStart = r })
+        signal.throwIfAborted()
+      }
+      await original(taskId, entry, signal)
+    }
+  })
+  const service = new ConversationQueueService(f.options)
+  try {
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    const enqueuePromise = service.enqueue('task', { id: 'in-flight', prompt: '还没真正开始的危险指令' }, async () => ({}))
+    await startEntered
+    const removePromise = service.remove('task', 'in-flight')
+    releaseStart()
+    await enqueuePromise
+    const view = await removePromise
+    assert.equal(f.task.activeRunId, null)
+    assert.deepEqual(f.started, [])
+    assert.equal(view.failed, null)
+    assert.equal(view.paused, false)
+    assert.deepEqual(view.items, [])
+  } finally { service.stop(); await f.cleanup() }
+})
+
+test('prioritize exposes switching state during interrupt handoff and clears it after draining', async () => {
+  const f = await fixture()
+  let releaseInterrupt!: () => void
+  const interruptEntered = new Promise<void>(resolve => { releaseInterrupt = resolve })
+  let resumeInterrupt!: () => void
+  const interruptGate = new Promise<void>(resolve => { resumeInterrupt = resolve })
+  const service = new ConversationQueueService({
+    ...f.options,
+    interruptCurrent: async (taskId, runId) => {
+      releaseInterrupt()
+      await interruptGate
+      f.task.activeRunId = null
+      f.task.lastRunId = runId
+      f.task.status = 'interrupted'
+      await service.settled(taskId, runId)
+    },
+  })
+  try {
+    await f.enqueue('priority-msg')
+    const prioritizing = service.prioritize('task', 'priority-msg')
+    await interruptEntered
+
+    const midSwitch = await service.view('task')
+    assert.equal(midSwitch.switching, true)
+    assert.equal(midSwitch.skipToken, undefined)
+
+    resumeInterrupt()
+    await prioritizing
+
+    const afterSwitch = await service.view('task')
+    assert.equal(afterSwitch.switching, undefined)
+    assert.equal(afterSwitch.items.length, 0)
+    assert.deepEqual(f.started, ['priority-msg'])
+  } finally {
+    resumeInterrupt?.()
+    service.stop()
+    await f.cleanup()
+  }
+})
+
+test('sending a new message after an idle failure skips the failed entry and runs immediately unless media replay is blocked', async () => {
+  const f = await fixture()
+  try {
+    // Follow-up fails with no waiting messages behind it.
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    await f.enqueue('broken-followup')
+    await f.service.view('task')
+    assert.deepEqual(f.started, ['broken-followup'])
+    await f.finish(true)
+    const pausedView = await f.service.view('task')
+    assert.equal(pausedView.paused, true)
+    assert.equal(pausedView.failed?.id, 'broken-followup')
+
+    // Sending a fresh message cancels the stale failed item and runs immediately without retrying it.
+    const sent = await f.enqueue('fresh-followup')
+    assert.equal(sent.queued, false)
+    const afterView = await f.service.view('task')
+    assert.equal(afterView.paused, false)
+    assert.equal(afterView.failed, null)
+    assert.deepEqual(afterView.items, [])
+    assert.deepEqual(f.started, ['broken-followup', 'fresh-followup'])
+  } finally { f.service.stop(); await f.cleanup() }
+})
+
+test('prioritize skips a paused failed entry when idle and succeeds idempotently when already active', async () => {
+  const f = await fixture()
+  try {
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    await f.enqueue('failed-one')
+    await f.service.view('task')
+    await f.enqueue('queued-two')
+    await f.enqueue('queued-three')
+    await f.finish(true)
+
+    const paused = await f.service.view('task')
+    assert.equal(paused.paused, true)
+    assert.equal(paused.failed?.id, 'failed-one')
+    assert.deepEqual(paused.items.map(item => item.id), ['queued-two', 'queued-three'])
+
+    // Prioritizing a waiting message while paused skips the failed entry and starts it immediately.
+    await f.service.prioritize('task', 'queued-three')
+    assert.deepEqual(f.started, ['failed-one', 'queued-three'])
+    const running = await f.service.view('task')
+    assert.equal(running.paused, false)
+    assert.equal(running.failed, null)
+    assert.deepEqual(running.items.map(item => item.id), ['queued-two'])
+
+    // Clicking prioritize again after queued-three already became active must succeed idempotently.
+    await f.service.prioritize('task', 'queued-three')
+    assert.deepEqual(f.started, ['failed-one', 'queued-three'])
+  } finally { f.service.stop(); await f.cleanup() }
 })

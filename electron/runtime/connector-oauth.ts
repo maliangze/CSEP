@@ -202,7 +202,7 @@ export class ConnectorOAuthRuntime implements ConnectorRuntimePort {
   async localAuthorization(scope: TaskOwnerScope): Promise<import('../domain/connectors').LocalConnectorAuthorization | undefined> {
     if (!this.current(scope)) return undefined
     const record = await this.read(scope)
-    return record && this.current(scope) ? { revision: record.revision, remote: true } : undefined
+    return record && this.current(scope) ? { revision: record.revision, remote: true, remoteTools: [{ serverName: 'dingtalk', names: TOOLS }] } : undefined
   }
   authorizationInvalid(scope: TaskOwnerScope): boolean { return this.attempts.get(key(scope))?.state.status === 'error' }
   pendingRecovery(scope: TaskOwnerScope): Promise<unknown> | undefined { return this.recovery.pending(key(scope)) }

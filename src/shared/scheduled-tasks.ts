@@ -41,7 +41,8 @@ export const scheduledConnectorAuthorizationSchema = z.object({
 export const scheduledConnectorCatalogSchema = z.object({
   version: z.literal(1),
   connectors: z.array(z.object({ id: connectorIdSchema, revision: z.string().min(1).max(4096),
-    authorization: scheduledConnectorAuthorizationSchema.optional(), tools: z.array(scheduledConnectorToolSchema).max(512) }).strict()).max(connectorIdSchema.options.length),
+    authorization: scheduledConnectorAuthorizationSchema.optional(), tools: z.array(scheduledConnectorToolSchema).max(512),
+    remoteToolNames: z.array(z.string().min(1).max(64)).max(512).optional() }).strict()).max(connectorIdSchema.options.length),
 }).strict().superRefine((catalog, context) => {
   if (new Set(catalog.connectors.map(item => item.id)).size !== catalog.connectors.length) context.addIssue({ code: 'custom', path: ['connectors'], message: 'Duplicate connector' })
   const names = new Set<string>()
@@ -268,7 +269,9 @@ export type ScheduledAssessmentItem = NonNullable<z.infer<typeof scheduledAssess
 const outcomeId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
 const outcomeTool = z.string().regex(/^[a-zA-Z0-9_]{1,120}$/u)
 export const scheduledCompletionRequirementsSchema = z.array(z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('query'), id: outcomeId, tool: outcomeTool, action: assessmentText.optional() }).strict(),
+  z.object({ kind: z.literal('query'), id: outcomeId, tool: outcomeTool, action: assessmentText.optional(),
+    args: z.array(z.string().max(64000)).min(1).max(128).optional(),
+  }).strict(),
   z.object({ kind: z.literal('action'), id: outcomeId, tool: outcomeTool, action: assessmentText, target: assessmentText,
     attachment: z.object({ nodeId: outcomeId.optional(), deliverableId: outcomeId }).strict().optional(),
     when: z.object({ queryId: outcomeId, path: z.array(z.string().min(1).max(128)).max(16),

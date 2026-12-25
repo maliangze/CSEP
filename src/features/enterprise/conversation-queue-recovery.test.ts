@@ -58,14 +58,22 @@ test('rebuilding a failed queue message sends explicit confirmation only after t
   assert.equal(ui.render().queue.failed, null)
 })
 
-test('priority execution remains available alongside explicit damaged-session recovery', async () => {
+test('priority, edit, reorder, and delete actions remain available alongside explicit damaged-session recovery', async () => {
   const input = { taskId: 'task', action: 'prioritize', entryId: 'waiting' } as const
   assert.deepEqual(conversationQueueInputSchema.parse(input), input)
   assert.equal(conversationQueueInputSchema.safeParse({ taskId: 'task', action: 'prioritize' }).success, false)
   assert.equal(conversationQueueInputSchema.safeParse({ ...input, entryId: '../invalid' }).success, false)
   const ui = mountQueue()
   await ui.render().prioritize('waiting')
-  assert.deepEqual(ui.requests, [input])
+  await ui.render().update('waiting', '更新后的提问')
+  await ui.render().reorder('waiting', 0)
+  await ui.render().remove('waiting')
+  assert.deepEqual(ui.requests, [
+    input,
+    { taskId: 'task', action: 'update', entryId: 'waiting', prompt: '更新后的提问' },
+    { taskId: 'task', action: 'reorder', entryId: 'waiting', toIndex: 0 },
+    { taskId: 'task', action: 'remove', entryId: 'waiting' },
+  ])
   assert.equal(ui.feedback.getSnapshot(), null)
 })
 

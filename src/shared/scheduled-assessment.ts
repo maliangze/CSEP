@@ -22,24 +22,27 @@ export const scheduledVerifiedWithWarnings = 'SCHEDULED_OUTCOMES_VERIFIED_WITH_W
 export const scheduledOperationSubmittedCode = 'SCHEDULED_OPERATION_SUBMITTED'
 export const scheduledFilePublicationTool = 'scheduled_file_publish'
 
+export function scheduledOutcomeMissing(message: string): ScheduledIssue {
+  return { code: 'SCHEDULED_OUTCOME_MISSING', action: 'fail', message }
+}
+
 export function scheduledCompletionIssue(run: ScheduledOccurrence, execution?: EvidenceSnapshot,
   evidence: readonly ScheduledAttachmentEvidence[] = []): ScheduledIssue | undefined {
   const requirements = run.plan.completionRequirements ?? []
   const noFiles = plannedDeliveryNodes(run.plan).every(node => !node.deliverables?.length)
-  const missing = (message: string): ScheduledIssue => ({ code: 'SCHEDULED_OUTCOME_MISSING', action: 'fail', message })
   const successes = (run.operations ?? []).filter(item => item.status === 'succeeded' && item.impact !== 'auxiliary' && item.tool !== scheduledFilePublicationTool)
   const used = new Set<string>()
   const usedReceipts = new Set<ScheduledAttachmentEvidence>()
   let submitted = false
   for (const item of requirements) {
     if (item.kind === 'query') {
-      if (!run.queryEvidence?.some(entry => entry.id === item.id)) return missing('未核实必要查询成功，请检查查询记录。')
+      if (!run.queryEvidence?.some(entry => entry.id === item.id)) return scheduledOutcomeMissing('未核实必要查询成功，请检查查询记录。')
       continue
     }
     if (item.when) {
       const evidence = run.queryEvidence?.find(entry => entry.id === item.when!.queryId)
       const condition = evidence?.conditions.find(test => test.actionId === item.id)
-      if (!condition) return missing('查询结果不足以判断触发条件，不能认定无需执行。')
+      if (!condition) return scheduledOutcomeMissing('查询结果不足以判断触发条件，不能认定无需执行。')
       if (!condition.met) continue
     }
     const attachment = item.attachment
@@ -56,7 +59,7 @@ export function scheduledCompletionIssue(run: ScheduledOccurrence, execution?: E
     const direct = candidates.find(operation => (operation.delivery?.target ?? operation.target) === item.target &&
       (!attachment || !execution || (file?.sha256 && operation.delivery?.attachmentSha256 === file.sha256)))
     const match = direct ?? (timeline && (!execution || receipt) ? candidates.find(operation => !operation.delivery) : undefined)
-    if (!match) return missing('未核实所有必要操作、接收目标或附件，请检查执行记录。')
+    if (!match) return scheduledOutcomeMissing('未核实所有必要操作、接收目标或附件，请检查执行记录。')
     used.add(match.key)
     if (receipt) usedReceipts.add(receipt)
     submitted ||= !receipt && match.delivery?.confirmation === 'submitted'
@@ -69,15 +72,15 @@ export function scheduledCompletionIssue(run: ScheduledOccurrence, execution?: E
     if (!successes.length && (!textOnly || actions.length)) {
       const status = run.operations?.find(item => item.tool === 'mcp__playwright__browser_navigate' &&
         item.status === 'not-executed' && item.browserHttpStatus)?.browserHttpStatus
-      if (status) return missing(status === 404 ? '网页访问失败（HTTP 404），未找到目标页面，请核对任务网址。'
+      if (status) return scheduledOutcomeMissing(status === 404 ? '网页访问失败（HTTP 404），未找到目标页面，请核对任务网址。'
         : `网页访问失败（HTTP ${status}），请检查目标网站和访问权限。`)
-      return missing('未找到已成功执行的业务操作或查询。')
+      return scheduledOutcomeMissing('未找到已成功执行的业务操作或查询。')
     }
     for (const item of actions) {
       const match = successes.find(operation => !used.has(operation.key) && (!item.tool || operation.tool === item.tool) &&
         (!item.action || (operation.delivery?.action ?? operation.dingTalkAction) === item.action) &&
         (!item.target || (operation.delivery?.target ?? operation.target) === item.target))
-      if (!match) return missing('未核实所有必要操作和接收目标。')
+      if (!match) return scheduledOutcomeMissing('未核实所有必要操作和接收目标。')
       used.add(match.key)
     }
   }

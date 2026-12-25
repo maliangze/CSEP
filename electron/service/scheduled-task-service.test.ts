@@ -19,6 +19,7 @@ import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import type { ScheduledFollowup, ScheduledOutputRequirement } from '../../src/shared/scheduled-output-requirements'
 import { scheduledEffectsAuthorized } from './scheduled-operations'
 import type { ScheduledConnectorCatalog } from '../../src/shared/scheduled-tasks'
+import { mcpToolName, scheduledMcpServerName } from '../common/mcp-tool-name'
 
 const input: ScheduleInput = { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
 const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Report', instruction: 'Produce report', expectedOutput: 'File', deliverables: [{ id: 'file', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Summary'], acceptanceCriteria: ['Sources'] }] }
@@ -543,14 +544,14 @@ test('schedule query uses sidebar groups across rescheduling, retry and deletion
   const disabled = await query('disabled')
   assert.equal(disabled.total, 2)
   assert.equal(disabled.items[0]?.id, edited.id)
-  assert.equal(disabled.items[0]?.state, 'pending')
+  assert.equal(disabled.items[0]?.state, 'paused')
   assert.equal((await query('history')).total, 1)
   const detail = await manage({ tool: 'query_scheduled_tasks', input: { view: 'task', target: { id: edited.id } } })
-  assert.match(JSON.stringify(detail), /"group":"disabled","state":"pending"/)
+  assert.match(JSON.stringify(detail), /"group":"disabled","state":"paused"/)
   assert.equal(h.data.occurrences[0]?.id, run.id)
 })
 
-test('a structured schedule stays disabled when saved and when its plan is generated', async t => {
+test('a structured schedule is planned and enabled once when created from conversation', async t => {
   const h = harness()
   t.after(() => h.service.stop())
   const manage = bindConversationScheduleManagement({ service: h.service, signal: new AbortController().signal,
@@ -563,11 +564,9 @@ test('a structured schedule stays disabled when saved and when its plan is gener
   assert.equal((await manage(request)).status, 'applied')
   assert.equal(h.data.definitions.length, 1)
   const item = h.data.definitions[0]!
-  assert.equal(item.enabled, false)
-  assert.equal(item.plan, null)
-  const result = await manage({ tool: 'plan_scheduled_task', input: { target: { id: item.id }, expectedRevision: item.revision } })
-  assert.equal(result.status, 'applied')
-  assert.equal(h.data.definitions[0]?.enabled, false)
+  assert.equal(item.enabled, true)
+  assert.ok(item.plan)
+  assert.equal(item.nextRunAt, input.scheduledAt)
   assert.equal(h.plans, 1)
   assert.equal(h.starts, 0)
 })
@@ -862,6 +861,31 @@ test('create, plan, confirm, repeated scans and restart do not duplicate a sched
   h.service.stop()
 })
 
+test('scheduled plans reject unknown operation tools and can replace an invalid legacy plan', async t => {
+  const namespace = scheduledMcpServerName('yutong', 'yutong')
+  const sql = mcpToolName(namespace, 'newOrderCountTool')
+  const catalog: ScheduledConnectorCatalog = { version: 1, connectors: [{ id: 'yutong', revision: 'v1',
+    authorization: { account: 'a'.repeat(64), remote: true }, tools: [], remoteToolNames: [sql] }] }
+  let tool = 'missing_tool'
+  const makePlan = (): EmployeeWorkPlan => ({ ...plan, deliverables: [],
+    completionRequirements: [{ kind: 'query', id: 'count', tool }] })
+  const h = harness({}, { planner: async (_input, _employee, _signal, _grant, _report, context) => {
+    assert.deepEqual(context?.remoteTools, [{ connectorId: 'yutong', names: [sql] }])
+    return makePlan()
+  }, connectorSnapshot: async () => ({ revision: 'v1', catalog }) })
+  t.after(() => h.service.stop())
+  const created = await h.service.create('orders', { ...input, goal: '使用宇彤云查询销售订单笔数' })
+  await assert.rejects(h.service.plan(created.id, created.revision), /未注册的业务工具/)
+  tool = mcpToolName(namespace, 'invented')
+  await assert.rejects(h.service.plan(created.id, created.revision), /未注册的业务工具/)
+  Object.assign(h.data.definitions[0]!, { plan: makePlan(), planInputKey: planInputKey(created.input), connectorCatalog: catalog })
+  await assert.rejects(h.service.confirm(created.id, created.revision), /未注册的业务工具/)
+  tool = sql
+  const repaired = await h.service.plan(created.id, created.revision)
+  assert.equal(repaired.plan?.completionRequirements?.[0]?.tool, sql)
+  assert.equal((await h.service.confirm(repaired.id, repaired.revision)).enabled, true)
+})
+
 test('automatic send plans survive retiming without skipping connector authorization', async t => {
   const goal = '在指定时间通过钉钉向测试收件人发送“测试”并核验发送结果。'
   const arrangement: ArrangementWorkPlan = { status: 'ready', kind: 'arrangement', title: '发送消息', intentAnalysis: null, nodes: [{
@@ -887,7 +911,7 @@ test('automatic send plans survive retiming without skipping connector authoriza
   const edited = await h.service.edit(planned.id, planned.revision, { ...config, scheduledAt: 3000 })
   const reused = await h.service.plan(edited.id, edited.revision)
   assert.equal(calls, 1)
-  assert.equal(snapshots, 0)
+  assert.equal(snapshots, 1)
   assert.deepEqual(reused.plan, planned.plan)
   await assert.rejects(h.service.confirm(reused.id, reused.revision), { code: 'INVALID_STATE', message: /^当前账号在此客户端没有可用的钉钉授权。请在本窗口的「连接器」中连接钉钉。连接后请返回任务重新确认。$/ })
   assert.equal(h.data.definitions[0]?.enabled, false)
@@ -978,6 +1002,23 @@ test('enabling snapshots connector tools and replaces stale snapshots even when 
   assert.equal(reenabled.connectorRevision, null)
 })
 
+test('createAndEnable lets a changed form retry after planning fails', async t => {
+  let planningCalls = 0
+  const h = harness({}, { planner: async () => {
+    planningCalls++
+    if (planningCalls === 1) throw new AppError('PLANNING_FAILED')
+    return plan
+  } })
+  t.after(() => h.service.stop())
+  await assert.rejects(h.service.createAndEnable('manual-create-retry', input), { code: 'PLANNING_FAILED' })
+  const revisedInput = { ...input, name: 'Updated report', goal: 'Produce the revised report' }
+  const enabled = await h.service.createAndEnable('manual-create-retry', revisedInput)
+  assert.equal(enabled.input.name, revisedInput.name)
+  assert.equal(enabled.input.goal, revisedInput.goal)
+  assert.equal(enabled.enabled, true)
+  assert.equal(h.data.definitions.length, 1)
+  assert.equal(planningCalls, 2)
+})
 async function enable(h: ReturnType<typeof harness>, requestId = 'test', configured = input) {
   const task = await h.service.create(requestId, configured)
   const planned = await h.service.plan(task.id, task.revision)

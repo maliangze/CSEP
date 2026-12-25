@@ -5,7 +5,7 @@ import type { AutoPlanningInput, PlanningRecordChange, PlanningRecordSnapshot, P
 import type {
   AccountEmailChangeInput, AccountMessage, AccountNameInput, AccountPasswordInput, AccountPasswordResult, AccountProfile,
 } from './account-settings-contracts'
-import type { KnowledgeRequestInput, KnowledgeResult } from './knowledge-contracts'
+import type { KnowledgeDownloadRequest, KnowledgeRequestInput, KnowledgeResult } from './knowledge-contracts'
 import type { DocumentPreview, DocumentPreviewRequest, ReadableDocumentPreviewRequest } from './document-preview'
 import type { CadPreviewToolRequest, CadPreviewToolResult, ResultArchiveSettings, ResultArchiveStatus, ResultFileAction, ResultFileRequest, ResultFilePreview, ResultMediaPreviewRequest } from './result-files'
 import type { LocalMediaSettings, LocalMediaSettingsAction } from './local-media-settings'
@@ -390,6 +390,7 @@ export interface ElectronAPI {
   cancelScheduledRun: (id: string) => Promise<IpcCommandResult>
   resumeScheduledTasks: () => Promise<IpcCommandResult>
   requestKnowledge: <R extends KnowledgeRequestInput>(input: R) => Promise<KnowledgeResult<R['action']>>
+  downloadKnowledgeDocument: (input: KnowledgeDownloadRequest) => Promise<IpcCommandResult & { cancelled?: boolean }>
   cancelKnowledgeRequests: (requestIds: string[]) => Promise<IpcCommandResult>
   getSpeechPermission: () => Promise<IpcCommandResult & { data?: { permission: SpeechPermission } }>
   openSpeechSystemSettings: () => Promise<IpcCommandResult>
