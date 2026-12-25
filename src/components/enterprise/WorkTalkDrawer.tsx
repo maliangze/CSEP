@@ -139,7 +139,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
   useEffect(() => { onSkippedChange?.(skipped); }, [onSkippedChange, skipped]);
   const turnStateRef = useRef<string | null>(null);
   useEffect(() => {
-    const signature = `${work.isActive === true}:${work.status}:${work.lastRunId ?? ''}`;
+    const signature = `${work.isActive === true}:${work.status}:${work.lastRunId ?? ''}:${work.messages.length}:${work.updatedAt}`;
     if (turnStateRef.current === null) {
       turnStateRef.current = signature;
       return;
@@ -148,7 +148,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
       turnStateRef.current = signature;
       void refreshQueue();
     }
-  }, [refreshQueue, work.isActive, work.status, work.lastRunId]);
+  }, [refreshQueue, work.isActive, work.status, work.lastRunId, work.messages.length, work.updatedAt]);
   const inheritedSessions = useContext(ConversationSessionsContext);
   const [localSessions] = useState(() => createConversationSessions(sessionId => { void window.electronAPI.cancelAttachmentImport({ sessionId }).catch(() => undefined); }));
   const sessions = inheritedSessions ?? localSessions;

@@ -34,12 +34,15 @@ export class ConversationQueueService {
   private readonly loaded = new Set<string>()
   private controller = new AbortController()
   private readonly initialStarts = new Map<string, AbortController>()
+  private readonly startingEntryControllers = new Map<string, AbortController>()
   constructor(private readonly options: Options) {}
 
   stop(): void {
     this.controller.abort()
     for (const controller of this.initialStarts.values()) controller.abort()
     this.initialStarts.clear()
+    for (const controller of this.startingEntryControllers.values()) controller.abort()
+    this.startingEntryControllers.clear()
     this.loaded.clear()
   }
 
@@ -199,15 +202,27 @@ export class ConversationQueueService {
     entry.status = 'active'
     await this.options.store.save(record.owner, record)
     assert()
+    const runController = new AbortController()
+    const runSignal = AbortSignal.any([signal, runController.signal])
+    this.startingEntryControllers.set(entry.id, runController)
     try {
-      await this.options.start(task.id, entry, signal)
+      await this.options.start(task.id, entry, runSignal)
       assert()
     } catch (error) {
       assert()
+      if (runController.signal.aborted && !signal.aborted) {
+        entry.status = 'cancelled'
+        await this.options.store.save(record.owner, record)
+        return
+      }
       entry.status = 'failed'; record.paused = !this.options.wechatBindingId
       entry.recoveryConfirmationRequired = error instanceof ConversationRecoveryError && error.code === 'RECOVERY_CONFIRMATION_REQUIRED'
       await this.options.store.save(record.owner, record)
       if (!entry.recoveryConfirmationRequired) this.options.onFailure?.(task.id, entry, error, record.owner, task.subscriptionId ?? task.id)
+    } finally {
+      if (this.startingEntryControllers.get(entry.id) === runController) {
+        this.startingEntryControllers.delete(entry.id)
+      }
     }
   }
 
@@ -323,7 +338,7 @@ export class ConversationQueueService {
         delete record.priorityInterruptRunId
       }
       const index = record.entries.findIndex(entry => entry.id === entryId && entry.status === 'waiting')
-      if (index < 0) throw new AppError('NOT_FOUND')
+      if (index < 0) throw new AppError('CONFLICT', { feedback: { reason: 'queue-entry-unavailable' } })
       const [entry] = record.entries.splice(index, 1)
       record.entries.unshift(entry!)
       const activeRunId = task.activeRunId
@@ -369,28 +384,100 @@ export class ConversationQueueService {
     await this.drain(taskId)
   }
 
-  remove(taskId: string, entryId: string): Promise<ConversationQueueView> {
-    return this.access(taskId, async (record, task, assert) => {
-      const entry = record.entries.find(item => item.id === entryId && item.status === 'waiting')
-      if (!entry) throw new AppError('NOT_FOUND', { message: '这条等待中的消息已开始处理或已被移除。' })
-      entry.status = 'cancelled'
-      if (!task.activeRunId && task.status === 'completed' && task.executionHealth !== 'start-failed'
-        && !record.entries.some(item => ['waiting', 'active', 'failed'].includes(item.status))) {
-        record.paused = false
+  async remove(taskId: string, entryId: string): Promise<ConversationQueueView> {
+    const abortedDuringStart = this.startingEntryControllers.has(entryId)
+    this.startingEntryControllers.get(entryId)?.abort()
+    const plan = await this.access(taskId, async (record, task, assert) => {
+      const entry = record.entries.find(item => item.id === entryId)
+      if (!entry) throw new AppError('CONFLICT', { feedback: { reason: 'queue-entry-unavailable' } })
+      if (entry.status === 'waiting') {
+        entry.status = 'cancelled'
+        if (!task.activeRunId && task.status === 'completed' && task.executionHealth !== 'start-failed'
+          && !record.entries.some(item => ['waiting', 'active', 'failed'].includes(item.status))) {
+          record.paused = false
+        }
+        await this.options.store.save(record.owner, record)
+        assert()
+        return { view: this.viewOf(record, task), drain: false }
       }
-      await this.options.store.save(record.owner, record)
-      assert()
-      return this.viewOf(record, task)
+      if (entry.status === 'cancelled') {
+        return { view: this.viewOf(record, task), drain: abortedDuringStart }
+      }
+      if (entry.status === 'active') {
+        if (!this.options.interruptCurrent) {
+          throw new AppError('CONFLICT', { feedback: { reason: 'queue-entry-already-started' } })
+        }
+        if (record.priorityInterruptRunId && record.priorityInterruptRunId !== entry.runId) {
+          throw new AppError('CONFLICT', { feedback: { reason: 'queue-entry-unavailable' } })
+        }
+        record.priorityInterruptRunId = entry.runId
+        await this.options.store.save(record.owner, record)
+        assert()
+        return { interruptRunId: entry.runId }
+      }
+      if (entry.status === 'completed') {
+        throw new AppError('CONFLICT', { feedback: { reason: 'queue-entry-already-finished' } })
+      }
+      throw new AppError('CONFLICT', { feedback: { reason: 'queue-entry-unavailable' } })
     })
+    if (plan.view) {
+      if (plan.drain) {
+        await this.drain(taskId)
+        return this.view(taskId)
+      }
+      return plan.view
+    }
+
+    const runId = plan.interruptRunId!
+    let alreadyFinished = false
+    try {
+      await this.options.interruptCurrent!(taskId, runId)
+      const view = await this.access(taskId, async (record, task, assert) => {
+        const entry = record.entries.find(item => item.id === entryId && item.runId === runId)
+        const completed = task.lastRunId === runId && task.status === 'completed'
+        const rollbackFailed = task.lastRunId === runId && task.status === 'failed'
+        if (record.priorityInterruptRunId === runId) delete record.priorityInterruptRunId
+        if (entry && entry.status === 'active') {
+          entry.status = completed ? 'completed' : rollbackFailed ? 'failed' : 'cancelled'
+        }
+        if (rollbackFailed) record.paused = true
+        await this.options.store.save(record.owner, record)
+        assert()
+        if (completed) {
+          alreadyFinished = true
+          throw new AppError('CONFLICT', { feedback: { reason: 'queue-entry-already-finished' } })
+        }
+        return this.viewOf(record, task)
+      })
+      await this.drain(taskId)
+      return view
+    } catch (error) {
+      if (!alreadyFinished) {
+        await this.access(taskId, async (record, _task, assert) => {
+          if (record.priorityInterruptRunId === runId) {
+            delete record.priorityInterruptRunId
+            record.paused = true
+            await this.options.store.save(record.owner, record)
+            assert()
+          }
+        }).catch(() => undefined)
+      }
+      throw error
+    }
   }
 
   update(taskId: string, entryId: string, prompt: string): Promise<ConversationQueueView> {
     return this.access(taskId, async (record, task, assert) => {
-      const entry = record.entries.find(item => item.id === entryId && item.status === 'waiting')
-      if (!entry) throw new AppError('NOT_FOUND', { message: '这条等待中的消息已开始处理或已被移除。' })
-      if (entry.scheduleDraftAction) throw new AppError('INVALID_STATE', { message: '这条定时草稿操作不支持编辑。' })
+      const entry = record.entries.find(item => item.id === entryId)
+      if (!entry || entry.status !== 'waiting') {
+        const reason = entry && (entry.status === 'active' || entry.status === 'completed')
+          ? 'queue-entry-already-started'
+          : 'queue-entry-unavailable'
+        throw new AppError('CONFLICT', { feedback: { reason } })
+      }
+      if (entry.scheduleDraftAction) throw new AppError('INVALID_STATE', { feedback: { reason: 'queue-entry-not-editable' } })
       const trimmed = prompt.trim()
-      if (!trimmed && !entry.attachmentRefs?.length) throw new AppError('INVALID_ARGUMENT', { message: '消息内容不能为空。' })
+      if (!trimmed && !entry.attachmentRefs?.length) throw new AppError('INVALID_ARGUMENT', { feedback: { reason: 'queue-entry-empty' } })
       entry.prompt = trimmed
       await this.options.store.save(record.owner, record)
       assert()
@@ -405,7 +492,7 @@ export class ConversationQueueService {
         if (record.entries[i]!.status === 'waiting') waitingIndices.push(i)
       }
       const fromSlot = waitingIndices.findIndex(index => record.entries[index]!.id === entryId)
-      if (fromSlot < 0) throw new AppError('NOT_FOUND', { message: '这条等待中的消息已开始处理或已被移除。' })
+      if (fromSlot < 0) throw new AppError('CONFLICT', { feedback: { reason: 'queue-entry-unavailable' } })
       const clampedTarget = Math.max(0, Math.min(toIndex, waitingIndices.length - 1))
       if (fromSlot !== clampedTarget) {
         const waitingEntries = waitingIndices.map(index => record.entries[index]!)

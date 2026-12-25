@@ -1197,3 +1197,91 @@ test('logout during initial-turn retry authorization cannot admit a late run', a
     assert.equal(started, false)
   } finally { authorize(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
 })
+
+test('deleting a queued message right as it starts interrupts the run and rolls back context cleanly', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'conversation-queue-delete-race-'))
+  const workspace = join(root, 'workspace'), data = join(root, 'data')
+  await mkdir(workspace)
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const manager = new TaskManager(data), runs = new TaskRunStore(data)
+  await manager.initialize()
+  await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+  const employee = { subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'http://unused' }
+  const task = await manager.createTask('delete race', 'initial prompt', workspace, employee.subscriptionId)
+  const firstDone = scriptJobDeferred<void>()
+  const secondStarted = scriptJobDeferred<void>()
+  const secondRelease = scriptJobDeferred<void>()
+  let secondAborted = false
+  let secondRolledBack = false
+  let secondCompleted = false
+  const runtime: TaskRuntime = new TaskRuntime({
+    taskManager: manager,
+    taskRunStore: runs,
+    userDataDir: data,
+    getTaskWorkspaceRoot: () => workspace,
+    resolveEmployee: () => employee,
+    authorizeEmployee: async () => employee,
+    getRefreshToken: () => 'fixture',
+    onAuthenticationRequired() {},
+    onEvent() {},
+    onApprovalRequest() {},
+    onConversationSettled: (id, runId) => queue.settled(id, runId),
+    createWorker: options => ({
+      async run() {
+        const ctx = options.context
+        if (ctx.runId === 'to-delete') {
+          secondStarted.resolve()
+          await secondRelease.promise
+          if (!secondAborted) secondCompleted = true
+          return
+        }
+        await mkdir(ctx.sessionDir, { recursive: true })
+        const file = join(ctx.sessionDir, 'session.jsonl')
+        await writeFile(file, '{}\n')
+        await options.onSessionCreated?.({ sessionId: 'shared', sessionFile: file })
+        await firstDone.promise
+      },
+      async abort() {
+        if (options.context.runId === 'to-delete') {
+          secondAborted = true
+          secondRelease.resolve()
+        }
+      },
+      async discardCurrentTurnFromContext() {
+        if (options.context.runId === 'to-delete') secondRolledBack = true
+      },
+      async dispose() {},
+    }),
+  })
+  const queue: ConversationQueueService = new ConversationQueueService({
+    scope: { currentScope: () => manager.getCurrentUserScope() },
+    store: new ConversationQueueStore(data),
+    getTask: id => manager.getTask(id),
+    isBusy: id => runtime.hasConversationRun(id),
+    interruptCurrent: (id, runId) => runtime.interruptConversation(id, runId),
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
+    retry: (id, signal) => runtime.retryTask(id, { conversation: true, signal }),
+  })
+  try {
+    await runtime.executeTask(task.id, { conversation: true })
+    await queue.enqueue(task.id, { id: 'to-delete', prompt: '不要执行这条' }, async () => ({}))
+    firstDone.resolve()
+    await secondStarted.promise
+
+    // User clicks delete just after the backend transitioned the queued item to active.
+    const view = await queue.remove(task.id, 'to-delete')
+    assert.equal(secondAborted, true)
+    assert.equal(secondRolledBack, true)
+    assert.equal(secondCompleted, false)
+    assert.equal(view.failed, null)
+    assert.equal(view.paused, false)
+    assert.deepEqual(view.items, [])
+    assert.equal((await manager.getTask(task.id))?.activeRunId, null)
+  } finally {
+    firstDone.resolve()
+    secondRelease.resolve()
+    queue.stop()
+    await runtime.stopAll()
+    await rm(root, { recursive: true, force: true })
+  }
+})

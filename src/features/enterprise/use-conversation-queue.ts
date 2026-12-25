@@ -55,6 +55,7 @@ export function useConversationQueue(taskId: string, scopeKey: string) {
       if (version === generation.current && notice.isCurrent()) {
         if (inConfirmation) return { success: false, message: feedbackMessage(error, operation) }
         notice.fail(error, operation)
+        void refresh()
       }
       return { success: false }
     }

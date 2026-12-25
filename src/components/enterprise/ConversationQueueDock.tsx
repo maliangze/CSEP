@@ -91,15 +91,18 @@ export function ConversationQueueDock({
       aria-label={`等待处理 ${queue.items.length}/${CONVERSATION_QUEUE_LIMIT}${queue.paused ? ' · 已暂停' : ''}`}
     >
       {showHeader ? (
-        <div className="ent-queue-dock-head">
+        <div className={`ent-queue-dock-head${queue.failed || queue.items.length > 0 ? ' has-body' : ''}`}>
           <span className="ent-queue-dock-title">
+            {queue.failed || queue.paused ? (
+              <span className={`ent-queue-dock-dot${queue.failed ? ' is-failed' : ' is-paused'}`} aria-hidden />
+            ) : null}
             等待处理 {queue.items.length}/{CONVERSATION_QUEUE_LIMIT}{queue.paused ? ' · 已暂停' : ''}
           </span>
           <div className="ent-queue-dock-head-actions">
             {canRetryOrContinue ? (
               <button
                 type="button"
-                className="ent-btn sm"
+                className="ent-queue-action-btn primary"
                 disabled={busy || isActive || configurationPending}
                 onClick={() => void (queue.failed?.recoveryConfirmationRequired ? onRecover() : onResume())}
               >
@@ -113,7 +116,7 @@ export function ConversationQueueDock({
             {over ? (
               <button
                 type="button"
-                className="ent-btn sm ghost"
+                className="ent-queue-action-btn ghost"
                 disabled={conversationBusy}
                 onClick={onStopWork}
               >
@@ -180,7 +183,7 @@ export function ConversationQueueDock({
                   aria-hidden
                   title={rowDraggable ? '拖动调整顺序' : undefined}
                 >
-                  <GripVertical size={14} />
+                  <GripVertical size={13} />
                 </span>
 
                 {isEditing ? (

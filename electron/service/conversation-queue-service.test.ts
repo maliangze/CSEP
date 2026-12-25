@@ -666,9 +666,10 @@ test('waiting messages can be edited, reordered, and deleted individually while 
 
     const removed = await f.service.remove('task', 'three')
     assert.deepEqual(removed.items.map(item => item.id), ['one', 'two'])
-    await assert.rejects(() => f.service.remove('task', 'three'), { code: 'NOT_FOUND' })
-    await assert.rejects(() => f.service.update('task', 'three', '不存在'), { code: 'NOT_FOUND' })
-    await assert.rejects(() => f.service.reorder('task', 'three', 0), { code: 'NOT_FOUND' })
+    // Removing an already-cancelled item is idempotent and never reports a missing work.
+    assert.deepEqual((await f.service.remove('task', 'three')).items.map(item => item.id), ['one', 'two'])
+    await assert.rejects(() => f.service.update('task', 'three', '不存在'), { code: 'CONFLICT' })
+    await assert.rejects(() => f.service.reorder('task', 'three', 0), { code: 'CONFLICT' })
 
     await f.finish()
     assert.deepEqual(f.started, ['one'])
@@ -696,4 +697,64 @@ test('removing the last waiting item on a paused completed task clears the stale
     assert.equal(after.paused, false)
     assert.deepEqual(after.items, [])
   } finally { await f.cleanup() }
+})
+
+test('deleting a message right as it starts interrupts execution instead of failing with missing work', async () => {
+  const f = await fixture()
+  const interrupted: string[] = []
+  const service = new ConversationQueueService({
+    ...f.options,
+    interruptCurrent: async (taskId, runId) => {
+      interrupted.push(runId)
+      f.task.activeRunId = null
+      f.task.lastRunId = runId
+      f.task.status = 'interrupted'
+      await service.settled(taskId, runId)
+    },
+  })
+  try {
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    await service.enqueue('task', { id: 'just-started', prompt: '删除我，不要执行' }, async () => ({}))
+    await service.view('task')
+    assert.equal(f.task.activeRunId, 'just-started')
+
+    await service.enqueue('task', { id: 'next-safe', prompt: '下一条正常消息' }, async () => ({}))
+    const view = await service.remove('task', 'just-started')
+    assert.deepEqual(interrupted, ['just-started'])
+    assert.equal(view.failed, null)
+    assert.equal(view.paused, false)
+    assert.equal(f.task.activeRunId, 'next-safe')
+    assert.deepEqual(f.started, ['just-started', 'next-safe'])
+  } finally { service.stop(); await f.cleanup() }
+})
+
+test('deleting a message while its start handshake is still in flight aborts before execution', async () => {
+  const f = await fixture()
+  let releaseStart!: () => void
+  const startEntered = new Promise<void>(resolve => {
+    const original = f.options.start
+    f.options.start = async (taskId, entry, signal) => {
+      if (entry.id === 'in-flight') {
+        resolve()
+        await new Promise<void>(r => { releaseStart = r })
+        signal.throwIfAborted()
+      }
+      await original(taskId, entry, signal)
+    }
+  })
+  const service = new ConversationQueueService(f.options)
+  try {
+    f.task.status = 'completed'; f.task.activeRunId = null; f.task.lastRunId = 'initial'
+    const enqueuePromise = service.enqueue('task', { id: 'in-flight', prompt: '还没真正开始的危险指令' }, async () => ({}))
+    await startEntered
+    const removePromise = service.remove('task', 'in-flight')
+    releaseStart()
+    await enqueuePromise
+    const view = await removePromise
+    assert.equal(f.task.activeRunId, null)
+    assert.deepEqual(f.started, [])
+    assert.equal(view.failed, null)
+    assert.equal(view.paused, false)
+    assert.deepEqual(view.items, [])
+  } finally { service.stop(); await f.cleanup() }
 })

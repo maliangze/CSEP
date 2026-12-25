@@ -1026,11 +1026,19 @@ export class ConversationExecutor {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       })
       if (active) {
+        if (queued.signal?.aborted && active.control === 'none') {
+          active.control = !wechat && !wecom && !queued.scriptSummary && runCreated ? 'priority-interrupt' : 'interrupt'
+        }
         if (!artifactsScanned) {
           await this.collectConversationArtifacts(taskId, runId, task.workDir ?? this.options.workspaceRoot(), artifactDirectory, startedAt, scope)
           artifactsScanned = true
         }
         await this.finalize(active, queued, scope, runCreated, error, diagnosticAvailable)
+      } else if (queued.signal?.aborted) {
+        await this.options.taskManager
+          .settleTaskRun(taskId, runId, TaskStatus.INTERRUPTED)
+          .catch(() => undefined)
+        this.options.onFinished?.({ taskId, runId, status: 'INTERRUPTED', completedAt: Date.now() })
       } else {
         await this.options.taskManager
           .settleTaskRun(taskId, runId, TaskStatus.FAILED, runtimeFeedback(error).message)
@@ -1419,7 +1427,7 @@ export class ConversationExecutor {
         data: outcome === 'failed' && diagnosticAvailable ? { error, diagnosticAvailable: true } : error ? { error } : null,
       }))
     }
-    if (active.control === 'priority-interrupt') {
+    if (active.control === 'priority-interrupt' && runCreated) {
       await persist('event-drain-before-context-rollback', () => this.options.events.drain(active.taskId))
       if (!finalizationFailure) {
         try {

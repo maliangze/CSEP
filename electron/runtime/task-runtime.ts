@@ -893,13 +893,34 @@ export class TaskRuntime {
   }
 
   async interruptConversation(taskId: string, expectedRunId: string): Promise<void> {
+    const abortActive = async (active: NonNullable<ReturnType<WorkerRegistry['active']>>) => {
+      active.control = 'priority-interrupt'
+      active.abortController?.abort()
+      this.approvals.denyRun(active.runId)
+      await Promise.all([active.worker.abort(), this.media?.stopTask(taskId), this.video?.stopTask(taskId), this.conversationExecutor.closeBrowser(taskId)])
+      await active.completion
+    }
     const active = this.workers.active(taskId)
-    if (!active || active.runId !== expectedRunId) return
-    active.control = 'priority-interrupt'
-    active.abortController?.abort()
-    this.approvals.denyRun(active.runId)
-    await Promise.all([active.worker.abort(), this.media?.stopTask(taskId), this.video?.stopTask(taskId), this.conversationExecutor.closeBrowser(taskId)])
-    await active.completion
+    if (active && active.runId === expectedRunId) {
+      await abortActive(active)
+      return
+    }
+    if (this.admission.take(expectedRunId)) {
+      const task = await this.taskManager.getTask(taskId)
+      if (task?.activeRunId === expectedRunId) {
+        await this.taskManager.settleTaskRun(taskId, expectedRunId, TaskStatus.INTERRUPTED)
+      }
+      return
+    }
+    const deadline = Date.now() + 2_000
+    while (this.startingRuns.get(taskId) === expectedRunId && Date.now() < deadline) {
+      const started = this.workers.active(taskId)
+      if (started && started.runId === expectedRunId) {
+        await abortActive(started)
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
   }
 
   async cancelTask(taskId: string, reason?: string): Promise<void> {
