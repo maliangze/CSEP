@@ -88,12 +88,15 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const scheduledStatus = !origin ? undefined : scheduledRun?.status === 'running' && !work.isActive && work.status === 'completed'
     ? '正在结束任务' : scheduledPresentation ? scheduledPresentation.label
     : schedule.error || !schedule.loading ? '暂时无法读取本次定时执行记录' : '正在读取本次定时执行记录';
+  const [conversationSkipped, setConversationSkipped] = useState(false);
+  const [conversationSwitching, setConversationSwitching] = useState(false);
   const finished = origin ? scheduledRun?.status === 'completed' : work.status === 'completed';
   const headingStatus = scheduledPresentation?.tone === 'failed' || scheduledRun?.status === 'timed_out' ? 'failed'
     : scheduledRun?.status === 'cancelled' ? 'paused'
     : scheduledRun?.status === 'blocked' ? 'waiting-user'
     : origin && finished ? 'completed'
     : origin && work.status === 'completed' ? scheduledRun?.status === 'running' ? 'running' : 'waiting-user'
+    : isConversation && conversationSwitching && work.status === 'paused' ? 'running'
     : work.status;
   const scheduledIssue = (scheduledRun && scheduledNotice(scheduledRun)) || (!finished && origin && work.status === 'failed' ? work.stopReason || work.nextUserAction || '执行失败' : undefined);
   const scheduledWarning = finished && !!scheduledIssue;
@@ -102,7 +105,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   } : undefined;
   /** 这项工作已经不会自己往前走了。耗时、结束时间、能不能终止都按它算。 */
   const over = origin ? !!scheduledRun && TERMINAL_RUNS.has(scheduledRun.status)
-    : finished || work.status === 'paused' || work.status === 'failed';
+    : !(isConversation && conversationSwitching) && (finished || work.status === 'paused' || work.status === 'failed');
   const scheduledExecutionClosed = !!origin && (over || (!work.isActive &&
     (work.status === 'paused' || work.status === 'failed' || work.status === 'completed')));
   const displayWork = useMemo<WorkItem>(() => scheduledExecutionClosed ? {
@@ -113,7 +116,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const percent = Math.round(work.progress);
   const runStartedAt = displayWork.isActive
     ? work.currentRunStartedAt ?? null
-    : over ? work.lastRunId ? work.lastRunStartedAt ?? null : work.lastRunStartedAt ?? work.startedAt : null;
+    : over ? work.lastRunId ? work.lastRunStartedAt ?? null : work.lastRunStartedAt ?? work.startedAt
+      : isConversation && conversationSwitching ? work.lastRunStartedAt ?? work.startedAt : null;
   const runEndedAt = origin ? scheduledRun?.finishedAt ?? null : work.lastRunEndedAt ?? work.completedAt;
   const mediaPhase = work.kind === 'flow' && !scheduledExecutionClosed ? work.arrangementExecution?.media?.find(item => !['ready', 'blocked'].includes(item.phase))?.phase ?? null : null;
   const mediaPhaseLabel = mediaPhase === 'preparing' ? '正在准备媒体请求' : mediaPhase === 'awaiting-approval' ? '等待确认媒体请求' : mediaPhase === 'submitted' ? '媒体已提交，等待供应商' : mediaPhase === 'tracking' ? '供应商正在生成媒体' : mediaPhase === 'saving' ? '正在下载并保存媒体' : mediaPhase === 'materializing' ? '正在整理媒体交付结果' : null;
@@ -130,7 +134,6 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
     setPanel(null);
   }, []);
   const [mediaSummary, setMediaSummary] = useState<MediaArtifactsSummary>({ images: null, videos: null, error: null, retryState: 'checking' });
-  const [conversationSkipped, setConversationSkipped] = useState(false);
   const handleMediaSummary = useCallback((summary: typeof mediaSummary) => setMediaSummary(summary), []);
   const noConversationResults = mediaSummary.images === 0 && mediaSummary.videos === 0 && !mediaSummary.error && mediaSummary.retryState === 'clear';
   const cloudDocuments = (work.cloudDocuments ?? []).flatMap(document => {
@@ -246,7 +249,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
       <div className="ent-wk-detail">
         {/* 主轴：两种工作类型都以内容为主体，内部滚动 */}
         <div className="ent-wk-detail-main" hidden={browserOpen && browser.expanded}>
-          {!origin && !work.fromWechat && <NeedsYou work={work} workspace={workspace} mediaRetryState={isConversation ? mediaSummary.retryState : 'clear'} conversationSkipped={conversationSkipped} onViewResults={() => openInspector('results')} />}
+          {!origin && !work.fromWechat && <NeedsYou work={work} workspace={workspace} mediaRetryState={isConversation ? mediaSummary.retryState : 'clear'} conversationSkipped={conversationSkipped} conversationSwitching={isConversation && conversationSwitching} onViewResults={() => openInspector('results')} />}
           {!origin && !isConversation && <InlineFileApproval taskId={work.id} />}
           {!origin && work.kind === 'flow' ? <FailedNodeActions work={work} busy={workspace.busy} onRetry={workspace.retryWork} /> : null}
           {scheduledIssue && <section className={`ent-flow-act${scheduledWarning ? '' : ' danger'} ent-failure-notice`} aria-label={scheduledWarning ? '定时执行警告' : '定时执行异常'}>
@@ -265,14 +268,14 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
               fallbackTitle={workspace.works.find(item => item.id === work.scheduledFollowup?.taskId)?.title} />
           </div>}
           {isConversation ? <section className="ent-chat-panel" aria-label="工作对话">
-            <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} openScriptPanel={setPanel} rerunDisabled={rerunDisabled} followupPermission={followupPermission} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation} />
+            <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} openScriptPanel={setPanel} rerunDisabled={rerunDisabled} followupPermission={followupPermission} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} onSwitchingChange={setConversationSwitching} addFileRef={addToConversation} />
           </section> : !origin ? (work.isActive ? transcript : <ArrangementDiscussion work={work} workspace={workspace} execution={transcript} />)
             : canDiscussResult ? <section className="ent-chat-panel ent-execution-chat ent-scheduled-chat" aria-label="本次定时执行的对话">
             {followup ? <WorkConversation key={followup.id} rerunDisabled={rerunDisabled} followupPermission={followupPermission} work={followup} workspace={workspace} addFileRef={addToConversation}
-              mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} beforeMessages={runRecord}
+              mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} onSwitchingChange={setConversationSwitching} beforeMessages={runRecord}
               beforeComposer={<>
                 <NeedsYou work={followup} workspace={workspace} mediaRetryState={mediaSummary.retryState}
-                  conversationSkipped={conversationSkipped} onViewResults={() => openInspector('results')} />
+                  conversationSkipped={conversationSkipped} conversationSwitching={conversationSwitching} onViewResults={() => openInspector('results')} />
                 <InlineFileApproval taskId={followup.id} />
               </>} /> : <>
               <div className="ent-conversation-body">{runRecord}</div>
@@ -381,8 +384,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
 }
 
 /** 等待确认、失败与终止后的恢复操作始终留在主对话区。 */
-function NeedsYou({ work, workspace, mediaRetryState, conversationSkipped, onViewResults }: {
-  work: WorkItem; workspace: EnterpriseWorkspace; mediaRetryState: MediaRetryState; conversationSkipped: boolean; onViewResults: () => void;
+function NeedsYou({ work, workspace, mediaRetryState, conversationSkipped, conversationSwitching = false, onViewResults }: {
+  work: WorkItem; workspace: EnterpriseWorkspace; mediaRetryState: MediaRetryState; conversationSkipped: boolean; conversationSwitching?: boolean; onViewResults: () => void;
 }) {
 
   const execution = work.arrangementExecution;
@@ -407,6 +410,8 @@ function NeedsYou({ work, workspace, mediaRetryState, conversationSkipped, onVie
       </div>
     );
   }
+
+  if (conversationSwitching) return null;
 
   if ((work.status === 'failed' || work.status === 'paused') && mediaRetryState !== 'clear') {
     const checking = mediaRetryState === 'checking';

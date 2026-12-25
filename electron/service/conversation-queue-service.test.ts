@@ -758,3 +758,43 @@ test('deleting a message while its start handshake is still in flight aborts bef
     assert.deepEqual(view.items, [])
   } finally { service.stop(); await f.cleanup() }
 })
+
+test('prioritize exposes switching state during interrupt handoff and clears it after draining', async () => {
+  const f = await fixture()
+  let releaseInterrupt!: () => void
+  const interruptEntered = new Promise<void>(resolve => { releaseInterrupt = resolve })
+  let resumeInterrupt!: () => void
+  const interruptGate = new Promise<void>(resolve => { resumeInterrupt = resolve })
+  const service = new ConversationQueueService({
+    ...f.options,
+    interruptCurrent: async (taskId, runId) => {
+      releaseInterrupt()
+      await interruptGate
+      f.task.activeRunId = null
+      f.task.lastRunId = runId
+      f.task.status = 'interrupted'
+      await service.settled(taskId, runId)
+    },
+  })
+  try {
+    await f.enqueue('priority-msg')
+    const prioritizing = service.prioritize('task', 'priority-msg')
+    await interruptEntered
+
+    const midSwitch = await service.view('task')
+    assert.equal(midSwitch.switching, true)
+    assert.equal(midSwitch.skipToken, undefined)
+
+    resumeInterrupt()
+    await prioritizing
+
+    const afterSwitch = await service.view('task')
+    assert.equal(afterSwitch.switching, undefined)
+    assert.equal(afterSwitch.items.length, 0)
+    assert.deepEqual(f.started, ['priority-msg'])
+  } finally {
+    resumeInterrupt?.()
+    service.stop()
+    await f.cleanup()
+  }
+})

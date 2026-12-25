@@ -65,6 +65,7 @@ interface ConversationProps {
   onClose?: () => void;
   mediaRetryState?: MediaRetryState;
   onSkippedChange?: (skipped: boolean) => void;
+  onSwitchingChange?: (switching: boolean) => void;
   beforeMessages?: ReactNode;
   beforeComposer?: ReactNode;
   openScriptPanel?: (panel: 'process' | 'results') => void;
@@ -130,13 +131,37 @@ function WechatConversationRecord({ work, workspace, onClose, state, models, mod
   </>;
 }
 
-function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef, beforeMessages, openScriptPanel, beforeComposer, rerunDisabled = true, followupPermission, wechatModels, modelFeedback }: ConversationProps & {
+function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, onSwitchingChange, addFileRef, beforeMessages, openScriptPanel, beforeComposer, rerunDisabled = true, followupPermission, wechatModels, modelFeedback }: ConversationProps & {
   wechatModels?: string[]; modelFeedback: ReactNode;
 }): React.JSX.Element {
   const queued = useConversationQueue(work.id, workspace.attachmentScopeKey);
   const refreshQueue = queued.refresh;
+  const prioritizeQueue = queued.prioritize;
+  const [handoffFromRunId, setHandoffFromRunId] = useState<string | null | undefined>(undefined);
+  const handoffPending = handoffFromRunId !== undefined;
+  const queueSwitching = queued.switching === true || queued.queue.switching === true;
+  const isSwitching = queueSwitching || handoffPending;
   const skipped = queued.queue.skipped === true;
   useEffect(() => { onSkippedChange?.(skipped); }, [onSkippedChange, skipped]);
+  useEffect(() => { onSwitchingChange?.(isSwitching); }, [onSwitchingChange, isSwitching]);
+  useEffect(() => () => { onSwitchingChange?.(false); }, [onSwitchingChange]);
+  useEffect(() => {
+    if (handoffFromRunId === undefined) return;
+    const switchedToNewRun = work.isActive === true && (handoffFromRunId === null ? !queueSwitching : work.activeRunId !== handoffFromRunId);
+    if (switchedToNewRun || work.status === 'failed' || (!queueSwitching && work.status === 'completed') || queued.queue.paused || queued.queue.failed !== null) {
+      setHandoffFromRunId(undefined);
+      return;
+    }
+    if (!queueSwitching) {
+      const timer = setTimeout(() => setHandoffFromRunId(undefined), 1500);
+      return () => clearTimeout(timer);
+    }
+  }, [handoffFromRunId, queueSwitching, work.isActive, work.activeRunId, work.status, queued.queue.paused, queued.queue.failed]);
+  const handlePrioritize = useCallback(async (entryId: string) => {
+    setHandoffFromRunId(work.activeRunId ?? null);
+    const ok = await prioritizeQueue(entryId);
+    if (ok === false) setHandoffFromRunId(undefined);
+  }, [prioritizeQueue, work.activeRunId]);
   const turnStateRef = useRef<string | null>(null);
   useEffect(() => {
     const signature = `${work.isActive === true}:${work.status}:${work.lastRunId ?? ''}:${work.messages.length}:${work.updatedAt}`;
@@ -213,7 +238,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
     return [...Array.from(history.values()).reverse(), ...results, ...media];
   }, [work.id, work.messages, work.deliverables, mediaState.results]);
   const mention = useFileMention({ input: speech.inputProps.ref, text: draft, update: value => { setDraft(value); setEditorVersion(version => version + 1); }, attachments, attachmentSessionId: attachmentSession?.sessionId, operations: attachmentOps, candidates, disabled: workspace.busy || sending || speech.busy || attachmentsBusy, memory: retainedAttachments.fileMentions ??= {} });
-  const over = work.status === 'completed' || work.status === 'paused' || work.status === 'failed';
+  const over = !isSwitching && (work.status === 'completed' || work.status === 'paused' || work.status === 'failed');
 
   const followsLatest = useRef(savedSession.followsLatest);
   const [hasNewContent, setHasNewContent] = useState(false);
@@ -226,17 +251,18 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
   const hasInitialInput = Boolean(work.goal.trim() || work.hasInitialAttachments);
   const preparing = (queued.queue.preparing === true || queued.queue.preparing === undefined && hasInitialInput && !work.lastRunId) && work.status === 'arranging' && !work.isActive;
   const unstarted = queued.queue.preparing === false && hasInitialInput && work.status === 'arranging' && !work.isActive && !work.lastRunId;
-  const isReplying = work.isActive === true || preparing;
+  const isReplying = work.isActive === true || preparing || isSwitching;
   const modelEmployeeId = pendingEmployeeId ?? work.currentEmployeeId;
   const models = modelEmployeeId === GENERAL_ASSISTANT_ID
     ? wechatModels ?? generalAssistant(workspace.myEmployees.filter(item => item.availability !== 'unavailable')).allowedModels
     : workspace.myEmployees.find(item => item.id === modelEmployeeId)?.allowedModels ?? [];
   const configurationLocked = workspace.busy || sending || queued.busy || isReplying || queued.queue.items.length > 0 || !!queued.queue.failed || !!work.scheduledOrigin;
   const hasStreamingReply = work.messages.some(message => message.id === `${work.id}-streaming`);
-  const blockedRetry = !skipped && mediaRetryState !== 'clear' && (!!queued.queue.failed || work.status === 'failed' || work.status === 'paused');
+  const blockedRetry = !skipped && !isSwitching && mediaRetryState !== 'clear' && (!!queued.queue.failed || work.status === 'failed' || work.status === 'paused');
   const canSkip = blockedRetry && mediaRetryState !== 'checking' && !!queued.queue.skipToken && !isReplying;
   const statusText = switchingEmployee ? switchingModel ? '正在切换员工和模型…' : '正在切换员工…'
     : switchingModel ? '正在切换模型…'
+    : isSwitching ? '正在切换处理新消息…'
     : skipped && !isReplying ? (queued.queue.paused ? '未完成的请求已跳过，新消息队列已暂停' : '已跳过未完成的请求，可以发送新消息')
     : blockedRetry && !isReplying ? mediaRetryNotice(mediaRetryState)
     : work.status === 'completed' ? '本轮回复已完成，可继续提问'
@@ -366,15 +392,15 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
           <div className={`ent-composer-dock${queued.queue.items.length > 0 || queued.queue.failed ? ' has-queue' : ''}`}>
             <ConversationQueueDock
               queue={queued.queue}
-              busy={queued.busy}
-              isActive={work.isActive === true}
+              busy={queued.busy || isSwitching}
+              isActive={work.isActive === true || isSwitching}
               workStatus={work.status}
               over={over}
               skipped={skipped}
               blockedRetry={blockedRetry}
               configurationPending={configurationPending}
               conversationBusy={conversationBusy}
-              onPrioritize={queued.prioritize}
+              onPrioritize={handlePrioritize}
               onUpdate={queued.update}
               onRemove={queued.remove}
               onReorder={queued.reorder}

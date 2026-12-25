@@ -1382,7 +1382,9 @@ export class ConversationExecutor {
           : failure ? 'failed' : 'completed'
     let error = active.control === 'cancel'
       ? active.controlReason
-      : failure ? runtimeFeedback(failure).message : undefined
+      : active.control === 'none' && failure
+        ? runtimeFeedback(failure).message
+        : undefined
 
     let finalizationFailure: unknown
     const persist = async (stage: string, operation: () => unknown): Promise<void> => {

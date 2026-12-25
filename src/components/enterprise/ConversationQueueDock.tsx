@@ -13,7 +13,7 @@ interface Props {
   blockedRetry: boolean;
   configurationPending: boolean;
   conversationBusy: boolean;
-  onPrioritize: (entryId: string) => Promise<void>;
+  onPrioritize: (entryId: string) => Promise<unknown>;
   onUpdate: (entryId: string, prompt: string) => Promise<boolean>;
   onRemove: (entryId: string) => Promise<boolean>;
   onReorder: (entryId: string, toIndex: number) => Promise<boolean>;

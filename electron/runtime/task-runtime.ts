@@ -899,6 +899,8 @@ export class TaskRuntime {
       this.approvals.denyRun(active.runId)
       await Promise.all([active.worker.abort(), this.media?.stopTask(taskId), this.video?.stopTask(taskId), this.conversationExecutor.closeBrowser(taskId)])
       await active.completion
+      if (this.startingRuns.get(taskId) === expectedRunId) this.startingRuns.delete(taskId)
+      this.clearPendingFileTools(taskId, expectedRunId)
     }
     const active = this.workers.active(taskId)
     if (active && active.runId === expectedRunId) {
@@ -906,6 +908,7 @@ export class TaskRuntime {
       return
     }
     if (this.admission.take(expectedRunId)) {
+      if (this.startingRuns.get(taskId) === expectedRunId) this.startingRuns.delete(taskId)
       const task = await this.taskManager.getTask(taskId)
       if (task?.activeRunId === expectedRunId) {
         await this.taskManager.settleTaskRun(taskId, expectedRunId, TaskStatus.INTERRUPTED)

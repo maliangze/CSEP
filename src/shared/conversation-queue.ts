@@ -32,6 +32,7 @@ export const conversationQueueInputSchema = z.discriminatedUnion('action', [
 export type ConversationQueueInput = z.infer<typeof conversationQueueInputSchema>
 export const conversationQueueViewSchema = z.object({
   preparing: z.boolean().optional(),
+  switching: z.boolean().optional(),
   paused: z.boolean(),
   skipToken: skipToken.optional(),
   skipped: z.boolean().optional(),

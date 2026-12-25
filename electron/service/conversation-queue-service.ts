@@ -35,6 +35,7 @@ export class ConversationQueueService {
   private controller = new AbortController()
   private readonly initialStarts = new Map<string, AbortController>()
   private readonly startingEntryControllers = new Map<string, AbortController>()
+  private readonly priorityHandoffs = new Set<string>()
   constructor(private readonly options: Options) {}
 
   stop(): void {
@@ -43,6 +44,7 @@ export class ConversationQueueService {
     this.initialStarts.clear()
     for (const controller of this.startingEntryControllers.values()) controller.abort()
     this.startingEntryControllers.clear()
+    this.priorityHandoffs.clear()
     this.loaded.clear()
   }
 
@@ -138,6 +140,7 @@ export class ConversationQueueService {
 
   private skipToken(record: ConversationQueueRecord, task: ClientTask): string | undefined {
     if (!record.paused || !task.lastRunId || task.activeRunId || this.initialStarts.has(task.id)
+      || this.priorityHandoffs.has(task.id)
       || this.options.isBusy?.(task.id) || task.executionHealth === 'start-failed'
       || record.entries.some(entry => entry.status === 'active')) return undefined
     const pending = record.entries.filter(entry => entry.status === 'failed' || entry.status === 'waiting')
@@ -153,6 +156,7 @@ export class ConversationQueueService {
     const failed = record.entries.find(entry => entry.status === 'failed')
     const skipToken = this.skipToken(record, task)
     return { preparing: this.initialStarts.has(record.taskId), paused: record.paused, items: record.entries.filter(entry => entry.status === 'waiting').map(visible), failed: failed ? visible(failed) : null,
+      ...(this.priorityHandoffs.has(record.taskId) ? { switching: true } : {}),
       ...(skipToken ? { skipToken } : {}),
       ...(!failed && !task.activeRunId && this.skippedRun(record, task) ? { skipped: true } : {}) }
   }
@@ -355,33 +359,38 @@ export class ConversationQueueService {
       return
     }
     if (!this.options.interruptCurrent) throw new AppError('INVALID_STATE')
+    this.priorityHandoffs.add(taskId)
     try {
-      await this.options.interruptCurrent(taskId, shouldInterrupt, 'steer')
-      await this.access(taskId, async (record, task, assert) => {
-        if (record.priorityInterruptRunId !== shouldInterrupt) return
-        const interrupted = record.entries.find(entry => entry.runId === shouldInterrupt && entry.status === 'active')
-        const rollbackFailed = task.lastRunId === shouldInterrupt && task.status === 'failed'
-        const completed = task.lastRunId === shouldInterrupt && task.status === 'completed'
-        if (interrupted) interrupted.status = completed ? 'completed' : rollbackFailed ? 'failed' : 'cancelled'
-        if (rollbackFailed) {
-          delete record.priorityInterruptRunId
-          record.paused = true
-        }
-        await this.options.store.save(record.owner, record)
-        assert()
-      })
-    } catch (error) {
-      await this.access(taskId, async (record, _task, assert) => {
-        if (record.priorityInterruptRunId === shouldInterrupt) {
-          delete record.priorityInterruptRunId
-          record.paused = true
+      try {
+        await this.options.interruptCurrent(taskId, shouldInterrupt, 'steer')
+        await this.access(taskId, async (record, task, assert) => {
+          if (record.priorityInterruptRunId !== shouldInterrupt) return
+          const interrupted = record.entries.find(entry => entry.runId === shouldInterrupt && entry.status === 'active')
+          const rollbackFailed = task.lastRunId === shouldInterrupt && task.status === 'failed'
+          const completed = task.lastRunId === shouldInterrupt && task.status === 'completed'
+          if (interrupted) interrupted.status = completed ? 'completed' : rollbackFailed ? 'failed' : 'cancelled'
+          if (rollbackFailed) {
+            delete record.priorityInterruptRunId
+            record.paused = true
+          }
           await this.options.store.save(record.owner, record)
           assert()
-        }
-      })
-      throw error
+        })
+      } catch (error) {
+        await this.access(taskId, async (record, _task, assert) => {
+          if (record.priorityInterruptRunId === shouldInterrupt) {
+            delete record.priorityInterruptRunId
+            record.paused = true
+            await this.options.store.save(record.owner, record)
+            assert()
+          }
+        })
+        throw error
+      }
+      await this.drain(taskId)
+    } finally {
+      this.priorityHandoffs.delete(taskId)
     }
-    await this.drain(taskId)
   }
 
   async remove(taskId: string, entryId: string): Promise<ConversationQueueView> {
@@ -413,7 +422,7 @@ export class ConversationQueueService {
         record.priorityInterruptRunId = entry.runId
         await this.options.store.save(record.owner, record)
         assert()
-        return { interruptRunId: entry.runId }
+        return { interruptRunId: entry.runId, hasNextWaiting: record.entries.some(item => item.status === 'waiting') }
       }
       if (entry.status === 'completed') {
         throw new AppError('CONFLICT', { feedback: { reason: 'queue-entry-already-finished' } })
@@ -430,6 +439,7 @@ export class ConversationQueueService {
 
     const runId = plan.interruptRunId!
     let alreadyFinished = false
+    if (plan.hasNextWaiting) this.priorityHandoffs.add(taskId)
     try {
       await this.options.interruptCurrent!(taskId, runId, 'discard')
       const view = await this.access(taskId, async (record, task, assert) => {
@@ -450,6 +460,10 @@ export class ConversationQueueService {
         return this.viewOf(record, task)
       })
       await this.drain(taskId)
+      if (plan.hasNextWaiting) {
+        this.priorityHandoffs.delete(taskId)
+        return await this.view(taskId)
+      }
       return view
     } catch (error) {
       if (!alreadyFinished) {
@@ -463,6 +477,8 @@ export class ConversationQueueService {
         }).catch(() => undefined)
       }
       throw error
+    } finally {
+      if (plan.hasNextWaiting) this.priorityHandoffs.delete(taskId)
     }
   }
 

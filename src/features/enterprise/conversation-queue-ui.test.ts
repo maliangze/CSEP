@@ -248,3 +248,15 @@ test('an initial run can be skipped without waiting entries and a skipped conver
   assert.match(restored, />继续处理<\/button>/)
   assert.doesNotMatch(restored, /重试并继续|本轮回复中断，请查看提示后重试/)
 })
+
+test('priority handoff hides paused stop copy and shows switching status while the previous turn settles', () => {
+  queue = { paused: false, switching: true, items: [{ id: 'steer', prompt: '你是谁', createdAt: 1, attachmentNames: [] }], failed: null }
+  const switchingHtml = render('paused', 'employee', 'checking')
+  assert.match(switchingHtml, /ent-reply-dot/)
+  assert.match(switchingHtml, /正在切换处理新消息/)
+  assert.doesNotMatch(switchingHtml, /工作已终止，已收到的内容仍保留/)
+  assert.doesNotMatch(switchingHtml, /正在核实媒体任务状态/)
+  assert.doesNotMatch(switchingHtml, /ent-queue-action-btn/)
+  assert.match(switchingHtml, /class="ent-queue-icon-btn send-now" disabled=""[^>]*aria-label="立即发送"/)
+  assert.match(switchingHtml, /class="ent-ask-stop"/)
+})
