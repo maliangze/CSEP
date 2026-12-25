@@ -1,7 +1,9 @@
-import { Check, GripVertical, Send, SquarePen, Trash2, X } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { GripVertical, Send, SquarePen, Trash2, X } from 'lucide-react';
+import { useState } from 'react';
 import { CONVERSATION_QUEUE_LIMIT, type ConversationQueueView } from '../../shared/conversation-queue';
 import { conversationDisplayText } from '../../features/enterprise/conversation-input';
+
+export type ConversationQueueItemView = ConversationQueueView['items'][number];
 
 interface Props {
   queue: ConversationQueueView;
@@ -13,8 +15,10 @@ interface Props {
   blockedRetry: boolean;
   configurationPending: boolean;
   conversationBusy: boolean;
+  editingId?: string | null;
   onPrioritize: (entryId: string) => Promise<unknown>;
-  onUpdate: (entryId: string, prompt: string) => Promise<boolean>;
+  onEdit: (item: ConversationQueueItemView) => Promise<unknown> | void;
+  onCancelEdit?: () => void;
   onRemove: (entryId: string) => Promise<boolean>;
   onReorder: (entryId: string, toIndex: number) => Promise<boolean>;
   onResume: () => Promise<unknown>;
@@ -32,25 +36,18 @@ export function ConversationQueueDock({
   blockedRetry,
   configurationPending,
   conversationBusy,
+  editingId = null,
   onPrioritize,
-  onUpdate,
+  onEdit,
+  onCancelEdit,
   onRemove,
   onReorder,
   onResume,
   onRecover,
   onStopWork,
 }: Props): React.JSX.Element | null {
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState('');
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (editingId && !queue.items.some(item => item.id === editingId)) {
-      setEditingId(null);
-      setEditDraft('');
-    }
-  }, [editingId, queue.items]);
 
   if (queue.items.length === 0 && !queue.failed) return null;
 
@@ -58,28 +55,6 @@ export function ConversationQueueDock({
   const canRetryOrContinue = !blockedRetry && (queue.paused || (!!queue.failed && !isActive));
   const showHeader = queue.paused || !!queue.failed || queue.items.length > 1;
   const canDragReorder = queue.items.length > 1 && !busy;
-
-  const startEdit = (item: ConversationQueueView['items'][number]) => {
-    setEditingId(item.id);
-    setEditDraft(item.prompt);
-  };
-
-  const cancelEdit = () => {
-    setEditingId(null);
-    setEditDraft('');
-  };
-
-  const submitEdit = async (event: FormEvent, item: ConversationQueueView['items'][number]) => {
-    event.preventDefault();
-    const trimmed = editDraft.trim();
-    if (!trimmed && item.attachmentNames.length === 0) return;
-    if (trimmed === item.prompt) {
-      cancelEdit();
-      return;
-    }
-    const ok = await onUpdate(item.id, trimmed);
-    if (ok) cancelEdit();
-  };
 
   const failedText = queue.failed
     ? conversationDisplayText(queue.failed.prompt, !!queue.failed.attachmentNames.length) || queue.failed.attachmentNames.join('、')
@@ -141,13 +116,12 @@ export function ConversationQueueDock({
           {queue.items.map((item, index) => {
             const isEditing = editingId === item.id;
             const text = conversationDisplayText(item.prompt, !!item.attachmentNames.length);
-            const saveDisabled = busy || (!editDraft.trim() && item.attachmentNames.length === 0);
             const rowDraggable = canDragReorder && !isEditing;
 
             return (
               <li
                 key={item.id}
-                className={`ent-queue-row${rowDraggable ? ' is-draggable' : ''}${draggedId === item.id ? ' is-dragging' : ''}${dragOverId === item.id && draggedId !== item.id ? ' is-drag-over' : ''}`}
+                className={`ent-queue-row${rowDraggable ? ' is-draggable' : ''}${isEditing ? ' is-editing' : ''}${draggedId === item.id ? ' is-dragging' : ''}${dragOverId === item.id && draggedId !== item.id ? ' is-drag-over' : ''}`}
                 draggable={rowDraggable}
                 onDragStart={event => {
                   if (!rowDraggable) return;
@@ -186,60 +160,31 @@ export function ConversationQueueDock({
                   <GripVertical size={13} />
                 </span>
 
-                {isEditing ? (
-                  <form className="ent-queue-edit-form" onSubmit={event => void submitEdit(event, item)}>
-                    <div className="ent-queue-edit-main">
-                      <input
-                        type="text"
-                        className="ent-queue-edit-input"
-                        value={editDraft}
-                        onChange={event => setEditDraft(event.currentTarget.value)}
-                        onKeyDown={event => {
-                          if (event.key === 'Escape') {
-                            event.preventDefault();
-                            cancelEdit();
-                          }
-                        }}
-                        aria-label="编辑待发消息"
-                        placeholder={item.attachmentNames.length ? '补充说明（可选）' : '输入消息内容'}
-                        disabled={busy}
-                        autoFocus
-                      />
-                      {item.attachmentNames.length ? (
-                        <small className="ent-queue-attachments">附件：{item.attachmentNames.join('、')}</small>
+                <div className="ent-queue-copy">
+                  <span className="ent-queue-text" title={text}>{text}</span>
+                  {item.attachmentNames.length ? (
+                    <small className="ent-queue-attachments">附件：{item.attachmentNames.join('、')}</small>
+                  ) : null}
+                </div>
+                <div className="ent-queue-actions">
+                  {isEditing ? (
+                    <>
+                      <span className="ent-queue-editing-tag">编辑中</span>
+                      {onCancelEdit ? (
+                        <button
+                          type="button"
+                          className="ent-queue-icon-btn"
+                          disabled={busy}
+                          title="取消编辑"
+                          aria-label="取消编辑"
+                          onClick={onCancelEdit}
+                        >
+                          <X size={14} aria-hidden />
+                        </button>
                       ) : null}
-                    </div>
-                    <div className="ent-queue-actions">
-                      <button
-                        type="submit"
-                        className="ent-queue-icon-btn confirm"
-                        disabled={saveDisabled}
-                        title="保存"
-                        aria-label="保存修改"
-                      >
-                        <Check size={14} aria-hidden />
-                      </button>
-                      <button
-                        type="button"
-                        className="ent-queue-icon-btn"
-                        disabled={busy}
-                        title="取消"
-                        aria-label="取消编辑"
-                        onClick={cancelEdit}
-                      >
-                        <X size={14} aria-hidden />
-                      </button>
-                    </div>
-                  </form>
-                ) : (
-                  <>
-                    <div className="ent-queue-copy">
-                      <span className="ent-queue-text" title={text}>{text}</span>
-                      {item.attachmentNames.length ? (
-                        <small className="ent-queue-attachments">附件：{item.attachmentNames.join('、')}</small>
-                      ) : null}
-                    </div>
-                    <div className="ent-queue-actions">
+                    </>
+                  ) : (
+                    <>
                       {canSendNow ? (
                         <button
                           type="button"
@@ -257,9 +202,9 @@ export function ConversationQueueDock({
                           type="button"
                           className="ent-queue-icon-btn"
                           disabled={busy}
-                          title="编辑"
+                          title="编辑（放入输入框修改）"
                           aria-label="编辑待发消息"
-                          onClick={() => startEdit(item)}
+                          onClick={() => void onEdit(item)}
                         >
                           <SquarePen size={14} aria-hidden />
                         </button>
@@ -274,9 +219,9 @@ export function ConversationQueueDock({
                       >
                         <Trash2 size={14} aria-hidden />
                       </button>
-                    </div>
-                  </>
-                )}
+                    </>
+                  )}
+                </div>
               </li>
             );
           })}

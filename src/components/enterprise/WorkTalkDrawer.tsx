@@ -1,4 +1,4 @@
-import { ArrowDown, Send, SkipForward, StopCircle, X } from 'lucide-react';
+import { ArrowDown, Check, Send, SkipForward, StopCircle, X } from 'lucide-react';
 import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import type { ReactNode, SetStateAction } from 'react';
 import { isSubmitEnter } from '../../shared/composer-shortcut';
@@ -21,7 +21,7 @@ import { generalAssistant, GENERAL_ASSISTANT_ID } from '../../features/enterpris
 import { KnowledgeSelector } from './KnowledgeSelector';
 import { noKnowledgeSelection } from '../../shared/knowledge-selection';
 import { useConversationQueue } from '../../features/enterprise/use-conversation-queue';
-import { ConversationQueueDock } from './ConversationQueueDock';
+import { ConversationQueueDock, type ConversationQueueItemView } from './ConversationQueueDock';
 import { ConversationMessages, ConversationMessagesView } from './ConversationMessages';
 import { withComposerConnector } from '../../features/enterprise/composer-connectors';
 import { hasConversationInput } from '../../features/enterprise/conversation-input';
@@ -301,10 +301,81 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
     return () => observer.disconnect();
   }, [savedSession]);
 
-  const canSend = hasConversationInput(mention.submissionText, mention.attachments, mention.attachmentSessionId)
-    && !conversationBusy && !queued.busy && !canSkip && !sending && !speech.busy && !attachmentsBusy && !mention.invalid && !mention.pending;
+  const [editingQueueItem, setEditingQueueItem] = useState<{ item: ConversationQueueItemView; previousDraft: string } | null>(null);
+  const removeQueueItem = queued.remove;
+  const focusComposerAtEnd = useCallback((textLength?: number) => {
+    requestAnimationFrame(() => {
+      const input = speech.inputProps.ref.current;
+      if (!input) return;
+      input.focus();
+      const end = textLength ?? input.value.length;
+      input.setSelectionRange(end, end);
+    });
+  }, [speech.inputProps.ref]);
+  useEffect(() => {
+    if (editingQueueItem && !queued.queue.items.some(item => item.id === editingQueueItem.item.id)) {
+      setEditingQueueItem(null);
+    }
+  }, [editingQueueItem, queued.queue.items]);
+  const cancelQueueEdit = useCallback(() => {
+    if (!editingQueueItem) return;
+    const restored = editingQueueItem.previousDraft;
+    setEditingQueueItem(null);
+    setDraft(restored);
+    setEditorVersion(version => version + 1);
+    focusComposerAtEnd(restored.length);
+  }, [editingQueueItem, focusComposerAtEnd, setDraft]);
+  const handleEditQueueItem = useCallback(async (item: ConversationQueueItemView) => {
+    if (item.editable === false) return;
+    if (item.attachmentNames.length === 0) {
+      const removed = await removeQueueItem(item.id);
+      if (!removed) return;
+      const baseDraft = editingQueueItem ? editingQueueItem.previousDraft : savedSession.draft;
+      if (editingQueueItem) setEditingQueueItem(null);
+      const nextDraft = baseDraft.trim() ? `${baseDraft.trimEnd()}\n${item.prompt}` : item.prompt;
+      setDraft(nextDraft);
+      setEditorVersion(version => version + 1);
+      focusComposerAtEnd(nextDraft.length);
+      return;
+    }
+    const previousDraft = editingQueueItem ? editingQueueItem.previousDraft : savedSession.draft;
+    setEditingQueueItem({ item, previousDraft });
+    setDraft(item.prompt);
+    setEditorVersion(version => version + 1);
+    focusComposerAtEnd(item.prompt.length);
+  }, [editingQueueItem, focusComposerAtEnd, removeQueueItem, savedSession, setDraft]);
+  const handleRemoveQueueItem = useCallback(async (entryId: string) => {
+    const ok = await removeQueueItem(entryId);
+    if (ok && editingQueueItem?.item.id === entryId) {
+      setDraft(editingQueueItem.previousDraft);
+      setEditorVersion(version => version + 1);
+      setEditingQueueItem(null);
+    }
+    return ok;
+  }, [editingQueueItem, removeQueueItem, setDraft]);
+
+  const canSend = editingQueueItem
+    ? (Boolean(mention.submissionText.trim()) || editingQueueItem.item.attachmentNames.length > 0)
+      && !conversationBusy && !queued.busy && !sending && !speech.busy && !attachmentsBusy && !mention.invalid && !mention.pending
+    : hasConversationInput(mention.submissionText, mention.attachments, mention.attachmentSessionId)
+      && !conversationBusy && !queued.busy && !canSkip && !sending && !speech.busy && !attachmentsBusy && !mention.invalid && !mention.pending;
   const send = async () => {
     if (!canSend || savedSession.sending) return;
+    if (editingQueueItem) {
+      const nextPrompt = mention.submissionText.trim();
+      const target = editingQueueItem;
+      if (nextPrompt === target.item.prompt) {
+        cancelQueueEdit();
+        return;
+      }
+      const ok = await queued.update(target.item.id, nextPrompt);
+      if (!ok) return;
+      setEditingQueueItem(null);
+      setDraft(target.previousDraft);
+      setEditorVersion(version => version + 1);
+      focusComposerAtEnd(target.previousDraft.length);
+      return;
+    }
     const text = withComposerConnector(mention.submissionText, savedSession.connectorId);
     const fingerprint = JSON.stringify([text, attachmentSession?.sessionId, mention.attachments.map(item => item.attachmentId), knowledge]);
     const messageId = savedSession.beginSend(fingerprint);
@@ -400,9 +471,11 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
               blockedRetry={blockedRetry}
               configurationPending={configurationPending}
               conversationBusy={conversationBusy}
+              editingId={editingQueueItem?.item.id ?? null}
               onPrioritize={handlePrioritize}
-              onUpdate={queued.update}
-              onRemove={queued.remove}
+              onEdit={handleEditQueueItem}
+              onCancelEdit={cancelQueueEdit}
+              onRemove={handleRemoveQueueItem}
               onReorder={queued.reorder}
               onResume={queued.resume}
               onRecover={queued.recover}
@@ -416,13 +489,22 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
                 {...speech.inputProps}
                 className="ent-ask-input"
                 value={draft}
-                placeholder={canSkip ? '队列已暂停，跳过本轮后可发送新消息' : queued.queue.paused ? blockedRetry ? '新消息将排队，当前队列已暂停' : '可继续添加信息，点击继续处理后依次执行' : isReplying ? '补充信息将排队依次处理' : `告诉 ${work.currentEmployeeName} 下一步要做什么`}
+                placeholder={editingQueueItem ? '修改排队消息内容（回车保存，Esc 取消）' : canSkip ? '队列已暂停，跳过本轮后可发送新消息' : queued.queue.paused ? blockedRetry ? '新消息将排队，当前队列已暂停' : '可继续添加信息，点击继续处理后依次执行' : isReplying ? '补充信息将排队依次处理' : `告诉 ${work.currentEmployeeName} 下一步要做什么`}
                 aria-label="给员工的下一句话"
                 {...mention.editorAria}
                 onChange={event => mention.change(event.currentTarget, (event.nativeEvent as InputEvent).inputType)}
                 onCompositionStart={() => { speech.inputProps.onCompositionStart(); mention.compositionStart(); }}
                 onCompositionEnd={event => { speech.inputProps.onCompositionEnd(); mention.compositionEnd(event.currentTarget); }}
-                onKeyDown={event => { mention.keyDown(event); speech.inputProps.onKeyDown(event); if (isSubmitEnter(event, speech.isComposing())) { event.preventDefault(); send(); } }}
+                onKeyDown={event => {
+                  mention.keyDown(event);
+                  speech.inputProps.onKeyDown(event);
+                  if (event.key === 'Escape' && editingQueueItem) {
+                    event.preventDefault();
+                    cancelQueueEdit();
+                    return;
+                  }
+                  if (isSubmitEnter(event, speech.isComposing())) { event.preventDefault(); send(); }
+                }}
               />
               <FileMentionChips mention={mention} />
               <div className="ent-ask-bar">
@@ -455,8 +537,8 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
                   )}
                   <ContextUsageIndicator taskId={work.id} scopeKey={workspace.attachmentScopeKey} />
                   <SpeechInputActions speech={speech} disabled={workspace.busy} />
-                  <button type="button" className="ent-ask-send" onClick={send} disabled={!canSend} aria-label="发送">
-                    <Send size={15} aria-hidden />
+                  <button type="button" className="ent-ask-send" onClick={send} disabled={!canSend} aria-label={editingQueueItem ? '保存修改' : '发送'} title={editingQueueItem ? '保存修改' : undefined}>
+                    {editingQueueItem ? <Check size={15} aria-hidden /> : <Send size={15} aria-hidden />}
                   </button>
                 </div>
               </div>

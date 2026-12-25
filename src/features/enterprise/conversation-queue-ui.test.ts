@@ -261,3 +261,41 @@ test('priority handoff hides paused stop copy and shows switching status while t
   assert.match(switchingHtml, /class="ent-queue-icon-btn send-now" disabled=""[^>]*aria-label="立即发送"/)
   assert.match(switchingHtml, /class="ent-ask-stop"/)
 })
+
+test('queue dock edits in the main composer without rendering a nested inline input box', () => {
+  const previousReact = Object.getOwnPropertyDescriptor(globalThis, 'React')
+  Object.defineProperty(globalThis, 'React', { configurable: true, value: React })
+  try {
+    const html = renderToStaticMarkup(React.createElement(ConversationQueueDock, {
+      queue: {
+        paused: false,
+        failed: null,
+        items: [{ id: 'with-file', prompt: '分析这份表格', createdAt: 1, attachmentNames: ['销量.xlsx'] }],
+      },
+      busy: false,
+      isActive: true,
+      workStatus: 'running',
+      over: false,
+      skipped: false,
+      blockedRetry: false,
+      configurationPending: false,
+      conversationBusy: false,
+      editingId: 'with-file',
+      onPrioritize: async () => undefined,
+      onEdit: () => undefined,
+      onCancelEdit: () => undefined,
+      onRemove: async () => true,
+      onReorder: async () => true,
+      onResume: async () => undefined,
+      onRecover: async () => undefined,
+      onStopWork: () => undefined,
+    }))
+    assert.match(html, /ent-queue-row is-editing/)
+    assert.match(html, /编辑中/)
+    assert.match(html, /aria-label="取消编辑"/)
+    assert.doesNotMatch(html, /<input|ent-queue-edit-form/)
+  } finally {
+    if (previousReact) Object.defineProperty(globalThis, 'React', previousReact)
+    else Reflect.deleteProperty(globalThis, 'React')
+  }
+})

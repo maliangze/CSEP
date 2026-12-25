@@ -426,8 +426,7 @@
   background: light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 8%));
   color: var(--ent-ink);
 }
-.ent-queue-icon-btn.send-now:hover:not(:disabled),
-.ent-queue-icon-btn.confirm:hover:not(:disabled) {
+.ent-queue-icon-btn.send-now:hover:not(:disabled) {
   color: var(--ent-brand-ink);
   background: var(--ent-brand-soft);
 }
@@ -439,35 +438,18 @@
   opacity: .4;
   cursor: not-allowed;
 }
-.ent-queue-edit-form {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
+.ent-queue-row.is-editing {
+  background: light-dark(rgb(0 0 0 / 3.5%), rgb(255 255 255 / 5%));
 }
-.ent-queue-edit-main {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-width: 0;
-  gap: 2px;
-}
-.ent-queue-edit-input {
-  width: 100%;
-  min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--ent-line-strong);
-  border-radius: 6px;
-  color: var(--ent-ink);
-  background: var(--ent-panel);
-  font: inherit;
-  font-size: 13px;
-}
-.ent-queue-edit-input:focus {
-  outline: none;
-  border-color: var(--ent-brand);
+.ent-queue-editing-tag {
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--ent-brand-ink);
+  background: var(--ent-brand-soft);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 .ent-conversation-process { margin: 0; color: var(--ent-ink-2); font-size: 12px; color-scheme: light; }
 .ent-shell.dark .ent-conversation-process { color-scheme: dark; }
