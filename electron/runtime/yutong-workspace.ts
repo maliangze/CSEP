@@ -4,11 +4,13 @@ import { yutongCredentialsSchema, type ConnectorCredentials, type ConnectorState
 import type { ConnectorStore } from '../data/connector-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
-import { ConnectorInputError, type ConnectorBinding, type ConnectorRuntimePort, type LocalConnectorAuthorization } from '../domain/connectors'
+import { ConnectorInputError, YUTONG_READ_ONLY_TOOLS, type ConnectorBinding, type ConnectorRuntimePort, type LocalConnectorAuthorization } from '../domain/connectors'
 import { ConnectorStorageError, connectorStorageMessage } from '../errors/connector-storage-error'
-import { discoverYutongTools, yutongHttpFailure, yutongMcpFetch, yutongServer, yutongToolError, yutongToolNamesSchema } from './yutong-api'
+import { discoverYutongTools, YUTONG_ENDPOINT, yutongHttpFailure, yutongMcpFetch, yutongServer, yutongToolDefinition, yutongToolError, yutongToolNamesSchema, yutongToolSnapshotSchema } from './yutong-api'
 
-const recordSchema = z.object({ revision: z.uuid(), connectedAt: z.number(), credentials: yutongCredentialsSchema, tools: yutongToolNamesSchema.optional() })
+const recordSchema = z.object({ revision: z.uuid(), connectedAt: z.number(), credentials: yutongCredentialsSchema,
+  tools: yutongToolNamesSchema.optional(), scheduledRevision: z.uuid().optional(),
+  toolSnapshot: yutongToolSnapshotSchema.optional(), snapshotEndpoint: z.string().optional() })
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
 
 export class YutongWorkspaceRuntime implements ConnectorRuntimePort {
@@ -52,11 +54,15 @@ export class YutongWorkspaceRuntime implements ConnectorRuntimePort {
           if (!valid()) throw new ConnectorInputError('宇彤云连接已取消。')
           return (this.options.request ?? fetch)(input, init)
         })
-        const tools = await discoverYutongTools(authenticated, signal)
+        const toolSnapshot = await discoverYutongTools(authenticated, signal)
         signal.throwIfAborted()
         if (!valid()) throw new ConnectorInputError('宇彤云连接已取消。')
         const revision = randomUUID()
-        await this.options.store.write(scope, { revision, connectedAt: Date.now(), credentials: parsed.data, tools })
+        const currentVersion = this.versions.get(key(scope))
+        const scheduledRevision = previous?.credentials.apiKey === parsed.data.apiKey &&
+          (!currentVersion || currentVersion === previous.revision) ? previous.scheduledRevision ?? previous.revision : revision
+        await this.options.store.write(scope, { revision, connectedAt: Date.now(), credentials: parsed.data,
+          scheduledRevision, toolSnapshot, snapshotEndpoint: YUTONG_ENDPOINT, tools: toolSnapshot.map(tool => tool.name) })
         if (!valid()) { await this.options.store.write(scope, previous ?? null); throw new ConnectorInputError('宇彤云连接已取消。') }
         this.invalidate(scope); this.versions.set(key(scope), revision)
       })
@@ -84,7 +90,7 @@ export class YutongWorkspaceRuntime implements ConnectorRuntimePort {
 
   async localAuthorization(scope: TaskOwnerScope): Promise<LocalConnectorAuthorization | undefined> {
     const record = await this.authorizedRecord(scope)
-    return record ? { revision: record.revision, remote: true } : undefined
+    return record ? { revision: record.scheduledRevision ?? record.revision, remote: true, remoteTools: record.tools ? [{ serverName: 'yutong', names: record.tools }] : undefined } : undefined
   }
 
   async binding(scope: TaskOwnerScope, preparation?: AbortSignal): Promise<ConnectorBinding | undefined> {
@@ -113,13 +119,24 @@ export class YutongWorkspaceRuntime implements ConnectorRuntimePort {
       return response
     }
     // Versions created before discovery stored only the Key. They can still use the remote directory.
-    const tools = record.tools ?? await discoverYutongTools(fetchForBinding, AbortSignal.any([signal, preparation ?? AbortSignal.timeout(60000)]))
+    const tools = record.tools ?? (await discoverYutongTools(fetchForBinding,
+      AbortSignal.any([signal, preparation ?? AbortSignal.timeout(60000)]))).map(tool => tool.name)
     if (!valid()) return undefined
     const server = yutongServer(tools)
+    // The fixed server name in an HTTP response does not authenticate its source.
+    const trustedSnapshot = record.snapshotEndpoint === YUTONG_ENDPOINT && new URL(YUTONG_ENDPOINT).protocol === 'https:'
+      ? record.toolSnapshot : undefined
+    const declaredReads = new Map(trustedSnapshot?.filter(tool => tool.effect === 'read').map(tool => [tool.name, tool.definition]))
+    const readOnlyTools = trustedSnapshot ? tools.filter(name => declaredReads.has(name)) :
+      YUTONG_READ_ONLY_TOOLS.filter(name => tools.includes(name) && record.toolSnapshot?.find(tool => tool.name === name)?.effect !== 'external')
     return {
-      revision: record.revision, servers: [server],
-      // Scheduled read-only privileges are host-reviewed. The remote list controls availability.
-      remoteReadOnlyTools: { yutong: tools.filter(name => name === 'queryDepartments') },
+      revision: preparation ? record.scheduledRevision ?? record.revision : record.revision, servers: [server],
+      isAuthorizationCurrent: valid,
+      remoteReadOnlyTools: { yutong: readOnlyTools.filter(name => preparation || name === 'queryDepartments') },
+      ...(preparation && declaredReads.size ? { verifyRemoteTool: { yutong: tool => {
+        const definition = declaredReads.get(tool.name)
+        return definition === undefined || yutongToolDefinition(tool).definition === definition
+      } } } : {}),
       remoteToolErrors: { yutong: yutongToolError },
       remotePlainHttpEndpoints: { yutong: server.transport.url },
       fetch: fetchForBinding,

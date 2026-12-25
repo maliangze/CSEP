@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ScheduledTaskStore } from './scheduled-task-store'
-import type { ScheduledDefinition } from '../../src/shared/scheduled-tasks'
+import type { ScheduledDefinition, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import type { ScheduledCreation } from '../../src/shared/scheduled-creation'
 
 test('creation change notifications reflect committed revisions and skip unchanged or failed writes', async t => {
@@ -41,6 +41,34 @@ test('pause metadata survives persistence while legacy definitions remain readab
     assert.equal((await store.read(scope)).definitions[0].pausedAt, 1000)
     assert.equal((await store.read(scope)).definitions.length, 1)
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test('scheduled store preserves query arguments in failed run history and rejects malformed arguments', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sep-scheduled-query-args-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const scope = { memberId: 'member', enterpriseId: 'enterprise' }
+  const store = new ScheduledTaskStore(dir)
+  const run: ScheduledOccurrence = {
+    id: 'run', definitionId: 'schedule', revision: 1, scheduledAt: 2000, taskId: 'task',
+    input: { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: dir, timezone: 'UTC', scheduledAt: 2000, permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } },
+    plan: { status: 'ready', objective: 'Report', instruction: 'Produce report', expectedOutput: 'Report',
+      deliverables: [], completionRequirements: [{ kind: 'query', id: 'query', tool: 'dingtalk_execute',
+        action: 'aitable record query', args: ['aitable', 'record', 'query', '--table-id', 'table'] }] },
+    status: 'failed', firstEligibleAt: 2000, startDeadline: 3000, startedAt: 2000, finishedAt: 2500,
+    nextRetryAt: null, error: null, attempts: [], stopReason: null,
+  }
+  await store.update(scope, () => undefined)
+  const envelope = { version: 1, owner: scope, definitions: [], occurrences: [run] }
+  await writeFile(store.file(scope), JSON.stringify(envelope))
+  assert.deepEqual((await store.read(scope)).occurrences[0].plan.completionRequirements, run.plan.completionRequirements)
+  await store.update(scope, () => undefined)
+  assert.deepEqual((await store.read(scope)).occurrences[0].plan.completionRequirements, run.plan.completionRequirements)
+
+  const [query] = run.plan.completionRequirements ?? []
+  if (query?.kind !== 'query') assert.fail('Expected a query in the historical run')
+  const invalid = { ...run, plan: { ...run.plan, completionRequirements: [{ ...query, args: [1] }] } }
+  await writeFile(store.file(scope), JSON.stringify({ ...envelope, occurrences: [invalid] }))
+  await assert.rejects(store.read(scope), /定时任务记录无法读取/)
 })
 
 test('scheduled store serializes mutations and does not hide a corrupt primary behind a backup', async () => {

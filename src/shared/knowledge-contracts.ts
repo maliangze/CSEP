@@ -12,6 +12,10 @@ function hasControlCharacters(value: string): boolean {
 }
 export const knowledgeIdSchema = z.string().min(1).max(256).refine(value => !hasControlCharacters(value) && value !== '.' && value !== '..')
 export const knowledgeRequestIdSchema = z.string().uuid()
+export const knowledgeDownloadRequestSchema = z.object({
+  knowledgeBaseId: knowledgeIdSchema,
+  documentId: knowledgeIdSchema,
+}).strict()
 const keySchema = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/)
 const etagSchema = z.string().min(1).max(512).refine(value => !/[\r\n]/.test(value))
 const pageFields = { page: z.number().int().min(1).default(1), pageSize: z.number().int().min(1).max(100).default(20), keyword: z.string().trim().max(200).optional() }
@@ -45,6 +49,7 @@ export const knowledgeRequestSchema = z.discriminatedUnion('action', [
 export type KnowledgeRequest = z.output<typeof knowledgeRequestSchema>
 export type KnowledgeRequestInput = z.input<typeof knowledgeRequestSchema>
 export type KnowledgeAction = KnowledgeRequest['action']
+export type KnowledgeDownloadRequest = z.output<typeof knowledgeDownloadRequestSchema>
 
 const flags = z.record(z.string(), z.boolean())
 export const knowledgeBaseSchema = z.object({

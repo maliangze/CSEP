@@ -44,7 +44,7 @@ const taskListFilters = {
   search: title.optional(),
   includeDeleted: z.boolean().optional(),
   group: z.enum(scheduledTaskGroups).optional()
-    .describe('Match the sidebar group: disabled (未启用), enabled (已启用), or history (历史记录). Use group and read total for counts; do not count enabled=false. History includes deleted tasks unless includeDeleted=false; ungrouped queries exclude them by default.'),
+    .describe('Match the sidebar group: disabled (已暂停), enabled (已启用), or history (历史记录). Use group and read total for counts; do not count enabled=false. History includes deleted tasks unless includeDeleted=false; ungrouped queries exclude them by default.'),
 }
 const includeGoal = z.literal(true).optional()
 const creationId = z.string().uuid()

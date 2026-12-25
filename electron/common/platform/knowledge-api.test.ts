@@ -1,11 +1,34 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { KnowledgeApi, KnowledgeApiError } from './knowledge-api'
+import { contentDispositionFilename, KnowledgeApi, KnowledgeApiError } from './knowledge-api'
 import { setLogSink, type LogRecord } from '../logger'
 
 const requestId = 'c49b8f02-2143-4a61-9d62-459c2cb82193'
 const noMatch = { status: 'NO_MATCH', results: [], actualStrategy: 'LEXICAL', degraded: false, partial: false, durationMs: 1 }
 describe('knowledge platform adapter', () => {
+  it('decodes a UTF-8 Content-Disposition filename for original downloads', () => {
+    assert.equal(contentDispositionFilename("attachment; filename*=UTF-8''%E7%9F%A5%E8%AF%86%E5%BA%93.md", 'fallback.md'), '知识库.md')
+    assert.equal(contentDispositionFilename('attachment; filename="guide.md"', 'fallback.md'), 'guide.md')
+    assert.equal(contentDispositionFilename('attachment; filename="../unsafe.md"', 'fallback.md'), '.._unsafe.md')
+  })
+
+  it('preserves SEP status, code, message and request ID for original download failures', async () => {
+    const api = new KnowledgeApi({
+      getAccessToken: async () => 'token',
+      fetch: async () => new Response(JSON.stringify({ code: 'ORIGINAL_UNAVAILABLE', message: '原文件暂不可下载', requestId: 'download-1' }), {
+        status: 404, headers: { 'content-type': 'application/json' },
+      }),
+    })
+    await assert.rejects(api.downloadDocument({ knowledgeBaseId: 'kb', documentId: 'doc' }), (error: unknown) => {
+      assert.ok(error instanceof KnowledgeApiError)
+      assert.equal(error.statusCode, 404)
+      assert.equal(error.platformCode, 'ORIGINAL_UNAVAILABLE')
+      assert.equal(error.requestId, 'download-1')
+      assert.equal(error.platformMessage, '原文件暂不可下载')
+      return true
+    })
+  })
+
   it('does not retry an explicitly refused or authentication-limited request', async () => {
     for (const [body, expectedMessage] of [
       [{ error: { retryable: false } }, /知识库请求过于频繁/],

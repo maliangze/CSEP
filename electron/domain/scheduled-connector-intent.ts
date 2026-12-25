@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { scheduledMcpServerName } from '../common/mcp-tool-name'
 import type { ConnectorId } from '../../src/shared/connectors'
 import type { ScheduledConnectorCatalog, ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
 
@@ -57,7 +57,7 @@ export function scheduledConnectorDependencies(goal: string, plan: ScheduledWork
   return (Object.keys(connectors) as ConnectorId[]).filter(id => {
     if (plan.requiredConnectors?.includes(id)) return true
     const prefix = id.replaceAll('-', '_')
-    const namespace = `c${createHash('sha256').update(`${id}:${id}`).digest('hex').slice(0, 18)}`
+    const namespace = scheduledMcpServerName(id, id)
     const tool = new RegExp(`(?:^|[^a-z0-9_])(?:${prefix}_(?:execute|schema|reference|discover|call)|mcp__(?:${prefix}|${namespace})__[a-z0-9_]+)(?![a-z0-9_])`, 'i')
     return plan.completionRequirements?.some(item => tool.test(item.tool)) ||
       plan.assessmentItems?.some(item => item.kind === 'external' && item.tool && tool.test(item.tool)) ||

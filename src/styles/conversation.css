@@ -207,6 +207,250 @@
 .ent-conversation-queue :is(li, p) { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ent-conversation-queue p { max-height: 100px; overflow-y: auto; }
 .ent-conversation-queue small { display: block; color: var(--ent-ink-3); }
+
+/* WorkBuddy-style docked queue tray flush with the composer card edges. */
+.ent-composer-dock { display: flex; flex-direction: column; width: 100%; color-scheme: light; }
+.ent-shell.dark .ent-composer-dock { color-scheme: dark; }
+.ent-composer-dock.has-queue {
+  padding: 0;
+  border: 0;
+  border-radius: 14px 14px var(--ent-radius-lg) var(--ent-radius-lg);
+  background: light-dark(#f3f3f4, #24212a);
+}
+.ent-composer-dock.has-queue > .ent-ask {
+  border: 1px solid light-dark(#e5e2e5, #3a3542);
+  border-radius: var(--ent-radius-lg);
+  background: var(--ent-panel);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
+}
+.ent-composer-dock.has-queue > .ent-ask:focus-within {
+  border-color: var(--ent-brand);
+  box-shadow: var(--ent-glow-ring);
+}
+.ent-conversation-queue-dock {
+  margin: 0;
+  padding: 6px 12px 6px 14px;
+  border: 0;
+  border-radius: 14px 14px 0 0;
+  background: transparent;
+  font-size: var(--ent-fs-ui);
+}
+.ent-queue-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  padding: 2px 0 4px;
+}
+.ent-queue-dock-head.has-body {
+  margin-bottom: 3px;
+  border-bottom: 1px solid light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 7%));
+}
+.ent-queue-dock-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ent-ink-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+.ent-queue-dock-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ent-ink-3);
+}
+.ent-queue-dock-dot.is-paused {
+  background: var(--ent-attention);
+}
+.ent-queue-dock-dot.is-failed {
+  background: var(--ent-danger);
+}
+.ent-queue-dock-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ent-queue-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--ent-ease), color var(--ent-ease), opacity var(--ent-ease);
+}
+.ent-queue-action-btn.primary {
+  color: #fff;
+  background: var(--ent-brand-solid);
+}
+.ent-queue-action-btn.primary:hover:not(:disabled) {
+  background: var(--ent-brand-hover);
+}
+.ent-queue-action-btn.ghost {
+  padding: 0 8px;
+  color: var(--ent-ink-3);
+  background: transparent;
+}
+.ent-queue-action-btn.ghost:hover:not(:disabled) {
+  color: var(--ent-danger);
+  background: var(--ent-danger-bg);
+}
+.ent-queue-action-btn:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+.ent-queue-action-btn:focus-visible,
+.ent-queue-icon-btn:focus-visible {
+  outline: 2px solid var(--ent-brand);
+  outline-offset: 1px;
+}
+.ent-queue-failed {
+  margin: 2px 0 4px;
+  padding: 5px 8px;
+  border: 1px solid var(--ent-danger-line);
+  border-radius: 6px;
+  background: var(--ent-danger-bg);
+  color: var(--ent-danger);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ent-queue-failed p {
+  margin: 0;
+  max-height: 76px;
+  overflow-y: auto;
+}
+.ent-queue-failed .ent-queue-failed-note {
+  margin-top: 3px;
+  color: var(--ent-ink-2);
+}
+.ent-conversation-queue-dock .ent-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 160px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.ent-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 3px 0;
+  border-radius: 6px;
+  transition: background var(--ent-ease), opacity var(--ent-ease);
+}
+.ent-queue-row + .ent-queue-row {
+  border-top: 1px solid light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 6%));
+}
+.ent-queue-row.is-draggable .ent-queue-grip {
+  cursor: grab;
+}
+.ent-queue-row.is-draggable:hover .ent-queue-grip {
+  opacity: .85;
+}
+.ent-queue-row.is-dragging {
+  opacity: .45;
+}
+.ent-queue-row.is-drag-over {
+  box-shadow: inset 0 2px 0 var(--ent-brand-solid);
+}
+.ent-queue-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: var(--ent-ink-3);
+  opacity: .45;
+  transition: opacity var(--ent-ease);
+}
+.ent-queue-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.ent-queue-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--ent-ink);
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ent-queue-attachments {
+  color: var(--ent-ink-3);
+  font-size: var(--ent-fs-note);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ent-queue-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+.ent-queue-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ent-ink-3);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--ent-ease), color var(--ent-ease);
+}
+.ent-queue-icon-btn:hover:not(:disabled) {
+  background: light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 8%));
+  color: var(--ent-ink);
+}
+.ent-queue-icon-btn.send-now:hover:not(:disabled) {
+  color: var(--ent-brand-ink);
+  background: var(--ent-brand-soft);
+}
+.ent-queue-icon-btn.danger:hover:not(:disabled) {
+  color: var(--ent-danger);
+  background: var(--ent-danger-bg);
+}
+.ent-queue-icon-btn:disabled {
+  opacity: .4;
+  cursor: not-allowed;
+}
+.ent-queue-row.is-editing {
+  background: light-dark(rgb(0 0 0 / 3.5%), rgb(255 255 255 / 5%));
+}
+.ent-queue-editing-tag {
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--ent-brand-ink);
+  background: var(--ent-brand-soft);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
 .ent-conversation-process { margin: 0; color: var(--ent-ink-2); font-size: 12px; color-scheme: light; }
 .ent-shell.dark .ent-conversation-process { color-scheme: dark; }
 .ent-conversation-reply { width: 100%; }

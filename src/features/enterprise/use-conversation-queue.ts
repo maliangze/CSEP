@@ -7,6 +7,7 @@ import { useFeedback } from '../../components/feedback/FeedbackProvider'
 export function useConversationQueue(taskId: string, scopeKey: string) {
   const [queue, setQueue] = useState<ConversationQueueView>({ paused: false, items: [], failed: null })
   const [busy, setBusy] = useState(false)
+  const [switching, setSwitching] = useState(false)
   const generation = useRef(0)
   const request = useRef(0)
   const resuming = useRef(false)
@@ -32,6 +33,7 @@ export function useConversationQueue(taskId: string, scopeKey: string) {
     let active = true
     setQueue({ paused: false, items: [], failed: null })
     setBusy(false)
+    setSwitching(false)
     resuming.current = false
     failedRead.current = false
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -55,24 +57,34 @@ export function useConversationQueue(taskId: string, scopeKey: string) {
       if (version === generation.current && notice.isCurrent()) {
         if (inConfirmation) return { success: false, message: feedbackMessage(error, operation) }
         notice.fail(error, operation)
+        void refresh()
       }
       return { success: false }
     }
     finally { if (version === generation.current) { resuming.current = false; setBusy(false) } }
   }, [capture, refresh])
   const prioritize = useCallback(async (entryId: string) => {
-    if (resuming.current) return
-    resuming.current = true
-    const version = generation.current, notice = capture()
-    setBusy(true)
+    const version = generation.current
+    setSwitching(true)
     try {
-      const result = await window.electronAPI.conversationQueue({ taskId, action: 'prioritize', entryId })
-      if (version !== generation.current || !notice.isCurrent()) return
-      if (!result.success) throw responseError(result, 'workRetry')
-      setQueue(conversationQueueViewSchema.parse(result.queue))
-    } catch (error) { if (version === generation.current && notice.isCurrent()) notice.fail(error, 'workRetry') }
-    finally { if (version === generation.current) { resuming.current = false; setBusy(false) } }
-  }, [taskId, capture])
+      const result = await changeQueue({ taskId, action: 'prioritize', entryId }, 'workRetry')
+      return result.success
+    } finally {
+      if (version === generation.current) setSwitching(false)
+    }
+  }, [taskId, changeQueue])
+  const remove = useCallback(async (entryId: string) => {
+    const result = await changeQueue({ taskId, action: 'remove', entryId }, 'workQueueUpdate')
+    return result.success
+  }, [taskId, changeQueue])
+  const update = useCallback(async (entryId: string, prompt: string) => {
+    const result = await changeQueue({ taskId, action: 'update', entryId, prompt }, 'workQueueUpdate')
+    return result.success
+  }, [taskId, changeQueue])
+  const reorder = useCallback(async (entryId: string, toIndex: number) => {
+    const result = await changeQueue({ taskId, action: 'reorder', entryId, toIndex }, 'workQueueUpdate')
+    return result.success
+  }, [taskId, changeQueue])
   const recover = useCallback(async () => {
     const failed = queue.failed, notice = capture()
     if (!failed?.recoveryConfirmationRequired) return
@@ -97,5 +109,5 @@ export function useConversationQueue(taskId: string, scopeKey: string) {
         : Promise.resolve({ success: false }),
     })
   }, [queue, capture, feedback, scopeKey, taskId, changeQueue])
-  return { queue, busy, refresh, resume: () => changeQueue({ taskId, action: 'resume' }, 'workRetry'), recover, prioritize, skip }
+  return { queue, busy, switching: switching || queue.switching === true, refresh, resume: () => changeQueue({ taskId, action: 'resume' }, 'workRetry'), recover, prioritize, remove, update, reorder, skip }
 }

@@ -1,6 +1,6 @@
 import {
-  KNOWLEDGE_MAX_FILE_MIB, knowledgeRequestSchema, knowledgeResponseSchemas,
-  type KnowledgeAction, type KnowledgeData, type KnowledgeRequest,
+  KNOWLEDGE_MAX_FILE_MIB, knowledgeDownloadRequestSchema, knowledgeRequestSchema, knowledgeResponseSchemas, restoreKnowledgeFilename,
+  type KnowledgeAction, type KnowledgeData, type KnowledgeDownloadRequest, type KnowledgeRequest,
 } from '../../../src/shared/knowledge-contracts'
 import { config } from '../config'
 import { AuthenticationRequiredError } from './authentication-required-error'
@@ -20,6 +20,7 @@ export class KnowledgeApiError extends Error {
     public readonly requestId?: string,
     public readonly retryAfterMs?: number,
     diagnostic?: ApiDiagnostic,
+    public readonly platformMessage?: string,
   ) {
     super(statusCode === 429 && isAuthenticationRateLimit(diagnostic) ? RUNTIME_FAILURE_MESSAGES.MODEL_AUTH_RATE_LIMITED
       : diagnostic?.source === 'upstream' ? '知识库依赖的上游服务暂不可用，请联系平台管理员。' : knowledgeErrorMessage(statusCode, platformCode))
@@ -79,6 +80,27 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 interface Definition { path: string; method: string; body?: unknown; key?: string; etag?: string; file?: { filename: string; bytes: Uint8Array } }
+export interface KnowledgeDocumentDownload {
+  filename: string
+  body: ReadableStream<Uint8Array>
+}
+function safeDownloadFilename(value: string | undefined, fallback: string): string {
+  const cleaned = [...restoreKnowledgeFilename(value ?? '')].map(character => {
+    const code = character.codePointAt(0)!
+    return /[\\/:*?"<>|]/.test(character) || code <= 0x1f || code === 0x7f ? '_' : character
+  }).join('').trim()
+  return cleaned || fallback
+}
+export function contentDispositionFilename(header: string | null, fallback: string): string {
+  if (!header) return fallback
+  const extended = /(?:^|;)\s*filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i.exec(header)?.[1]
+  if (extended) {
+    const encoded = extended.trim().replace(/^"(.*)"$/, '$1')
+    try { return safeDownloadFilename(decodeURIComponent(encoded), fallback) } catch { return safeDownloadFilename(encoded, fallback) }
+  }
+  const basic = /(?:^|;)\s*filename\s*=\s*(?:"([^"]*)"|([^;]*))/i.exec(header)
+  return safeDownloadFilename((basic?.[1] ?? basic?.[2])?.trim(), fallback)
+}
 function definition(r: KnowledgeRequest): Definition {
   const kb = 'kbId' in r ? '/knowledge-bases/' + encodeURIComponent(r.kbId) : '/knowledge-bases'
   const doc = 'docId' in r ? kb + '/documents/' + encodeURIComponent(r.docId) : kb + '/documents'
@@ -196,6 +218,39 @@ export class KnowledgeApi {
       }
     }
   }
+  async downloadDocument(raw: KnowledgeDownloadRequest, external?: AbortSignal): Promise<KnowledgeDocumentDownload> {
+    const request = knowledgeDownloadRequestSchema.parse(raw)
+    const control = external ?? new AbortController().signal
+    let refreshed = false
+    for (;;) {
+      if (control.aborted) throw new KnowledgeApiError(499)
+      let token: string | undefined
+      try {
+        token = await knowledgeAbortable(this.options.getAccessToken(refreshed), control)
+        const path = `/knowledge-bases/${encodeURIComponent(request.knowledgeBaseId)}/documents/${encodeURIComponent(request.documentId)}/download`
+        const response = await knowledgeAbortable(this.fetcher(this.baseUrl + path, {
+          method: 'GET',
+          headers: { Authorization: 'Bearer ' + token, ...platformSourceHeaders(this.options.webOrigin ?? config.SEP_WEB_ORIGIN), 'Cache-Control': 'no-store' },
+          credentials: 'omit', redirect: 'error', signal: control,
+        }), control)
+        if (!response.ok) {
+          const error = await this.responseError(response, control, token, true)
+          if (error.isUnauthorized && !refreshed) { refreshed = true; continue }
+          throw error
+        }
+        if (!response.body) throw new KnowledgeApiError(502, 'INVALID_RESPONSE')
+        return { filename: contentDispositionFilename(response.headers.get('content-disposition'), `document-${request.documentId}`), body: response.body }
+      } catch (error) {
+        if (control.aborted) throw new KnowledgeApiError(499)
+        if (error instanceof KnowledgeApiError) throw error
+        if (error instanceof AuthenticationRequiredError) throw new KnowledgeApiError(401)
+        if (error instanceof AuthApiError) throw new KnowledgeApiError(error.statusCode,
+          typeof error.error.diagnostic?.code === 'string' ? error.error.diagnostic.code : undefined, error.error.requestId, error.error.retryAfterMs, error.error.diagnostic,
+          error.message)
+        throw new KnowledgeApiError(0, undefined, undefined, undefined, transportApiDiagnostic(error, 'knowledge-download', token ? [token] : []))
+      }
+    }
+  }
   private async readJson(response: Response, signal: AbortSignal): Promise<unknown> {
     const reader = response.body?.getReader()
     if (!reader) throw new KnowledgeApiError(502, 'INVALID_RESPONSE')
@@ -218,17 +273,19 @@ export class KnowledgeApi {
       reader.releaseLock()
     }
   }
-  private async responseError(response: Response, signal: AbortSignal, token: string): Promise<KnowledgeApiError> {
+  private async responseError(response: Response, signal: AbortSignal, token: string, preservePlatformMessage = false): Promise<KnowledgeApiError> {
     const diagnostic = await readApiDiagnostic(response, 'knowledge', { maxBytes: 64 * 1024, signal, secrets: [token] })
     signal.throwIfAborted()
     const code = response.status === 403 && diagnostic.source !== 'upstream' && /Origin|Referer|CSRF/.test(diagnostic.message ?? '')
       ? 'SOURCE_REJECTED' : typeof diagnostic.code === 'string' ? diagnostic.code : undefined
     const now = (this.options.now ?? Date.now)()
-    return new KnowledgeApiError(response.status, code, diagnostic.sepRequestId, responseRetryDelay(response, diagnostic, now), diagnostic)
+    return new KnowledgeApiError(response.status, code, diagnostic.sepRequestId, responseRetryDelay(response, diagnostic, now), diagnostic,
+      preservePlatformMessage ? diagnostic.message : undefined)
   }
 }
 
 export interface KnowledgeApiPort {
   execute<R extends KnowledgeRequest>(request: R, signal?: AbortSignal): Promise<KnowledgeData<R['action']>>
+  downloadDocument?(request: KnowledgeDownloadRequest, signal?: AbortSignal): Promise<KnowledgeDocumentDownload>
 }
 export type { KnowledgeAction }

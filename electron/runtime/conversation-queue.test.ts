@@ -514,7 +514,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
         return disabled
       },
       plan: unexpected, confirm: unexpected, interpretTime: unexpected, workSource: unexpected,
-      create: unexpected, edit: unexpected, createFromWork: unexpected, editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
+      create: unexpected, createAndEnable: unexpected, edit: unexpected, createFromWork: unexpected, editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
       runScheduledTaskNow: unexpected, rerunScheduledRun: unexpected,
     },
     hasConversationScheduleDrafts: async () => true,
@@ -1196,4 +1196,361 @@ test('logout during initial-turn retry authorization cannot admit a late run', a
     assert.equal((await manager.getTask(task.id))?.activeRunId, null)
     assert.equal(started, false)
   } finally { authorize(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('deleting a queued message right as it starts interrupts the run and rolls back context cleanly', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'conversation-queue-delete-race-'))
+  const workspace = join(root, 'workspace'), data = join(root, 'data')
+  await mkdir(workspace)
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const manager = new TaskManager(data), runs = new TaskRunStore(data)
+  await manager.initialize()
+  await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+  const employee = { subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'http://unused' }
+  const task = await manager.createTask('delete race', 'initial prompt', workspace, employee.subscriptionId)
+  const firstDone = scriptJobDeferred<void>()
+  const secondStarted = scriptJobDeferred<void>()
+  const secondRelease = scriptJobDeferred<void>()
+  let secondAborted = false
+  let secondRolledBack = false
+  let secondCompleted = false
+  const runtime: TaskRuntime = new TaskRuntime({
+    taskManager: manager,
+    taskRunStore: runs,
+    userDataDir: data,
+    getTaskWorkspaceRoot: () => workspace,
+    resolveEmployee: () => employee,
+    authorizeEmployee: async () => employee,
+    getRefreshToken: () => 'fixture',
+    onAuthenticationRequired() {},
+    onEvent() {},
+    onApprovalRequest() {},
+    onConversationSettled: (id, runId) => queue.settled(id, runId),
+    createWorker: options => ({
+      async run() {
+        const ctx = options.context
+        if (ctx.runId === 'to-delete') {
+          secondStarted.resolve()
+          await secondRelease.promise
+          if (!secondAborted) secondCompleted = true
+          return
+        }
+        await mkdir(ctx.sessionDir, { recursive: true })
+        const file = join(ctx.sessionDir, 'session.jsonl')
+        await writeFile(file, '{}\n')
+        await options.onSessionCreated?.({ sessionId: 'shared', sessionFile: file })
+        await firstDone.promise
+      },
+      async abort() {
+        if (options.context.runId === 'to-delete') {
+          secondAborted = true
+          secondRelease.resolve()
+        }
+      },
+      async discardCurrentTurnFromContext() {
+        if (options.context.runId === 'to-delete') secondRolledBack = true
+      },
+      async dispose() {},
+    }),
+  })
+  const queue: ConversationQueueService = new ConversationQueueService({
+    scope: { currentScope: () => manager.getCurrentUserScope() },
+    store: new ConversationQueueStore(data),
+    getTask: id => manager.getTask(id),
+    isBusy: id => runtime.hasConversationRun(id),
+    interruptCurrent: (id, runId, mode) => runtime.interruptConversation(id, runId, mode),
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
+    retry: (id, signal) => runtime.retryTask(id, { conversation: true, signal }),
+  })
+  try {
+    await runtime.executeTask(task.id, { conversation: true })
+    await queue.enqueue(task.id, { id: 'to-delete', prompt: '不要执行这条' }, async () => ({}))
+    firstDone.resolve()
+    await secondStarted.promise
+
+    // User clicks delete just after the backend transitioned the queued item to active.
+    const view = await queue.remove(task.id, 'to-delete')
+    assert.equal(secondAborted, true)
+    assert.equal(secondRolledBack, true)
+    assert.equal(secondCompleted, false)
+    assert.equal(view.failed, null)
+    assert.equal(view.paused, false)
+    assert.deepEqual(view.items, [])
+    assert.equal((await manager.getTask(task.id))?.activeRunId, null)
+  } finally {
+    firstDone.resolve()
+    secondRelease.resolve()
+    queue.stop()
+    await runtime.stopAll()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('priority send-now preserves partial reply context instead of discarding the interrupted turn', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'conversation-queue-steer-'))
+  const workspace = join(root, 'workspace'), data = join(root, 'data')
+  await mkdir(workspace)
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const manager = new TaskManager(data), runs = new TaskRunStore(data)
+  await manager.initialize()
+  await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+  const employee = { subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'http://unused' }
+  const task = await manager.createTask('steer context', '请列三点方案', workspace, employee.subscriptionId)
+  const firstStreaming = scriptJobDeferred<void>()
+  const firstRelease = scriptJobDeferred<void>()
+  const steerDone = scriptJobDeferred<void>()
+  let preservedPartial: string | undefined
+  let discarded = false
+  const runtime: TaskRuntime = new TaskRuntime({
+    taskManager: manager,
+    taskRunStore: runs,
+    userDataDir: data,
+    getTaskWorkspaceRoot: () => workspace,
+    resolveEmployee: () => employee,
+    authorizeEmployee: async () => employee,
+    getRefreshToken: () => 'fixture',
+    onAuthenticationRequired() {},
+    onEvent() {},
+    onApprovalRequest() {},
+    onConversationSettled: (id, runId) => queue.settled(id, runId),
+    createWorker: options => ({
+      async run() {
+        const ctx = options.context
+        if (ctx.runId === 'steer-msg') {
+          await options.onEvent({ taskId: task.id, runId: ctx.runId, subscriptionId: ctx.subscriptionId,
+            type: 'text_delta', sequence: 1, occurredAt: Date.now(), data: { text: '好的，已改为先做原型。' } })
+          steerDone.resolve()
+          return
+        }
+        await mkdir(ctx.sessionDir, { recursive: true })
+        const file = join(ctx.sessionDir, 'session.jsonl')
+        await writeFile(file, '{"type":"session","version":3,"id":"shared","timestamp":"2026-01-01T00:00:00.000Z","cwd":"."}\n')
+        await options.onSessionCreated?.({ sessionId: 'shared', sessionFile: file })
+        await options.onEvent({ taskId: task.id, runId: ctx.runId, subscriptionId: ctx.subscriptionId,
+          type: 'text_delta', sequence: 1, occurredAt: Date.now(), data: { text: '第一点：先做需求评审' } })
+        firstStreaming.resolve()
+        await firstRelease.promise
+      },
+      async abort() { firstRelease.resolve() },
+      async discardCurrentTurnFromContext() { discarded = true },
+      async preserveInterruptedTurnInContext(partialText) { preservedPartial = partialText },
+      async dispose() {},
+    }),
+  })
+  const queue: ConversationQueueService = new ConversationQueueService({
+    scope: { currentScope: () => manager.getCurrentUserScope() },
+    store: new ConversationQueueStore(data),
+    getTask: id => manager.getTask(id),
+    isBusy: id => runtime.hasConversationRun(id),
+    interruptCurrent: (id, runId, mode) => runtime.interruptConversation(id, runId, mode),
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
+    retry: (id, signal) => runtime.retryTask(id, { conversation: true, signal }),
+  })
+  try {
+    await runtime.executeTask(task.id, { conversation: true })
+    await firstStreaming.promise
+    await queue.enqueue(task.id, { id: 'steer-msg', prompt: '停，第一点改成先做原型' }, async () => ({}))
+    await queue.prioritize(task.id, 'steer-msg')
+    await steerDone.promise
+    await waitFor(async () => (await manager.getTask(task.id))?.status === 'completed' && !runtime.hasConversationRun(task.id))
+
+    assert.equal(preservedPartial, '第一点：先做需求评审')
+    assert.equal(discarded, false)
+    const view = await queue.view(task.id)
+    assert.equal(view.failed, null)
+    assert.equal(view.paused, false)
+    assert.deepEqual(view.items, [])
+  } finally {
+    firstRelease.resolve()
+    queue.stop()
+    await runtime.stopAll()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('priority send-now clears startingRuns immediately and records no failure error when worker.run rejects on abort', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'conversation-queue-steer-abort-'))
+  const workspace = join(root, 'workspace'), data = join(root, 'data')
+  await mkdir(workspace)
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const observedErrors: Array<string | null> = []
+  let watchedTaskId = ''
+  const manager = new TaskManager(data, {
+    taskUpdated(updated) { if (updated.id === watchedTaskId) observedErrors.push(updated.error) },
+    taskListUpdated() {},
+  }), runs = new TaskRunStore(data)
+  await manager.initialize()
+  await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+  const employee = { subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'http://unused' }
+  const task = await manager.createTask('steer abort error', '先做一份详细分析', workspace, employee.subscriptionId)
+  watchedTaskId = task.id
+  const firstStarted = scriptJobDeferred<void>()
+  const firstAborted = scriptJobDeferred<void>()
+  const secondStarted = scriptJobDeferred<void>()
+  const secondRelease = scriptJobDeferred<void>()
+  const observedEvents: Array<{ type: string; data: unknown }> = []
+  const runtime: TaskRuntime = new TaskRuntime({
+    taskManager: manager,
+    taskRunStore: runs,
+    userDataDir: data,
+    getTaskWorkspaceRoot: () => workspace,
+    resolveEmployee: () => employee,
+    authorizeEmployee: async () => employee,
+    getRefreshToken: () => 'fixture',
+    onAuthenticationRequired() {},
+    onEvent(event) { observedEvents.push({ type: event.type, data: event.data }) },
+    onApprovalRequest() {},
+    onConversationSettled: (id, runId) => queue.settled(id, runId),
+    createWorker: options => ({
+      async run() {
+        const ctx = options.context
+        if (ctx.runId === 'steer-now') {
+          secondStarted.resolve()
+          await secondRelease.promise
+          return
+        }
+        await mkdir(ctx.sessionDir, { recursive: true })
+        const file = join(ctx.sessionDir, 'session.jsonl')
+        await writeFile(file, '{"type":"session","version":3,"id":"shared","timestamp":"2026-01-01T00:00:00.000Z","cwd":"."}\n')
+        await options.onSessionCreated?.({ sessionId: 'shared', sessionFile: file })
+        firstStarted.resolve()
+        await firstAborted.promise
+        throw new Error('Agent run was aborted.')
+      },
+      async abort() {
+        if (options.context.runId !== 'steer-now') firstAborted.resolve()
+        else secondRelease.resolve()
+      },
+      async preserveInterruptedTurnInContext() {},
+      async dispose() {},
+    }),
+  })
+  const queue: ConversationQueueService = new ConversationQueueService({
+    scope: { currentScope: () => manager.getCurrentUserScope() },
+    store: new ConversationQueueStore(data),
+    getTask: id => manager.getTask(id),
+    isBusy: id => runtime.hasConversationRun(id),
+    interruptCurrent: (id, runId, mode) => runtime.interruptConversation(id, runId, mode),
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
+    retry: (id, signal) => runtime.retryTask(id, { conversation: true, signal }),
+  })
+  try {
+    await runtime.executeTask(task.id, { conversation: true })
+    await firstStarted.promise
+    await queue.enqueue(task.id, { id: 'steer-now', prompt: '你是谁' }, async () => ({}))
+
+    await queue.prioritize(task.id, 'steer-now')
+
+    // Turn 2 must already be admitted and dequeued before prioritize() resolves (no startingRuns stall).
+    const rightAfterPrioritize = await manager.getTask(task.id)
+    assert.equal(rightAfterPrioritize?.activeRunId, 'steer-now')
+    assert.equal(rightAfterPrioritize?.error, null)
+    const viewRightAfter = await queue.view(task.id)
+    assert.deepEqual(viewRightAfter.items, [])
+    assert.equal(viewRightAfter.switching, undefined)
+
+    await secondStarted.promise
+    secondRelease.resolve()
+    await waitFor(async () => (await manager.getTask(task.id))?.status === 'completed' && !runtime.hasConversationRun(task.id))
+
+    const runRecords = await runs.list(owner, task.id)
+    const firstRun = runRecords.find(run => run.id !== 'steer-now')
+    assert.ok(firstRun)
+    assert.equal(firstRun.outcome, 'interrupted')
+    assert.equal(firstRun.error, null)
+    const timeline = await runs.events.getTimeline(owner, task.id, firstRun.id)
+    const interruptedEvents = timeline.filter(event => event.type === 'run_interrupted')
+    assert.equal(interruptedEvents.length, 1)
+    assert.equal(interruptedEvents[0]?.data, null)
+    assert.equal(observedEvents.some(event => event.type === 'run_failure_notice'), false)
+    assert.ok(observedErrors.every(error => error === null), `unexpected transient task errors: ${JSON.stringify(observedErrors)}`)
+  } finally {
+    firstAborted.resolve()
+    secondRelease.resolve()
+    queue.stop()
+    await runtime.stopAll()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('sending a new message after Turn 1 fails before creating a session starts cleanly without retrying Turn 1', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'conversation-queue-after-turn1-fail-'))
+  const workspace = join(root, 'workspace'), data = join(root, 'data')
+  await mkdir(workspace)
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const manager = new TaskManager(data), runs = new TaskRunStore(data)
+  await manager.initialize()
+  await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+  const employee = { subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'http://unused' }
+  const task = await manager.createTask('turn1 fail bypass', '旧的报错请求', workspace, employee.subscriptionId)
+  const executedPrompts: string[] = []
+  let retryCalls = 0
+  const runtime: TaskRuntime = new TaskRuntime({
+    taskManager: manager,
+    taskRunStore: runs,
+    userDataDir: data,
+    getTaskWorkspaceRoot: () => workspace,
+    resolveEmployee: () => employee,
+    authorizeEmployee: async () => employee,
+    getRefreshToken: () => 'fixture',
+    onAuthenticationRequired() {},
+    onEvent() {},
+    onApprovalRequest() {},
+    onConversationSettled: (id, runId) => queue.settled(id, runId),
+    createWorker: options => ({
+      async run(prompt) {
+        const clean = prompt.split('\n\n【', 1)[0]!
+        executedPrompts.push(clean)
+        if (options.context.runId !== 'fresh-after-fail') {
+          throw new Error('Request timed out.')
+        }
+        await mkdir(options.context.sessionDir, { recursive: true })
+        const file = join(options.context.sessionDir, 'session.jsonl')
+        await writeFile(file, '{"type":"session","version":3,"id":"fresh","timestamp":"2026-01-01T00:00:00.000Z","cwd":"."}\n')
+        await options.onSessionCreated?.({ sessionId: 'fresh', sessionFile: file })
+        await options.onEvent({
+          taskId: task.id,
+          runId: options.context.runId,
+          subscriptionId: options.context.subscriptionId,
+          type: 'text_delta',
+          sequence: 1,
+          occurredAt: Date.now(),
+          data: { text: '新消息已直接回复' },
+        })
+      },
+      async abort() {},
+      async dispose() {},
+    }),
+  })
+  const queue: ConversationQueueService = new ConversationQueueService({
+    scope: { currentScope: () => manager.getCurrentUserScope() },
+    store: new ConversationQueueStore(data),
+    getTask: id => manager.getTask(id),
+    isBusy: id => runtime.hasConversationRun(id),
+    interruptCurrent: (id, runId, mode) => runtime.interruptConversation(id, runId, mode),
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
+    retry: async (id, signal) => {
+      retryCalls++
+      await runtime.retryTask(id, { conversation: true, signal })
+    },
+  })
+  try {
+    await runtime.executeTask(task.id, { conversation: true })
+    await waitFor(async () => (await manager.getTask(task.id))?.status === 'failed' && !runtime.hasConversationRun(task.id))
+
+    const sent = await queue.enqueue(task.id, { id: 'fresh-after-fail', prompt: '新的正常问题' }, async () => ({}))
+    assert.equal(sent.queued, false)
+    await waitFor(async () => (await manager.getTask(task.id))?.status === 'completed' && !runtime.hasConversationRun(task.id))
+
+    assert.equal(retryCalls, 0)
+    assert.deepEqual(executedPrompts, ['旧的报错请求', '新的正常问题'])
+    const view = await queue.view(task.id)
+    assert.equal(view.paused, false)
+    assert.equal(view.failed, null)
+    assert.deepEqual(view.items, [])
+  } finally {
+    queue.stop()
+    await runtime.stopAll()
+    await rm(root, { recursive: true, force: true })
+  }
 })

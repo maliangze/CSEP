@@ -22,6 +22,7 @@ export interface PiAgentSession {
   getSettledResponse?(): { text: string; stopReason?: string }
   getContextCheckpoint?(): string | null
   restoreContextCheckpoint?(checkpoint: string | null): Promise<void>
+  preserveInterruptedTurnInContext?(checkpoint: string | null, partialText?: string): Promise<void>
   prompt(text: string, options?: { images?: readonly { type: 'image'; data: string; mimeType: string }[]; scriptSummary?: { jobId: string } }): Promise<void>
   abort(): Promise<void>
   subscribe(listener: (event: PiAgentEvent) => void): () => void

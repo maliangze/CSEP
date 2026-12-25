@@ -481,7 +481,7 @@ for (const outcome of ['success', 'failure']) test('scheduled task actions stay 
   await page.goto(base)
   const nav = page.getByRole('complementary', { name: '定时任务导航' })
   const pane = page.getByRole('region', { name: '定时任务内容' })
-  const disabledGroup = nav.getByRole('region', { name: '未启用的定时任务' })
+  const disabledGroup = nav.getByRole('region', { name: '已暂停的定时任务' })
   const openTask = name => disabledGroup.getByRole('button', { name: new RegExp('^' + name) }).click()
   const openMenu = name => nav.getByRole('button', { name: '更多操作：' + name, exact: true }).click()
   const menuItem = name => page.getByRole('menuitem', { name, exact: true })

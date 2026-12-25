@@ -17,6 +17,7 @@ import { readWorkspaceFile, resolveDeliveryFiles } from '../data/arrangement-del
 import { deliveryPathKey, DeliveryExecutionError, deliveryPlanIssues, externalOutcomeUncertainCode, matchesDeliveryPath, parseRecordedDeliverySubmission, SCHEDULED_TEXT_DELIVERY_TOOL, type DeliveryIssue, type FinalDeliveryFile, type NodeDeliveryProgress } from '../domain/arrangement-delivery'
 import { isManagedTextPath } from '../common/managed-text-files'
 import { hasScheduledImageContract, scheduledCreateOnlyRule, scheduledFileConflict, scheduledFullFileAccessRule, scheduledSkillUnavailable, ScheduledPathDeniedError } from '../domain/scheduled-task'
+import { scheduledExternalWorkTool } from '../domain/scheduled-failure-evidence'
 import { retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
 import { attachmentSpreadsheetFormat } from '../../src/shared/document-formats'
 import { assertScheduledPathAvailable } from '../data/scheduled-output-directory'
@@ -1056,7 +1057,7 @@ export class ArrangementExecutor {
           if (result.status === 'accepted') {
             output = result.submission.summary
             if (plan.scheduledOrigin && result.submission.externalWorkBlocked) {
-              const toolName = navigationStatus ? 'mcp__playwright__browser_navigate' : 'scheduled_external_work'
+              const toolName = navigationStatus ? 'mcp__playwright__browser_navigate' : scheduledExternalWorkTool
               await this.options.scheduledTools?.recordBlocked?.(toolName, 'not-attempted', navigationStatus)
               await this.options.onEvent({ taskId, runId: nodeRunId, subscriptionId: node.subscriptionId,
                 type: 'scheduled_operation_failed', data: { toolName }, occurredAt: Date.now(), sequence: 0 })

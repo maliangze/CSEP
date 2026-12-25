@@ -4,7 +4,7 @@ import { scheduledOperationRows, scheduledSendProblems } from '../../shared/sche
 import { scheduledWechatSubmittedCode } from '../../shared/scheduled-wechat-delivery'
 import { scheduledOperationSubmittedCode } from '../../shared/scheduled-assessment'
 export { scheduledFollowupFilePermission } from '../../shared/scheduled-tasks'
-import { scheduledRunNowRestriction, scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
+import { scheduledRunNowRestriction, scheduledRunRecordedAt, scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
 import type { ScheduledFollowup } from '../../shared/scheduled-output-requirements'
 import type { ScheduledTaskOperation } from './scheduled-task-client'
 import type { AppRoute, WorkItem } from './types'
@@ -59,6 +59,11 @@ export function scheduledWorkRecords(works: readonly WorkItem[]): {
 
 export function scheduledHistoryRoute(source: Pick<ScheduledFollowup, 'definitionId' | 'occurrenceId'>): AppRoute {
   return { name: 'scheduled', taskId: source.definitionId, runId: source.occurrenceId, view: 'history' }
+}
+
+export function scheduledTaskRuns(data: ScheduledSnapshot | null, definitionId: string): ScheduledOccurrence[] {
+  return data?.occurrences.filter(run => run.definitionId === definitionId)
+    .sort((a, b) => scheduledRunRecordedAt(b) - scheduledRunRecordedAt(a) || Number(Boolean(b.manualRetry)) - Number(Boolean(a.manualRetry))) ?? []
 }
 
 export const RUN_LABELS: Record<ScheduledRunStatus, string> = {

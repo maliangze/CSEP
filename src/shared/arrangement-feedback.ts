@@ -8,7 +8,7 @@ export const FEEDBACK_OPERATIONS = {
   attachment: '附件操作', speech: '语音输入', directory: '工作目录选择',
   workList: '工作记录加载', workType: '工作类型读取', workMessages: '历史对话加载',
   workPlan: '工作计划加载', workExecution: '工作执行状态加载', workTimeline: '工作过程加载',
-  workSend: '消息发送', workQueueRead: '对话队列读取', workSwitch: '伙伴切换', workConfirm: '工作步骤确认',
+  workSend: '消息发送', workQueueRead: '对话队列读取', workQueueUpdate: '待发消息更新', workSwitch: '伙伴切换', workConfirm: '工作步骤确认',
   workModel: '模型切换',
   workStop: '工作终止', workRetry: '工作重试', workSkip: '跳过未完成轮次', workDelete: '工作记录删除',
   workRename: '工作名称保存', workPin: '工作置顶', workUnpin: '取消置顶',

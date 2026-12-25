@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { YutongCredentials } from '../../src/shared/connectors'
 import { ConnectorInputError } from '../domain/connectors'
@@ -65,13 +66,28 @@ export function yutongMcpFetch(credentials: YutongCredentials, signal: AbortSign
   }
 }
 
-export async function discoverYutongTools(authenticated: typeof fetch, signal: AbortSignal): Promise<string[]> {
+export const yutongToolSnapshotSchema = z.array(z.object({
+  name: z.string().min(1).max(128),
+  effect: z.enum(['read', 'external', 'unknown']),
+  definition: z.string().regex(/^[a-f0-9]{64}$/),
+})).max(128).refine(tools => new Set(tools.map(tool => tool.name)).size === tools.length)
+
+type YutongToolSnapshot = z.infer<typeof yutongToolSnapshotSchema>[number]
+
+export function yutongToolDefinition(tool: { name: string; inputSchema: unknown; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }): YutongToolSnapshot {
+  const { readOnlyHint, destructiveHint } = tool.annotations ?? {}
+  const effect = destructiveHint === true || readOnlyHint === false ? 'external' : readOnlyHint === true ? 'read' : 'unknown'
+  const definition = createHash('sha256').update(JSON.stringify([tool.inputSchema, effect])).digest('hex')
+  return { name: tool.name, effect, definition }
+}
+
+export async function discoverYutongTools(authenticated: typeof fetch, signal: AbortSignal): Promise<YutongToolSnapshot[]> {
   const tools = await discoverMcpServerTools(yutongServer(), '.', { name: 'yutong-open', fetch: async (input, init) => {
     const response = await authenticated(input, init)
     if (response.status === 401) { await response.body?.cancel(); throw yutongHttpFailure(401) }
     return response
   } }, signal)
-  const names = yutongToolNamesSchema.safeParse(tools.map(tool => tool.name))
-  if (!names.success) throw new ConnectorInputError('宇彤云返回的工具列表无效，请联系平台管理员。')
-  return names.data
+  const snapshot = yutongToolSnapshotSchema.safeParse(tools.map(yutongToolDefinition))
+  if (!snapshot.success) throw new ConnectorInputError('宇彤云返回的工具列表无效，请联系平台管理员。')
+  return snapshot.data
 }

@@ -314,6 +314,9 @@ export class ConversationService {
     const current = requireScope(this.deps.scope)
     if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
     if (action === 'skip') return this.deps.queue.skip(taskId, input.skipToken)
+    if (action === 'remove') return this.deps.queue.remove(taskId, input.entryId)
+    if (action === 'update') return this.deps.queue.update(taskId, input.entryId, input.prompt)
+    if (action === 'reorder') return this.deps.queue.reorder(taskId, input.entryId, input.toIndex)
     if (action === 'resume') await this.deps.queue.resume(taskId)
     if (action === 'prioritize') {
       await this.deps.queue.prioritize(taskId, input.entryId)

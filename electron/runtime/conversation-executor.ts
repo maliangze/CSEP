@@ -1026,11 +1026,19 @@ export class ConversationExecutor {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       })
       if (active) {
+        if (queued.signal?.aborted && active.control === 'none') {
+          active.control = !wechat && !wecom && !queued.scriptSummary && runCreated ? 'discard-interrupt' : 'interrupt'
+        }
         if (!artifactsScanned) {
           await this.collectConversationArtifacts(taskId, runId, task.workDir ?? this.options.workspaceRoot(), artifactDirectory, startedAt, scope)
           artifactsScanned = true
         }
         await this.finalize(active, queued, scope, runCreated, error, diagnosticAvailable)
+      } else if (queued.signal?.aborted) {
+        await this.options.taskManager
+          .settleTaskRun(taskId, runId, TaskStatus.INTERRUPTED)
+          .catch(() => undefined)
+        this.options.onFinished?.({ taskId, runId, status: 'INTERRUPTED', completedAt: Date.now() })
       } else {
         await this.options.taskManager
           .settleTaskRun(taskId, runId, TaskStatus.FAILED, runtimeFeedback(error).message)
@@ -1278,7 +1286,10 @@ export class ConversationExecutor {
     const sharedSession = await contextStore.getSharedSession()
     const firstInput = !!recovery.runId && !task.lastRunId && (task.status === TaskStatus.PENDING || task.status === TaskStatus.PAUSED) &&
       !task.prompt.trim() && !task.scheduledOrigin && arrangement?.mode === 'conversation' && !arrangement.inputSnapshot?.attachments.length
-    if (!sharedSession?.sessionFile && !firstInput && !recovery.wecomTurn?.group) throw new ConversationRecoveryError('SESSION_UNRECOVERABLE', 'No resumable Pi session is available for this conversation.')
+    const failedBeforeSession = !!recovery.runId && !sharedSession?.sessionFile && !task.scheduledOrigin
+      && (task.status === TaskStatus.FAILED || task.executionHealth === 'start-failed')
+      && !(await this.options.taskRunStore.list(scope, taskId)).some(run => run.outcome === 'completed')
+    if (!sharedSession?.sessionFile && !firstInput && !failedBeforeSession && !recovery.wecomTurn?.group) throw new ConversationRecoveryError('SESSION_UNRECOVERABLE', 'No resumable Pi session is available for this conversation.')
 
     let resumeSessionFile = recovery.wecomTurn?.group ? undefined : sharedSession?.sessionFile ?? undefined
     let degradedRecovery: QueuedRun['degradedRecovery']
@@ -1367,14 +1378,16 @@ export class ConversationExecutor {
   ): Promise<void> {
     let outcome: TaskRunOutcome = active.control === 'cancel'
       ? 'cancelled'
-      : active.control === 'interrupt' || active.control === 'priority-interrupt'
+      : active.control === 'interrupt' || active.control === 'priority-interrupt' || active.control === 'discard-interrupt'
         ? 'interrupted'
         : active.control === 'pause'
           ? 'stopped'
           : failure ? 'failed' : 'completed'
     let error = active.control === 'cancel'
       ? active.controlReason
-      : failure ? runtimeFeedback(failure).message : undefined
+      : active.control === 'none' && failure
+        ? runtimeFeedback(failure).message
+        : undefined
 
     let finalizationFailure: unknown
     const persist = async (stage: string, operation: () => unknown): Promise<void> => {
@@ -1419,12 +1432,18 @@ export class ConversationExecutor {
         data: outcome === 'failed' && diagnosticAvailable ? { error, diagnosticAvailable: true } : error ? { error } : null,
       }))
     }
-    if (active.control === 'priority-interrupt') {
+    let buffered: string | undefined
+    if ((active.control === 'priority-interrupt' || active.control === 'discard-interrupt') && runCreated) {
       await persist('event-drain-before-context-rollback', () => this.options.events.drain(active.taskId))
+      buffered = this.options.events.takeResponse(active.runId)
       if (!finalizationFailure) {
         try {
-          if (!active.worker.discardCurrentTurnFromContext) throw new Error('The worker cannot restore its conversation checkpoint.')
-          await active.worker.discardCurrentTurnFromContext()
+          if (active.control === 'priority-interrupt' && active.worker.preserveInterruptedTurnInContext) {
+            await active.worker.preserveInterruptedTurnInContext(buffered)
+          } else {
+            if (!active.worker.discardCurrentTurnFromContext) throw new Error('The worker cannot restore its conversation checkpoint.')
+            await active.worker.discardCurrentTurnFromContext()
+          }
         } catch (cause) {
           outcome = 'failed'
           error = '中断后无法恢复对话上下文，队列已暂停。'
@@ -1437,10 +1456,13 @@ export class ConversationExecutor {
         outcome = 'failed'
         error = '中断后无法安全恢复对话上下文，队列已暂停。'
       }
+    } else {
+      buffered = this.options.events.takeResponse(active.runId)
     }
-    const buffered = this.options.events.takeResponse(active.runId)
-    const response = queued.wechatBinding ? (outcome === 'completed' ? validatedReply : undefined) :
-      queued.wechatTurn && outcome === 'completed' ? validatedReply ?? buffered : buffered
+    const response = active.control === 'discard-interrupt'
+      ? undefined
+      : queued.wechatBinding ? (outcome === 'completed' ? validatedReply : undefined) :
+        queued.wechatTurn && outcome === 'completed' ? validatedReply ?? buffered : buffered
     if (response && !queued.wechatBinding) {
       await cleanupRun(active.taskId, active.runId, [['monitor-output', () => this.options.onOutput?.({
         taskId: active.taskId,
