@@ -503,7 +503,7 @@ describe('conversation task lifecycle', () => {
           }
         },
         updateConversationSchedule: unexpected, pause: unexpected, plan: unexpected, confirm: unexpected,
-        interpretTime: unexpected, workSource: unexpected, create: unexpected, edit: unexpected, createFromWork: unexpected,
+        interpretTime: unexpected, workSource: unexpected, create: unexpected, createAndEnable: unexpected, edit: unexpected, createFromWork: unexpected,
         editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
         runScheduledTaskNow: unexpected, rerunScheduledRun: unexpected,
       },

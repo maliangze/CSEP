@@ -152,8 +152,8 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
         </>}</div>
       </div>}
     </fieldset>
-    {original && <p className="ent-sch-help">保存后任务不会自动调度，请在任务配置中确认计划并启用。</p>}
+    {original && <p className="ent-sch-help">保存后将自动生成工作计划并启用任务。</p>}
     {error || saveError ? <p className="ent-sch-modal-error" role="alert">{error || saveError}</p> : null}</div>
-    <footer><button type="button" className="ent-btn" disabled={busy} onClick={onClose}>取消</button><button type="submit" className="ent-btn primary" disabled={busy || generalUnavailable || !name.trim() || !settings.workDir || (!goal.trim() || (!general && !employeeId) || !settings.modelId)}>{command?.pending && command.action === 'save' ? '正在保存…' : '保存'}</button></footer>
+    <footer><button type="button" className="ent-btn" disabled={busy} onClick={onClose}>取消</button><button type="submit" className="ent-btn primary" disabled={busy || generalUnavailable || !name.trim() || !settings.workDir || (!goal.trim() || (!general && !employeeId) || !settings.modelId)}>{command?.pending && command.action === 'save' ? '正在生成并启用…' : original ? '保存并启用' : '创建并启用'}</button></footer>
   </form>
 }

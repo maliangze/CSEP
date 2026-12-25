@@ -514,7 +514,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
         return disabled
       },
       plan: unexpected, confirm: unexpected, interpretTime: unexpected, workSource: unexpected,
-      create: unexpected, edit: unexpected, createFromWork: unexpected, editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
+      create: unexpected, createAndEnable: unexpected, edit: unexpected, createFromWork: unexpected, editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
       runScheduledTaskNow: unexpected, rerunScheduledRun: unexpected,
     },
     hasConversationScheduleDrafts: async () => true,

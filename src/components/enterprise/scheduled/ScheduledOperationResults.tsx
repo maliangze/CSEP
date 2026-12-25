@@ -61,8 +61,8 @@ export function ScheduledOperationResults({ run }: { run: Pick<ScheduledOccurren
   const successes = operations.filter(({ operation }) => operation.status === 'succeeded' && hasUsefulSuccessDetails(operation))
   const exceptions = operations.filter(({ operation }) => operation.status !== 'succeeded')
   if (!exceptions.length && !successes.length && !legacyActions?.length) return null
-  return <section aria-label="操作执行记录">
-    <h4>操作执行记录</h4>
+  return <section className="ent-sch-detail-card" aria-label="操作执行记录">
+    <h3>操作执行记录</h3>
     {!!exceptions.length && <ol className="ent-sch-attempts ent-sch-operations" aria-label="未成功或尚未完成的操作">
       {exceptions.map(row => <OperationRow key={row.operation.key} {...row} active={active} />)}
     </ol>}

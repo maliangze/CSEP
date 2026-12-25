@@ -15,7 +15,7 @@ import type { ScheduledTaskService } from '../service/scheduled-task-service'
 import type { ScheduledCreationService } from '../service/scheduled-creation-service'
 
 export interface ScheduleManagementServices {
-  service: Pick<ScheduledTaskService, 'list' | 'updateConversationSchedule' | 'pause' | 'plan' | 'confirm' | 'interpretTime' | 'workSource' | 'create' | 'edit' | 'createFromWork' | 'editFromWork' | 'check' | 'cancel' | 'resume' | 'runScheduledTaskNow' | 'rerunScheduledRun'>
+  service: Pick<ScheduledTaskService, 'list' | 'updateConversationSchedule' | 'pause' | 'plan' | 'confirm' | 'interpretTime' | 'workSource' | 'create' | 'createAndEnable' | 'edit' | 'createFromWork' | 'editFromWork' | 'check' | 'cancel' | 'resume' | 'runScheduledTaskNow' | 'rerunScheduledRun'>
   creations?: Pick<ScheduledCreationService, 'cancel' | 'deleteRecord'>
 }
 
@@ -324,8 +324,8 @@ async function executeAction(options: Options, request: ScheduleManagementReques
   if (request.tool === 'create_scheduled_task_definition') {
     if (!context?.workDir) throw new AppError('INVALID_STATE', { message: '当前会话没有工作目录，无法保存配置。' })
     const input = configurationInput(request.input.configuration, context.workDir)
-    if (!await approve('保存任务配置', configMessage(input, '只保存配置，不生成计划或启用'))) return denied
-    return applied(taskView(await service.create(requestId(), input, undefined, guard)))
+    if (!await approve('创建并启用任务', configMessage(input, '生成计划并启用调度'))) return denied
+    return applied(taskView(await service.createAndEnable(requestId(), input, guard)))
   }
   if (request.tool === 'create_scheduled_task_from_work') {
     const input = request.input

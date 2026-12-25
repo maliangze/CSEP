@@ -544,14 +544,14 @@ test('schedule query uses sidebar groups across rescheduling, retry and deletion
   const disabled = await query('disabled')
   assert.equal(disabled.total, 2)
   assert.equal(disabled.items[0]?.id, edited.id)
-  assert.equal(disabled.items[0]?.state, 'pending')
+  assert.equal(disabled.items[0]?.state, 'paused')
   assert.equal((await query('history')).total, 1)
   const detail = await manage({ tool: 'query_scheduled_tasks', input: { view: 'task', target: { id: edited.id } } })
-  assert.match(JSON.stringify(detail), /"group":"disabled","state":"pending"/)
+  assert.match(JSON.stringify(detail), /"group":"disabled","state":"paused"/)
   assert.equal(h.data.occurrences[0]?.id, run.id)
 })
 
-test('a structured schedule stays disabled when saved and when its plan is generated', async t => {
+test('a structured schedule is planned and enabled once when created from conversation', async t => {
   const h = harness()
   t.after(() => h.service.stop())
   const manage = bindConversationScheduleManagement({ service: h.service, signal: new AbortController().signal,
@@ -564,11 +564,9 @@ test('a structured schedule stays disabled when saved and when its plan is gener
   assert.equal((await manage(request)).status, 'applied')
   assert.equal(h.data.definitions.length, 1)
   const item = h.data.definitions[0]!
-  assert.equal(item.enabled, false)
-  assert.equal(item.plan, null)
-  const result = await manage({ tool: 'plan_scheduled_task', input: { target: { id: item.id }, expectedRevision: item.revision } })
-  assert.equal(result.status, 'applied')
-  assert.equal(h.data.definitions[0]?.enabled, false)
+  assert.equal(item.enabled, true)
+  assert.ok(item.plan)
+  assert.equal(item.nextRunAt, input.scheduledAt)
   assert.equal(h.plans, 1)
   assert.equal(h.starts, 0)
 })
@@ -1004,6 +1002,23 @@ test('enabling snapshots connector tools and replaces stale snapshots even when 
   assert.equal(reenabled.connectorRevision, null)
 })
 
+test('createAndEnable lets a changed form retry after planning fails', async t => {
+  let planningCalls = 0
+  const h = harness({}, { planner: async () => {
+    planningCalls++
+    if (planningCalls === 1) throw new AppError('PLANNING_FAILED')
+    return plan
+  } })
+  t.after(() => h.service.stop())
+  await assert.rejects(h.service.createAndEnable('manual-create-retry', input), { code: 'PLANNING_FAILED' })
+  const revisedInput = { ...input, name: 'Updated report', goal: 'Produce the revised report' }
+  const enabled = await h.service.createAndEnable('manual-create-retry', revisedInput)
+  assert.equal(enabled.input.name, revisedInput.name)
+  assert.equal(enabled.input.goal, revisedInput.goal)
+  assert.equal(enabled.enabled, true)
+  assert.equal(h.data.definitions.length, 1)
+  assert.equal(planningCalls, 2)
+})
 async function enable(h: ReturnType<typeof harness>, requestId = 'test', configured = input) {
   const task = await h.service.create(requestId, configured)
   const planned = await h.service.plan(task.id, task.revision)

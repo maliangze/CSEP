@@ -263,6 +263,24 @@ export class ScheduledTaskService {
     log.info('scheduled definition created', { scheduledTaskId: result.id, revision: result.revision })
     return result
   }
+  async createAndEnable(requestId: string, input: ScheduleInput, guard?: () => void): Promise<ScheduledDefinition> {
+    let created: ScheduledDefinition
+    try {
+      created = await this.create(requestId, input, undefined, guard)
+    } catch (error) {
+      if (!(error instanceof AppError) || error.code !== 'CONFLICT') throw error
+      const scope = this.scope()
+      const id = occurrenceId(`definition:${requestId}`, 0)
+      const data = await this.options.repository.read(scope)
+      const existing = data.definitions.find(value => value.id === id)
+      if (!existing || existing.enabled || existing.pausedAt != null || existing.deleted ||
+        (existing.plan?.kind === 'arrangement' && existing.plan.source)) throw error
+      created = await this.edit(existing.id, existing.revision, input, undefined, guard)
+    }
+    if (created.enabled || created.pausedAt != null) return created
+    const planned = await this.plan(created.id, created.revision, undefined, guard)
+    return this.confirm(planned.id, planned.revision, guard)
+  }
   async edit(id: string, revision: number, raw: ScheduleInput, creation?: { id: string; revision: number; guard?: () => void }, guard?: () => void): Promise<ScheduledDefinition> {
     const scope = this.scope()
     const generation = this.generation
@@ -308,6 +326,11 @@ export class ScheduledTaskService {
     this.timer.request()
     log.info('scheduled definition edited', { scheduledTaskId: id, revision: result.revision })
     return result
+  }
+  async editAndEnable(id: string, revision: number, input: ScheduleInput, guard?: () => void): Promise<ScheduledDefinition> {
+    const edited = await this.edit(id, revision, input, undefined, guard)
+    const planned = await this.plan(edited.id, edited.revision, undefined, guard)
+    return this.confirm(planned.id, planned.revision, guard)
   }
   async plan(id: string, revision: number, signal?: AbortSignal, guard?: () => void, creation?: CreationDeliveryReference): Promise<ScheduledDefinition> {
     const scope = this.scope()

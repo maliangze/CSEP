@@ -3,10 +3,10 @@ import { hasScheduledFullFileAccess } from './scheduled-tasks'
 
 export const scheduledTaskGroups = ['enabled', 'disabled', 'history'] as const
 export type ScheduledTaskGroup = typeof scheduledTaskGroups[number]
-export const scheduledTaskGroupLabels = { disabled: '未启用', enabled: '已启用', history: '历史记录' } satisfies Record<ScheduledTaskGroup, string>
-export const scheduledTaskStateLabels = { draft: '待生成计划', pending: '待启用', paused: '已暂停', enabled: '已启用', ended: '已结束', deleted: '已删除' } as const
+export const scheduledTaskGroupLabels = { disabled: '已暂停', enabled: '已启用', history: '历史记录' } satisfies Record<ScheduledTaskGroup, string>
+export const scheduledTaskStateLabels = { paused: '已暂停', enabled: '已启用', ended: '已结束', deleted: '已删除' } as const
 export type ScheduledTaskState =
-  | { group: 'disabled'; state: 'draft' | 'pending' | 'paused' }
+  | { group: 'disabled'; state: 'paused' }
   | { group: 'enabled'; state: 'enabled' }
   | { group: 'enabled'; state: 'executing'; runStatus: ScheduledRunStatus }
   | { group: 'history'; state: 'ended' | 'deleted' }
@@ -79,7 +79,7 @@ export function scheduledTaskState(item: ScheduledDefinition, runs: readonly Sta
   // its current time can end that arrangement; old runs survive a reschedule.
   const once = (item.input.recurrence?.frequency ?? 'once') === 'once'
   if (once && runs.some(run => !run.manualRetry && run.scheduledAt === item.input.scheduledAt)) return { group: 'history', state: 'ended' }
-  return { group: 'disabled', state: item.plan ? 'pending' : 'draft' }
+  return { group: 'disabled', state: 'paused' }
 }
 
 export interface ScheduledTaskEntry { definition: ScheduledDefinition; status: ScheduledTaskState }
@@ -90,9 +90,8 @@ export function groupScheduledTasks(definitions: readonly ScheduledDefinition[],
     const status = scheduledTaskState(definition, runs.get(definition.id) ?? [])
     groups[status.group].push({ definition, status })
   }
-  const priority = (entry: ScheduledTaskEntry) => entry.status.state === 'pending' ? 0 : entry.status.state === 'draft' ? 1 : 2
   const latest = (a: ScheduledTaskEntry, b: ScheduledTaskEntry) => b.definition.updatedAt - a.definition.updatedAt || a.definition.id.localeCompare(b.definition.id)
-  groups.disabled.sort((a, b) => priority(a) - priority(b) || latest(a, b))
+  groups.disabled.sort(latest)
   groups.enabled.sort(latest)
   groups.history.sort(latest)
   return groups

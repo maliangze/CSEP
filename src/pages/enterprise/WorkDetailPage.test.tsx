@@ -43,6 +43,8 @@ import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from '../../shared/python-tool';
 import { ScheduledOperationResults } from '../../components/enterprise/scheduled/ScheduledOperationResults';
 import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
 import { ScheduledFollowupSource } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
+import { ScheduledRunTimepoints } from '../../components/enterprise/scheduled/ScheduledRunTimepoints';
+import { ScheduledTaskConfiguration } from '../../components/enterprise/scheduled/ScheduledTaskConfiguration';
 import * as scheduledTaskModel from '../../features/enterprise/scheduled-task-model';
 import type { ScheduledOccurrence } from '../../shared/scheduled-tasks';
 
@@ -97,6 +99,8 @@ const dependencies: Record<string, unknown> = {
   '../../features/enterprise/scheduled-task-model': scheduledTaskModel,
   '../../components/enterprise/scheduled/ScheduledAssessment': { ScheduledAssessment },
   '../../components/enterprise/scheduled/ScheduledResultFollowup': { ScheduledFollowupSource },
+  '../../components/enterprise/scheduled/ScheduledRunTimepoints': { ScheduledRunTimepoints },
+  '../../components/enterprise/scheduled/ScheduledTaskConfiguration': { ScheduledTaskConfiguration },
   '../../components/enterprise/scheduled/ScheduledFollowupComposer': {
     ScheduledFollowupComposer: () => React.createElement('textarea', { 'aria-label': '对本次产物的修改意见' }) },
   '../../features/enterprise/work-process': workProcess,

@@ -30,13 +30,21 @@ import { useOperationFeedback } from '../../components/feedback/use-operation-fe
 import { useScheduledTasks } from '../../features/enterprise/use-scheduled-tasks';
 import { ScheduledFollowupComposer } from '../../components/enterprise/scheduled/ScheduledFollowupComposer';
 import { ScheduledFollowupSource } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
-import { scheduledFollowupConversation, scheduledFollowupFilePermission, scheduledHistoryRoute, scheduledNotice, scheduledResultFiles, scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
+import { ScheduledRunTimepoints } from '../../components/enterprise/scheduled/ScheduledRunTimepoints';
+import { ScheduledTaskConfiguration } from '../../components/enterprise/scheduled/ScheduledTaskConfiguration';
+import { scheduledFollowupConversation, scheduledFollowupFilePermission, scheduledHistoryRoute, scheduledNotice, scheduledResultFiles, scheduledRunPresentation, scheduledTaskRuns, scheduleTime, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
+import type { ScheduledOccurrence } from '../../shared/scheduled-tasks';
 import type { EnterpriseWorkspace } from '../../features/enterprise/useEnterpriseWorkspace';
 import type { SiliconEmployee, WorkActivity, WorkItem } from '../../features/enterprise/types';
 import { currentWorkOperation, processActivityLabel } from '../../features/enterprise/work-process';
 import { clockTime, dayTimeText, durationText } from '../../features/enterprise/vocabulary';
 import { generalAssistant, GENERAL_ASSISTANT_ID } from '../../features/enterprise/general-assistant';
 import '../../styles/work-detail.css';
+
+const scheduledDetailTabs = [
+  { id: 'runs', label: '运行记录' },
+  { id: 'configuration', label: '任务配置' },
+] as const;
 
 interface Props {
   workspace: EnterpriseWorkspace;
@@ -81,7 +89,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const followupFiles = scheduledRun?.status === 'completed' ? scheduledResultFiles(work) : [];
   const canDiscussResult = Boolean(linkedConversation || scheduledRun?.status === 'completed');
   const linkedId = origin?.definitionId ?? work.scheduledFollowup?.definitionId;
-  const rerunDisabled = !schedule.data?.definitions?.some(item => item.id === linkedId && !item.deleted);
+  const definition = schedule.data?.definitions.find(item => item.id === linkedId);
+  const rerunDisabled = !definition || definition.deleted;
   const conversationWork = isConversation ? work : followup;
   const source = conversationWork?.scheduledFollowup ?? (origin && { ...origin, taskId: work.id });
   const followupPermission = source && schedule.data ? scheduledFollowupFilePermission(source, schedule.data.occurrences, schedule.data.definitions) : undefined;
@@ -122,6 +131,10 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const mediaPhase = work.kind === 'flow' && !scheduledExecutionClosed ? work.arrangementExecution?.media?.find(item => !['ready', 'blocked'].includes(item.phase))?.phase ?? null : null;
   const mediaPhaseLabel = mediaPhase === 'preparing' ? '正在准备媒体请求' : mediaPhase === 'awaiting-approval' ? '等待确认媒体请求' : mediaPhase === 'submitted' ? '媒体已提交，等待供应商' : mediaPhase === 'tracking' ? '供应商正在生成媒体' : mediaPhase === 'saving' ? '正在下载并保存媒体' : mediaPhase === 'materializing' ? '正在整理媒体交付结果' : null;
   const [panel, setPanel] = useState<Panel>(null);
+  const [historyOpen, setHistoryOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1180);
+  const [scheduledTab, setScheduledTab] = useState<(typeof scheduledDetailTabs)[number]['id']>('runs');
+  const historyId = `work-run-history-${work.id}`;
+  const historyToggle = useRef<HTMLButtonElement>(null);
   const browserTaskId = conversationWork && !conversationWork.scheduledOrigin && !conversationWork.fromWechat ? conversationWork.id : undefined;
   const browser = useBrowserWorkspace(browserTaskId);
   const browserOpen = browser.available && browser.open;
@@ -194,6 +207,21 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
       workspace={workspace} schedule={schedule} showIdentity={false} />}
     embedded={(!origin && !work.isActive) || canDiscussResult} busy={workspace.busy} onStop={workspace.stopWork} onResults={() => openInspector('results')} />;
   const runRecord = <div className="ent-scheduled-run-record">{transcript}</div>;
+  const showRunHistory = Boolean(origin && !isConversation);
+  const runHistory = historyOpen && showRunHistory && origin ? scheduledTaskRuns(schedule.data, origin.definitionId) : [];
+  const worksByRun = new Map(runHistory.length ? workspace.works.flatMap(item => item.scheduledOrigin?.definitionId === origin?.definitionId
+    && item.scheduledOrigin ? [[item.scheduledOrigin.occurrenceId, item.id] as const] : []) : []);
+  const hasRunWork = (run: ScheduledOccurrence) => worksByRun.get(run.id) === run.taskId;
+  const selectRun = (run: ScheduledOccurrence) => {
+    if (run.id === scheduledRun?.id) return;
+    if (hasRunWork(run)) workspace.navigate({ name: 'work', workId: run.taskId });
+    else if (definition) workspace.navigate(scheduledHistoryRoute({ definitionId: run.definitionId, occurrenceId: run.id }));
+  };
+  const closeRunHistory = () => {
+    setHistoryOpen(false);
+    historyToggle.current?.focus();
+  };
+  const nextScheduledRun = definition?.enabled && !definition.deleted ? definition.nextRunAt : null;
 
   return (
     <div className="ent-page ent-wk">
@@ -211,6 +239,10 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           {isConversation ? <IconHint label="工作过程" side="bottom"><button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="查看工作过程" aria-haspopup="dialog" aria-controls={`work-inspector-${work.id}`} aria-expanded={panel === 'process'} onClick={() => openInspector('process')}><LoaderCircle size={16} aria-hidden /></button></IconHint> : null}
           <IconHint label="工作信息" side="bottom"><button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="查看工作信息" aria-haspopup="dialog" aria-controls={`work-inspector-${work.id}`} aria-expanded={panel === 'info'} onClick={() => openInspector('info')}><Info size={16} aria-hidden /></button></IconHint>
           <IconHint label="使用技能" side="bottom"><button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="查看使用技能" aria-haspopup="dialog" aria-controls={`work-inspector-${work.id}`} aria-expanded={panel === 'skills'} onClick={() => openInspector('skills')}><Sparkles size={16} aria-hidden /></button></IconHint>
+          {showRunHistory && <IconHint label={historyOpen ? '收起定时任务详情' : '查看定时任务详情'} side="bottom">
+            <button ref={historyToggle} type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="定时任务详情"
+              aria-controls={historyId} aria-expanded={historyOpen} onClick={() => setHistoryOpen(open => !open)}><History size={16} aria-hidden /></button>
+          </IconHint>}
         </div>
       </div>
 
@@ -246,7 +278,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
         )}
       </div>
 
-      <div className="ent-wk-detail">
+      <div className={`ent-wk-detail${showRunHistory && historyOpen ? ' ent-wk-detail-with-run-history' : ''}`}>
         {/* 主轴：两种工作类型都以内容为主体，内部滚动 */}
         <div className="ent-wk-detail-main" hidden={browserOpen && browser.expanded}>
           {!origin && !work.fromWechat && <NeedsYou work={work} workspace={workspace} mediaRetryState={isConversation ? mediaSummary.retryState : 'clear'} conversationSkipped={conversationSkipped} conversationSwitching={isConversation && conversationSwitching} onViewResults={() => openInspector('results')} />}
@@ -289,6 +321,40 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           </section> : transcript}
           {isConversation && !origin && <InlineFileApproval taskId={work.id} />}
         </div>
+        {showRunHistory && <aside id={historyId} className="ent-wk-run-history" aria-label="定时任务详情" hidden={!historyOpen}
+          onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); closeRunHistory(); } }}>
+          <header className="ent-wk-run-history-heading">
+            <div className="ent-sch-tabs" role="tablist" aria-label="定时任务详情">
+              {scheduledDetailTabs.map(({ id, label }, index) => <button key={id} type="button" role="tab" id={`${historyId}-tab-${id}`}
+                aria-selected={scheduledTab === id} aria-controls={`${historyId}-panel-${id}`} tabIndex={scheduledTab === id ? 0 : -1}
+                onClick={() => setScheduledTab(id)} onKeyDown={event => {
+                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                  event.preventDefault();
+                  const target = scheduledDetailTabs[event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - index].id;
+                  setScheduledTab(target);
+                  event.currentTarget.ownerDocument.getElementById(`${historyId}-tab-${target}`)?.focus();
+                }}>{label}</button>)}
+            </div>
+            <button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="收起定时任务详情" onClick={closeRunHistory}><X size={16} aria-hidden /></button>
+          </header>
+          {schedule.error && <div className="ent-wk-run-history-notice" role="alert">
+            <p>{schedule.error}</p>
+            <button type="button" className="ent-btn sm" onClick={() => void schedule.refresh()}>重新加载</button>
+          </div>}
+          <div className="ent-wk-run-history-panel" role="tabpanel" id={`${historyId}-panel-runs`} aria-labelledby={`${historyId}-tab-runs`}
+            tabIndex={0} hidden={scheduledTab !== 'runs'}>
+            {runHistory.length > 0 ? <ScheduledRunTimepoints runs={runHistory} selectedId={scheduledRun?.id}
+              onSelect={selectRun} unavailable={run => !definition && !hasRunWork(run)} />
+              : !schedule.error && <p className="ent-wk-run-history-notice" role="status">{schedule.loading ? '正在读取运行记录…' : '还没有运行记录'}</p>}
+            {definition && nextScheduledRun != null && <p className="ent-wk-run-history-next">下次运行 <time dateTime={new Date(nextScheduledRun).toISOString()}
+              title={definition.input.timezone}>{scheduleTime(nextScheduledRun, definition.input.timezone)}</time></p>}
+          </div>
+          <div className="ent-wk-run-history-panel ent-wk-schedule-configuration" role="tabpanel" id={`${historyId}-panel-configuration`}
+            aria-labelledby={`${historyId}-tab-configuration`} tabIndex={0} hidden={scheduledTab !== 'configuration'}>
+            {historyOpen && scheduledTab === 'configuration' && (definition ? <ScheduledTaskConfiguration definition={definition} />
+              : !schedule.error && <p className="ent-wk-run-history-notice" role="status">{schedule.loading ? '正在读取任务配置…' : '任务配置不可用'}</p>)}
+          </div>
+        </aside>}
         {browserTaskId && browserOpen && <BrowserWorkspacePanel taskId={browserTaskId} browser={browser}
           obscured={panel !== null} onClosed={() => browserToggle.current?.focus()} />}
 

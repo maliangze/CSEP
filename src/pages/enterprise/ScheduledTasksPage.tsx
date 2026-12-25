@@ -36,7 +36,11 @@ function ScopedScheduledTasksPage({ workspace, scopeKey }: { workspace: Enterpri
     {model.loading ? <p role="status">正在读取定时任务…</p> : !model.data ? <div className="ent-sch-empty"><CalendarClock size={32} /><h2>暂时无法读取任务</h2><p>请重新加载。现有记录不会被覆盖或重新创建。</p></div> : null}
     {model.data && <ScheduledTaskHome workspace={workspace} model={model} selectedDefinition={definition} defaultDirectory={defaultDirectory} onCreate={create} />}
     {editor && model.data && (route.view === 'new' || definition) ? definition?.plan?.kind === 'arrangement' && definition.plan.source
-      ? <WorkScheduleDialog key={definition.id} definition={definition} scopeKey={scopeKey ?? 'local'} onClose={() => workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view: 'configuration' })} onCreated={saved => { void model.refresh(); workspace.replaceRoute({ name: 'scheduled', taskId: saved.id, view: 'configuration' }) }} />
-      : <ScheduledTaskEditor key={route.taskId ?? 'new'} definition={route.view === 'edit' ? definition : undefined} workspace={workspace} model={model} defaultDirectory={defaultDirectory} openDataRange={route.editSection === 'data-range'} /> : null}
+      ? <WorkScheduleDialog key={definition.id} definition={definition} scopeKey={scopeKey ?? 'local'}
+        onClose={() => workspace.replaceRoute(route.returnToBoard ? { name: 'scheduled' } : { name: 'scheduled', taskId: definition.id, view: 'configuration' })}
+        onCreated={saved => { void model.refresh(); workspace.replaceRoute(route.returnToBoard ? { name: 'scheduled' } : { name: 'scheduled', taskId: saved.id, view: 'configuration' }) }} />
+      : <ScheduledTaskEditor key={route.taskId ?? 'new'} definition={route.view === 'edit' ? definition : undefined} workspace={workspace} model={model} defaultDirectory={defaultDirectory} openDataRange={route.editSection === 'data-range'}
+        onClose={route.returnToBoard ? () => workspace.replaceRoute({ name: 'scheduled' }) : undefined}
+        onSaved={route.returnToBoard ? () => workspace.replaceRoute({ name: 'scheduled' }) : undefined} /> : null}
   </div>
 }
