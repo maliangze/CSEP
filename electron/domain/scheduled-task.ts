@@ -37,6 +37,9 @@ export const scheduledRemoteQueryPlanningRule = '使用 scheduledContext.remoteT
 export function scheduledCompletionContractIssue(plan: ScheduledWorkPlan, catalog?: ScheduledConnectorCatalog): string | undefined {
   const requirements = plan.completionRequirements ?? []
   for (const item of requirements) {
+    if (item.kind === 'query' && item.args) {
+      return '当前版本无法执行带固定查询参数的计划，请重新生成任务计划后再执行。'
+    }
     if (connectorIdSchema.safeParse(item.tool).success) return '工作计划使用了连接器 ID 作为工具名，请重新生成并确认工作计划。'
     const remote = scheduledCompletionRemoteConnector(item.tool) ?? catalog?.connectors.find(candidate =>
       candidate.authorization?.remote && candidate.tools.some(tool => tool.kind === 'mcp' && tool.name === item.tool))?.id

@@ -269,7 +269,9 @@ export type ScheduledAssessmentItem = NonNullable<z.infer<typeof scheduledAssess
 const outcomeId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
 const outcomeTool = z.string().regex(/^[a-zA-Z0-9_]{1,120}$/u)
 export const scheduledCompletionRequirementsSchema = z.array(z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('query'), id: outcomeId, tool: outcomeTool, action: assessmentText.optional() }).strict(),
+  z.object({ kind: z.literal('query'), id: outcomeId, tool: outcomeTool, action: assessmentText.optional(),
+    args: z.array(z.string().max(64000)).min(1).max(128).optional(),
+  }).strict(),
   z.object({ kind: z.literal('action'), id: outcomeId, tool: outcomeTool, action: assessmentText, target: assessmentText,
     attachment: z.object({ nodeId: outcomeId.optional(), deliverableId: outcomeId }).strict().optional(),
     when: z.object({ queryId: outcomeId, path: z.array(z.string().min(1).max(128)).max(16),
