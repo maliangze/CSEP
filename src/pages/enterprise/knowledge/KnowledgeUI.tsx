@@ -16,6 +16,8 @@ export function KnowledgeErrorNotice({ error, onRetry }: { error: unknown; onRet
   const detail = error instanceof KnowledgeClientError ? error.detail : null
   return <div className="kb-error" role="alert"><div><strong>{detail?.message ?? '操作未能完成，请稍后重试。'}</strong>
     {detail?.requestId ? <small>请求编号：{detail.requestId}</small> : null}
+    {detail?.statusCode !== undefined ? <small>平台状态：{detail.statusCode}</small> : null}
+    {detail?.platformCode ? <small>平台错误码：{detail.platformCode}</small> : null}
     {detail?.retryAfterMs ? <small>服务端要求等待 {Math.ceil(detail.retryAfterMs / 1000)} 秒，请稍后再试。</small> : null}
   </div>{onRetry ? <button className="ent-btn sm" onClick={onRetry}>刷新</button> : null}</div>
 }
